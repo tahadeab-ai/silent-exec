@@ -89,12 +89,12 @@ class PromptFormatterTest {
         val arDecomposed = CompoundIntentGuard.decompose(arabicGoal)
         assertTrue(arDecomposed.isCompound)
         assertEquals(4, arDecomposed.steps.size)
-        assertEquals(ActionType.LAUNCH_APP, arDecomposed.steps[0].actionHint?.action)
+        assertEquals(ActionType.OPEN_ANDROID_APP, arDecomposed.steps[0].actionHint?.action)
         assertEquals("com.google.android.youtube", arDecomposed.steps[0].actionHint?.target)
 
         val enDecomposed = CompoundIntentGuard.decompose(englishGoal)
         assertTrue(enDecomposed.isCompound)
-        assertEquals(ActionType.LAUNCH_APP, enDecomposed.steps[0].actionHint?.action)
+        assertEquals(ActionType.OPEN_ANDROID_APP, enDecomposed.steps[0].actionHint?.action)
         assertEquals("com.google.android.youtube", enDecomposed.steps[0].actionHint?.target)
 
         val normalizedUrl = PromptFormatter.normalizeOpenUrlTarget("ابحث عن nlp", "Search YouTube for nlp")
