@@ -201,8 +201,8 @@ class OfflineLlamaTest {
 
         val catalog = com.silentexec.android.net.GitHubReleaseClient.CURATED_EDGE_MODELS
         assertTrue(catalog.any { it.filename == "Qwen3.5-2B-Q4_K_M.gguf" })
-        assertTrue(catalog.any { it.filename == "LFM3-VL-2B-Q4_K_M.gguf" })
-        assertTrue(catalog.any { it.filename == "FunctionGemma-270M-Q4_K_M.gguf" })
+        assertTrue(catalog.any { it.filename == "LFM2.5-2.6B-Q4_K_M.gguf" })
         assertTrue(catalog.any { it.filename == "LFM3-1.7B-Q4_K_M.gguf" })
+        assertTrue(catalog.any { it.filename == "gemma-4-E2B-it-Q4_K_M.gguf" })
     }
 }
