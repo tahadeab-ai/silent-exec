@@ -48,24 +48,16 @@ object PromptFormatter {
         "Emit action \"done\" ONLY when the entire user goal is genuinely complete."
 
     /**
-     * GBNF grammar constraining llama.cpp output to a valid ActionCommand or MultiStepPlan JSON object
-     * matching `parsePlanOrSingleAction()` (never `<think>` traces or conversational prose).
+     * Minimal, fast GBNF grammar constraining llama.cpp output to a valid JSON object
+     * matching `parsePlanOrSingleAction()` without deep backtracking/alternation.
      */
     const val ACTION_COMMAND_GBNF: String =
         "root ::= action-cmd | multi-step-plan\n" +
-        "multi-step-plan ::= \"{\" ws \"\\\"steps\\\"\" ws \":\" ws \"[\" ws action-cmd (\",\" ws action-cmd)* ws \"]\" ws \"}\"\n" +
-        "action-cmd ::= \"{\" ws " +
-        "(\"\\\"thought\\\"\" ws \":\" ws (string | \"null\") \",\" ws)? " +
-        "\"\\\"action\\\"\" ws \":\" ws string " +
-        "(\",\" ws \"\\\"target\\\"\" ws \":\" ws (string | \"null\"))? " +
-        "(\",\" ws \"\\\"folder\\\"\" ws \":\" ws (string | \"null\"))? " +
-        "(\",\" ws \"\\\"args\\\"\" ws \":\" ws (object | \"null\"))? " +
-        "(\",\" ws \"\\\"platform\\\"\" ws \":\" ws string)? " +
-        "(\",\" ws \"\\\"confidence\\\"\" ws \":\" ws number)? " +
-        "ws \"}\"\n" +
-        "object ::= \"{\" ws (pair (\",\" ws pair)*)? ws \"}\"\n" +
+        "multi-step-plan ::= \"{\\\"steps\\\":[\" ws action-cmd (\",\" ws action-cmd)* ws \"]}\"\n" +
+        "action-cmd ::= \"{\" ws (pair (\",\" ws pair)*)? ws \"}\"\n" +
         "pair ::= string ws \":\" ws value\n" +
         "value ::= string | number | object | array | \"true\" | \"false\" | \"null\"\n" +
+        "object ::= \"{\" ws (pair (\",\" ws pair)*)? ws \"}\"\n" +
         "array ::= \"[\" ws (value (\",\" ws value)*)? ws \"]\"\n" +
         "string ::= \"\\\"\" ([^\"\\\\] | \"\\\\\" ([\"\\\\/bfnrt] | \"u\" [0-9a-fA-F]{4}))* \"\\\"\"\n" +
         "number ::= \"-\"? [0-9]+ (\".\" [0-9]+)?\n" +

@@ -22,8 +22,8 @@ import com.silentexec.android.core.ThemeMode
 object SilentExecColors {
     val CanvasDark = Color(0xFF0B0F17)
     val ElevatedCardDark = Color(0xFF131A26)
-    val SubtleBorderDark = Color(0xFF1D2738)
-    val PrimaryAccent = Color(0xFF38BDF8)
+    val SubtleBorderDark = Color(0xFF1F2B3E)
+    val PrimaryAccent = Color(0xFF22D3EE)
     val Success = Color(0xFF10B981)
     val Warning = Color(0xFFF59E0B)
     val Error = Color(0xFFEF4444)

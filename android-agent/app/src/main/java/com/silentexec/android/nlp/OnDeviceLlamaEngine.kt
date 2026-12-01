@@ -2,8 +2,11 @@ package com.silentexec.android.nlp
 
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ActionJson
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -39,11 +42,22 @@ class OnDeviceLlamaEngine : InferenceEngine {
     @Volatile
     private var configuredThreads: Int = 4
 
+    private val inferenceDispatcher = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "llama-inference").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+
     external fun nativeLoadModel(modelPath: String, threads: Int): Boolean
     external fun nativeGetLastError(): String
     external fun nativeIsLoaded(): Boolean
+    external fun nativeCancelGeneration()
     external fun nativeUnload()
     external fun nativeGenerateJson(prompt: String, grammarText: String, maxTokens: Int): String
+
+    override fun cancel() {
+        if (isNativeLoaded) {
+            runCatching { nativeCancelGeneration() }
+        }
+    }
 
     /**
      * Configures the active GGUF model file for lazy background loading.
@@ -175,7 +189,7 @@ class OnDeviceLlamaEngine : InferenceEngine {
                     throw IllegalStateException("يرجى تحميل نموذج من تبويب النماذج أو اختيار Cloud API من الإعدادات")
                 }
             }
-            val effectiveMaxTokens = maxTokens.coerceAtLeast(384)
+            val effectiveMaxTokens = if (maxTokens > 0) maxTokens.coerceIn(64, 256) else 192
             val effectiveGrammar = grammarText.ifBlank { PromptFormatter.ACTION_COMMAND_GBNF }
             val prompt = if (userQuery.contains("<|im_start|>")) {
                 userQuery
@@ -185,20 +199,40 @@ class OnDeviceLlamaEngine : InferenceEngine {
                     enableThinking = false
                 )
             }
-            var rawOutput = try {
-                nativeGenerateJson(prompt, effectiveGrammar, effectiveMaxTokens)
-            } catch (t: Throwable) {
-                throw IllegalStateException("فشل تشغيل النموذج المحلي: ${t.message ?: "Unknown error"}", t)
-            }
-            if (PromptFormatter.needsNonThinkingRetry(rawOutput)) {
-                val retryPrompt = PromptFormatter.buildNonThinkingPrompt(userQuery)
-                rawOutput = try {
-                    nativeGenerateJson(retryPrompt, effectiveGrammar, effectiveMaxTokens)
+            val parsed = runBlocking(inferenceDispatcher) {
+                var rawOutput = try {
+                    nativeGenerateJson(prompt, effectiveGrammar, effectiveMaxTokens)
                 } catch (t: Throwable) {
-                    throw IllegalStateException("فشل إعادة المحاولة للنموذج المحلي: ${t.message ?: "Unknown error"}", t)
+                    throw IllegalStateException("فشل تشغيل النموذج المحلي: ${t.message ?: "Unknown error"}", t)
+                }
+                if (rawOutput.contains("\"Generation cancelled\"")) {
+                    throw IllegalStateException("تم إيقاف التوليد المحلي")
+                }
+                if (PromptFormatter.needsNonThinkingRetry(rawOutput)) {
+                    val retryPrompt = PromptFormatter.buildNonThinkingPrompt(userQuery)
+                    rawOutput = try {
+                        nativeGenerateJson(retryPrompt, effectiveGrammar, effectiveMaxTokens)
+                    } catch (t: Throwable) {
+                        throw IllegalStateException("فشل إعادة المحاولة للنموذج المحلي: ${t.message ?: "Unknown error"}", t)
+                    }
+                }
+                val firstParse = runCatching { PromptFormatter.parsePlanOrSingleAction(rawOutput) }.getOrNull()
+                if (firstParse != null) {
+                    firstParse
+                } else {
+                    // Fallback: retry once without GBNF grammar using tolerant balanced-JSON extractor
+                    val fallbackOutput = try {
+                        nativeGenerateJson(prompt, "", effectiveMaxTokens)
+                    } catch (t: Throwable) {
+                        throw IllegalStateException("فشل تشغيل النموذج المحلي بدون GBNF: ${t.message ?: "Unknown error"}", t)
+                    }
+                    if (fallbackOutput.contains("\"Generation cancelled\"")) {
+                        throw IllegalStateException("تم إيقاف التوليد المحلي")
+                    }
+                    PromptFormatter.parsePlanOrSingleAction(fallbackOutput)
                 }
             }
-            when (val parsed = PromptFormatter.parsePlanOrSingleAction(rawOutput)) {
+            when (parsed) {
                 is PlanOrAction.Action -> parsed.actionCommand
                 is PlanOrAction.Plan -> parsed.multiStepPlan.steps.first()
             }

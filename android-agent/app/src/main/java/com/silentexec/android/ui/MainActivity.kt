@@ -4,9 +4,11 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.setContent
@@ -28,7 +30,9 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.ThemeMode
+import com.silentexec.android.ui.components.PermissionsHubSheet
 import com.silentexec.android.exec.AccessibilityAgentEngine
 import com.silentexec.android.exec.ActionPerformer
 import com.silentexec.android.exec.AgentActionResult
@@ -103,6 +107,7 @@ class MainActivity : AppCompatActivity() {
     private val recordAudioLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        uiState.microphoneEnabled = granted
         if (granted) {
             startVoiceListening()
         } else {
@@ -112,6 +117,12 @@ class MainActivity : AppCompatActivity() {
                 )
             )
         }
+    }
+
+    private val notificationsPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        uiState.notificationsEnabled = granted
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -187,6 +198,27 @@ class MainActivity : AppCompatActivity() {
                         uiState.safeModeEnabled = enabled
                     },
                     onRequestShizuku = { requestShizukuPermission() },
+                    onRequestBatteryUnrestricted = { requestBatteryOptimizationExemption() },
+                    onRequestNotifications = { requestNotificationsPermission() },
+                    onRequestMicrophone = {
+                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                            recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            uiState.microphoneEnabled = true
+                        }
+                    },
+                    onResumeInterruptedTask = {
+                        val saved = uiState.resumableTask
+                        if (saved != null) {
+                            uiState.resumableTask = null
+                            TaskStateStore.clear(this)
+                            runAgentGoal(saved.goal)
+                        }
+                    },
+                    onDismissResumableTask = {
+                        uiState.resumableTask = null
+                        TaskStateStore.clear(this)
+                    },
                     onSaveBridgeConfig = {
                         settings.bridgeHost = uiState.bridgeHost.trim()
                         settings.bridgePort = uiState.bridgePort.toIntOrNull() ?: 8765
@@ -203,12 +235,26 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        uiState.accessibilityEnabled = SilentExecAccessibilityService.get() != null
-        uiState.shizukuAuthorized = ShizukuInputFallback.isAvailable()
-        uiState.overlayEnabled = Settings.canDrawOverlays(this)
+        refreshPermissionStates()
         uiState.developerDebugOverlay = settings.developerDebugOverlay
         overlayController.setAppForeground(true)
         FloatingBubbleService.setAppForeground(true)
+    }
+
+    private fun refreshPermissionStates() {
+        uiState.accessibilityEnabled = SilentExecAccessibilityService.get() != null
+        uiState.overlayEnabled = Settings.canDrawOverlays(this)
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager
+        uiState.batteryUnrestricted = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        uiState.notificationsEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        uiState.microphoneEnabled = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        uiState.shizukuInstalled = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api") != null
+        uiState.shizukuRunning = runCatching { rikka.shizuku.Shizuku.pingBinder() }.getOrDefault(false)
+        uiState.shizukuAuthorized = ShizukuInputFallback.isAvailable()
     }
 
     override fun onPause() {
@@ -245,9 +291,8 @@ class MainActivity : AppCompatActivity() {
         uiState.apiModel = settings.openAiApiModel
         uiState.apiKey = settings.openAiApiKey
         uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
-        uiState.accessibilityEnabled = SilentExecAccessibilityService.get() != null
-        uiState.shizukuAuthorized = ShizukuInputFallback.isAvailable()
-        uiState.overlayEnabled = Settings.canDrawOverlays(this)
+        refreshPermissionStates()
+        uiState.resumableTask = TaskStateStore.load(this)
         uiState.developerDebugOverlay = settings.developerDebugOverlay
         uiState.executionEngine = settings.executionEngine
         uiState.thinkingModeEnabled = settings.thinkingModeEnabled
@@ -258,18 +303,31 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestShizukuPermission() {
+        val shizukuLaunch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        if (shizukuLaunch == null) {
+            uiState.shizukuInstalled = false
+            uiState.shizukuRunning = false
+            uiState.shizukuAuthorized = false
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/")))
+            }
+            return
+        }
+        uiState.shizukuInstalled = true
         val binderAlive = runCatching { rikka.shizuku.Shizuku.pingBinder() }.getOrDefault(false)
+        uiState.shizukuRunning = binderAlive
         if (!binderAlive) {
             uiState.shizukuAuthorized = false
             Toast.makeText(
                 this,
                 if (uiState.isArabic) {
-                    "خدمة Shizuku لا تعمل — افتح تطبيق Shizuku وقم بتشغيله أولاً"
+                    "شغّل Shizuku عبر تصحيح الأخطاء اللاسلكي ثم عد إلى هنا"
                 } else {
-                    "Shizuku service is not running — open the Shizuku app and start it first"
+                    "Start Shizuku via Wireless Debugging, then return here"
                 },
                 Toast.LENGTH_LONG
             ).show()
+            runCatching { startActivity(shizukuLaunch) }
             return
         }
         val alreadyGranted = runCatching {
@@ -279,12 +337,33 @@ class MainActivity : AppCompatActivity() {
             uiState.shizukuAuthorized = ShizukuInputFallback.isAvailable()
             Toast.makeText(
                 this,
-                if (uiState.isArabic) "Shizuku مصرح به بالفعل" else "Shizuku is already authorized",
+                if (uiState.isArabic) "Shizuku متصل ومصرّح به ✓" else "Shizuku Connected ✓",
                 Toast.LENGTH_SHORT
             ).show()
             return
         }
         runCatching { rikka.shizuku.Shizuku.requestPermission(1002) }
+    }
+
+    private fun requestBatteryOptimizationExemption() {
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        runCatching { startActivity(intent) }.onFailure {
+            runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+        }
+    }
+
+    private fun requestNotificationsPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notificationsPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                uiState.notificationsEnabled = true
+            }
+        } else {
+            uiState.notificationsEnabled = true
+        }
     }
 
     private fun runAgentGoal(goal: String) {
@@ -454,6 +533,7 @@ class MainActivity : AppCompatActivity() {
         activeAgentJob?.cancel()
         activeAgentJob = null
         activeEngine?.cancel()
+        llamaEngine.cancel()
         uiState.activeTakeOverPrompt = null
         uiState.isRunning = false
         overlayController.hide()
@@ -732,6 +812,11 @@ private fun SilentExecApp(
     onSetThinkingMode: (Boolean) -> Unit,
     onSetSafeMode: (Boolean) -> Unit,
     onRequestShizuku: () -> Unit,
+    onRequestBatteryUnrestricted: () -> Unit,
+    onRequestNotifications: () -> Unit,
+    onRequestMicrophone: () -> Unit,
+    onResumeInterruptedTask: () -> Unit,
+    onDismissResumableTask: () -> Unit,
     onSaveBridgeConfig: () -> Unit,
     onCheckForUpdate: () -> Unit,
     onInstallUpdate: () -> Unit
@@ -767,6 +852,9 @@ private fun SilentExecApp(
                 onOpenModels = { state.activeTab = AgentTab.MODELS },
                 onOpenAccessibility = onOpenAccessibility,
                 onRequestShizuku = onRequestShizuku,
+                onOpenPermissionsHub = { state.showPermissionsHub = true },
+                onResumeInterruptedTask = onResumeInterruptedTask,
+                onDismissResumableTask = onDismissResumableTask,
                 onNewSession = onNewSession,
                 onSendGoal = onSendGoal,
                 onStop = onStop,
@@ -799,10 +887,24 @@ private fun SilentExecApp(
                 onSaveBridgeConfig = onSaveBridgeConfig,
                 onOpenAccessibilitySettings = onOpenAccessibility,
                 onOpenOverlaySettings = onOpenOverlay,
+                onOpenPermissionsHub = { state.showPermissionsHub = true },
                 onToggleDeveloperDebugOverlay = onToggleDeveloperDebugOverlay,
                 onCheckForUpdate = onCheckForUpdate,
                 onInstallUpdate = onInstallUpdate,
                 modifier = Modifier.padding(innerPadding)
+            )
+        }
+
+        if (state.showPermissionsHub) {
+            PermissionsHubSheet(
+                state = state,
+                onDismiss = { state.showPermissionsHub = false },
+                onOpenAccessibility = onOpenAccessibility,
+                onOpenOverlay = onOpenOverlay,
+                onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
+                onRequestNotifications = onRequestNotifications,
+                onRequestMicrophone = onRequestMicrophone,
+                onShizukuAction = onRequestShizuku
             )
         }
     }

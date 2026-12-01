@@ -1,8 +1,14 @@
 package com.silentexec.android.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,9 +61,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -72,6 +84,7 @@ import com.silentexec.android.ui.components.LtrTechnicalBanner
 import com.silentexec.android.ui.components.PlanCard
 import com.silentexec.android.ui.components.ReasoningAccordion
 import com.silentexec.android.ui.components.ToolCallCard
+import com.silentexec.android.ui.components.tactilePressScale
 import com.silentexec.android.ui.theme.SilentExecColors
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -81,6 +94,9 @@ fun AgentScreen(
     onOpenModels: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onRequestShizuku: () -> Unit,
+    onOpenPermissionsHub: () -> Unit = {},
+    onResumeInterruptedTask: () -> Unit = {},
+    onDismissResumableTask: () -> Unit = {},
     onNewSession: () -> Unit,
     onSendGoal: (String) -> Unit,
     onStop: () -> Unit,
@@ -141,22 +157,40 @@ fun AgentScreen(
                     }
                 }
 
-                // Split Accessibility & Shizuku status pills
+                // Readiness Badge -> opens PermissionsHubSheet
+                val coreReadyCount = listOf(
+                    state.accessibilityEnabled,
+                    state.overlayEnabled,
+                    state.batteryUnrestricted
+                ).count { it }
+                val allCoreReady = coreReadyCount == 3
+                val permInteraction = remember { MutableInteractionSource() }
                 Surface(
-                    onClick = onOpenAccessibility,
+                    onClick = onOpenPermissionsHub,
+                    interactionSource = permInteraction,
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    color = if (allCoreReady) {
+                        SilentExecColors.Success.copy(alpha = 0.14f)
+                    } else {
+                        SilentExecColors.Warning.copy(alpha = 0.14f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (allCoreReady) SilentExecColors.Success.copy(alpha = 0.45f) else SilentExecColors.Warning.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier.tactilePressScale(permInteraction)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        StatusDot(active = state.accessibilityEnabled)
+                        StatusDot(active = allCoreReady)
                         Text(
-                            text = "A11y",
-                            style = MaterialTheme.typography.labelMedium
+                            text = if (allCoreReady) (if (ar) "جاهز ✓" else "Ready ✓") else "$coreReadyCount/3",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (allCoreReady) SilentExecColors.Success else SilentExecColors.Warning
                         )
                     }
                 }
@@ -189,6 +223,56 @@ fun AgentScreen(
                         contentDescription = if (ar) "جلسة جديدة" else "New Session",
                         tint = MaterialTheme.colorScheme.primary
                     )
+                }
+            }
+        }
+
+        // One-tap Resume Interrupted Task Banner
+        val resumable = state.resumableTask
+        if (resumable != null && !state.isRunning) {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (ar) "مهمة متوقفة قابلة للاستئناف" else "Resume interrupted task",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = resumable.goal,
+                            style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Button(
+                        onClick = onResumeInterruptedTask,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(if (ar) "استئناف" else "Resume", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = onDismissResumableTask,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(if (ar) "تجاهل" else "Dismiss", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
         }
@@ -260,6 +344,12 @@ fun AgentScreen(
                         }
                     }
 
+                    if (state.isRunning) {
+                        item(key = "thinking_pulse") {
+                            ThinkingPulseIndicator(isArabic = ar)
+                        }
+                    }
+
                     state.activeTakeOverPrompt?.let { prompt ->
                         item(key = "inline_approval") {
                             ApprovalBanner(prompt = prompt, isArabic = ar)
@@ -269,21 +359,44 @@ fun AgentScreen(
             }
         }
 
-        // Floating Bottom Composer Bar
+        // Elevated Floating Pill-Shaped Composer Bar
+        var composerFocused by remember { mutableStateOf(false) }
+        val composerBorderColor = if (composerFocused) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+        } else {
+            MaterialTheme.colorScheme.outline
+        }
         Surface(
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            modifier = Modifier.fillMaxWidth()
+            border = BorderStroke(if (composerFocused) 1.5.dp else 1.dp, composerBorderColor),
+            tonalElevation = 4.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                IconButton(onClick = onVoiceClick) {
+                val voiceInteraction = remember { MutableInteractionSource() }
+                FilledIconButton(
+                    onClick = onVoiceClick,
+                    interactionSource = voiceInteraction,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = if (state.isListening) {
+                            SilentExecColors.Error.copy(alpha = 0.18f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        }
+                    ),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .tactilePressScale(voiceInteraction)
+                ) {
                     Icon(
                         imageVector = Icons.Default.Mic,
                         contentDescription = if (ar) "إدخال صوتي" else "Voice Input",
@@ -301,10 +414,10 @@ fun AgentScreen(
                         )
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(22.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent
                     ),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = {
@@ -312,16 +425,23 @@ fun AgentScreen(
                             onSendGoal(state.composerText)
                         }
                     }),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { composerFocused = it.isFocused }
                 )
 
+                val sendInteraction = remember { MutableInteractionSource() }
                 AnimatedContent(targetState = state.isRunning, label = "send_stop_morph") { running ->
                     if (running) {
                         FilledIconButton(
                             onClick = onStop,
+                            interactionSource = sendInteraction,
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = SilentExecColors.Error
-                            )
+                            ),
+                            modifier = Modifier
+                                .size(42.dp)
+                                .tactilePressScale(sendInteraction)
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = if (ar) "إيقاف" else "Stop")
                         }
@@ -329,9 +449,13 @@ fun AgentScreen(
                         FilledIconButton(
                             onClick = { onSendGoal(state.composerText) },
                             enabled = state.composerText.isNotBlank(),
+                            interactionSource = sendInteraction,
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.primary
-                            )
+                            ),
+                            modifier = Modifier
+                                .size(42.dp)
+                                .tactilePressScale(sendInteraction)
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.Send,
@@ -422,16 +546,16 @@ private fun EmptyAgentState(
     val chips = if (isArabic) {
         listOf(
             "افتح اليوتيوب وابحث عن NLP",
-            "افتح الإعدادات وفعّل Wi-Fi",
-            "لخّص الشاشة الحالية",
-            "تحكم بالحاسوب عبر الجسر"
+            "افتح الواتساب",
+            "تحقق من إعدادات Wi-Fi",
+            "لخّص الإشعارات"
         )
     } else {
         listOf(
-            "Open YouTube and search NLP",
-            "Open Settings and toggle Wi-Fi",
-            "Summarize current screen",
-            "Control desktop via LAN Bridge"
+            "Open YouTube & search NLP",
+            "افتح الواتساب",
+            "Check Wi-Fi settings",
+            "Summarize notifications"
         )
     }
 
@@ -463,8 +587,10 @@ private fun EmptyAgentState(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             chips.forEach { label ->
+                val chipInteraction = remember { MutableInteractionSource() }
                 AssistChip(
                     onClick = { onQuickAction(label) },
+                    interactionSource = chipInteraction,
                     label = {
                         Text(
                             text = label,
@@ -474,7 +600,8 @@ private fun EmptyAgentState(
                     colors = AssistChipDefaults.assistChipColors(
                         containerColor = MaterialTheme.colorScheme.surface
                     ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.tactilePressScale(chipInteraction)
                 )
             }
         }
@@ -555,6 +682,45 @@ private fun SummaryCard(text: String, stepsTaken: Int, isArabic: Boolean) {
                 text = text,
                 style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
                 color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThinkingPulseIndicator(isArabic: Boolean) {
+    val infiniteTransition = rememberInfiniteTransition(label = "thinking_shimmer")
+    val alpha by infiniteTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(650),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "thinking_alpha"
+    )
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .alpha(alpha)
+                    .clip(CircleShape)
+                    .background(SilentExecColors.PrimaryAccent)
+            )
+            Text(
+                text = if (isArabic) "جارٍ الرصد والتفكير..." else "Observing & thinking...",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

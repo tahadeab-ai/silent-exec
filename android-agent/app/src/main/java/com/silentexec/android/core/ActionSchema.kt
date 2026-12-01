@@ -188,6 +188,7 @@ data class ActionCommand(
     val folder: String? = null,
     val args: JsonElement? = null,
     val actions: List<ActionCommand>? = null,
+    val batch: List<ActionCommand>? = null,
     val platform: Platform = Platform.ANDROID,
     val confidence: Double = 0.85,
     val thought: String? = null
@@ -197,6 +198,9 @@ data class ActionCommand(
             "Confidence score $confidence is out of valid range [0.0, 1.0]"
         }
     }
+
+    fun effectiveBatchActions(): List<ActionCommand>? =
+        batch?.takeIf { it.isNotEmpty() } ?: actions?.takeIf { it.isNotEmpty() }
 }
 
 @Serializable

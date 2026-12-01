@@ -61,6 +61,7 @@ fun SettingsScreen(
     onSaveBridgeConfig: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
+    onOpenPermissionsHub: () -> Unit = {},
     onToggleDeveloperDebugOverlay: (Boolean) -> Unit = {},
     onCheckForUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
@@ -75,6 +76,48 @@ fun SettingsScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 0. Permissions & System Readiness Hub Card
+        item {
+            val grantedCount = listOf(
+                state.accessibilityEnabled,
+                state.overlayEnabled,
+                state.batteryUnrestricted,
+                state.notificationsEnabled,
+                state.microphoneEnabled,
+                state.shizukuAuthorized
+            ).count { it }
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (ar) "مركز الصلاحيات والجاهزية ($grantedCount/6)" else "Permissions & System Readiness ($grantedCount/6)",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = if (ar) "إمكانية الوصول، الظهور، البطارية، الإشعارات، Shizuku" else "A11y, Overlay, Battery, Notifications, Mic & Shizuku",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(onClick = onOpenPermissionsHub, shape = RoundedCornerShape(12.dp)) {
+                        Text(if (ar) "فتح" else "Open")
+                    }
+                }
+            }
+        }
+
         // 1. Execution Engine & Thinking Mode Card
         item {
             Card(

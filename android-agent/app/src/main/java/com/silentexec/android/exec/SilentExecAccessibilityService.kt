@@ -83,16 +83,20 @@ class SilentExecAccessibilityService : AccessibilityService() {
     private var lastActivityName: String = ""
 
     override fun onServiceConnected() {
-        super.onServiceConnected()
-        instance = WeakReference(this)
+        runCatching {
+            super.onServiceConnected()
+            instance = WeakReference(this)
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val cls = event.className?.toString().orEmpty()
-            val pkg = event.packageName?.toString().orEmpty()
-            if (cls.isNotBlank() && pkg != applicationContext.packageName) {
-                lastActivityName = cls
+        runCatching {
+            if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                val cls = event.className?.toString().orEmpty()
+                val pkg = event.packageName?.toString().orEmpty()
+                if (cls.isNotBlank() && pkg != applicationContext.packageName) {
+                    lastActivityName = cls
+                }
             }
         }
     }
@@ -201,73 +205,134 @@ class SilentExecAccessibilityService : AccessibilityService() {
      * deduplicates nested containers, and caps at 45 highest-priority elements.
      */
     fun extractPrunedUiTree(): List<UiElementInfo> {
-        val root = resolveTargetWindowRoot() ?: return emptyList()
-        val dm = resources.displayMetrics
-        val screenArea = (dm.widthPixels.toLong() * dm.heightPixels.toLong()).coerceAtLeast(1L)
-        val minDecorativeArea = screenArea / 100L // 1% of screen area
+        return runCatching {
+            val root = resolveTargetWindowRoot() ?: return emptyList()
+            val dm = resources.displayMetrics
+            val screenArea = (dm.widthPixels.toLong() * dm.heightPixels.toLong()).coerceAtLeast(1L)
+            val minDecorativeArea = screenArea / 100L // 1% of screen area
 
-        val interactiveCandidates = mutableListOf<UiElementInfo>()
-        val textCandidates = mutableListOf<UiElementInfo>()
-        val seenSignatures = HashSet<String>()
+            val interactiveCandidates = mutableListOf<UiElementInfo>()
+            val textCandidates = mutableListOf<UiElementInfo>()
+            val seenSignatures = HashSet<String>()
 
-        fun traverse(node: AccessibilityNodeInfo?) {
-            if (node == null) return
-            if (!node.isVisibleToUser) return
+            fun traverse(node: AccessibilityNodeInfo?, depth: Int = 0) {
+                if (node == null || depth > 40) return
+                val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
+                if (!visible) return
 
-            val text = node.text?.toString()?.trim() ?: ""
-            val desc = node.contentDescription?.toString()?.trim() ?: ""
-            val isClickable = node.isClickable
-            val isEditable = node.isEditable
-            val isScrollable = node.isScrollable
-            val isCheckable = node.isCheckable
-            val isFocusable = node.isFocusable
+                val text = node.text?.toString()?.trim() ?: ""
+                val desc = node.contentDescription?.toString()?.trim() ?: ""
+                val isClickable = node.isClickable
+                val isEditable = node.isEditable
+                val isScrollable = node.isScrollable
+                val isCheckable = node.isCheckable
+                val isFocusable = node.isFocusable
 
-            val isInteractiveControl = isClickable || isEditable || isScrollable || isCheckable
-            val hasMeaningfulText = text.isNotEmpty() || desc.isNotEmpty()
+                val isInteractiveControl = isClickable || isEditable || isScrollable || isCheckable
+                val hasMeaningfulText = text.isNotEmpty() || desc.isNotEmpty()
 
-            if (isInteractiveControl || hasMeaningfulText || isFocusable) {
-                val bounds = Rect()
-                node.getBoundsInScreen(bounds)
-                val w = bounds.width().toLong()
-                val h = bounds.height().toLong()
-                val area = w * h
-                if (w > 0 && h > 0) {
-                    // Prune non-interactive decorative nodes covering < 1% of screen area
-                    val keep = isInteractiveControl || (hasMeaningfulText && (isFocusable || area >= minDecorativeArea))
-                    if (keep) {
-                        val dedupKey = "${text}|${desc}|${isInteractiveControl}|${bounds.centerX() / 8}|${bounds.centerY() / 8}"
-                        if (seenSignatures.add(dedupKey)) {
-                            val info = UiElementInfo(
-                                index = 0,
-                                text = text,
-                                contentDescription = desc,
-                                className = node.className?.toString() ?: "",
-                                isClickable = isClickable,
-                                isEditable = isEditable,
-                                isScrollable = isScrollable,
-                                bounds = bounds,
-                                resourceId = node.viewIdResourceName ?: "",
-                                isPassword = node.isPassword
-                            )
-                            if (isInteractiveControl) {
-                                interactiveCandidates.add(info)
-                            } else if (hasMeaningfulText) {
-                                textCandidates.add(info)
+                if (isInteractiveControl || hasMeaningfulText || isFocusable) {
+                    val bounds = Rect()
+                    node.getBoundsInScreen(bounds)
+                    val w = bounds.width().toLong()
+                    val h = bounds.height().toLong()
+                    val area = w * h
+                    if (w > 0 && h > 0) {
+                        // Prune non-interactive decorative nodes covering < 1% of screen area
+                        val keep = isInteractiveControl || (hasMeaningfulText && (isFocusable || area >= minDecorativeArea))
+                        if (keep) {
+                            val dedupKey = "${text}|${desc}|${isInteractiveControl}|${bounds.centerX() / 8}|${bounds.centerY() / 8}"
+                            if (seenSignatures.add(dedupKey)) {
+                                val info = UiElementInfo(
+                                    index = 0,
+                                    text = text,
+                                    contentDescription = desc,
+                                    className = node.className?.toString() ?: "",
+                                    isClickable = isClickable,
+                                    isEditable = isEditable,
+                                    isScrollable = isScrollable,
+                                    bounds = bounds,
+                                    resourceId = node.viewIdResourceName ?: "",
+                                    isPassword = node.isPassword
+                                )
+                                if (isInteractiveControl) {
+                                    interactiveCandidates.add(info)
+                                } else if (hasMeaningfulText) {
+                                    textCandidates.add(info)
+                                }
                             }
                         }
                     }
                 }
+
+                val childCount = runCatching { node.childCount }.getOrDefault(0)
+                for (i in 0 until childCount) {
+                    traverse(runCatching { node.getChild(i) }.getOrNull(), depth + 1)
+                }
             }
 
-            for (i in 0 until node.childCount) {
-                traverse(node.getChild(i))
+            traverse(root)
+
+            val prioritized = (interactiveCandidates + textCandidates).take(45)
+            prioritized.mapIndexed { idx, item -> item.copy(index = idx) }
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Extracts a full node snapshot tree with parent links and scroll flags, then runs
+     * `TreeCompressor` to fold child labels, deduplicate, and cap at 28 compact lines.
+     */
+    fun extractCompressedUiTree(goal: String = ""): List<CompressedUiElement> {
+        return runCatching {
+            val root = resolveTargetWindowRoot() ?: return emptyList()
+            val dm = resources.displayMetrics
+            val snapshots = mutableListOf<UiNodeSnapshot>()
+            var nextId = 1
+
+            fun walk(node: AccessibilityNodeInfo?, parentId: Int, depth: Int) {
+                if (node == null || depth > 40) return
+                val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
+                if (!visible) return
+
+                val myId = nextId++
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                val actions = runCatching { node.actionList }.getOrDefault(emptyList())
+                val canForward = actions.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }
+                val canBackward = actions.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }
+
+                snapshots.add(
+                    UiNodeSnapshot(
+                        id = myId,
+                        parentId = parentId,
+                        className = node.className?.toString() ?: "",
+                        text = node.text?.toString()?.trim() ?: "",
+                        contentDescription = node.contentDescription?.toString()?.trim() ?: "",
+                        resourceId = node.viewIdResourceName ?: "",
+                        left = bounds.left,
+                        top = bounds.top,
+                        right = bounds.right,
+                        bottom = bounds.bottom,
+                        isVisible = true,
+                        isClickable = node.isClickable,
+                        isEditable = node.isEditable,
+                        isScrollable = node.isScrollable,
+                        isCheckable = node.isCheckable,
+                        canScrollForward = canForward,
+                        canScrollBackward = canBackward
+                    )
+                )
+
+                val childCount = runCatching { node.childCount }.getOrDefault(0)
+                for (i in 0 until childCount) {
+                    walk(runCatching { node.getChild(i) }.getOrNull(), myId, depth + 1)
+                }
             }
-        }
 
-        traverse(root)
-
-        val prioritized = (interactiveCandidates + textCandidates).take(45)
-        return prioritized.mapIndexed { idx, item -> item.copy(index = idx) }
+            walk(root, -1, 0)
+            val keywords = goal.split(Regex("\\s+")).filter { it.length >= 2 }
+            TreeCompressor.compress(snapshots, keywords, dm.heightPixels)
+        }.getOrDefault(emptyList())
     }
 
     /**

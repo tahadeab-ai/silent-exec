@@ -1,16 +1,23 @@
 package com.silentexec.android.exec
 
+import android.content.Context
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ActionJson
 import com.silentexec.android.core.ActionType
+import com.silentexec.android.core.AgentWorkingMemory
 import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.AppSkillHints
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.FastRuleRouter
 import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.Platform
 import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
 import com.silentexec.android.core.SafetyTier
+import com.silentexec.android.core.ScreenJournal
+import com.silentexec.android.core.TaskStateStore
+import com.silentexec.android.core.WorkingStepStatus
 import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
@@ -76,7 +83,9 @@ class AgentLoopRunner(
     private val cloudApiClient: CloudApiClient? = null,
     private val stepDelayMs: Long = 600L,
     private val uiObserver: (() -> List<String>)? = null,
-    private val decider: ((prompt: String) -> String)? = null
+    private val decider: ((prompt: String) -> String)? = null,
+    private val appContext: Context? = null,
+    private val maxSteps: Int = AgentWorkingMemory.DEFAULT_MAX_STEPS
 ) {
 
     @Volatile
@@ -84,6 +93,7 @@ class AgentLoopRunner(
 
     fun cancel() {
         isCancelled = true
+        llamaEngine?.cancel()
     }
 
     fun isExecutionCancelled(): Boolean = isCancelled
@@ -91,55 +101,62 @@ class AgentLoopRunner(
     fun run(
         userGoal: String,
         onUpdate: (AgentStepUpdate) -> Unit,
-        onConfirmStep: ((step: ActionCommand, index: Int, total: Int, callback: (StepDecision) -> Unit) -> Unit)? = null
+        onConfirmStep: ((step: ActionCommand, index: Int, total: Int, callback: (StepDecision) -> Unit) -> Unit)? = null,
+        resumedState: PersistedTaskState? = null
     ) {
         isCancelled = false
-        val cleanGoal = userGoal.trim()
+        val cleanGoal = (resumedState?.goal ?: userGoal).trim()
         if (cleanGoal.isEmpty()) return
 
         onUpdate(AgentStepUpdate.Understanding(cleanGoal))
 
-        // 1. FastRuleRouter check (<15ms)
-        if (settings.fastRouterEnabled) {
-            val fastAction = FastRuleRouter.route(cleanGoal)
-            if (fastAction != null) {
-                onUpdate(AgentStepUpdate.FastRuleMatched(fastAction))
-                executeSingleStep(fastAction, 1, 1, onUpdate, onConfirmStep)
+        if (resumedState == null) {
+            // 1. FastRuleRouter check (<15ms)
+            if (settings.fastRouterEnabled) {
+                val fastAction = FastRuleRouter.route(cleanGoal)
+                if (fastAction != null) {
+                    onUpdate(AgentStepUpdate.FastRuleMatched(fastAction))
+                    executeSingleStep(fastAction, 1, 1, onUpdate, onConfirmStep)
+                    TaskStateStore.clear(appContext)
+                    return
+                }
+            }
+
+            // 1.5. Built-In & Custom Skills Router (runs BEFORE weak 0.5B single-step weights)
+            val skillSteps = BuiltInSkills.resolve(cleanGoal)
+            if (!skillSteps.isNullOrEmpty()) {
+                if (skillSteps.size == 1) {
+                    onUpdate(AgentStepUpdate.FastRuleMatched(skillSteps[0]))
+                    executeSingleStep(skillSteps[0], 1, 1, onUpdate, onConfirmStep)
+                } else {
+                    executeMultiStepPlan(skillSteps, onUpdate, onConfirmStep)
+                }
+                TaskStateStore.clear(appContext)
                 return
             }
-        }
 
-        // 1.5. Built-In & Custom Skills Router (runs BEFORE weak 0.5B single-step weights)
-        val skillSteps = BuiltInSkills.resolve(cleanGoal)
-        if (!skillSteps.isNullOrEmpty()) {
-            if (skillSteps.size == 1) {
-                onUpdate(AgentStepUpdate.FastRuleMatched(skillSteps[0]))
-                executeSingleStep(skillSteps[0], 1, 1, onUpdate, onConfirmStep)
-            } else {
-                executeMultiStepPlan(skillSteps, onUpdate, onConfirmStep)
-            }
-            return
-        }
+            // 2. Direct JSON check
+            val directPlanOrAction = runCatching {
+                PromptFormatter.parsePlanOrSingleAction(cleanGoal)
+            }.getOrNull()
 
-        // 2. Direct JSON check
-        val directPlanOrAction = runCatching {
-            PromptFormatter.parsePlanOrSingleAction(cleanGoal)
-        }.getOrNull()
-
-        if (directPlanOrAction != null) {
-            when (directPlanOrAction) {
-                is PlanOrAction.Plan -> {
-                    executeMultiStepPlan(directPlanOrAction.multiStepPlan.steps, onUpdate, onConfirmStep)
-                    return
-                }
-                is PlanOrAction.Action -> {
-                    executeSingleStep(directPlanOrAction.actionCommand, 1, 1, onUpdate, onConfirmStep)
-                    return
+            if (directPlanOrAction != null) {
+                when (directPlanOrAction) {
+                    is PlanOrAction.Plan -> {
+                        executeMultiStepPlan(directPlanOrAction.multiStepPlan.steps, onUpdate, onConfirmStep)
+                        TaskStateStore.clear(appContext)
+                        return
+                    }
+                    is PlanOrAction.Action -> {
+                        executeSingleStep(directPlanOrAction.actionCommand, 1, 1, onUpdate, onConfirmStep)
+                        TaskStateStore.clear(appContext)
+                        return
+                    }
                 }
             }
         }
 
-        // 3. Multi-Step Screen-Aware ReAct Loop
+        // 3. Multi-Step Screen-Aware ReAct Loop (up to 25 steps)
         if (settings.inferenceSource == InferenceSource.OFFLINE &&
             settings.activeModelFile.contains("0.5B", ignoreCase = true)
         ) {
@@ -150,50 +167,106 @@ class AgentLoopRunner(
             )
         }
 
-        val stepHistory = mutableListOf<String>()
-        val maxSteps = 15
+        val journal = ScreenJournal()
+        val stepHistory = resumedState?.stepHistory?.toMutableList() ?: mutableListOf()
         val reflector = StateHashReflector()
         val notetaker = Notetaker()
         val fastMode = settings.fastRouterEnabled
         val compoundPlan = CompoundIntentGuard.decompose(cleanGoal)
         val planManager = compoundPlan.planManager
+        val workingMemory = resumedState?.workingMemory ?: AgentWorkingMemory(
+            goal = cleanGoal,
+            maxSteps = maxSteps
+        ).apply {
+            setPlan(compoundPlan.steps.map { it.description })
+        }
 
-        var currentStepIndex = 1
+        if (compoundPlan.steps.isNotEmpty() && resumedState == null) {
+            val previewSteps = compoundPlan.steps.map { step ->
+                step.actionHint ?: ActionCommand(
+                    action = ActionType.UI_CLICK,
+                    target = step.description,
+                    platform = Platform.ANDROID,
+                    confidence = 0.8,
+                    thought = step.description
+                )
+            }
+            onUpdate(AgentStepUpdate.PlanResolved(previewSteps.size, previewSteps))
+        }
+
+        var currentStepIndex = (resumedState?.stepHistory?.size ?: 0) + 1
         var isLoopFinished = false
         var lastExecutedCommand: ActionCommand? = null
         var lastExecutedPackage: String = ""
 
         // Step 0: Deterministic Native Intent Execution BEFORE requiring UI nodes
-        // so commands like "Open YouTube..." launch com.google.android.youtube immediately.
-        while (!isCancelled && currentStepIndex <= maxSteps) {
-            val nextStep = planManager.nextRunnableStep() ?: break
-            val hintCmd = nextStep.actionHint ?: break
-            planManager.markInProgress(nextStep.id)
-            LiveOverlayController.updateStatus("Step $currentStepIndex: Executing ${hintCmd.action.wireName}")
-            val ok = executeStepInLoop(hintCmd, currentStepIndex, maxSteps, onUpdate, onConfirmStep)
-            if (!ok) {
-                planManager.markFailed(nextStep.id)
-                LiveOverlayController.updateStatus("Error: ${hintCmd.action.wireName} failed")
+        // so commands like "افتح الواتس" or "Open YouTube and search NLP" launch immediately.
+        if (resumedState == null) {
+            val totalPlanSteps = compoundPlan.steps.size.coerceAtLeast(1)
+            while (!isCancelled && currentStepIndex <= maxSteps) {
+                val nextStep = planManager.nextRunnableStep() ?: break
+                val hintCmd = nextStep.actionHint ?: break
+                planManager.markInProgress(nextStep.id)
+                val stepZeroBased = compoundPlan.steps.indexOfFirst { it.id == nextStep.id }
+                if (stepZeroBased >= 0) {
+                    workingMemory.markStepStatus(stepZeroBased, WorkingStepStatus.IN_PROGRESS)
+                }
+                LiveOverlayController.updateStatus("Step $currentStepIndex/$totalPlanSteps: ${hintCmd.action.wireName}")
+                val ok = executeStepInLoop(hintCmd, currentStepIndex, totalPlanSteps, onUpdate, onConfirmStep)
+                if (!ok) {
+                    planManager.markFailed(nextStep.id)
+                    if (stepZeroBased >= 0) {
+                        workingMemory.markStepStatus(stepZeroBased, WorkingStepStatus.FAILED)
+                    }
+                    TaskStateStore.save(
+                        appContext,
+                        PersistedTaskState(cleanGoal, workingMemory, stepHistory.toList())
+                    )
+                    LiveOverlayController.updateStatus("Error: ${hintCmd.action.wireName} failed")
+                    return
+                }
+                planManager.markDone(nextStep.id)
+                if (stepZeroBased >= 0) {
+                    workingMemory.markStepStatus(stepZeroBased, WorkingStepStatus.COMPLETED)
+                }
+                lastExecutedCommand = hintCmd
+                val resolvedTarget = hintCmd.target ?: ""
+                workingMemory.putFact("last_opened_app", resolvedTarget)
+                notetaker.recordOnSuccess(
+                    ActionOutcome.SUCCESS,
+                    nextStep.id,
+                    "${hintCmd.action.wireName}:$resolvedTarget"
+                )
+                val pkgTag = if (resolvedTarget.contains(".")) resolvedTarget else "android"
+                journal.appendDigest(currentStepIndex, pkgTag, "${hintCmd.action.wireName} $resolvedTarget", "OK")
+                stepHistory.add("Step $currentStepIndex: [$pkgTag] ${hintCmd.action.wireName}($resolvedTarget) -> OK")
+                TaskStateStore.save(
+                    appContext,
+                    PersistedTaskState(cleanGoal, workingMemory, stepHistory.toList())
+                )
+                currentStepIndex++
+
+                // Single-step deterministic goal (e.g., "افتح الواتس"): finish immediately without observing!
+                if (compoundPlan.steps.size == 1 && planManager.remainingCount() == 0) {
+                    LiveOverlayController.updateStatus("Done")
+                    TaskStateStore.clear(appContext)
+                    onUpdate(AgentStepUpdate.AllCompleted(1))
+                    return
+                }
+
+                // Multi-step goal: advance active pointer to next pending step so UI & LLM know Step 1 is done
+                workingMemory.markNextPendingInProgress()
+                if (stepDelayMs > 0 && planManager.remainingCount() > 0 && !isCancelled) {
+                    try { Thread.sleep(maxOf(stepDelayMs, 800L)) } catch (_: InterruptedException) {}
+                }
+            }
+
+            if (compoundPlan.steps.isNotEmpty() && planManager.remainingCount() == 0 && stepHistory.isNotEmpty()) {
+                LiveOverlayController.updateStatus("Done")
+                TaskStateStore.clear(appContext)
+                onUpdate(AgentStepUpdate.AllCompleted(currentStepIndex - 1))
                 return
             }
-            planManager.markDone(nextStep.id)
-            lastExecutedCommand = hintCmd
-            notetaker.recordOnSuccess(
-                ActionOutcome.SUCCESS,
-                nextStep.id,
-                "${hintCmd.action.wireName}:${hintCmd.target ?: ""}"
-            )
-            stepHistory.add("Step $currentStepIndex (${nextStep.id}): ${hintCmd.action.wireName}(${hintCmd.target ?: ""}) -> OK")
-            currentStepIndex++
-            if (stepDelayMs > 0 && planManager.remainingCount() > 0 && !isCancelled) {
-                try { Thread.sleep(maxOf(stepDelayMs, 800L)) } catch (_: InterruptedException) {}
-            }
-        }
-
-        if (compoundPlan.steps.isNotEmpty() && planManager.remainingCount() == 0 && stepHistory.isNotEmpty()) {
-            LiveOverlayController.updateStatus("Done")
-            onUpdate(AgentStepUpdate.AllCompleted(currentStepIndex - 1))
-            return
         }
 
         // Prevent Android Self-Inspection Loop: move SilentExec to background and poll up to 2000ms (200ms intervals)
@@ -234,11 +307,27 @@ class AgentLoopRunner(
                 ).second
             }
             val phoneState = svc?.getPhoneState()
+            val compressedElements = if (uiObserver == null && svc != null) {
+                svc.extractCompressedUiTree(cleanGoal)
+            } else {
+                emptyList()
+            }
             val screenElements = uiObserver?.invoke()
-                ?: uiTreeElements.map { it.formatForPrompt() }
+                ?: if (compressedElements.isNotEmpty()) {
+                    compressedElements.map { it.formatLine() }
+                } else {
+                    TreeCompressor.fromUiElements(uiTreeElements, cleanGoal)
+                }
+
+            val observedPkg = phoneState?.packageName.orEmpty().ifBlank { svc?.activePackageName().orEmpty() }
+            journal.recordCurrentScreen(observedPkg, screenElements)
 
             // Vision / Screenshot Fallback when a11y_tree returns <= 3 interactive nodes
-            val interactiveCount = uiTreeElements.count { it.isClickable || it.isEditable || it.isScrollable }
+            val interactiveCount = if (compressedElements.isNotEmpty()) {
+                compressedElements.count { it.isClickable || it.isEditable || it.isScrollable }
+            } else {
+                uiTreeElements.count { it.isClickable || it.isEditable || it.isScrollable }
+            }
             val visionFallbackHint = if (svc != null && SilentExecAccessibilityService.shouldTriggerVisionFallback(interactiveCount)) {
                 val screenshotB64 = svc.captureCompressedScreenshotBase64()
                 if (!screenshotB64.isNullOrEmpty()) {
@@ -260,25 +349,38 @@ class AgentLoopRunner(
             )?.let { req ->
                 onUpdate(AgentStepUpdate.TakeOverRequired(req))
                 if (!awaitTakeOverDecision(req, currentStepIndex, maxSteps, onConfirmStep)) {
+                    TaskStateStore.clear(appContext)
                     onUpdate(AgentStepUpdate.Aborted(req.reason))
                     return
                 }
             }
 
             val toolSummary = ToolRegistry.formatActiveToolsSummary(cleanGoal, fastMode)
-            val planSummary = if (!fastMode || compoundPlan.isCompound) {
-                "Plan Progress:\n${planManager.formatProgressSummary()}"
-            } else null
+            val workingPlanText = workingMemory.formatForPrompt()
+            val planSummary = when {
+                workingPlanText.isNotBlank() -> workingPlanText
+                !fastMode || compoundPlan.isCompound -> "Plan Progress:\n${planManager.formatProgressSummary()}"
+                else -> null
+            }
 
+            val appSkillHint = AppSkillHints.hintsForPackage(observedPkg)
             val combinedNotes = listOfNotNull(
+                journal.stuckWarning(),
+                appSkillHint,
                 notetaker.formatForPrompt().takeIf { it.isNotBlank() },
                 visionFallbackHint
             ).joinToString("\n").takeIf { it.isNotBlank() }
 
+            val compressedHistory = if (journal.historyLines().isNotEmpty()) {
+                journal.historyLines()
+            } else {
+                stepHistory
+            }
+
             val prompt = PromptFormatter.buildScreenAwarePrompt(
                 userGoal = cleanGoal,
                 prunedUiTree = screenElements,
-                stepHistory = stepHistory,
+                stepHistory = compressedHistory,
                 toolSummary = toolSummary,
                 planSummary = planSummary,
                 sessionNotes = combinedNotes,
@@ -336,9 +438,52 @@ class AgentLoopRunner(
 
                     if (cmd.action == ActionType.DONE) {
                         LiveOverlayController.updateStatus("Done")
+                        TaskStateStore.clear(appContext)
                         onUpdate(AgentStepUpdate.AllCompleted(currentStepIndex - 1))
                         isLoopFinished = true
                         break
+                    }
+
+                    // Batched Micro-Actions (2-3 safe sub-steps in one turn with screen/element guard)
+                    val batchList = cmd.effectiveBatchActions()
+                    if (cmd.action == ActionType.BATCH_ACTIONS && !batchList.isNullOrEmpty()) {
+                        val safeBatch = batchList.take(3)
+                        val startPkg = svc?.activePackageName().orEmpty()
+                        for ((bIdx, subCmd) in safeBatch.withIndex()) {
+                            if (isCancelled) break
+                            if (bIdx > 0 && svc != null) {
+                                val curPkg = svc.activePackageName()
+                                if (startPkg.isNotEmpty() && curPkg.isNotEmpty() && curPkg != startPkg) {
+                                    // Screen package changed unexpectedly: stop batch early to re-observe
+                                    break
+                                }
+                            }
+                            if (subCmd.action == ActionType.UI_CLICK && !subCmd.target.isNullOrBlank() && svc != null) {
+                                val currentCompressed = svc.extractCompressedUiTree(cleanGoal).map { it.formatLine() }
+                                val targetNorm = subCmd.target.trim().removePrefix("#").removeSurrounding("[", "]")
+                                val targetExists = currentCompressed.any { line ->
+                                    line.contains("[$targetNorm]") || line.contains(subCmd.target, ignoreCase = true)
+                                }
+                                if (bIdx > 0 && !targetExists) break
+                            }
+                            LiveOverlayController.updateStatus("Step $currentStepIndex.${bIdx + 1}: ${subCmd.action.wireName}")
+                            val subOk = executeStepInLoop(subCmd, currentStepIndex, maxSteps, onUpdate, onConfirmStep)
+                            if (!subOk) break
+                            journal.appendDigest(currentStepIndex, observedPkg, "${subCmd.action.wireName} ${subCmd.target ?: ""}", "OK")
+                            stepHistory.add("Step $currentStepIndex.${bIdx + 1}: [$observedPkg] ${subCmd.action.wireName}(${subCmd.target ?: ""}) -> OK")
+                            if (svc != null && stepDelayMs > 0) {
+                                IdleWaiter.awaitSettled(maxWaitMs = 900L, isCancelled = { isCancelled }) {
+                                    svc.activePackageName() to svc.extractCompressedUiTree(cleanGoal).map { it.formatLine() }
+                                }
+                            }
+                        }
+                        workingMemory.markActiveCompleted()
+                        workingMemory.markNextPendingInProgress()
+                        TaskStateStore.save(appContext, PersistedTaskState(cleanGoal, workingMemory, stepHistory.toList()))
+                        lastExecutedCommand = safeBatch.last()
+                        lastExecutedPackage = startPkg
+                        currentStepIndex++
+                        continue
                     }
 
                     // Guard against small local models emitting empty target on open_android_app or repeating Step 1 identically
@@ -381,6 +526,7 @@ class AgentLoopRunner(
                     )?.let { req ->
                         onUpdate(AgentStepUpdate.TakeOverRequired(req))
                         if (!awaitTakeOverDecision(req, currentStepIndex, maxSteps, onConfirmStep)) {
+                            TaskStateStore.clear(appContext)
                             onUpdate(AgentStepUpdate.Aborted(req.reason))
                             return
                         }
@@ -398,13 +544,18 @@ class AgentLoopRunner(
                     }
 
                     val mutatesUi = StateHashReflector.isUiMutatingAction(cmd.action)
-                    val settleMs = when {
-                        cmd.action in setOf(ActionType.OPEN_URL, ActionType.OPEN_ANDROID_APP, ActionType.UI_CLICK) -> maxOf(stepDelayMs, 1200L)
-                        mutatesUi -> maxOf(stepDelayMs, 500L)
-                        else -> stepDelayMs
-                    }
                     if (stepDelayMs > 0 && currentStepIndex <= maxSteps && !isCancelled) {
-                        try { Thread.sleep(settleMs) } catch (_: InterruptedException) {}
+                        if (svc != null && mutatesUi) {
+                            IdleWaiter.awaitSettled(
+                                maxWaitMs = 1500L,
+                                pollIntervalMs = 150L,
+                                isCancelled = { isCancelled }
+                            ) {
+                                svc.activePackageName() to svc.extractCompressedUiTree(cleanGoal).map { it.formatLine() }
+                            }
+                        } else {
+                            try { Thread.sleep(stepDelayMs) } catch (_: InterruptedException) {}
+                        }
                     }
 
                     val postSig = svc?.computeScreenSignature().orEmpty()
@@ -415,8 +566,10 @@ class AgentLoopRunner(
                         afterPackage = postPkg
                     )
                     if (reflection.outcome == ActionOutcome.SILENT_FAILURE) {
+                        journal.appendDigest(currentStepIndex, observedPkg, "${cmd.action.wireName} ${cmd.target ?: ""}", "SILENT_FAILURE")
                         stepHistory.add("Step $currentStepIndex: ${cmd.action.wireName}(${cmd.target ?: ""}) -> SILENT_FAILURE (${reflection.correctiveHint})")
                         if (reflection.shouldAbortOrEscalate) {
+                            TaskStateStore.clear(appContext)
                             onUpdate(
                                 AgentStepUpdate.StepFailed(
                                     currentStepIndex,
@@ -435,12 +588,33 @@ class AgentLoopRunner(
                         planManager.nextRunnableStep()?.let { pendingStep ->
                             planManager.markDone(pendingStep.id)
                         }
-                        stepHistory.add("Step $currentStepIndex: ${cmd.action.wireName}(${cmd.target ?: ""}) -> OK")
+                        workingMemory.markActiveCompleted()
+                        workingMemory.markNextPendingInProgress()
+                        if (!cmd.target.isNullOrBlank() && cmd.action == ActionType.UI_TYPE) {
+                            workingMemory.putFact("typed_text", cmd.target)
+                        }
+                        journal.appendDigest(currentStepIndex, observedPkg, "${cmd.action.wireName} ${cmd.target ?: ""}", "OK")
+                        stepHistory.add("Step $currentStepIndex: [${observedPkg.ifBlank { "android" }}] ${cmd.action.wireName}(${cmd.target ?: ""}) -> OK")
+                        TaskStateStore.save(
+                            appContext,
+                            PersistedTaskState(cleanGoal, workingMemory, stepHistory.toList())
+                        )
                     }
 
                     lastExecutedCommand = cmd
                     lastExecutedPackage = prePkg
                     currentStepIndex++
+
+                    if (compoundPlan.steps.size == 1 &&
+                        planManager.remainingCount() == 0 &&
+                        (cmd.action == ActionType.OPEN_ANDROID_APP || cmd.action == ActionType.LAUNCH_APP)
+                    ) {
+                        LiveOverlayController.updateStatus("Done")
+                        TaskStateStore.clear(appContext)
+                        onUpdate(AgentStepUpdate.AllCompleted(currentStepIndex - 1))
+                        isLoopFinished = true
+                        break
+                    }
                 }
             }
         }
@@ -448,6 +622,7 @@ class AgentLoopRunner(
         if (isCancelled) {
             onUpdate(AgentStepUpdate.Aborted("Cancelled by user"))
         } else if (!isLoopFinished) {
+            TaskStateStore.clear(appContext)
             onUpdate(AgentStepUpdate.AllCompleted(currentStepIndex - 1))
         }
     }
@@ -661,6 +836,7 @@ class AgentLoopRunner(
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
+            llamaEngine?.cancel()
             future.cancel(true)
             throw IllegalStateException("Step decision timed out after ${timeoutMs / 1000}s")
         } finally {
@@ -709,7 +885,7 @@ class AgentLoopRunner(
             val res = llamaEngine.inferActionCommand(
                 userQuery = prompt,
                 grammarText = PromptFormatter.ACTION_COMMAND_GBNF,
-                maxTokens = 384
+                maxTokens = 192
             )
             val cmd = res.getOrThrow()
             return ActionJson.toJson(cmd)
@@ -719,7 +895,7 @@ class AgentLoopRunner(
             val res = llamaEngine.inferActionCommand(
                 userQuery = prompt,
                 grammarText = PromptFormatter.ACTION_COMMAND_GBNF,
-                maxTokens = 384
+                maxTokens = 192
             )
             val cmd = res.getOrThrow()
             return ActionJson.toJson(cmd)

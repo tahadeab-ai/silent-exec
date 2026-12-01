@@ -15,8 +15,9 @@ interface InferenceEngine {
     fun inferActionCommand(
         userQuery: String,
         grammarText: String = PromptFormatter.ACTION_COMMAND_GBNF,
-        maxTokens: Int = 384
+        maxTokens: Int = 192
     ): Result<ActionCommand>
+    fun cancel() {}
     fun unload()
 }
 
@@ -60,8 +61,12 @@ class CactusInferenceEngine(
         return fallbackEngine.inferActionCommand(
             userQuery = userQuery,
             grammarText = effectiveGrammar,
-            maxTokens = maxTokens.coerceAtLeast(384)
+            maxTokens = maxTokens
         )
+    }
+
+    override fun cancel() {
+        fallbackEngine.cancel()
     }
 
     override fun unload() {

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <thread>
 #include <mutex>
+#include <atomic>
 #include <android/log.h>
 #include "llama.h"
 
@@ -15,6 +16,7 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 static std::mutex g_llama_mutex;
+static std::atomic<bool> g_cancel_requested{false};
 static llama_model* g_model = nullptr;
 static llama_context* g_ctx = nullptr;
 static const llama_vocab* g_vocab = nullptr;
@@ -159,10 +161,20 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeIsLoaded(
 }
 
 JNIEXPORT void JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeCancelGeneration(
+    JNIEnv* /* env */,
+    jobject /* this */
+) {
+    g_cancel_requested.store(true);
+    LOGI("nativeCancelGeneration requested");
+}
+
+JNIEXPORT void JNICALL
 Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeUnload(
     JNIEnv* /* env */,
     jobject /* this */
 ) {
+    g_cancel_requested.store(true);
     std::lock_guard<std::mutex> lock(g_llama_mutex);
     release_llama_state_locked();
     llama_backend_free();
@@ -192,6 +204,7 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
     env->ReleaseStringUTFChars(prompt, prompt_str);
 
     std::lock_guard<std::mutex> lock(g_llama_mutex);
+    g_cancel_requested.store(false);
 
     if (g_model == nullptr || g_ctx == nullptr || g_vocab == nullptr) {
         return env->NewStringUTF("{\"error\":\"Model not loaded\"}");
@@ -267,31 +280,40 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
     }
 
     const int n_eval = n_tokens - n_common;
-    llama_batch batch = llama_batch_init(n_eval, 0, 1);
-    if (batch.token == nullptr || batch.pos == nullptr || batch.n_seq_id == nullptr ||
-        batch.seq_id == nullptr || batch.logits == nullptr) {
-        llama_batch_free(batch);
-        return env->NewStringUTF("{\"error\":\"Failed to allocate prompt batch\"}");
-    }
-
-    for (int i = 0; i < n_eval; ++i) {
-        const int tok_idx = n_common + i;
-        batch.token[i] = prompt_tokens[static_cast<size_t>(tok_idx)];
-        batch.pos[i] = static_cast<llama_pos>(tok_idx);
-        batch.n_seq_id[i] = 1;
-        if (batch.seq_id[i] != nullptr) {
-            batch.seq_id[i][0] = 0;
+    const int chunk_size = 128;
+    for (int offset = 0; offset < n_eval; offset += chunk_size) {
+        if (g_cancel_requested.load()) {
+            clear_kv_cache_locked();
+            return env->NewStringUTF("{\"error\":\"Generation cancelled\"}");
         }
-        batch.logits[i] = (tok_idx == n_tokens - 1) ? 1 : 0;
-    }
-    batch.n_tokens = static_cast<int32_t>(n_eval);
+        const int cur_eval = std::min(chunk_size, n_eval - offset);
+        llama_batch batch = llama_batch_init(cur_eval, 0, 1);
+        if (batch.token == nullptr || batch.pos == nullptr || batch.n_seq_id == nullptr ||
+            batch.seq_id == nullptr || batch.logits == nullptr) {
+            llama_batch_free(batch);
+            clear_kv_cache_locked();
+            return env->NewStringUTF("{\"error\":\"Failed to allocate prompt batch\"}");
+        }
 
-    if (llama_decode(g_ctx, batch) != 0) {
+        for (int i = 0; i < cur_eval; ++i) {
+            const int tok_idx = n_common + offset + i;
+            batch.token[i] = prompt_tokens[static_cast<size_t>(tok_idx)];
+            batch.pos[i] = static_cast<llama_pos>(tok_idx);
+            batch.n_seq_id[i] = 1;
+            if (batch.seq_id[i] != nullptr) {
+                batch.seq_id[i][0] = 0;
+            }
+            batch.logits[i] = (tok_idx == n_tokens - 1) ? 1 : 0;
+        }
+        batch.n_tokens = static_cast<int32_t>(cur_eval);
+
+        if (llama_decode(g_ctx, batch) != 0) {
+            llama_batch_free(batch);
+            clear_kv_cache_locked();
+            return env->NewStringUTF("{\"error\":\"Prompt decode failed\"}");
+        }
         llama_batch_free(batch);
-        clear_kv_cache_locked();
-        return env->NewStringUTF("{\"error\":\"Prompt decode failed\"}");
     }
-    llama_batch_free(batch);
     g_cached_tokens = prompt_tokens;
 
     auto sparams = llama_sampler_chain_default_params();
@@ -351,7 +373,12 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
     size_t scan_idx = 0;
     bool passed_think = false;
 
+    bool was_cancelled = false;
     for (int i = 0; i < limit; ++i) {
+        if (g_cancel_requested.load()) {
+            was_cancelled = true;
+            break;
+        }
         const llama_pos next_pos = static_cast<llama_pos>(n_tokens + i);
         if (static_cast<uint32_t>(next_pos) >= n_ctx) {
             break;
@@ -451,6 +478,12 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
         gen_batch.logits[0] = 1;
         gen_batch.n_tokens = 1;
 
+        if (g_cancel_requested.load()) {
+            llama_batch_free(gen_batch);
+            was_cancelled = true;
+            break;
+        }
+
         int decode_res = llama_decode(g_ctx, gen_batch);
         llama_batch_free(gen_batch);
         if (decode_res != 0) {
@@ -459,6 +492,10 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
     }
 
     llama_sampler_free(smpl);
+    if (was_cancelled) {
+        clear_kv_cache_locked();
+        return env->NewStringUTF("{\"error\":\"Generation cancelled\"}");
+    }
 
     return env->NewStringUTF(output_str.c_str());
 }

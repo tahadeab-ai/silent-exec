@@ -2,14 +2,19 @@ package com.silentexec.android.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +42,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -49,9 +55,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -127,8 +135,24 @@ fun LtrTechnicalBanner(
     }
 }
 
+fun Modifier.tactilePressScale(
+    interactionSource: MutableInteractionSource
+): Modifier = composed {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "tactile_scale"
+    )
+    this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
 /**
- * AI Elements `PlanCard` — live numbered checklist from PlanManager with pulsing active step.
+ * AI Elements `PlanCard` — live numbered checklist from PlanManager with animated progress bar,
+ * pulsing active step ring, and collapsible step details.
  */
 @Composable
 fun PlanCard(
@@ -137,6 +161,14 @@ fun PlanCard(
     modifier: Modifier = Modifier
 ) {
     if (steps.isEmpty()) return
+    var expanded by remember { mutableStateOf(true) }
+    val doneCount = steps.count { it.status == PlanStepStatus.DONE }
+    val progressTarget = (doneCount.toFloat() / steps.size.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+    val animatedProgress by animateFloatAsState(
+        targetValue = progressTarget,
+        animationSpec = spring(stiffness = Spring.StiffnessLow),
+        label = "plan_progress"
+    )
     val infiniteTransition = rememberInfiniteTransition(label = "plan_pulse")
     val pulseAlpha by infiniteTransition.animateFloat(
         initialValue = 1f,
@@ -155,57 +187,83 @@ fun PlanCard(
         modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = if (isArabic) "خطة التنفيذ (${steps.count { it.status == PlanStepStatus.DONE }}/${steps.size})" else "Execution Plan (${steps.count { it.status == PlanStepStatus.DONE }}/${steps.size})",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+            ) {
+                Text(
+                    text = if (isArabic) "خطة التنفيذ ($doneCount/${steps.size})" else "Execution Plan ($doneCount/${steps.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { animatedProgress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(999.dp)),
+                color = if (doneCount == steps.size) SilentExecColors.Success else SilentExecColors.PrimaryAccent,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
-            Spacer(Modifier.height(10.dp))
-            steps.forEachIndexed { idx, step ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                ) {
-                    when (step.status) {
-                        PlanStepStatus.DONE -> Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = null,
-                            tint = SilentExecColors.Success,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        PlanStepStatus.IN_PROGRESS -> Box(
+            AnimatedVisibility(visible = expanded) {
+                Column(modifier = Modifier.padding(top = 10.dp)) {
+                    steps.forEachIndexed { idx, step ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier
-                                .size(18.dp)
-                                .padding(2.dp)
-                                .alpha(pulseAlpha)
-                                .clip(CircleShape)
-                                .background(SilentExecColors.PrimaryAccent)
-                        )
-                        PlanStepStatus.FAILED -> Icon(
-                            imageVector = Icons.Default.ErrorOutline,
-                            contentDescription = null,
-                            tint = SilentExecColors.Error,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        else -> Icon(
-                            imageVector = Icons.Default.RadioButtonUnchecked,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Text(
-                        text = "${idx + 1}. ${step.description}",
-                        style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
-                        color = if (step.status == PlanStepStatus.DONE) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        ) {
+                            when (step.status) {
+                                PlanStepStatus.DONE -> Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = SilentExecColors.Success,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                PlanStepStatus.IN_PROGRESS -> Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .padding(2.dp)
+                                        .alpha(pulseAlpha)
+                                        .clip(CircleShape)
+                                        .background(SilentExecColors.PrimaryAccent)
+                                )
+                                PlanStepStatus.FAILED -> Icon(
+                                    imageVector = Icons.Default.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = SilentExecColors.Error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                else -> Icon(
+                                    imageVector = Icons.Default.RadioButtonUnchecked,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text(
+                                text = "${idx + 1}. ${step.description}",
+                                style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
+                                color = if (step.status == PlanStepStatus.DONE) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
                         }
-                    )
+                    }
                 }
             }
         }

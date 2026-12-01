@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.exec.PlanStep
 import com.silentexec.android.net.AppReleaseItem
@@ -116,7 +117,14 @@ class AgentUiState {
 
     var accessibilityEnabled by mutableStateOf(false)
     var shizukuAuthorized by mutableStateOf(false)
+    var shizukuInstalled by mutableStateOf(false)
+    var shizukuRunning by mutableStateOf(false)
     var overlayEnabled by mutableStateOf(false)
+    var batteryUnrestricted by mutableStateOf(false)
+    var notificationsEnabled by mutableStateOf(false)
+    var microphoneEnabled by mutableStateOf(false)
+    var showPermissionsHub by mutableStateOf(false)
+    var resumableTask by mutableStateOf<PersistedTaskState?>(null)
     var developerDebugOverlay by mutableStateOf(false)
 
     var executionEngine by mutableStateOf("llama.cpp")
