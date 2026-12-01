@@ -1,6 +1,9 @@
 package com.silentexec.android.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -18,6 +21,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -28,10 +32,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import com.silentexec.android.BuildConfig
 import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.ThemeMode
+import com.silentexec.android.ui.components.EngineSwitcherSheet
 import com.silentexec.android.ui.components.PermissionsHubSheet
 import com.silentexec.android.exec.AccessibilityAgentEngine
 import com.silentexec.android.exec.ActionPerformer
@@ -50,15 +57,21 @@ import com.silentexec.android.net.ModelDownloader
 import com.silentexec.android.net.UpdateCheckResult
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
+import com.silentexec.android.nlp.PromptFormatter
 import com.silentexec.android.nlp.ProviderCatalog
 import com.silentexec.android.nlp.ProviderPreset
 import com.silentexec.android.ui.screens.AgentScreen
+import com.silentexec.android.ui.screens.ChatScreen
 import com.silentexec.android.ui.screens.ModelsProvidersScreen
 import com.silentexec.android.ui.screens.SettingsScreen
 import com.silentexec.android.ui.theme.SilentExecTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
@@ -82,8 +95,12 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val uiState = AgentUiState()
+    private val chatState = ChatUiState()
     private var activeEngine: AccessibilityAgentEngine? = null
     private var activeAgentJob: Job? = null
+    private var activeChatJob: Job? = null
+    private var thinkingTickerJob: Job? = null
+    private val chatCancelled = AtomicBoolean(false)
     private var voiceInputHelper: VoiceInputHelper? = null
 
     private val shizukuPermissionListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -131,6 +148,9 @@ class MainActivity : AppCompatActivity() {
         settings = AppSettings(this)
         settings.applyLocale()
         settings.applyTheme()
+        llamaEngine.attachContext(this)
+        llamaEngine.strictGbnfGrammar = settings.strictGbnfGrammar
+        CrashDiagnosticStore.installUncaughtExceptionHandler(this)
 
         executor = AndroidActionExecutor(this)
         modelDownloader = ModelDownloader(this)
@@ -139,6 +159,8 @@ class MainActivity : AppCompatActivity() {
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
 
         syncStateFromSettings()
+        loadPersistedChatSessions()
+        refreshDiagnostics()
         refreshModelsList()
         loadActiveModelIfAvailable()
 
@@ -149,6 +171,7 @@ class MainActivity : AppCompatActivity() {
             ) {
                 SilentExecApp(
                     state = uiState,
+                    chatState = chatState,
                     onOpenAccessibility = { openAccessibilitySettings() },
                     onOpenOverlay = { openOverlaySettings() },
                     onSendGoal = { goal -> runAgentGoal(goal) },
@@ -196,6 +219,37 @@ class MainActivity : AppCompatActivity() {
                     onSetSafeMode = { enabled ->
                         settings.safeModeEnabled = enabled
                         uiState.safeModeEnabled = enabled
+                    },
+                    onSetStrictGbnfGrammar = { enabled ->
+                        settings.strictGbnfGrammar = enabled
+                        uiState.strictGbnfGrammar = enabled
+                        llamaEngine.strictGbnfGrammar = enabled
+                    },
+                    onRefreshDiagnostics = { refreshDiagnostics() },
+                    onCopyDiagnosticReport = { copyDiagnosticReport() },
+                    onClearCrashLog = { clearCrashLog() },
+                    onSendChatMessage = { text -> sendChatMessage(text) },
+                    onStopChatStreaming = { stopChatStreaming() },
+                    onRegenerateChatMessage = { msgId -> regenerateChatMessage(msgId) },
+                    onNewChat = { newChatSession() },
+                    onSelectChatSession = { id -> selectChatSession(id) },
+                    onClearChatSessions = { clearChatSessions() },
+                    onCopyText = {
+                        Toast.makeText(
+                            this,
+                            if (uiState.isArabic) "تم النسخ ✓" else "Copied ✓",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onSelectLocalEngine = {
+                        settings.inferenceSource = InferenceSource.OFFLINE
+                        uiState.inferenceSource = InferenceSource.OFFLINE
+                        uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
+                    },
+                    onSelectCloudEngine = {
+                        settings.inferenceSource = InferenceSource.OPENAI_COMPAT
+                        uiState.inferenceSource = InferenceSource.OPENAI_COMPAT
+                        uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
                     },
                     onRequestShizuku = { requestShizukuPermission() },
                     onRequestBatteryUnrestricted = { requestBatteryOptimizationExemption() },
@@ -295,8 +349,13 @@ class MainActivity : AppCompatActivity() {
         uiState.resumableTask = TaskStateStore.load(this)
         uiState.developerDebugOverlay = settings.developerDebugOverlay
         uiState.executionEngine = settings.executionEngine
+        uiState.inferenceSource = settings.inferenceSource
+        uiState.activeModelFile = settings.activeModelFile
         uiState.thinkingModeEnabled = settings.thinkingModeEnabled
         uiState.safeModeEnabled = settings.safeModeEnabled
+        uiState.strictGbnfGrammar = settings.strictGbnfGrammar
+        uiState.hasCrashLogBanner = CrashDiagnosticStore.hasCrashLog(this)
+        CrashDiagnosticStore.updateRuntimeSnapshot(activeModel = settings.activeModelFile)
         uiState.bridgeHost = settings.bridgeHost
         uiState.bridgePort = settings.bridgePort.toString()
         uiState.bridgeToken = settings.bridgeToken
@@ -411,6 +470,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             is AgentTraceEvent.Observed -> {
+                CrashDiagnosticStore.updateRuntimeSnapshot(lastStep = "Step ${event.step}: Observed ${event.packageName} (${event.elementCount} nodes)")
                 uiState.traceItems.add(
                     TraceItem.Observation(
                         step = event.step,
@@ -424,11 +484,15 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             is AgentTraceEvent.Thinking -> {
+                CrashDiagnosticStore.updateRuntimeSnapshot(lastStep = "Step ${event.step}: Thinking")
+                startThinkingTicker(event.step)
                 overlayController.updateStatus(
                     if (uiState.isArabic) "خطوة ${event.step}: تفكير..." else "Step ${event.step}: Thinking..."
                 )
             }
             is AgentTraceEvent.Reasoned -> {
+                stopThinkingTicker()
+                CrashDiagnosticStore.updateRuntimeSnapshot(lastStep = "Step ${event.step}: ${event.command.action.wireName}")
                 uiState.traceItems.add(
                     TraceItem.Reasoning(
                         step = event.step,
@@ -494,6 +558,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             is AgentTraceEvent.Finished -> {
+                stopThinkingTicker()
                 activeAgentJob = null
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
@@ -502,14 +567,17 @@ class MainActivity : AppCompatActivity() {
                 uiState.traceItems.add(TraceItem.Summary(text = event.summary, stepsTaken = event.stepsTaken))
             }
             is AgentTraceEvent.Failed -> {
+                stopThinkingTicker()
                 activeAgentJob = null
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
+                CrashDiagnosticStore.recordEvent("AGENT_ERR", event.message)
                 overlayController.updateStatus(if (uiState.isArabic) "خطأ: ${event.message}" else "Error: ${event.message}")
                 overlayController.hide()
                 uiState.traceItems.add(TraceItem.Error(message = event.message))
             }
             AgentTraceEvent.Cancelled -> {
+                stopThinkingTicker()
                 activeAgentJob = null
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
@@ -588,6 +656,7 @@ class MainActivity : AppCompatActivity() {
         settings.openAiApiBase = uiState.apiBaseUrl.trim()
         settings.openAiApiModel = uiState.apiModel.trim()
         settings.openAiApiKey = uiState.apiKey.trim()
+        uiState.inferenceSource = InferenceSource.OPENAI_COMPAT
         uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
         uiState.connectionTestMessage = if (uiState.isArabic) "✓ تم الحفظ والتفعيل" else "✓ Saved & activated"
     }
@@ -685,6 +754,9 @@ class MainActivity : AppCompatActivity() {
         settings.inferenceSource = InferenceSource.OFFLINE
         settings.activeModelFile = model.release.filename
         llamaEngine.setModelFile(file)
+        uiState.inferenceSource = InferenceSource.OFFLINE
+        uiState.activeModelFile = model.release.filename
+        CrashDiagnosticStore.updateRuntimeSnapshot(activeModel = model.release.filename)
         uiState.selectedPresetId = "LOCAL_GGUF"
         uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
         refreshModelsList()
@@ -783,11 +855,277 @@ class MainActivity : AppCompatActivity() {
             uiState.composerText = text
         }
     }
+
+    private fun startThinkingTicker(step: Int) {
+        thinkingTickerJob?.cancel()
+        uiState.thinkingElapsedSeconds = 0
+        thinkingTickerJob = lifecycleScope.launch {
+            var sec = 0
+            while (true) {
+                delay(1000L)
+                sec++
+                uiState.thinkingElapsedSeconds = sec
+                overlayController.updateStatus(
+                    if (uiState.isArabic) "خطوة $step: تفكير (${sec}ث)..." else "Step $step: Thinking (${sec}s)..."
+                )
+            }
+        }
+    }
+
+    private fun stopThinkingTicker() {
+        thinkingTickerJob?.cancel()
+        thinkingTickerJob = null
+        uiState.thinkingElapsedSeconds = null
+    }
+
+    private fun refreshDiagnostics() {
+        uiState.hasCrashLogBanner = CrashDiagnosticStore.hasCrashLog(this)
+        uiState.diagnosticReportPreview = CrashDiagnosticStore.buildDiagnosticReport(
+            context = this,
+            appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            activeModel = settings.activeModelFile,
+            inferenceSource = settings.inferenceSource.name
+        )
+    }
+
+    private fun copyDiagnosticReport() {
+        refreshDiagnostics()
+        val report = uiState.diagnosticReportPreview
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("SilentExec Diagnostics", report))
+        Toast.makeText(
+            this,
+            if (uiState.isArabic) "تم نسخ تقرير التشخيص ✓" else "Diagnostic report copied ✓",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun clearCrashLog() {
+        CrashDiagnosticStore.clearCrashLog(this)
+        refreshDiagnostics()
+        Toast.makeText(
+            this,
+            if (uiState.isArabic) "تم مسح سجل الأعطال" else "Crash log cleared",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun loadPersistedChatSessions() {
+        val loaded = ChatHistoryStore.loadSessions(this)
+        chatState.sessions.clear()
+        chatState.sessions.addAll(loaded)
+        val first = loaded.firstOrNull()
+        if (first != null) {
+            chatState.activeSessionId = first.id
+            chatState.messages.clear()
+            chatState.messages.addAll(first.messages)
+        }
+    }
+
+    private fun persistCurrentChatSession() {
+        val currentMsgs = chatState.messages.toList()
+        if (currentMsgs.isEmpty()) return
+        val title = currentMsgs.firstOrNull { it.role == ChatRole.USER }?.content?.take(42)?.trim()
+            ?.ifEmpty { "New Chat" } ?: "New Chat"
+        val updated = ChatSession(
+            id = chatState.activeSessionId,
+            title = title,
+            updatedAtMs = System.currentTimeMillis(),
+            messages = currentMsgs
+        )
+        val idx = chatState.sessions.indexOfFirst { it.id == chatState.activeSessionId }
+        if (idx >= 0) {
+            chatState.sessions[idx] = updated
+        } else {
+            chatState.sessions.add(0, updated)
+        }
+        ChatHistoryStore.saveSessions(this, chatState.sessions.toList())
+    }
+
+    private fun newChatSession() {
+        stopChatStreaming()
+        chatState.activeSessionId = UUID.randomUUID().toString()
+        chatState.messages.clear()
+    }
+
+    private fun selectChatSession(sessionId: String) {
+        stopChatStreaming()
+        val target = chatState.sessions.firstOrNull { it.id == sessionId } ?: return
+        chatState.activeSessionId = target.id
+        chatState.messages.clear()
+        chatState.messages.addAll(target.messages)
+    }
+
+    private fun clearChatSessions() {
+        stopChatStreaming()
+        chatState.sessions.clear()
+        chatState.messages.clear()
+        chatState.activeSessionId = UUID.randomUUID().toString()
+        ChatHistoryStore.saveSessions(this, emptyList())
+    }
+
+    private fun stopChatStreaming() {
+        chatCancelled.set(true)
+        activeChatJob?.cancel()
+        activeChatJob = null
+        llamaEngine.cancel()
+        chatState.isStreaming = false
+        val lastIdx = chatState.messages.lastIndex
+        if (lastIdx >= 0 && chatState.messages[lastIdx].isStreaming) {
+            chatState.messages[lastIdx] = chatState.messages[lastIdx].copy(isStreaming = false)
+            persistCurrentChatSession()
+        }
+    }
+
+    private fun regenerateChatMessage(assistantMsgId: String) {
+        if (chatState.isStreaming) return
+        val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
+        if (idx <= 0) return
+        val prevUser = chatState.messages.subList(0, idx).lastOrNull { it.role == ChatRole.USER } ?: return
+        while (chatState.messages.size > idx) {
+            chatState.messages.removeAt(chatState.messages.lastIndex)
+        }
+        streamAssistantReply(prevUser.content)
+    }
+
+    private fun sendChatMessage(userText: String) {
+        val clean = userText.trim()
+        if (clean.isEmpty() || chatState.isStreaming) return
+        chatState.messages.add(ChatMessage(role = ChatRole.USER, content = clean))
+        persistCurrentChatSession()
+        streamAssistantReply(clean)
+    }
+
+    private fun streamAssistantReply(userText: String) {
+        chatCancelled.set(false)
+        chatState.isStreaming = true
+        val assistantMsgId = UUID.randomUUID().toString()
+        chatState.messages.add(
+            ChatMessage(
+                id = assistantMsgId,
+                role = ChatRole.ASSISTANT,
+                content = "",
+                isStreaming = true
+            )
+        )
+
+        val historyPairs = chatState.messages
+            .dropLast(1)
+            .filter { it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT }
+            .takeLast(12)
+            .map { (if (it.role == ChatRole.USER) "user" else "assistant") to it.content }
+
+        activeChatJob?.cancel()
+        activeChatJob = lifecycleScope.launch(Dispatchers.IO) {
+            val startNs = System.nanoTime()
+            var firstTokenNs = 0L
+            var tokenCount = 0
+            val buffer = StringBuilder()
+
+            val useCloud = settings.inferenceSource == InferenceSource.OPENAI_COMPAT
+            val engineLabel = if (useCloud) {
+                "Cloud (${uiState.selectedPresetId})"
+            } else {
+                "Local (llama.cpp)"
+            }
+
+            val result = if (useCloud) {
+                val client = CloudApiClient(
+                    baseUrl = settings.openAiApiBase,
+                    model = settings.openAiApiModel,
+                    apiKey = settings.openAiApiKey
+                )
+                client.generateChatStream(
+                    messages = historyPairs,
+                    onToken = { tok ->
+                        if (firstTokenNs == 0L) firstTokenNs = System.nanoTime()
+                        tokenCount++
+                        buffer.append(tok)
+                        val snapshot = buffer.toString()
+                        mainHandler.post {
+                            val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
+                            if (idx >= 0) {
+                                chatState.messages[idx] = chatState.messages[idx].copy(content = snapshot)
+                            }
+                        }
+                    },
+                    isCancelled = { chatCancelled.get() }
+                )
+            } else {
+                val prompt = PromptFormatter.buildChatMLPrompt(
+                    systemPrompt = "You are SilentExec, a helpful bilingual (Arabic & English) AI assistant.",
+                    userQuery = userText,
+                    enableThinking = settings.thinkingModeEnabled
+                )
+                llamaEngine.generateChatStream(
+                    prompt = prompt,
+                    maxTokens = 512,
+                    onToken = { tok ->
+                        if (firstTokenNs == 0L) firstTokenNs = System.nanoTime()
+                        tokenCount++
+                        buffer.append(tok)
+                        val snapshot = buffer.toString()
+                        mainHandler.post {
+                            val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
+                            if (idx >= 0) {
+                                chatState.messages[idx] = chatState.messages[idx].copy(content = snapshot)
+                            }
+                        }
+                    }
+                )
+            }
+
+            val endNs = System.nanoTime()
+            val totalSec = ((endNs - startNs).coerceAtLeast(1L)) / 1_000_000_000.0
+            val ttftSec = if (firstTokenNs > 0L) ((firstTokenNs - startNs).coerceAtLeast(0L)) / 1_000_000_000.0 else totalSec
+            val effectiveTokens = if (tokenCount > 0) tokenCount else (buffer.length / 4).coerceAtLeast(1)
+            val tokPerSec = effectiveTokens / totalSec
+            val ramMb = llamaEngine.getFreeRamMb()
+            val ramGbStr = if (ramMb != null) String.format(Locale.US, "%.1fGB", ramMb / 1024.0) else "N/A"
+
+            mainHandler.post {
+                chatState.isStreaming = false
+                val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
+                result.fold(
+                    onSuccess = { fullText ->
+                        val finalContent = buffer.toString().ifBlank { fullText }
+                        if (idx >= 0) {
+                            chatState.messages[idx] = chatState.messages[idx].copy(
+                                content = finalContent,
+                                isStreaming = false,
+                                telemetry = ChatTelemetry(
+                                    tokensPerSec = tokPerSec,
+                                    ttftSec = ttftSec,
+                                    tokenCount = effectiveTokens,
+                                    freeRamGb = ramGbStr,
+                                    engineLabel = engineLabel
+                                )
+                            )
+                        }
+                        persistCurrentChatSession()
+                    },
+                    onFailure = { err ->
+                        val errMsg = err.message ?: "Chat inference failed"
+                        CrashDiagnosticStore.recordEvent("CHAT_ERR", errMsg)
+                        if (idx >= 0) {
+                            chatState.messages[idx] = ChatMessage(
+                                id = assistantMsgId,
+                                role = ChatRole.SYSTEM_ERROR,
+                                content = errMsg,
+                                isStreaming = false
+                            )
+                        }
+                    }
+                )
+            }
+        }
+    }
 }
 
 @Composable
 private fun SilentExecApp(
     state: AgentUiState,
+    chatState: ChatUiState,
     onOpenAccessibility: () -> Unit,
     onOpenOverlay: () -> Unit,
     onSendGoal: (String) -> Unit,
@@ -811,6 +1149,19 @@ private fun SilentExecApp(
     onSetExecutionEngine: (String) -> Unit,
     onSetThinkingMode: (Boolean) -> Unit,
     onSetSafeMode: (Boolean) -> Unit,
+    onSetStrictGbnfGrammar: (Boolean) -> Unit,
+    onRefreshDiagnostics: () -> Unit,
+    onCopyDiagnosticReport: () -> Unit,
+    onClearCrashLog: () -> Unit,
+    onSendChatMessage: (String) -> Unit,
+    onStopChatStreaming: () -> Unit,
+    onRegenerateChatMessage: (String) -> Unit,
+    onNewChat: () -> Unit,
+    onSelectChatSession: (String) -> Unit,
+    onClearChatSessions: () -> Unit,
+    onCopyText: (String) -> Unit,
+    onSelectLocalEngine: () -> Unit,
+    onSelectCloudEngine: () -> Unit,
     onRequestShizuku: () -> Unit,
     onRequestBatteryUnrestricted: () -> Unit,
     onRequestNotifications: () -> Unit,
@@ -825,6 +1176,12 @@ private fun SilentExecApp(
     Scaffold(
         bottomBar = {
             NavigationBar {
+                NavigationBarItem(
+                    selected = state.activeTab == AgentTab.CHAT,
+                    onClick = { state.activeTab = AgentTab.CHAT },
+                    icon = { Icon(Icons.Default.ChatBubbleOutline, contentDescription = null) },
+                    label = { Text(if (ar) "محادثة" else "Chat") }
+                )
                 NavigationBarItem(
                     selected = state.activeTab == AgentTab.AGENT,
                     onClick = { state.activeTab = AgentTab.AGENT },
@@ -847,14 +1204,29 @@ private fun SilentExecApp(
         }
     ) { innerPadding ->
         when (state.activeTab) {
+            AgentTab.CHAT -> ChatScreen(
+                agentState = state,
+                chatState = chatState,
+                onOpenEngineSwitcher = { state.showEngineSwitcherSheet = true },
+                onSendMessage = onSendChatMessage,
+                onStopStreaming = onStopChatStreaming,
+                onRegenerateMessage = onRegenerateChatMessage,
+                onNewChat = onNewChat,
+                onSelectSession = onSelectChatSession,
+                onClearSessions = onClearChatSessions,
+                onCopyText = onCopyText,
+                modifier = Modifier.padding(innerPadding)
+            )
             AgentTab.AGENT -> AgentScreen(
                 state = state,
-                onOpenModels = { state.activeTab = AgentTab.MODELS },
+                onOpenModels = { state.showEngineSwitcherSheet = true },
                 onOpenAccessibility = onOpenAccessibility,
                 onRequestShizuku = onRequestShizuku,
                 onOpenPermissionsHub = { state.showPermissionsHub = true },
                 onResumeInterruptedTask = onResumeInterruptedTask,
                 onDismissResumableTask = onDismissResumableTask,
+                onCopyDiagnosticReport = onCopyDiagnosticReport,
+                onDismissCrashBanner = onClearCrashLog,
                 onNewSession = onNewSession,
                 onSendGoal = onSendGoal,
                 onStop = onStop,
@@ -883,6 +1255,10 @@ private fun SilentExecApp(
                 onSetExecutionEngine = onSetExecutionEngine,
                 onSetThinkingMode = onSetThinkingMode,
                 onSetSafeMode = onSetSafeMode,
+                onSetStrictGbnfGrammar = onSetStrictGbnfGrammar,
+                onRefreshDiagnostics = onRefreshDiagnostics,
+                onCopyDiagnosticReport = onCopyDiagnosticReport,
+                onClearCrashLog = onClearCrashLog,
                 onRequestShizuku = onRequestShizuku,
                 onSaveBridgeConfig = onSaveBridgeConfig,
                 onOpenAccessibilitySettings = onOpenAccessibility,
@@ -892,6 +1268,16 @@ private fun SilentExecApp(
                 onCheckForUpdate = onCheckForUpdate,
                 onInstallUpdate = onInstallUpdate,
                 modifier = Modifier.padding(innerPadding)
+            )
+        }
+
+        if (state.showEngineSwitcherSheet) {
+            EngineSwitcherSheet(
+                state = state,
+                onSelectLocal = onSelectLocalEngine,
+                onSelectCloud = onSelectCloudEngine,
+                onOpenModelsTab = { state.activeTab = AgentTab.MODELS },
+                onDismiss = { state.showEngineSwitcherSheet = false }
             )
         }
 

@@ -18,8 +18,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Terminal
@@ -57,6 +61,10 @@ fun SettingsScreen(
     onSetExecutionEngine: (String) -> Unit,
     onSetThinkingMode: (Boolean) -> Unit,
     onSetSafeMode: (Boolean) -> Unit,
+    onSetStrictGbnfGrammar: (Boolean) -> Unit = {},
+    onRefreshDiagnostics: () -> Unit = {},
+    onCopyDiagnosticReport: () -> Unit = {},
+    onClearCrashLog: () -> Unit = {},
     onRequestShizuku: () -> Unit,
     onSaveBridgeConfig: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
@@ -170,6 +178,28 @@ fun SettingsScreen(
                         Switch(
                             checked = state.thinkingModeEnabled,
                             onCheckedChange = onSetThinkingMode
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (ar) "قواعد GBNF الصارمة (تجريبي)" else "Strict GBNF Grammar (Experimental)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (ar) "معطّل افتراضياً لمنع تعليق نماذج Qwen3/LFM على معالجات ARM" else "Off by default to prevent stalls/aborts on Qwen3/LFM mobile tokenizers",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.strictGbnfGrammar,
+                            onCheckedChange = onSetStrictGbnfGrammar
                         )
                     }
                 }
@@ -402,6 +432,73 @@ fun SettingsScreen(
                             checked = state.developerDebugOverlay,
                             onCheckedChange = onToggleDeveloperDebugOverlay
                         )
+                    }
+                }
+            }
+        }
+
+        // 6. Diagnostics & Crash Logs Card
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.BugReport, contentDescription = null, tint = SilentExecColors.Warning)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (ar) "التشخيص وسجلات الأعطال" else "Diagnostics & Crash Logs",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = onRefreshDiagnostics,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.width(16.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = if (ar) {
+                            "سجل الأحداث الأخيرة وتقارير الأعطال (بدون الحاجة إلى ADB)"
+                        } else {
+                            "Recent native/agent events and last crash log (zero-ADB)"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onCopyDiagnosticReport,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.width(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (ar) "نسخ تقرير التشخيص" else "Copy Diagnostic Report")
+                        }
+                        if (state.hasCrashLogBanner) {
+                            OutlinedButton(
+                                onClick = onClearCrashLog,
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.width(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (ar) "مسح" else "Clear")
+                            }
+                        }
+                    }
+                    if (state.diagnosticReportPreview.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        LtrCodeBlock(text = state.diagnosticReportPreview.takeLast(2000))
                     }
                 }
             }

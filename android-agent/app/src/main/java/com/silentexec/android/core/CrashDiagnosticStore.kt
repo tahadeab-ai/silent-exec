@@ -1,0 +1,187 @@
+package com.silentexec.android.core
+
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Build
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class DiagnosticEvent(
+    val timestampMs: Long,
+    val category: String,
+    val message: String
+) {
+    fun formatLine(): String {
+        val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(timestampMs))
+        return "[$ts] [$category] $message"
+    }
+}
+
+/**
+ * Thread-safe diagnostic ring buffer (last 100 events) and crash log persistence
+ * (`filesDir/last_crash.log`) for zero-ADB on-device troubleshooting.
+ */
+object CrashDiagnosticStore {
+
+    const val MAX_EVENTS = 100
+    const val CRASH_LOG_FILE = "last_crash.log"
+
+    private val lock = Any()
+    private val ringBuffer = ArrayDeque<DiagnosticEvent>(MAX_EVENTS)
+
+    @Volatile
+    private var snapshotActiveModel: String = "none"
+
+    @Volatile
+    private var snapshotLastStep: String = "none"
+
+    @Volatile
+    private var handlerInstalled: Boolean = false
+
+    fun updateRuntimeSnapshot(activeModel: String? = null, lastStep: String? = null) {
+        if (activeModel != null) {
+            snapshotActiveModel = activeModel.ifBlank { "none" }
+        }
+        if (lastStep != null) {
+            snapshotLastStep = lastStep.ifBlank { "none" }
+        }
+    }
+
+    fun recordEvent(category: String, message: String) {
+        val event = DiagnosticEvent(
+            timestampMs = System.currentTimeMillis(),
+            category = category.trim().ifEmpty { "INFO" },
+            message = message.trim()
+        )
+        synchronized(lock) {
+            if (ringBuffer.size >= MAX_EVENTS) {
+                ringBuffer.removeFirst()
+            }
+            ringBuffer.addLast(event)
+        }
+    }
+
+    fun getEvents(): List<DiagnosticEvent> {
+        synchronized(lock) {
+            return ringBuffer.toList()
+        }
+    }
+
+    fun clearEvents() {
+        synchronized(lock) {
+            ringBuffer.clear()
+        }
+    }
+
+    fun getDeviceRamInfo(context: Context?): Pair<Long, Long>? {
+        if (context == null) return null
+        return runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return null
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            val availMb = info.availMem / (1024L * 1024L)
+            val totalMb = info.totalMem / (1024L * 1024L)
+            availMb to totalMb
+        }.getOrNull()
+    }
+
+    fun installUncaughtExceptionHandler(context: Context) {
+        if (handlerInstalled) return
+        handlerInstalled = true
+        val appCtx = context.applicationContext ?: context
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                writeCrashLog(appCtx, thread, throwable)
+            }
+            previousHandler?.uncaughtException(thread, throwable)
+        }
+    }
+
+    fun writeCrashLog(context: Context, thread: Thread, throwable: Throwable) {
+        val file = File(context.filesDir, CRASH_LOG_FILE)
+        val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US).format(Date())
+        val ram = getDeviceRamInfo(context)
+        val ramStr = if (ram != null) "${ram.first} MB free / ${ram.second} MB total" else "unknown"
+        val sw = StringWriter()
+        throwable.printStackTrace(PrintWriter(sw))
+        val eventsTail = getEvents().takeLast(25).joinToString("\n") { it.formatLine() }
+
+        val content = buildString {
+            appendLine("=== SilentExec Crash Report ===")
+            appendLine("Timestamp: $ts")
+            appendLine("Thread: ${thread.name} (id=${thread.id})")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})")
+            appendLine("RAM: $ramStr")
+            appendLine("Active Model: $snapshotActiveModel")
+            appendLine("Last Agent Step: $snapshotLastStep")
+            appendLine()
+            appendLine("--- Stacktrace ---")
+            appendLine(sw.toString().trim())
+            if (eventsTail.isNotBlank()) {
+                appendLine()
+                appendLine("--- Recent Diagnostic Events ---")
+                appendLine(eventsTail)
+            }
+        }
+        file.writeText(content)
+    }
+
+    fun readLastCrashLog(context: Context?): String? {
+        if (context == null) return null
+        val file = File(context.filesDir, CRASH_LOG_FILE)
+        if (!file.exists() || file.length() == 0L) return null
+        return runCatching { file.readText() }.getOrNull()
+    }
+
+    fun hasCrashLog(context: Context?): Boolean {
+        if (context == null) return false
+        val file = File(context.filesDir, CRASH_LOG_FILE)
+        return file.exists() && file.length() > 0L
+    }
+
+    fun clearCrashLog(context: Context?) {
+        if (context == null) return
+        runCatching {
+            val file = File(context.filesDir, CRASH_LOG_FILE)
+            if (file.exists()) file.delete()
+        }
+    }
+
+    fun buildDiagnosticReport(
+        context: Context?,
+        appVersion: String,
+        activeModel: String,
+        inferenceSource: String
+    ): String {
+        val ram = getDeviceRamInfo(context)
+        val ramStr = if (ram != null) "${ram.first} MB free / ${ram.second} MB total" else "unknown"
+        val crash = readLastCrashLog(context)
+        val events = getEvents()
+        return buildString {
+            appendLine("=== SilentExec Diagnostic Report ===")
+            appendLine("App Version: $appVersion")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})")
+            appendLine("RAM: $ramStr")
+            appendLine("Inference Source: $inferenceSource")
+            appendLine("Active Model: ${activeModel.ifBlank { snapshotActiveModel }}")
+            appendLine("Last Agent Step: $snapshotLastStep")
+            appendLine()
+            appendLine("--- Event Ring Buffer (${events.size}/$MAX_EVENTS) ---")
+            if (events.isEmpty()) {
+                appendLine("(no events recorded)")
+            } else {
+                events.forEach { appendLine(it.formatLine()) }
+            }
+            if (!crash.isNullOrBlank()) {
+                appendLine()
+                appendLine("--- Last Crash Log ---")
+                appendLine(crash.trim())
+            }
+        }
+    }
+}

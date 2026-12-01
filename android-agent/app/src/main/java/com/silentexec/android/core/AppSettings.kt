@@ -218,6 +218,10 @@ class AppSettings(
         get() = prefs.getBoolean(KEY_SAFE_MODE, true)
         set(value) = prefs.edit().putBoolean(KEY_SAFE_MODE, value).apply()
 
+    var strictGbnfGrammar: Boolean
+        get() = prefs.getBoolean(KEY_STRICT_GBNF_GRAMMAR, false)
+        set(value) = prefs.edit().putBoolean(KEY_STRICT_GBNF_GRAMMAR, value).apply()
+
     fun applyLocale() {
         runCatching {
             val appLocale: LocaleListCompat = LocaleListCompat.forLanguageTags(language)
@@ -262,6 +266,7 @@ class AppSettings(
         const val KEY_EXECUTION_ENGINE = "setting_execution_engine"
         const val KEY_THINKING_MODE = "setting_thinking_mode"
         const val KEY_SAFE_MODE = "setting_safe_mode"
+        const val KEY_STRICT_GBNF_GRAMMAR = "setting_strict_gbnf_grammar"
 
         const val DEFAULT_LANGUAGE = "ar"
         const val DEFAULT_OPENAI_API_BASE = "https://api.openai.com/v1"

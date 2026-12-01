@@ -97,6 +97,8 @@ fun AgentScreen(
     onOpenPermissionsHub: () -> Unit = {},
     onResumeInterruptedTask: () -> Unit = {},
     onDismissResumableTask: () -> Unit = {},
+    onCopyDiagnosticReport: () -> Unit = {},
+    onDismissCrashBanner: () -> Unit = {},
     onNewSession: () -> Unit,
     onSendGoal: (String) -> Unit,
     onStop: () -> Unit,
@@ -227,6 +229,48 @@ fun AgentScreen(
             }
         }
 
+        // Subtle Crash Log Banner if a previous crash was captured
+        if (state.hasCrashLogBanner && !state.isRunning) {
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = SilentExecColors.Warning.copy(alpha = 0.14f)),
+                border = BorderStroke(1.dp, SilentExecColors.Warning.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = SilentExecColors.Warning)
+                    Text(
+                        text = if (ar) "تم التقاط تقرير عطل سابق" else "Previous crash report captured",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = onCopyDiagnosticReport,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (ar) "نسخ" else "Copy", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = onDismissCrashBanner,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (ar) "تجاهل" else "Dismiss", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
         // One-tap Resume Interrupted Task Banner
         val resumable = state.resumableTask
         if (resumable != null && !state.isRunning) {
@@ -346,7 +390,10 @@ fun AgentScreen(
 
                     if (state.isRunning) {
                         item(key = "thinking_pulse") {
-                            ThinkingPulseIndicator(isArabic = ar)
+                            ThinkingPulseIndicator(
+                                isArabic = ar,
+                                elapsedSeconds = state.thinkingElapsedSeconds
+                            )
                         }
                     }
 
@@ -688,7 +735,7 @@ private fun SummaryCard(text: String, stepsTaken: Int, isArabic: Boolean) {
 }
 
 @Composable
-private fun ThinkingPulseIndicator(isArabic: Boolean) {
+private fun ThinkingPulseIndicator(isArabic: Boolean, elapsedSeconds: Int? = null) {
     val infiniteTransition = rememberInfiniteTransition(label = "thinking_shimmer")
     val alpha by infiniteTransition.animateFloat(
         initialValue = 0.35f,
@@ -717,8 +764,13 @@ private fun ThinkingPulseIndicator(isArabic: Boolean) {
                     .clip(CircleShape)
                     .background(SilentExecColors.PrimaryAccent)
             )
+            val label = if (elapsedSeconds != null) {
+                if (isArabic) "جارٍ التفكير (${elapsedSeconds}ث)..." else "Thinking (${elapsedSeconds}s)..."
+            } else {
+                if (isArabic) "جارٍ الرصد والتفكير..." else "Observing & thinking..."
+            }
             Text(
-                text = if (isArabic) "جارٍ الرصد والتفكير..." else "Observing & thinking...",
+                text = label,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

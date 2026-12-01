@@ -389,7 +389,7 @@ class AgentLoopRunner(
 
             LiveOverlayController.updateStatus("Step $currentStepIndex: Thinking...")
             val rawDecision = try {
-                obtainDecisionWithTimeout(prompt, cleanGoal)
+                obtainDecisionWithTimeout(prompt, cleanGoal, stepIndex = currentStepIndex)
             } catch (e: Exception) {
                 LiveOverlayController.updateStatus("Error: ${e.message ?: "Decision failed"}")
                 onUpdate(AgentStepUpdate.StepFailed(currentStepIndex, maxSteps, "Decision failed: ${e.message}"))
@@ -817,10 +817,19 @@ class AgentLoopRunner(
     private fun obtainDecisionWithTimeout(
         prompt: String,
         fallbackGoal: String,
-        timeoutMs: Long = 45_000L
+        timeoutMs: Long = 45_000L,
+        stepIndex: Int = 1
     ): String {
         decider?.let { return it(prompt) }
         val pool = Executors.newSingleThreadExecutor()
+        val tickerPool = Executors.newSingleThreadScheduledExecutor()
+        val startMs = System.currentTimeMillis()
+        val tickerFuture = tickerPool.scheduleAtFixedRate({
+            if (!isCancelled) {
+                val sec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(1L)
+                LiveOverlayController.updateStatus("Step $stepIndex: Thinking (${sec}s)...")
+            }
+        }, 1L, 1L, TimeUnit.SECONDS)
         val future = pool.submit<String> { obtainDecision(prompt, fallbackGoal) }
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
@@ -829,6 +838,8 @@ class AgentLoopRunner(
             future.cancel(true)
             throw IllegalStateException("Step decision timed out after ${timeoutMs / 1000}s")
         } finally {
+            tickerFuture.cancel(true)
+            tickerPool.shutdownNow()
             pool.shutdownNow()
         }
     }
@@ -867,13 +878,14 @@ class AgentLoopRunner(
             }
         }
 
+        val gbnf = if (settings.strictGbnfGrammar) PromptFormatter.ACTION_COMMAND_GBNF else ""
         if (settings.inferenceSource == InferenceSource.OFFLINE) {
             if (llamaEngine == null || !llamaEngine.isLoaded()) {
                 throw IllegalStateException("يرجى تحميل نموذج من تبويب النماذج أو اختيار Cloud API من الإعدادات")
             }
             val res = llamaEngine.inferActionCommand(
                 userQuery = prompt,
-                grammarText = PromptFormatter.ACTION_COMMAND_GBNF,
+                grammarText = gbnf,
                 maxTokens = 192
             )
             val cmd = res.getOrThrow()
@@ -883,7 +895,7 @@ class AgentLoopRunner(
         if (llamaEngine != null && llamaEngine.isLoaded()) {
             val res = llamaEngine.inferActionCommand(
                 userQuery = prompt,
-                grammarText = PromptFormatter.ACTION_COMMAND_GBNF,
+                grammarText = gbnf,
                 maxTokens = 192
             )
             val cmd = res.getOrThrow()

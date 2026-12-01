@@ -72,6 +72,96 @@ class CloudApiClient(
         extractResponseContent(responseText)
     }
 
+    /**
+     * Streams chat completion tokens via OpenAI-compatible SSE (`stream: true`).
+     * Supports Gemini, Groq, OpenRouter, OpenAI, and Ollama.
+     */
+    fun generateChatStream(
+        messages: List<Pair<String, String>>,
+        systemPrompt: String = "You are SilentExec, a helpful bilingual (Arabic & English) AI assistant.",
+        onToken: (String) -> Unit,
+        isCancelled: () -> Boolean = { false }
+    ): Result<String> = runCatching {
+        val endpoint = buildChatCompletionsUrl(baseUrl)
+        val url = URL(endpoint)
+        val conn = url.openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.connectTimeout = connectTimeoutMs
+        conn.readTimeout = 60_000
+        conn.instanceFollowRedirects = true
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.setRequestProperty("Accept", "text/event-stream")
+
+        if (apiKey.isNotBlank()) {
+            conn.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+        }
+
+        val msgArray = buildJsonArray {
+            if (systemPrompt.isNotBlank()) {
+                add(buildJsonObject {
+                    put("role", "system")
+                    put("content", systemPrompt)
+                })
+            }
+            for ((role, content) in messages) {
+                add(buildJsonObject {
+                    put("role", role)
+                    put("content", content)
+                })
+            }
+        }
+
+        val body = buildJsonObject {
+            put("model", model)
+            put("messages", msgArray)
+            put("temperature", 0.6)
+            put("stream", true)
+        }
+
+        conn.doOutput = true
+        OutputStreamWriter(conn.outputStream).use { writer ->
+            writer.write(body.toString())
+            writer.flush()
+        }
+
+        val responseCode = conn.responseCode
+        if (responseCode !in 200..299) {
+            val errorBody = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+            throw IllegalStateException("Cloud API error HTTP $responseCode: $errorBody")
+        }
+
+        val fullText = StringBuilder()
+        val reader = conn.inputStream.bufferedReader()
+        reader.useLines { lines ->
+            for (rawLine in lines) {
+                if (isCancelled()) {
+                    conn.disconnect()
+                    break
+                }
+                val line = rawLine.trim()
+                if (line.isEmpty() || line.startsWith(":")) continue
+                if (line == "data: [DONE]" || line == "data:[DONE]") break
+                if (line.startsWith("data:")) {
+                    val payload = line.removePrefix("data:").trim()
+                    val delta = extractStreamDelta(payload)
+                    if (!delta.isNullOrEmpty()) {
+                        fullText.append(delta)
+                        onToken(delta)
+                    }
+                } else if (line.startsWith("{")) {
+                    // Non-SSE fallback JSON response
+                    val fallback = extractResponseContent(line)
+                    if (fallback.isNotEmpty()) {
+                        fullText.append(fallback)
+                        onToken(fallback)
+                    }
+                    break
+                }
+            }
+        }
+        fullText.toString()
+    }
+
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
 
@@ -192,6 +282,20 @@ class CloudApiClient(
                 return content
             }
             return responseText
+        }
+
+        fun extractStreamDelta(payload: String): String? {
+            val root = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return null
+            val choices = root["choices"]?.jsonArray ?: return null
+            if (choices.isEmpty()) return null
+            val first = choices[0].jsonObject
+            val delta = first["delta"]?.jsonObject
+            val deltaContent = runCatching { delta?.get("content")?.jsonPrimitive?.contentOrNull }.getOrNull()
+            if (!deltaContent.isNullOrEmpty()) return deltaContent
+            val msgContent = runCatching {
+                first["message"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+            }.getOrNull()
+            return msgContent
         }
     }
 }

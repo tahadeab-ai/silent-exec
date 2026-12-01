@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.exec.PlanStep
@@ -15,6 +16,7 @@ import com.silentexec.android.net.ModelReleaseItem
 import java.util.UUID
 
 enum class AgentTab {
+    CHAT,
     AGENT,
     MODELS,
     SETTINGS
@@ -128,8 +130,15 @@ class AgentUiState {
     var developerDebugOverlay by mutableStateOf(false)
 
     var executionEngine by mutableStateOf("llama.cpp")
+    var inferenceSource by mutableStateOf(InferenceSource.OFFLINE)
+    var activeModelFile by mutableStateOf("")
     var thinkingModeEnabled by mutableStateOf(false)
     var safeModeEnabled by mutableStateOf(true)
+    var strictGbnfGrammar by mutableStateOf(false)
+    var showEngineSwitcherSheet by mutableStateOf(false)
+    var hasCrashLogBanner by mutableStateOf(false)
+    var diagnosticReportPreview by mutableStateOf("")
+    var thinkingElapsedSeconds by mutableStateOf<Int?>(null)
     var bridgeHost by mutableStateOf("")
     var bridgePort by mutableStateOf("8765")
     var bridgeToken by mutableStateOf("")

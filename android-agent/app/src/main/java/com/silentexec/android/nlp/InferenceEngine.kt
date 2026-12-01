@@ -14,7 +14,7 @@ interface InferenceEngine {
     fun loadModelAsync(modelFile: File, threads: Int = 4, onComplete: (Result<Unit>) -> Unit)
     fun inferActionCommand(
         userQuery: String,
-        grammarText: String = PromptFormatter.ACTION_COMMAND_GBNF,
+        grammarText: String = "",
         maxTokens: Int = 192
     ): Result<ActionCommand>
     fun cancel() {}
@@ -57,10 +57,9 @@ class CactusInferenceEngine(
         grammarText: String,
         maxTokens: Int
     ): Result<ActionCommand> {
-        val effectiveGrammar = grammarText.ifBlank { PromptFormatter.ACTION_COMMAND_GBNF }
         return fallbackEngine.inferActionCommand(
             userQuery = userQuery,
-            grammarText = effectiveGrammar,
+            grammarText = grammarText,
             maxTokens = maxTokens
         )
     }

@@ -14,7 +14,7 @@ data class CompoundPlanResult(
 object CompoundIntentGuard {
 
     private val CLAUSE_SPLIT_REGEX = Regex(
-        """\s*(?:,|،|\bthen\b|\band\s+then\b|\band\b|ثم|بعدين|بعدها)\s*|\s+و(?=\s+|افتح|شغل|ابحث|اكتب|اضغط|انقر|ارسل|أرسل|اتصل|اختر|افعل|اعمل|سجل|احذف|انقل|انسخ|رجع|ارجع|انزل|اطلع|سكر|اغلق|شارك)""",
+        """\s*(?:,|،|&|\bthen\b|\band\s+then\b|\band\b|ثم|بعدين|بعدها)\s*|\s+و(?=\s+|افتح|شغل|ابحث|اكتب|اضغط|انقر|ارسل|أرسل|اتصل|اختر|افعل|اعمل|سجل|احذف|انقل|انسخ|رجع|ارجع|انزل|اطلع|سكر|اغلق|شارك)""",
         RegexOption.IGNORE_CASE
     )
 

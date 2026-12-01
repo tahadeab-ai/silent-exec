@@ -1,7 +1,9 @@
 package com.silentexec.android.nlp
 
+import android.app.ActivityManager
+import android.content.Context
 import com.silentexec.android.core.ActionCommand
-import com.silentexec.android.core.ActionJson
+import com.silentexec.android.core.CrashDiagnosticStore
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -14,9 +16,18 @@ import kotlin.concurrent.thread
  * Real On-Device llama.cpp Inference Engine for SilentExec Android.
  * Communicates with `libllama_jni.so` compiled via NDK for fast arm64-v8a offline execution.
  */
-class OnDeviceLlamaEngine : InferenceEngine {
+class OnDeviceLlamaEngine(
+    context: Context? = null
+) : InferenceEngine {
+
+    @Volatile
+    private var appContext: Context? = context?.applicationContext ?: context
 
     override val engineName: String = "llama.cpp"
+
+    fun interface TokenCallback {
+        fun onToken(token: String)
+    }
 
     companion object {
         val isNativeLoaded: Boolean = try {
@@ -26,6 +37,7 @@ class OnDeviceLlamaEngine : InferenceEngine {
             false
         }
         const val MIN_MODEL_SIZE_BYTES = 5_000_000L // 5 MB
+        const val MIN_FREE_RAM_MB = 350L
 
         /**
          * Resolves the canonical absolute model path under filesDir/models/<fileName>.
@@ -42,9 +54,16 @@ class OnDeviceLlamaEngine : InferenceEngine {
     @Volatile
     private var configuredThreads: Int = 4
 
+    @Volatile
+    var strictGbnfGrammar: Boolean = false
+
     private val inferenceDispatcher = Executors.newSingleThreadExecutor { r ->
         Thread(r, "llama-inference").apply { isDaemon = true }
     }.asCoroutineDispatcher()
+
+    fun attachContext(context: Context?) {
+        appContext = context?.applicationContext ?: context
+    }
 
     external fun nativeLoadModel(modelPath: String, threads: Int): Boolean
     external fun nativeGetLastError(): String
@@ -52,6 +71,12 @@ class OnDeviceLlamaEngine : InferenceEngine {
     external fun nativeCancelGeneration()
     external fun nativeUnload()
     external fun nativeGenerateJson(prompt: String, grammarText: String, maxTokens: Int): String
+    external fun nativeGenerateStream(
+        prompt: String,
+        grammarText: String,
+        maxTokens: Int,
+        callback: TokenCallback?
+    ): String
 
     override fun cancel() {
         if (isNativeLoaded) {
@@ -65,6 +90,39 @@ class OnDeviceLlamaEngine : InferenceEngine {
     override fun setModelFile(modelFile: File?, threads: Int) {
         configuredModelFile = modelFile
         configuredThreads = threads
+    }
+
+    /**
+     * Returns free device RAM in MB if Context is attached, or null in headless unit tests.
+     */
+    fun getFreeRamMb(): Long? {
+        val ctx = appContext ?: return null
+        return runCatching {
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return null
+            val memInfo = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(memInfo)
+            memInfo.availMem / (1024L * 1024L)
+        }.getOrNull()
+    }
+
+    /**
+     * Pre-inference RAM guard: prevents OS LMK/OOM kills on mobile when foreground apps
+     * (e.g. YouTube, WhatsApp) consume available memory.
+     */
+    fun checkAvailableRamOrThrow() {
+        val ctx = appContext ?: return
+        val am = runCatching {
+            ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        }.getOrNull() ?: return
+
+        val memInfo = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(memInfo)
+        val availMb = memInfo.availMem / (1024L * 1024L)
+        if (memInfo.lowMemory || availMb < MIN_FREE_RAM_MB) {
+            val msg = "Low device RAM (${availMb}MB free). Switch to Cloud API or close background apps."
+            CrashDiagnosticStore.recordEvent("RAM_GUARD", msg)
+            throw IllegalStateException(msg)
+        }
     }
 
     /**
@@ -91,6 +149,7 @@ class OnDeviceLlamaEngine : InferenceEngine {
     @Synchronized
     fun loadModel(modelFile: File, threads: Int = 4): Boolean {
         if (!isNativeLoaded) {
+            CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Native library libllama_jni.so not loaded")
             return false
         }
         if (validateModelFile(modelFile) != null) {
@@ -98,9 +157,19 @@ class OnDeviceLlamaEngine : InferenceEngine {
         }
         configuredModelFile = modelFile
         configuredThreads = threads
+        CrashDiagnosticStore.updateRuntimeSnapshot(activeModel = modelFile.name)
+        CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loading ${modelFile.name} (threads=$threads)")
         return try {
-            nativeLoadModel(modelFile.absolutePath, threads)
-        } catch (_: Throwable) {
+            val ok = nativeLoadModel(modelFile.absolutePath, threads)
+            if (ok) {
+                CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loaded ${modelFile.name} OK (n_ctx=2048, n_batch=256)")
+            } else {
+                val err = runCatching { nativeGetLastError() }.getOrDefault("unknown")
+                CrashDiagnosticStore.recordEvent("LLAMA_ERR", "Load failed for ${modelFile.name}: $err")
+            }
+            ok
+        } catch (t: Throwable) {
+            CrashDiagnosticStore.recordEvent("LLAMA_ERR", "Load exception: ${t.message}")
             false
         }
     }
@@ -152,14 +221,45 @@ class OnDeviceLlamaEngine : InferenceEngine {
         if (isNativeLoaded) {
             try {
                 nativeUnload()
+                CrashDiagnosticStore.recordEvent("LLAMA_UNLOAD", "Model unloaded")
             } catch (_: Throwable) {}
         }
     }
 
+    private fun ensureLoadedBlocking() {
+        if (isLoaded()) return
+        val activeFile = configuredModelFile
+            ?: throw IllegalStateException("يرجى تحميل نموذج من تبويب النماذج أو اختيار Cloud API من الإعدادات")
+        val validationError = validateModelFile(activeFile)
+        if (validationError != null) {
+            throw IllegalStateException(validationError)
+        }
+        if (!isNativeLoaded) {
+            throw IllegalStateException("المكتبة الأصلية للنموذج غير محملة")
+        }
+        val latch = CountDownLatch(1)
+        var loadResult: Result<Unit> = Result.failure(IllegalStateException("انتهت مهلة تحميل النموذج"))
+        loadModelAsync(activeFile, configuredThreads) { res ->
+            loadResult = res
+            latch.countDown()
+        }
+        latch.await(60, TimeUnit.SECONDS)
+        loadResult.getOrThrow()
+    }
+
     /**
-     * Formats user query with zero-chatter ChatML prompt, runs constrained GBNF inference,
-     * extracts clean JSON, and parses into typed ActionCommand.
-     * Lazily loads the configured GGUF model on a background thread if not yet loaded.
+     * Resolves the effective GBNF grammar string.
+     * GBNF is disabled by default on mobile (`strictGbnfGrammar == false`) because
+     * grammar compilation frequently stalls or aborts on LFM / Qwen3 ARM tokenizers.
+     */
+    fun resolveEffectiveGrammar(requestedGrammar: String): String {
+        if (!strictGbnfGrammar) return ""
+        return requestedGrammar.ifBlank { PromptFormatter.ACTION_COMMAND_GBNF }
+    }
+
+    /**
+     * Formats user query with zero-chatter ChatML prompt, runs mobile-safe inference
+     * (with GBNF disabled by default), extracts clean JSON, and parses into typed ActionCommand.
      */
     override fun inferActionCommand(
         userQuery: String,
@@ -167,30 +267,11 @@ class OnDeviceLlamaEngine : InferenceEngine {
         maxTokens: Int
     ): Result<ActionCommand> {
         return runCatching {
-            if (!isLoaded()) {
-                val activeFile = configuredModelFile
-                if (activeFile != null) {
-                    val validationError = validateModelFile(activeFile)
-                    if (validationError != null) {
-                        throw IllegalStateException(validationError)
-                    }
-                    if (!isNativeLoaded) {
-                        throw IllegalStateException("المكتبة الأصلية للنموذج غير محملة")
-                    }
-                    val latch = CountDownLatch(1)
-                    var loadResult: Result<Unit> = Result.failure(IllegalStateException("انتهت مهلة تحميل النموذج"))
-                    loadModelAsync(activeFile, configuredThreads) { res ->
-                        loadResult = res
-                        latch.countDown()
-                    }
-                    latch.await(60, TimeUnit.SECONDS)
-                    loadResult.getOrThrow()
-                } else {
-                    throw IllegalStateException("يرجى تحميل نموذج من تبويب النماذج أو اختيار Cloud API من الإعدادات")
-                }
-            }
+            ensureLoadedBlocking()
+            checkAvailableRamOrThrow()
+
             val effectiveMaxTokens = if (maxTokens > 0) maxTokens.coerceIn(64, 256) else 192
-            val effectiveGrammar = grammarText.ifBlank { PromptFormatter.ACTION_COMMAND_GBNF }
+            val effectiveGrammar = resolveEffectiveGrammar(grammarText)
             val prompt = if (userQuery.contains("<|im_start|>")) {
                 userQuery
             } else {
@@ -199,10 +280,16 @@ class OnDeviceLlamaEngine : InferenceEngine {
                     enableThinking = false
                 )
             }
+            val startMs = System.currentTimeMillis()
+            CrashDiagnosticStore.recordEvent(
+                "LLAMA_INFER",
+                "Start inferActionCommand (chars=${prompt.length}, gbnf=${effectiveGrammar.isNotEmpty()}, maxTok=$effectiveMaxTokens)"
+            )
             val parsed = runBlocking(inferenceDispatcher) {
                 var rawOutput = try {
                     nativeGenerateJson(prompt, effectiveGrammar, effectiveMaxTokens)
                 } catch (t: Throwable) {
+                    CrashDiagnosticStore.recordEvent("LLAMA_ERR", "nativeGenerateJson threw: ${t.message}")
                     throw IllegalStateException("فشل تشغيل النموذج المحلي: ${t.message ?: "Unknown error"}", t)
                 }
                 if (rawOutput.contains("\"Generation cancelled\"")) {
@@ -220,7 +307,6 @@ class OnDeviceLlamaEngine : InferenceEngine {
                 if (firstParse != null) {
                     firstParse
                 } else {
-                    // Fallback: retry once without GBNF grammar using tolerant balanced-JSON extractor
                     val fallbackOutput = try {
                         nativeGenerateJson(prompt, "", effectiveMaxTokens)
                     } catch (t: Throwable) {
@@ -232,10 +318,50 @@ class OnDeviceLlamaEngine : InferenceEngine {
                     PromptFormatter.parsePlanOrSingleAction(fallbackOutput)
                 }
             }
+            val elapsedMs = System.currentTimeMillis() - startMs
+            CrashDiagnosticStore.recordEvent("LLAMA_INFER", "Completed in ${elapsedMs}ms")
             when (parsed) {
                 is PlanOrAction.Action -> parsed.actionCommand
                 is PlanOrAction.Plan -> parsed.multiStepPlan.steps.first()
             }
+        }
+    }
+
+    /**
+     * Streams chat tokens in real time from native `llama.cpp` via `nativeGenerateStream`.
+     */
+    fun generateChatStream(
+        prompt: String,
+        maxTokens: Int = 512,
+        onToken: (String) -> Unit
+    ): Result<String> {
+        return runCatching {
+            ensureLoadedBlocking()
+            checkAvailableRamOrThrow()
+
+            val effectiveMaxTokens = maxTokens.coerceIn(64, 1024)
+            val startMs = System.currentTimeMillis()
+            CrashDiagnosticStore.recordEvent(
+                "LLAMA_CHAT",
+                "Start stream (promptChars=${prompt.length}, maxTok=$effectiveMaxTokens)"
+            )
+            val raw = runBlocking(inferenceDispatcher) {
+                nativeGenerateStream(
+                    prompt = prompt,
+                    grammarText = "",
+                    maxTokens = effectiveMaxTokens,
+                    callback = TokenCallback { tok -> onToken(tok) }
+                )
+            }
+            val elapsedMs = System.currentTimeMillis() - startMs
+            CrashDiagnosticStore.recordEvent("LLAMA_CHAT", "Stream finished in ${elapsedMs}ms (${raw.length} chars)")
+            if (raw.contains("\"Generation cancelled\"")) {
+                throw IllegalStateException("تم إيقاف التوليد المحلي")
+            }
+            if (raw.startsWith("{\"error\":")) {
+                throw IllegalStateException(raw)
+            }
+            raw
         }
     }
 }

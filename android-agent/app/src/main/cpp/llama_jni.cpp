@@ -8,6 +8,8 @@
 #include <thread>
 #include <mutex>
 #include <atomic>
+#include <exception>
+#include <stdexcept>
 #include <android/log.h>
 #include "llama.h"
 
@@ -124,20 +126,22 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeLoadModel(
     }
 
     llama_context_params ctx_params = llama_context_default_params();
-    ctx_params.n_ctx = 4096;
+    ctx_params.n_ctx = 2048;
+    ctx_params.n_batch = 256;
+    ctx_params.n_ubatch = 256;
     ctx_params.n_threads = safe_threads;
     ctx_params.n_threads_batch = safe_threads;
     ctx_params.type_k = GGML_TYPE_Q8_0;
 
     g_ctx = llama_init_from_model(g_model, ctx_params);
     if (g_ctx == nullptr) {
-        g_last_error = "llama_init_from_model failed (n_ctx=4096, n_threads=" + std::to_string(safe_threads) + ", insufficient RAM)";
+        g_last_error = "llama_init_from_model failed (n_ctx=2048, n_batch=256, n_threads=" + std::to_string(safe_threads) + ", insufficient RAM)";
         LOGE("%s", g_last_error.c_str());
         release_llama_state_locked();
         return JNI_FALSE;
     }
 
-    LOGI("Model loaded successfully (n_ctx=4096, n_threads=%d)", safe_threads);
+    LOGI("Model loaded successfully (n_ctx=2048, n_batch=256, n_threads=%d)", safe_threads);
     return JNI_TRUE;
 }
 
@@ -181,6 +185,334 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeUnload(
     LOGI("Model unloaded successfully");
 }
 
+static std::string run_generation_locked(
+    JNIEnv* env,
+    const std::string& prompt_text,
+    const std::string& grammar_str,
+    int max_tokens,
+    bool stop_on_json,
+    jobject callback
+) {
+    try {
+        g_cancel_requested.store(false);
+
+        if (g_model == nullptr || g_ctx == nullptr || g_vocab == nullptr) {
+            return "{\"error\":\"Model not loaded\"}";
+        }
+
+        if (prompt_text.empty()) {
+            return "{\"error\":\"Empty prompt\"}";
+        }
+
+        // Clear KV cache/memory before every generation call for mobile stability
+        clear_kv_cache_locked();
+
+        const uint32_t n_ctx = llama_n_ctx(g_ctx);
+        if (n_ctx < 128) {
+            return "{\"error\":\"Invalid context window size\"}";
+        }
+
+        int n_tokens = -llama_tokenize(
+            g_vocab,
+            prompt_text.c_str(),
+            static_cast<int32_t>(prompt_text.length()),
+            nullptr,
+            0,
+            true,
+            true
+        );
+        if (n_tokens <= 0) {
+            return "{\"error\":\"Failed to calculate prompt token count\"}";
+        }
+
+        std::vector<llama_token> prompt_tokens(static_cast<size_t>(n_tokens));
+        if (llama_tokenize(
+                g_vocab,
+                prompt_text.c_str(),
+                static_cast<int32_t>(prompt_text.length()),
+                prompt_tokens.data(),
+                static_cast<int32_t>(prompt_tokens.size()),
+                true,
+                true) < 0) {
+            return "{\"error\":\"Prompt tokenization failed\"}";
+        }
+
+        // Guard prompt length: truncate cleanly from the middle if >= n_ctx - 64
+        const int max_prompt_tokens = static_cast<int>(n_ctx) - 64;
+        if (static_cast<int>(prompt_tokens.size()) >= max_prompt_tokens) {
+            const int target_tokens = std::max(64, max_prompt_tokens - 1);
+            const int head_keep = std::min(192, target_tokens / 3);
+            const int tail_keep = target_tokens - head_keep;
+            std::vector<llama_token> truncated;
+            truncated.reserve(static_cast<size_t>(target_tokens));
+            truncated.insert(truncated.end(), prompt_tokens.begin(), prompt_tokens.begin() + head_keep);
+            truncated.insert(truncated.end(), prompt_tokens.end() - tail_keep, prompt_tokens.end());
+            LOGI("Truncated prompt from %zu to %zu tokens (n_ctx=%u)", prompt_tokens.size(), truncated.size(), n_ctx);
+            prompt_tokens.swap(truncated);
+            n_tokens = static_cast<int>(prompt_tokens.size());
+        }
+
+        const int requested_limit = max_tokens > 0 ? max_tokens : 384;
+        const int remaining_ctx = static_cast<int>(n_ctx) - n_tokens;
+        const int limit = std::min(requested_limit, std::max(1, remaining_ctx));
+
+        // Prefill in chunks <= n_batch (never exceed n_batch in a single llama_decode call)
+        const uint32_t ctx_batch = llama_n_batch(g_ctx);
+        const int chunk_size = static_cast<int>(std::min<uint32_t>(ctx_batch > 0 ? ctx_batch : 256, 256));
+        for (int offset = 0; offset < n_tokens; offset += chunk_size) {
+            if (g_cancel_requested.load()) {
+                clear_kv_cache_locked();
+                return "{\"error\":\"Generation cancelled\"}";
+            }
+            const int cur_eval = std::min(chunk_size, n_tokens - offset);
+            llama_batch batch = llama_batch_init(cur_eval, 0, 1);
+            if (batch.token == nullptr || batch.pos == nullptr || batch.n_seq_id == nullptr ||
+                batch.seq_id == nullptr || batch.logits == nullptr) {
+                llama_batch_free(batch);
+                clear_kv_cache_locked();
+                return "{\"error\":\"Failed to allocate prompt batch\"}";
+            }
+
+            for (int i = 0; i < cur_eval; ++i) {
+                const int tok_idx = offset + i;
+                batch.token[i] = prompt_tokens[static_cast<size_t>(tok_idx)];
+                batch.pos[i] = static_cast<llama_pos>(tok_idx);
+                batch.n_seq_id[i] = 1;
+                if (batch.seq_id[i] != nullptr) {
+                    batch.seq_id[i][0] = 0;
+                }
+                batch.logits[i] = (tok_idx == n_tokens - 1) ? 1 : 0;
+            }
+            batch.n_tokens = static_cast<int32_t>(cur_eval);
+
+            if (llama_decode(g_ctx, batch) != 0) {
+                llama_batch_free(batch);
+                clear_kv_cache_locked();
+                return "{\"error\":\"Prompt decode failed\"}";
+            }
+            llama_batch_free(batch);
+        }
+
+        auto sparams = llama_sampler_chain_default_params();
+        llama_sampler* smpl = llama_sampler_chain_init(sparams);
+        if (smpl == nullptr) {
+            clear_kv_cache_locked();
+            return "{\"error\":\"Failed to initialize sampler chain\"}";
+        }
+
+        llama_sampler* penalty_smpl = llama_sampler_init_penalties(
+            llama_vocab_n_tokens(g_vocab),
+            64,
+            1.12f,
+            0.0f,
+            0.0f
+        );
+        if (penalty_smpl != nullptr) {
+            llama_sampler_chain_add(smpl, penalty_smpl);
+        }
+
+        llama_sampler* top_k_smpl = llama_sampler_init_top_k(40);
+        if (top_k_smpl != nullptr) {
+            llama_sampler_chain_add(smpl, top_k_smpl);
+        }
+
+        llama_sampler* top_p_smpl = llama_sampler_init_top_p(0.90f, 1);
+        if (top_p_smpl != nullptr) {
+            llama_sampler_chain_add(smpl, top_p_smpl);
+        }
+
+        llama_sampler* temp_smpl = llama_sampler_init_temp(stop_on_json ? 0.20f : 0.65f);
+        if (temp_smpl != nullptr) {
+            llama_sampler_chain_add(smpl, temp_smpl);
+        }
+
+        if (!grammar_str.empty() && grammar_str != "NO_THINK") {
+            llama_sampler* grammar_smpl = llama_sampler_init_grammar(g_vocab, grammar_str.c_str(), "root");
+            if (grammar_smpl != nullptr) {
+                llama_sampler_chain_add(smpl, grammar_smpl);
+            }
+        }
+
+        llama_sampler* dist_smpl = llama_sampler_init_dist(LLAMA_DEFAULT_SEED);
+        if (dist_smpl != nullptr) {
+            llama_sampler_chain_add(smpl, dist_smpl);
+        } else {
+            llama_sampler_free(smpl);
+            clear_kv_cache_locked();
+            return "{\"error\":\"Failed to initialize dist sampler\"}";
+        }
+
+        jmethodID on_token_mid = nullptr;
+        if (callback != nullptr && env != nullptr) {
+            jclass cb_cls = env->GetObjectClass(callback);
+            if (cb_cls != nullptr) {
+                on_token_mid = env->GetMethodID(cb_cls, "onToken", "(Ljava/lang/String;)V");
+                env->DeleteLocalRef(cb_cls);
+            }
+        }
+
+        std::string output_str;
+        bool saw_open_brace = false;
+        bool in_string = false;
+        bool escape_next = false;
+        int brace_depth = 0;
+        size_t scan_idx = 0;
+        bool passed_think = false;
+        bool was_cancelled = false;
+
+        for (int i = 0; i < limit; ++i) {
+            if (g_cancel_requested.load()) {
+                was_cancelled = true;
+                break;
+            }
+            const llama_pos next_pos = static_cast<llama_pos>(n_tokens + i);
+            if (static_cast<uint32_t>(next_pos) >= n_ctx) {
+                break;
+            }
+
+            llama_token new_token = llama_sampler_sample(smpl, g_ctx, -1);
+            llama_sampler_accept(smpl, new_token);
+
+            if (llama_vocab_is_eog(g_vocab, new_token)) {
+                break;
+            }
+
+            char piece_buf[256];
+            int n_piece = llama_token_to_piece(g_vocab, new_token, piece_buf, sizeof(piece_buf), 0, true);
+            std::string piece;
+            if (n_piece > 0 && n_piece <= static_cast<int>(sizeof(piece_buf))) {
+                piece.assign(piece_buf, static_cast<size_t>(n_piece));
+                output_str.append(piece);
+            }
+
+            const size_t im_end_pos = output_str.find("<|im_end|>");
+            if (im_end_pos != std::string::npos) {
+                output_str.resize(im_end_pos);
+                break;
+            }
+            const size_t eot_pos = output_str.find("<|endoftext|>");
+            if (eot_pos != std::string::npos) {
+                output_str.resize(eot_pos);
+                break;
+            }
+
+            if (on_token_mid != nullptr && !piece.empty()) {
+                if (env->PushLocalFrame(8) == 0) {
+                    jstring j_piece = env->NewStringUTF(piece.c_str());
+                    if (j_piece != nullptr) {
+                        env->CallVoidMethod(callback, on_token_mid, j_piece);
+                    }
+                    env->PopLocalFrame(nullptr);
+                    if (env->ExceptionCheck()) {
+                        env->ExceptionClear();
+                    }
+                }
+            }
+
+            if (stop_on_json) {
+                const size_t first_non_ws = output_str.find_first_not_of(" \t\r\n");
+                const bool starts_with_think =
+                    (first_non_ws != std::string::npos && output_str.compare(first_non_ws, 7, "<think>") == 0);
+                const size_t think_end_pos =
+                    starts_with_think ? output_str.find("</think>", first_non_ws + 7) : std::string::npos;
+
+                if (starts_with_think && think_end_pos == std::string::npos && (i + 1) > 96) {
+                    LOGI("Hard <think> budget guard triggered at token %d", i + 1);
+                    break;
+                }
+
+                if (starts_with_think && think_end_pos != std::string::npos && !passed_think) {
+                    passed_think = true;
+                    scan_idx = think_end_pos + 8;
+                    saw_open_brace = false;
+                    in_string = false;
+                    escape_next = false;
+                    brace_depth = 0;
+                }
+
+                bool json_complete = false;
+                if (!starts_with_think || passed_think) {
+                    while (scan_idx < output_str.size()) {
+                        const char ch = output_str[scan_idx];
+                        if (escape_next) {
+                            escape_next = false;
+                        } else if (in_string) {
+                            if (ch == '\\') {
+                                escape_next = true;
+                            } else if (ch == '"') {
+                                in_string = false;
+                            }
+                        } else {
+                            if (ch == '"') {
+                                in_string = true;
+                            } else if (ch == '{') {
+                                saw_open_brace = true;
+                                ++brace_depth;
+                            } else if (ch == '}') {
+                                if (saw_open_brace) {
+                                    --brace_depth;
+                                    if (brace_depth <= 0) {
+                                        output_str.resize(scan_idx + 1);
+                                        json_complete = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        ++scan_idx;
+                    }
+                }
+                if (json_complete) {
+                    break;
+                }
+            }
+
+            llama_batch gen_batch = llama_batch_init(1, 0, 1);
+            if (gen_batch.token == nullptr || gen_batch.pos == nullptr || gen_batch.n_seq_id == nullptr ||
+                gen_batch.seq_id == nullptr || gen_batch.seq_id[0] == nullptr || gen_batch.logits == nullptr) {
+                llama_batch_free(gen_batch);
+                break;
+            }
+            gen_batch.token[0] = new_token;
+            gen_batch.pos[0] = next_pos;
+            gen_batch.n_seq_id[0] = 1;
+            gen_batch.seq_id[0][0] = 0;
+            gen_batch.logits[0] = 1;
+            gen_batch.n_tokens = 1;
+
+            if (g_cancel_requested.load()) {
+                llama_batch_free(gen_batch);
+                was_cancelled = true;
+                break;
+            }
+
+            int decode_res = llama_decode(g_ctx, gen_batch);
+            llama_batch_free(gen_batch);
+            if (decode_res != 0) {
+                LOGE("llama_decode failed during token generation (code=%d)", decode_res);
+                break;
+            }
+        }
+
+        llama_sampler_free(smpl);
+        if (was_cancelled) {
+            clear_kv_cache_locked();
+            return "{\"error\":\"Generation cancelled\"}";
+        }
+        return output_str;
+    } catch (const std::exception& e) {
+        g_last_error = std::string("Native exception: ") + e.what();
+        LOGE("%s", g_last_error.c_str());
+        clear_kv_cache_locked();
+        return std::string("{\"error\":\"") + e.what() + "\"}";
+    } catch (...) {
+        g_last_error = "Unknown native C++ exception";
+        LOGE("%s", g_last_error.c_str());
+        clear_kv_cache_locked();
+        return "{\"error\":\"Unknown native C++ exception\"}";
+    }
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
     JNIEnv* env,
@@ -203,16 +535,42 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
     std::string prompt_text(prompt_str);
     env->ReleaseStringUTFChars(prompt, prompt_str);
 
+    std::string grammar_str;
+    if (grammar_text != nullptr) {
+        const char* g_chars = env->GetStringUTFChars(grammar_text, nullptr);
+        if (g_chars != nullptr) {
+            grammar_str.assign(g_chars);
+            env->ReleaseStringUTFChars(grammar_text, g_chars);
+        }
+    }
+
     std::lock_guard<std::mutex> lock(g_llama_mutex);
-    g_cancel_requested.store(false);
+    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, true, nullptr);
+    return env->NewStringUTF(result.c_str());
+}
 
-    if (g_model == nullptr || g_ctx == nullptr || g_vocab == nullptr) {
-        return env->NewStringUTF("{\"error\":\"Model not loaded\"}");
+JNIEXPORT jstring JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStream(
+    JNIEnv* env,
+    jobject /* this */,
+    jstring prompt,
+    jstring grammar_text,
+    jint max_tokens,
+    jobject callback
+) {
+    if (env == nullptr) {
+        return nullptr;
+    }
+    if (prompt == nullptr) {
+        return env->NewStringUTF("{\"error\":\"Invalid prompt\"}");
     }
 
-    if (prompt_text.empty()) {
-        return env->NewStringUTF("{\"error\":\"Empty prompt\"}");
+    const char* prompt_str = env->GetStringUTFChars(prompt, nullptr);
+    if (!prompt_str) {
+        return env->NewStringUTF("{\"error\":\"Invalid prompt\"}");
     }
+    std::string prompt_text(prompt_str);
+    env->ReleaseStringUTFChars(prompt, prompt_str);
 
     std::string grammar_str;
     if (grammar_text != nullptr) {
@@ -223,281 +581,9 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
         }
     }
 
-    const int limit = max_tokens > 0 ? max_tokens : 384;
-    const uint32_t n_ctx = llama_n_ctx(g_ctx);
-    if (n_ctx == 0 || static_cast<uint32_t>(limit) >= n_ctx) {
-        return env->NewStringUTF("{\"error\":\"Invalid context window size\"}");
-    }
-
-    int n_tokens = -llama_tokenize(
-        g_vocab,
-        prompt_text.c_str(),
-        static_cast<int32_t>(prompt_text.length()),
-        nullptr,
-        0,
-        true,
-        true
-    );
-    if (n_tokens <= 0) {
-        return env->NewStringUTF("{\"error\":\"Failed to calculate prompt token count\"}");
-    }
-
-    if (static_cast<uint32_t>(n_tokens) >= (n_ctx - static_cast<uint32_t>(limit))) {
-        LOGE("Prompt token count %d exceeds safe context budget (n_ctx=%u, max_tokens=%d)", n_tokens, n_ctx, limit);
-        return env->NewStringUTF("{\"error\":\"Prompt exceeds context window\"}");
-    }
-
-    std::vector<llama_token> prompt_tokens(static_cast<size_t>(n_tokens));
-    if (llama_tokenize(
-            g_vocab,
-            prompt_text.c_str(),
-            static_cast<int32_t>(prompt_text.length()),
-            prompt_tokens.data(),
-            static_cast<int32_t>(prompt_tokens.size()),
-            true,
-            true) < 0) {
-        return env->NewStringUTF("{\"error\":\"Prompt tokenization failed\"}");
-    }
-
-    // Reuse KV cache for matching prefix (pins static system prompt 0..n_sys across steps)
-    int n_common = 0;
-    const int max_common = std::min(static_cast<int>(g_cached_tokens.size()), n_tokens - 1);
-    while (n_common < max_common &&
-           g_cached_tokens[static_cast<size_t>(n_common)] == prompt_tokens[static_cast<size_t>(n_common)]) {
-        ++n_common;
-    }
-
-    if (n_common > 0) {
-        llama_memory_t mem = llama_get_memory(g_ctx);
-        if (mem != nullptr) {
-            llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(n_common), -1);
-        } else {
-            n_common = 0;
-            clear_kv_cache_locked();
-        }
-    } else {
-        clear_kv_cache_locked();
-    }
-
-    const int n_eval = n_tokens - n_common;
-    const int chunk_size = 128;
-    for (int offset = 0; offset < n_eval; offset += chunk_size) {
-        if (g_cancel_requested.load()) {
-            clear_kv_cache_locked();
-            return env->NewStringUTF("{\"error\":\"Generation cancelled\"}");
-        }
-        const int cur_eval = std::min(chunk_size, n_eval - offset);
-        llama_batch batch = llama_batch_init(cur_eval, 0, 1);
-        if (batch.token == nullptr || batch.pos == nullptr || batch.n_seq_id == nullptr ||
-            batch.seq_id == nullptr || batch.logits == nullptr) {
-            llama_batch_free(batch);
-            clear_kv_cache_locked();
-            return env->NewStringUTF("{\"error\":\"Failed to allocate prompt batch\"}");
-        }
-
-        for (int i = 0; i < cur_eval; ++i) {
-            const int tok_idx = n_common + offset + i;
-            batch.token[i] = prompt_tokens[static_cast<size_t>(tok_idx)];
-            batch.pos[i] = static_cast<llama_pos>(tok_idx);
-            batch.n_seq_id[i] = 1;
-            if (batch.seq_id[i] != nullptr) {
-                batch.seq_id[i][0] = 0;
-            }
-            batch.logits[i] = (tok_idx == n_tokens - 1) ? 1 : 0;
-        }
-        batch.n_tokens = static_cast<int32_t>(cur_eval);
-
-        if (llama_decode(g_ctx, batch) != 0) {
-            llama_batch_free(batch);
-            clear_kv_cache_locked();
-            return env->NewStringUTF("{\"error\":\"Prompt decode failed\"}");
-        }
-        llama_batch_free(batch);
-    }
-    g_cached_tokens = prompt_tokens;
-
-    auto sparams = llama_sampler_chain_default_params();
-    llama_sampler* smpl = llama_sampler_chain_init(sparams);
-    if (smpl == nullptr) {
-        clear_kv_cache_locked();
-        return env->NewStringUTF("{\"error\":\"Failed to initialize sampler chain\"}");
-    }
-
-    llama_sampler* penalty_smpl = llama_sampler_init_penalties(
-        llama_vocab_n_tokens(g_vocab),
-        64,
-        1.12f,
-        0.0f,
-        0.0f
-    );
-    if (penalty_smpl != nullptr) {
-        llama_sampler_chain_add(smpl, penalty_smpl);
-    }
-
-    llama_sampler* top_k_smpl = llama_sampler_init_top_k(40);
-    if (top_k_smpl != nullptr) {
-        llama_sampler_chain_add(smpl, top_k_smpl);
-    }
-
-    llama_sampler* top_p_smpl = llama_sampler_init_top_p(0.90f, 1);
-    if (top_p_smpl != nullptr) {
-        llama_sampler_chain_add(smpl, top_p_smpl);
-    }
-
-    llama_sampler* temp_smpl = llama_sampler_init_temp(0.20f);
-    if (temp_smpl != nullptr) {
-        llama_sampler_chain_add(smpl, temp_smpl);
-    }
-
-    if (!grammar_str.empty() && grammar_str != "NO_THINK") {
-        llama_sampler* grammar_smpl = llama_sampler_init_grammar(g_vocab, grammar_str.c_str(), "root");
-        if (grammar_smpl != nullptr) {
-            llama_sampler_chain_add(smpl, grammar_smpl);
-        }
-    }
-
-    llama_sampler* dist_smpl = llama_sampler_init_dist(LLAMA_DEFAULT_SEED);
-    if (dist_smpl != nullptr) {
-        llama_sampler_chain_add(smpl, dist_smpl);
-    } else {
-        llama_sampler_free(smpl);
-        clear_kv_cache_locked();
-        return env->NewStringUTF("{\"error\":\"Failed to initialize dist sampler\"}");
-    }
-
-    std::string output_str;
-    bool saw_open_brace = false;
-    bool in_string = false;
-    bool escape_next = false;
-    int brace_depth = 0;
-    size_t scan_idx = 0;
-    bool passed_think = false;
-
-    bool was_cancelled = false;
-    for (int i = 0; i < limit; ++i) {
-        if (g_cancel_requested.load()) {
-            was_cancelled = true;
-            break;
-        }
-        const llama_pos next_pos = static_cast<llama_pos>(n_tokens + i);
-        if (static_cast<uint32_t>(next_pos) >= n_ctx) {
-            break;
-        }
-
-        llama_token new_token = llama_sampler_sample(smpl, g_ctx, -1);
-        llama_sampler_accept(smpl, new_token);
-
-        if (llama_vocab_is_eog(g_vocab, new_token)) {
-            break;
-        }
-
-        char piece_buf[256];
-        int n_piece = llama_token_to_piece(g_vocab, new_token, piece_buf, sizeof(piece_buf), 0, true);
-        if (n_piece > 0 && n_piece <= static_cast<int>(sizeof(piece_buf))) {
-            output_str.append(piece_buf, static_cast<size_t>(n_piece));
-        }
-
-        const size_t im_end_pos = output_str.find("<|im_end|>");
-        if (im_end_pos != std::string::npos) {
-            output_str.resize(im_end_pos);
-            break;
-        }
-        const size_t eot_pos = output_str.find("<|endoftext|>");
-        if (eot_pos != std::string::npos) {
-            output_str.resize(eot_pos);
-            break;
-        }
-
-        const size_t first_non_ws = output_str.find_first_not_of(" \t\r\n");
-        const bool starts_with_think =
-            (first_non_ws != std::string::npos && output_str.compare(first_non_ws, 7, "<think>") == 0);
-        const size_t think_end_pos =
-            starts_with_think ? output_str.find("</think>", first_non_ws + 7) : std::string::npos;
-
-        // Hard <think> token budget guard: break cleanly if unclosed after 96 tokens
-        if (starts_with_think && think_end_pos == std::string::npos && (i + 1) > 96) {
-            LOGI("Hard <think> budget guard triggered at token %d", i + 1);
-            break;
-        }
-
-        if (starts_with_think && think_end_pos != std::string::npos && !passed_think) {
-            passed_think = true;
-            scan_idx = think_end_pos + 8;
-            saw_open_brace = false;
-            in_string = false;
-            escape_next = false;
-            brace_depth = 0;
-        }
-
-        bool json_complete = false;
-        if (!starts_with_think || passed_think) {
-            while (scan_idx < output_str.size()) {
-                const char ch = output_str[scan_idx];
-                if (escape_next) {
-                    escape_next = false;
-                } else if (in_string) {
-                    if (ch == '\\') {
-                        escape_next = true;
-                    } else if (ch == '"') {
-                        in_string = false;
-                    }
-                } else {
-                    if (ch == '"') {
-                        in_string = true;
-                    } else if (ch == '{') {
-                        saw_open_brace = true;
-                        ++brace_depth;
-                    } else if (ch == '}') {
-                        if (saw_open_brace) {
-                            --brace_depth;
-                            if (brace_depth <= 0) {
-                                output_str.resize(scan_idx + 1);
-                                json_complete = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-                ++scan_idx;
-            }
-        }
-        if (json_complete) {
-            break;
-        }
-
-        llama_batch gen_batch = llama_batch_init(1, 0, 1);
-        if (gen_batch.token == nullptr || gen_batch.pos == nullptr || gen_batch.n_seq_id == nullptr ||
-            gen_batch.seq_id == nullptr || gen_batch.seq_id[0] == nullptr || gen_batch.logits == nullptr) {
-            llama_batch_free(gen_batch);
-            break;
-        }
-        gen_batch.token[0] = new_token;
-        gen_batch.pos[0] = next_pos;
-        gen_batch.n_seq_id[0] = 1;
-        gen_batch.seq_id[0][0] = 0;
-        gen_batch.logits[0] = 1;
-        gen_batch.n_tokens = 1;
-
-        if (g_cancel_requested.load()) {
-            llama_batch_free(gen_batch);
-            was_cancelled = true;
-            break;
-        }
-
-        int decode_res = llama_decode(g_ctx, gen_batch);
-        llama_batch_free(gen_batch);
-        if (decode_res != 0) {
-            break;
-        }
-    }
-
-    llama_sampler_free(smpl);
-    if (was_cancelled) {
-        clear_kv_cache_locked();
-        return env->NewStringUTF("{\"error\":\"Generation cancelled\"}");
-    }
-
-    return env->NewStringUTF(output_str.c_str());
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
+    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, false, callback);
+    return env->NewStringUTF(result.c_str());
 }
 
 } // extern "C"
