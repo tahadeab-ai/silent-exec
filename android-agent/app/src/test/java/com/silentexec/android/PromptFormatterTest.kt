@@ -53,11 +53,12 @@ class PromptFormatterTest {
             stepHistory = emptyList(),
             malformedOutput = unclosed
         )
-        assertTrue(healingPrompt.contains("/no_think"))
-        assertTrue(healingPrompt.contains("<|im_start|>assistant\n"))
+        assertFalse(healingPrompt.contains("/no_think"))
+        assertTrue(healingPrompt.endsWith("<|im_start|>assistant\n<think></think>\n{"))
 
         val nonThinkingPrompt = PromptFormatter.buildNonThinkingPrompt("Open YouTube")
-        assertTrue(nonThinkingPrompt.contains("/no_think"))
+        assertFalse(nonThinkingPrompt.contains("/no_think"))
+        assertTrue(nonThinkingPrompt.endsWith("<|im_start|>assistant\n<think></think>\n{"))
         assertFalse(PromptFormatter.ACTION_COMMAND_GBNF.isBlank())
         assertTrue(PromptFormatter.ACTION_COMMAND_GBNF.contains("multi-step-plan"))
         assertTrue(PromptFormatter.ACTION_COMMAND_GBNF.contains("action-cmd"))
@@ -75,7 +76,8 @@ class PromptFormatterTest {
             enableThinking = false
         )
         assertTrue(enPrompt.contains(englishGoal))
-        assertTrue(enPrompt.contains("/no_think"))
+        assertFalse(enPrompt.contains("/no_think"))
+        assertTrue(enPrompt.endsWith("<|im_start|>assistant\n<think></think>\n{"))
 
         val arPrompt = PromptFormatter.buildScreenAwarePrompt(
             userGoal = arabicGoal,
@@ -84,7 +86,8 @@ class PromptFormatterTest {
             enableThinking = false
         )
         assertTrue(arPrompt.contains(arabicGoal))
-        assertTrue(arPrompt.contains("/no_think"))
+        assertFalse(arPrompt.contains("/no_think"))
+        assertTrue(arPrompt.endsWith("<|im_start|>assistant\n<think></think>\n{"))
 
         val arDecomposed = CompoundIntentGuard.decompose(arabicGoal)
         assertTrue(arDecomposed.isCompound)
@@ -99,5 +102,35 @@ class PromptFormatterTest {
 
         val normalizedUrl = PromptFormatter.normalizeOpenUrlTarget("ابحث عن nlp", "Search YouTube for nlp")
         assertEquals("https://www.youtube.com/results?search_query=nlp", normalizedUrl)
+    }
+
+    @Test
+    fun testMultiTurnChatMLStripsPriorThinkAndNeverUsesNoThink() {
+        val history = listOf(
+            "user" to "What is 2+2?",
+            "assistant" to "<think>Simple arithmetic: 2+2 is 4.</think>\nThe answer is 4."
+        )
+        val promptNoThink = PromptFormatter.buildMultiTurnChatMLPrompt(
+            systemPrompt = "You are a helpful assistant.",
+            history = history,
+            currentUserQuery = "And what is 4+4?",
+            enableThinking = false,
+            contextLimitTokens = 8192
+        )
+        assertFalse(promptNoThink.contains("/no_think"))
+        assertFalse(promptNoThink.contains("Simple arithmetic"))
+        assertTrue(promptNoThink.contains("The answer is 4."))
+        assertTrue(promptNoThink.contains("<|im_start|>user\nAnd what is 4+4?<|im_end|>"))
+        assertTrue(promptNoThink.endsWith("<|im_start|>assistant\n<think></think>\n"))
+
+        val promptThink = PromptFormatter.buildMultiTurnChatMLPrompt(
+            systemPrompt = "You are a helpful assistant.",
+            history = history,
+            currentUserQuery = "And what is 4+4?",
+            enableThinking = true,
+            contextLimitTokens = 8192
+        )
+        assertTrue(promptThink.endsWith("<|im_start|>assistant\n"))
+        assertFalse(promptThink.endsWith("<think></think>\n"))
     }
 }

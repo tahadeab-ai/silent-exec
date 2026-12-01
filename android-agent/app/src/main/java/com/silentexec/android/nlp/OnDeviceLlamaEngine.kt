@@ -12,6 +12,17 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
+enum class KvCacheQuant(val modeId: Int, val label: String, val bytesPerElem: Double) {
+    FP16(0, "FP16", 2.0),
+    Q8_0(1, "Q8_0", 1.0),
+    Q4_0(2, "Q4_0", 0.5);
+
+    companion object {
+        fun fromString(value: String): KvCacheQuant =
+            entries.firstOrNull { it.name.equals(value.trim(), ignoreCase = true) } ?: Q8_0
+    }
+}
+
 /**
  * Real On-Device llama.cpp Inference Engine for SilentExec Android.
  * Communicates with `libllama_jni.so` compiled via NDK for fast arm64-v8a offline execution.
@@ -55,6 +66,12 @@ class OnDeviceLlamaEngine(
     private var configuredThreads: Int = 4
 
     @Volatile
+    var configuredContextSize: Int = 4096
+
+    @Volatile
+    var configuredKvQuant: KvCacheQuant = KvCacheQuant.Q8_0
+
+    @Volatile
     var strictGbnfGrammar: Boolean = false
 
     private val inferenceDispatcher = Executors.newSingleThreadExecutor { r ->
@@ -66,6 +83,9 @@ class OnDeviceLlamaEngine(
     }
 
     external fun nativeLoadModel(modelPath: String, threads: Int): Boolean
+    external fun nativeLoadModelWithConfig(modelPath: String, threads: Int, nCtx: Int, kvQuantMode: Int): Boolean
+    external fun nativeGetModelTrainCtx(): Int
+    external fun nativeGetActiveCtx(): Int
     external fun nativeGetLastError(): String
     external fun nativeIsLoaded(): Boolean
     external fun nativeCancelGeneration()
@@ -75,6 +95,13 @@ class OnDeviceLlamaEngine(
         prompt: String,
         grammarText: String,
         maxTokens: Int,
+        callback: TokenCallback?
+    ): String
+    external fun nativeGenerateStreamWithTemp(
+        prompt: String,
+        grammarText: String,
+        maxTokens: Int,
+        temperature: Float,
         callback: TokenCallback?
     ): String
 
@@ -143,11 +170,74 @@ class OnDeviceLlamaEngine(
     }
 
     /**
+     * Estimates KV-cache RAM in MB for a typical 1.7B-4B edge model (~28 layers, 8 KV heads * 128 dim).
+     */
+    fun estimateKvCacheRamMb(nCtx: Int, kvQuant: KvCacheQuant): Long {
+        val bytesPerToken = 2.0 * 28.0 * 1024.0 * kvQuant.bytesPerElem
+        return ((nCtx.toDouble() * bytesPerToken) / (1024.0 * 1024.0)).toLong().coerceAtLeast(8L)
+    }
+
+    /**
+     * Safely clamps requested `n_ctx` so estimated KV-cache does not exceed 70% of free device RAM.
+     * Returns Pair(safeNCtx, optionalWarningMessage).
+     */
+    fun clampContextForAvailableRam(requestedCtx: Int, kvQuant: KvCacheQuant): Pair<Int, String?> {
+        val clampedReq = requestedCtx.coerceIn(512, 262144)
+        val availMb = getFreeRamMb() ?: return clampedReq to null
+        val budgetMb = (availMb * 0.70).toLong().coerceAtLeast(128L)
+        val estMb = estimateKvCacheRamMb(clampedReq, kvQuant)
+        if (estMb <= budgetMb) {
+            return clampedReq to null
+        }
+        val presetsDesc = listOf(131072, 65536, 32768, 16384, 8192, 4096, 2048)
+        val safeCtx = presetsDesc.firstOrNull { it <= clampedReq && estimateKvCacheRamMb(it, kvQuant) <= budgetMb } ?: 2048
+        val warn = "Requested ${clampedReq / 1024}K ctx (~${estMb}MB KV) exceeds 70% of free RAM (${availMb}MB). Clamped to ${safeCtx / 1024}K."
+        CrashDiagnosticStore.recordEvent("RAM_GUARD", warn)
+        return safeCtx to warn
+    }
+
+    fun getActiveContextSize(): Int {
+        if (!isNativeLoaded || !isLoaded()) return configuredContextSize
+        return runCatching { nativeGetActiveCtx() }.getOrDefault(configuredContextSize).let {
+            if (it > 0) it else configuredContextSize
+        }
+    }
+
+    fun getModelTrainContextSize(): Int {
+        if (!isNativeLoaded || !isLoaded()) return 0
+        return runCatching { nativeGetModelTrainCtx() }.getOrDefault(0)
+    }
+
+    /**
+     * Reloads the active GGUF model with updated context size and KV cache quantization.
+     */
+    @Synchronized
+    fun reloadContextConfig(nCtx: Int, kvQuant: KvCacheQuant): Result<Pair<Int, String?>> = runCatching {
+        val (safeCtx, warning) = clampContextForAvailableRam(nCtx, kvQuant)
+        configuredContextSize = safeCtx
+        configuredKvQuant = kvQuant
+        val activeFile = configuredModelFile ?: return@runCatching (safeCtx to warning)
+        if (isLoaded()) {
+            val ok = loadModel(activeFile, configuredThreads, safeCtx, kvQuant)
+            if (!ok) {
+                val err = runCatching { nativeGetLastError() }.getOrDefault("Failed to reload context")
+                throw IllegalStateException(err)
+            }
+        }
+        safeCtx to warning
+    }
+
+    /**
      * Loads a quantized GGUF model into memory for fast inference.
      * Guarded with file checks (>= 5 MB) and JNI exception safety.
      */
     @Synchronized
-    fun loadModel(modelFile: File, threads: Int = 4): Boolean {
+    fun loadModel(
+        modelFile: File,
+        threads: Int = 4,
+        nCtx: Int = configuredContextSize,
+        kvQuant: KvCacheQuant = configuredKvQuant
+    ): Boolean {
         if (!isNativeLoaded) {
             CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Native library libllama_jni.so not loaded")
             return false
@@ -155,14 +245,21 @@ class OnDeviceLlamaEngine(
         if (validateModelFile(modelFile) != null) {
             return false
         }
+        val (safeCtx, warn) = clampContextForAvailableRam(nCtx, kvQuant)
+        if (warn != null) {
+            CrashDiagnosticStore.recordEvent("LLAMA_CTX_CLAMP", warn)
+        }
         configuredModelFile = modelFile
         configuredThreads = threads
+        configuredContextSize = safeCtx
+        configuredKvQuant = kvQuant
         CrashDiagnosticStore.updateRuntimeSnapshot(activeModel = modelFile.name)
-        CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loading ${modelFile.name} (threads=$threads)")
+        CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loading ${modelFile.name} (threads=$threads, n_ctx=$safeCtx, kv=${kvQuant.label})")
         return try {
-            val ok = nativeLoadModel(modelFile.absolutePath, threads)
+            val ok = nativeLoadModelWithConfig(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId)
             if (ok) {
-                CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loaded ${modelFile.name} OK (n_ctx=2048, n_batch=256)")
+                val actualCtx = runCatching { nativeGetActiveCtx() }.getOrDefault(safeCtx)
+                CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loaded ${modelFile.name} OK (n_ctx=$actualCtx, kv=${kvQuant.label})")
             } else {
                 val err = runCatching { nativeGetLastError() }.getOrDefault("unknown")
                 CrashDiagnosticStore.recordEvent("LLAMA_ERR", "Load failed for ${modelFile.name}: $err")
@@ -257,9 +354,16 @@ class OnDeviceLlamaEngine(
         return requestedGrammar.ifBlank { PromptFormatter.ACTION_COMMAND_GBNF }
     }
 
+    private fun prependPrefilledBraceIfNeeded(prompt: String, rawOutput: String): String {
+        if (!prompt.endsWith("{")) return rawOutput
+        val trimmed = rawOutput.trimStart()
+        if (trimmed.startsWith("{\"error\":") || trimmed.startsWith("{")) return rawOutput
+        return "{$rawOutput"
+    }
+
     /**
-     * Formats user query with zero-chatter ChatML prompt, runs mobile-safe inference
-     * (with GBNF disabled by default), extracts clean JSON, and parses into typed ActionCommand.
+     * Formats user query with zero-chatter ChatML prompt and `<think></think>\n{` prefill,
+     * runs mobile-safe inference, extracts clean JSON, and parses into typed ActionCommand.
      */
     override fun inferActionCommand(
         userQuery: String,
@@ -270,24 +374,28 @@ class OnDeviceLlamaEngine(
             ensureLoadedBlocking()
             checkAvailableRamOrThrow()
 
-            val effectiveMaxTokens = if (maxTokens > 0) maxTokens.coerceIn(64, 256) else 192
+            val effectiveMaxTokens = if (maxTokens > 0) maxTokens.coerceIn(64, 512) else 256
             val effectiveGrammar = resolveEffectiveGrammar(grammarText)
             val prompt = if (userQuery.contains("<|im_start|>")) {
                 userQuery
             } else {
                 PromptFormatter.buildChatMLPrompt(
                     userQuery = userQuery,
-                    enableThinking = false
+                    enableThinking = false,
+                    jsonPrefill = true
                 )
             }
             val startMs = System.currentTimeMillis()
             CrashDiagnosticStore.recordEvent(
                 "LLAMA_INFER",
-                "Start inferActionCommand (chars=${prompt.length}, gbnf=${effectiveGrammar.isNotEmpty()}, maxTok=$effectiveMaxTokens)"
+                "Start inferActionCommand (chars=${prompt.length}, gbnf=${effectiveGrammar.isNotEmpty()}, maxTok=$effectiveMaxTokens, prefillBrace=${prompt.endsWith("{")})"
             )
             val parsed = runBlocking(inferenceDispatcher) {
                 var rawOutput = try {
-                    nativeGenerateJson(prompt, effectiveGrammar, effectiveMaxTokens)
+                    prependPrefilledBraceIfNeeded(
+                        prompt,
+                        nativeGenerateJson(prompt, effectiveGrammar, effectiveMaxTokens)
+                    )
                 } catch (t: Throwable) {
                     CrashDiagnosticStore.recordEvent("LLAMA_ERR", "nativeGenerateJson threw: ${t.message}")
                     throw IllegalStateException("فشل تشغيل النموذج المحلي: ${t.message ?: "Unknown error"}", t)
@@ -296,9 +404,12 @@ class OnDeviceLlamaEngine(
                     throw IllegalStateException("تم إيقاف التوليد المحلي")
                 }
                 if (PromptFormatter.needsNonThinkingRetry(rawOutput)) {
-                    val retryPrompt = PromptFormatter.buildNonThinkingPrompt(userQuery)
+                    val retryPrompt = PromptFormatter.buildNonThinkingPrompt(userQuery, jsonPrefill = true)
                     rawOutput = try {
-                        nativeGenerateJson(retryPrompt, effectiveGrammar, effectiveMaxTokens)
+                        prependPrefilledBraceIfNeeded(
+                            retryPrompt,
+                            nativeGenerateJson(retryPrompt, effectiveGrammar, effectiveMaxTokens)
+                        )
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل إعادة المحاولة للنموذج المحلي: ${t.message ?: "Unknown error"}", t)
                     }
@@ -308,7 +419,10 @@ class OnDeviceLlamaEngine(
                     firstParse
                 } else {
                     val fallbackOutput = try {
-                        nativeGenerateJson(prompt, "", effectiveMaxTokens)
+                        prependPrefilledBraceIfNeeded(
+                            prompt,
+                            nativeGenerateJson(prompt, "", effectiveMaxTokens)
+                        )
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل تشغيل النموذج المحلي بدون GBNF: ${t.message ?: "Unknown error"}", t)
                     }
@@ -328,28 +442,32 @@ class OnDeviceLlamaEngine(
     }
 
     /**
-     * Streams chat tokens in real time from native `llama.cpp` via `nativeGenerateStream`.
+     * Streams chat tokens in real time from native `llama.cpp` via `nativeGenerateStreamWithTemp`.
+     * `maxTokens <= 0` means unlimited (bounded by active context window).
      */
     fun generateChatStream(
         prompt: String,
-        maxTokens: Int = 512,
+        maxTokens: Int = 2048,
+        temperature: Float = 0.7f,
         onToken: (String) -> Unit
     ): Result<String> {
         return runCatching {
             ensureLoadedBlocking()
             checkAvailableRamOrThrow()
 
-            val effectiveMaxTokens = maxTokens.coerceIn(64, 1024)
+            val effectiveMaxTokens = if (maxTokens <= 0) 262144 else maxTokens.coerceIn(64, 262144)
+            val effectiveTemp = temperature.coerceIn(0.0f, 1.5f)
             val startMs = System.currentTimeMillis()
             CrashDiagnosticStore.recordEvent(
                 "LLAMA_CHAT",
-                "Start stream (promptChars=${prompt.length}, maxTok=$effectiveMaxTokens)"
+                "Start stream (promptChars=${prompt.length}, maxTok=$effectiveMaxTokens, temp=$effectiveTemp)"
             )
             val raw = runBlocking(inferenceDispatcher) {
-                nativeGenerateStream(
+                nativeGenerateStreamWithTemp(
                     prompt = prompt,
                     grammarText = "",
                     maxTokens = effectiveMaxTokens,
+                    temperature = effectiveTemp,
                     callback = TokenCallback { tok -> onToken(tok) }
                 )
             }

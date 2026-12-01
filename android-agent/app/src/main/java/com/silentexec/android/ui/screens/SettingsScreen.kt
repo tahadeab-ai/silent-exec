@@ -44,11 +44,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.BuildConfig
+import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.components.LtrCodeBlock
 import com.silentexec.android.ui.components.LtrTechnicalBanner
+import com.silentexec.android.ui.components.formatCompactTokens
 import com.silentexec.android.ui.theme.SilentExecColors
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -62,6 +64,12 @@ fun SettingsScreen(
     onSetThinkingMode: (Boolean) -> Unit,
     onSetSafeMode: (Boolean) -> Unit,
     onSetStrictGbnfGrammar: (Boolean) -> Unit = {},
+    contextWindowSize: Int = AppSettings.DEFAULT_CONTEXT_WINDOW_SIZE,
+    maxOutputTokens: Int = AppSettings.DEFAULT_MAX_OUTPUT_TOKENS,
+    kvCacheQuant: String = AppSettings.DEFAULT_KV_CACHE_QUANT,
+    onSetContextWindow: (Int) -> Unit = {},
+    onSetMaxOutputTokens: (Int) -> Unit = {},
+    onSetKvCacheQuant: (String) -> Unit = {},
     onRefreshDiagnostics: () -> Unit = {},
     onCopyDiagnosticReport: () -> Unit = {},
     onClearCrashLog: () -> Unit = {},
@@ -201,6 +209,62 @@ fun SettingsScreen(
                             checked = state.strictGbnfGrammar,
                             onCheckedChange = onSetStrictGbnfGrammar
                         )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = if (ar) "نافذة السياق (n_ctx)" else "Context Window (n_ctx)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AppSettings.CONTEXT_PRESETS.forEach { preset ->
+                            FilterChip(
+                                selected = contextWindowSize == preset,
+                                onClick = { onSetContextWindow(preset) },
+                                label = { Text(formatCompactTokens(preset)) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = if (ar) "الحد الأقصى للإخراج (Max Output)" else "Max Output Tokens",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AppSettings.MAX_OUTPUT_PRESETS.forEach { preset ->
+                            FilterChip(
+                                selected = maxOutputTokens == preset,
+                                onClick = { onSetMaxOutputTokens(preset) },
+                                label = {
+                                    Text(if (preset == 0) (if (ar) "غير محدود" else "Unlimited") else preset.toString())
+                                }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = if (ar) "تكميم ذاكرة KV (llama.cpp)" else "KV Cache Quantization (llama.cpp)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AppSettings.KV_QUANT_PRESETS.forEach { quant ->
+                            FilterChip(
+                                selected = kvCacheQuant.equals(quant, ignoreCase = true),
+                                onClick = { onSetKvCacheQuant(quant) },
+                                label = { Text(quant) }
+                            )
+                        }
                     }
                 }
             }

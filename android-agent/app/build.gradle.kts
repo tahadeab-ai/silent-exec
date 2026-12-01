@@ -14,8 +14,8 @@ android {
         applicationId = "com.silentexec.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "5.2.0"
+        versionCode = 18
+        versionName = "5.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CACTUS_TELEMETRY", "\"0\"")
@@ -96,6 +96,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

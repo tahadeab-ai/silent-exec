@@ -1,5 +1,9 @@
 package com.silentexec.android.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -15,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -26,25 +29,32 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material3.AssistChip
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -52,31 +62,31 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.silentexec.android.core.AttachmentKind
+import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.ui.AgentUiState
-import com.silentexec.android.ui.ChatMessage
-import com.silentexec.android.ui.ChatRole
 import com.silentexec.android.ui.ChatUiState
+import com.silentexec.android.ui.components.ChatParametersSheet
+import com.silentexec.android.ui.components.ContextUsageBar
 import com.silentexec.android.ui.components.LtrTechnicalBanner
+import com.silentexec.android.ui.components.ProChatMessageItem
 import com.silentexec.android.ui.theme.SilentExecColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,15 +102,43 @@ fun ChatScreen(
     onSelectSession: (String) -> Unit,
     onClearSessions: () -> Unit,
     onCopyText: (String) -> Unit,
+    onAttachDocument: (Uri) -> Unit = {},
+    onAttachImage: (Uri) -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
+    onSetThinkingMode: (Boolean) -> Unit = {},
+    onSetContextWindow: (Int) -> Unit = {},
+    onSetMaxOutputTokens: (Int) -> Unit = {},
+    onSetKvCacheQuant: (String) -> Unit = {},
+    onSetTemperature: (Float) -> Unit = {},
+    onSetSystemPrompt: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ar = agentState.isArabic
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
+    var showAttachMenu by remember { mutableStateOf(false) }
 
-    LaunchedEffect(chatState.messages.size, chatState.messages.lastOrNull()?.content?.length) {
+    val docPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onAttachDocument(uri)
+    }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onAttachImage(uri)
+    }
+
+    val lastMsg = chatState.messages.lastOrNull()
+    LaunchedEffect(chatState.messages.size, lastMsg?.content?.length, lastMsg?.reasoningContent?.length) {
         if (chatState.messages.isNotEmpty()) {
-            listState.scrollToItem(chatState.messages.size - 1)
+            val lastIdx = chatState.messages.lastIndex
+            val layoutInfo = listState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (chatState.isStreaming || lastVisible >= (lastIdx - 2)) {
+                listState.scrollToItem(lastIdx)
+            }
         }
     }
 
@@ -109,155 +147,117 @@ fun ChatScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Top Bar: Shared Engine/Mode Switcher Pill + Sessions + New Chat
+        // Top Bar: Engine/Model Switcher + Parameters + History + New Chat
         Surface(
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = onOpenEngineSwitcher,
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.weight(1f)
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Surface(
+                        onClick = onOpenEngineSwitcher,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Box(modifier = Modifier.weight(1f)) {
-                            LtrTechnicalBanner(
-                                text = agentState.activeProviderLabel.ifBlank { "Local / Cloud" },
-                                containerColor = Color.Transparent,
-                                contentColor = MaterialTheme.colorScheme.onSurface
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                LtrTechnicalBanner(
+                                    text = agentState.activeProviderLabel.ifBlank { "Local / Cloud" },
+                                    containerColor = Color.Transparent,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
+                    }
+
+                    IconButton(
+                        onClick = { chatState.showParametersSheet = true },
+                        modifier = Modifier.size(36.dp)
+                    ) {
                         Icon(
-                            imageVector = Icons.Default.ExpandMore,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = if (ar) "إعدادات السياق" else "Chat Parameters",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { chatState.showSessionSwitcher = true },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = if (ar) "سجل المحادثات" else "Chat History",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onNewChat,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AddComment,
+                            contentDescription = if (ar) "محادثة جديدة" else "New Chat",
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
 
-                IconButton(
-                    onClick = { chatState.showSessionSwitcher = true },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.History,
-                        contentDescription = if (ar) "سجل المحادثات" else "Chat History",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                IconButton(
-                    onClick = onNewChat,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AddComment,
-                        contentDescription = if (ar) "محادثة جديدة" else "New Chat",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
+                // Live Context Usage Bar
+                ContextUsageBar(
+                    usedTokens = chatState.estimatedUsedTokens(),
+                    limitTokens = chatState.contextWindowSize,
+                    warning = chatState.contextWarning,
+                    isArabic = ar
+                )
             }
         }
 
-        // 1-Tap Model Diagnostics Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            AssistChip(
-                onClick = {
-                    if (!chatState.isStreaming) {
-                        onSendMessage("Reply with OK and 2+2=?")
-                    }
-                },
-                leadingIcon = {
-                    Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
-                },
-                label = { Text(if (ar) "اختبار النموذج" else "Test Model") }
-            )
-            AssistChip(
-                onClick = {
-                    if (!chatState.isStreaming) {
-                        onSendMessage(
-                            "Respond ONLY with valid JSON matching this schema: " +
-                                "{\"thought\":\"Open YouTube\",\"action\":\"open_android_app\",\"target\":\"YouTube\",\"platform\":\"android\",\"confidence\":0.95}"
-                        )
-                    }
-                },
-                leadingIcon = {
-                    Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(16.dp))
-                },
-                label = { Text(if (ar) "اختبار JSON السريع" else "Quick JSON Test") }
-            )
-        }
-
-        // Message Stream
+        // Message Stream or 4-Card Empty Starter Grid
         Box(modifier = Modifier.weight(1f)) {
             if (chatState.messages.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(44.dp)
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = if (ar) "محادثة SilentExec المباشرة" else "SilentExec Direct Chat",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = if (ar) {
-                            "اختبر النموذج المحلي (llama.cpp) أو السحابي مباشرة مع بث فوري للرموز وقياس السرعة"
-                        } else {
-                            "Test local llama.cpp or Cloud models directly with token streaming & live telemetry"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                EmptyChatStarterGrid(
+                    isArabic = ar,
+                    onPickStarter = { prompt ->
+                        if (!chatState.isStreaming) onSendMessage(prompt)
+                    }
+                )
             } else {
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(chatState.messages, key = { it.id }) { msg ->
-                        ChatMessageBubble(
+                        ProChatMessageItem(
                             message = msg,
                             isArabic = ar,
                             isStreamingGlobal = chatState.isStreaming,
@@ -272,6 +272,66 @@ fun ChatScreen(
             }
         }
 
+        // Attachment Preview Chips + Vision Notice
+        if (chatState.pendingAttachments.isNotEmpty()) {
+            val hasImage = chatState.pendingAttachments.any { it.kind == AttachmentKind.IMAGE }
+            val isLocalTextOnly = agentState.inferenceSource == InferenceSource.OFFLINE
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    chatState.pendingAttachments.forEach { att ->
+                        InputChip(
+                            selected = true,
+                            onClick = {},
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (att.kind == AttachmentKind.IMAGE) Icons.Default.Image else Icons.Default.Description,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = att.formattedSummary(),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { onRemoveAttachment(att.id) },
+                                    modifier = Modifier.size(18.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp))
+                                }
+                            }
+                        )
+                    }
+                }
+                if (hasImage && isLocalTextOnly) {
+                    Text(
+                        text = if (ar) {
+                            "ملاحظة: النموذج المحلي نصي فقط؛ استخدم مزود سحابي (مثل Gemini) لتحليل الصور."
+                        } else {
+                            "Note: Local GGUF is text-only; switch to a Cloud Vision provider (e.g. Gemini) to analyze images."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilentExecColors.Warning,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
+        }
+
         // Composer Bar
         Surface(
             color = MaterialTheme.colorScheme.surface,
@@ -281,16 +341,53 @@ fun ChatScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Box {
+                    IconButton(
+                        onClick = { showAttachMenu = true },
+                        enabled = !chatState.isStreaming,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = if (ar) "إرفاق ملف أو صورة" else "Attach file or image",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showAttachMenu,
+                        onDismissRequest = { showAttachMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (ar) "إرفاق مستند (PDF / نص / كود)" else "Attach Document (PDF / Text / Code)") },
+                            leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
+                            onClick = {
+                                showAttachMenu = false
+                                docPickerLauncher.launch(arrayOf("application/pdf", "text/*"))
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (ar) "إرفاق صورة" else "Attach Image") },
+                            leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
+                            onClick = {
+                                showAttachMenu = false
+                                imagePickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = chatState.composerText,
                     onValueChange = { chatState.composerText = it },
                     placeholder = {
                         Text(
-                            text = if (ar) "اكتب رسالتك أو اختبارك هنا..." else "Ask anything or test your model...",
+                            text = if (ar) "اكتب رسالتك هنا..." else "Message SilentExec...",
                             style = MaterialTheme.typography.bodyMedium
                         )
                     },
@@ -298,7 +395,7 @@ fun ChatScreen(
                         textDirection = TextDirection.Content
                     ),
                     maxLines = 5,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(20.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
                         unfocusedBorderColor = MaterialTheme.colorScheme.outline
@@ -307,15 +404,16 @@ fun ChatScreen(
                     keyboardActions = KeyboardActions(
                         onSend = {
                             val text = chatState.composerText.trim()
-                            if (text.isNotEmpty() && !chatState.isStreaming) {
+                            if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) && !chatState.isStreaming) {
                                 chatState.composerText = ""
-                                onSendMessage(text)
+                                onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
                             }
                         }
                     ),
                     modifier = Modifier.weight(1f)
                 )
 
+                val canSend = chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty()
                 if (chatState.isStreaming) {
                     FilledIconButton(
                         onClick = onStopStreaming,
@@ -323,7 +421,7 @@ fun ChatScreen(
                             containerColor = SilentExecColors.Error
                         ),
                         shape = CircleShape,
-                        modifier = Modifier.size(46.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Stop,
@@ -335,14 +433,14 @@ fun ChatScreen(
                     FilledIconButton(
                         onClick = {
                             val text = chatState.composerText.trim()
-                            if (text.isNotEmpty()) {
+                            if (canSend) {
                                 chatState.composerText = ""
-                                onSendMessage(text)
+                                onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
                             }
                         },
-                        enabled = chatState.composerText.isNotBlank(),
+                        enabled = canSend,
                         shape = CircleShape,
-                        modifier = Modifier.size(46.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
@@ -352,6 +450,21 @@ fun ChatScreen(
                 }
             }
         }
+    }
+
+    if (chatState.showParametersSheet) {
+        ChatParametersSheet(
+            chatState = chatState,
+            thinkingModeEnabled = agentState.thinkingModeEnabled,
+            isArabic = ar,
+            onSetThinkingMode = onSetThinkingMode,
+            onSetContextWindow = onSetContextWindow,
+            onSetMaxOutputTokens = onSetMaxOutputTokens,
+            onSetKvCacheQuant = onSetKvCacheQuant,
+            onSetTemperature = onSetTemperature,
+            onSetSystemPrompt = onSetSystemPrompt,
+            onDismiss = { chatState.showParametersSheet = false }
+        )
     }
 
     if (chatState.showSessionSwitcher) {
@@ -450,213 +563,135 @@ fun ChatScreen(
 }
 
 @Composable
-private fun ChatMessageBubble(
-    message: ChatMessage,
+private fun EmptyChatStarterGrid(
     isArabic: Boolean,
-    isStreamingGlobal: Boolean,
-    onCopy: (String) -> Unit,
-    onRegenerate: () -> Unit
+    onPickStarter: (String) -> Unit
 ) {
-    val isUser = message.role == ChatRole.USER
-    val isError = message.role == ChatRole.SYSTEM_ERROR
-
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = when {
-                    isUser -> MaterialTheme.colorScheme.primaryContainer
-                    isError -> SilentExecColors.Error.copy(alpha = 0.12f)
-                    else -> MaterialTheme.colorScheme.surface
-                }
-            ),
-            border = BorderStroke(
-                1.dp,
-                when {
-                    isUser -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                    isError -> SilentExecColors.Error.copy(alpha = 0.45f)
-                    else -> MaterialTheme.colorScheme.outline
-                }
-            ),
-            modifier = Modifier.widthIn(max = 340.dp)
+        Icon(
+            imageVector = Icons.Default.AutoAwesome,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(40.dp)
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = if (isArabic) "محادثة SilentExec" else "SilentExec Chat",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = if (isArabic) {
+                "ذاكرة متعددة الأدوار، سياق حتى 256K، ودعم الملفات والرموز البرمجية"
+            } else {
+                "Multi-turn memory, up to 256K context, PDF/code attachments & live streaming"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(20.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                if (isUser || isError) {
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            textDirection = TextDirection.Content
-                        ),
-                        color = if (isError) SilentExecColors.Error else MaterialTheme.colorScheme.onPrimaryContainer
+            StarterCard(
+                icon = Icons.Default.Speed,
+                title = if (isArabic) "اختبار النموذج" else "Test Model",
+                subtitle = if (isArabic) "تحقق سريع من السرعة" else "Quick speed check",
+                onClick = { onPickStarter("Reply with OK and 2+2=?") },
+                modifier = Modifier.weight(1f)
+            )
+            StarterCard(
+                icon = Icons.Default.Code,
+                title = if (isArabic) "اختبار JSON" else "Quick JSON Test",
+                subtitle = if (isArabic) "فحص إخراج الوكيل" else "Verify Agent JSON",
+                onClick = {
+                    onPickStarter(
+                        "Respond ONLY with valid JSON matching this schema: " +
+                            "{\"thought\":\"Open YouTube\",\"action\":\"open_android_app\",\"target\":\"YouTube\",\"platform\":\"android\",\"confidence\":0.95}"
                     )
-                } else {
-                    val displayText = if (message.content.isEmpty() && message.isStreaming) {
-                        if (isArabic) "جاري التوليد..." else "Generating..."
-                    } else {
-                        message.content
-                    }
-                    MarkdownMessageContent(
-                        markdown = displayText,
-                        onCopyCode = onCopy
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            StarterCard(
+                icon = Icons.Default.Psychology,
+                title = if (isArabic) "شرح مفهوم" else "Explain a Concept",
+                subtitle = if (isArabic) "شرح مبسط مع أمثلة" else "Clear breakdown",
+                onClick = {
+                    onPickStarter(
+                        if (isArabic) "اشرح لي آلية عمل الانتباه (Attention) في النماذج اللغوية باختصار مع مثال."
+                        else "Explain how KV cache quantization works in LLMs with a concise example."
                     )
-                }
-            }
-        }
-
-        // Telemetry & Actions for Assistant messages
-        if (message.role == ChatRole.ASSISTANT) {
-            message.telemetry?.let { telemetry ->
-                Spacer(Modifier.height(4.dp))
-                LtrTechnicalBanner(text = telemetry.formatBadge())
-            }
-            if (!message.isStreaming && message.content.isNotBlank()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = { onCopy(message.content) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (isArabic) "نسخ" else "Copy", style = MaterialTheme.typography.labelSmall)
-                    }
-                    if (!isStreamingGlobal) {
-                        TextButton(
-                            onClick = onRegenerate,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (isArabic) "إعادة توليد" else "Regenerate", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private sealed interface MarkdownSegment {
-    data class TextBlock(val text: String) : MarkdownSegment
-    data class CodeBlock(val language: String, val code: String) : MarkdownSegment
-}
-
-private fun parseMarkdownSegments(input: String): List<MarkdownSegment> {
-    val segments = mutableListOf<MarkdownSegment>()
-    val regex = Regex("```([a-zA-Z0-9_-]*)\\n?([\\s\\S]*?)```")
-    var lastIndex = 0
-    for (match in regex.findAll(input)) {
-        if (match.range.first > lastIndex) {
-            val textPart = input.substring(lastIndex, match.range.first).trim()
-            if (textPart.isNotEmpty()) segments.add(MarkdownSegment.TextBlock(textPart))
-        }
-        val lang = match.groupValues[1].trim().ifEmpty { "code" }
-        val code = match.groupValues[2].trimEnd()
-        segments.add(MarkdownSegment.CodeBlock(lang, code))
-        lastIndex = match.range.last + 1
-    }
-    if (lastIndex < input.length) {
-        val tail = input.substring(lastIndex).trim()
-        if (tail.isNotEmpty()) segments.add(MarkdownSegment.TextBlock(tail))
-    }
-    if (segments.isEmpty()) {
-        segments.add(MarkdownSegment.TextBlock(input))
-    }
-    return segments
-}
-
-private fun formatInlineMarkdown(text: String): AnnotatedString {
-    val lines = text.lines()
-    return buildAnnotatedString {
-        lines.forEachIndexed { idx, rawLine ->
-            val line = when {
-                rawLine.trimStart().startsWith("- ") -> "• " + rawLine.trimStart().removePrefix("- ")
-                rawLine.trimStart().startsWith("* ") -> "• " + rawLine.trimStart().removePrefix("* ")
-                else -> rawLine
-            }
-            var pos = 0
-            val boldRegex = Regex("\\*\\*(.+?)\\*\\*")
-            for (m in boldRegex.findAll(line)) {
-                if (m.range.first > pos) {
-                    append(line.substring(pos, m.range.first))
-                }
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                    append(m.groupValues[1])
-                }
-                pos = m.range.last + 1
-            }
-            if (pos < line.length) {
-                append(line.substring(pos))
-            }
-            if (idx < lines.lastIndex) append("\n")
+                },
+                modifier = Modifier.weight(1f)
+            )
+            StarterCard(
+                icon = Icons.Default.Code,
+                title = if (isArabic) "كتابة كود" else "Write Code",
+                subtitle = if (isArabic) "كود نظيف مع الشرح" else "Clean snippet & notes",
+                onClick = {
+                    onPickStarter(
+                        if (isArabic) "اكتب دالة Kotlin لفرز قائمة مهام حسب الأولوية."
+                        else "Write a clean Kotlin coroutine retry helper with exponential backoff."
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
 
 @Composable
-private fun MarkdownMessageContent(
-    markdown: String,
-    onCopyCode: (String) -> Unit
+private fun StarterCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val segments = parseMarkdownSegments(markdown)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        segments.forEach { seg ->
-            when (seg) {
-                is MarkdownSegment.TextBlock -> {
-                    Text(
-                        text = formatInlineMarkdown(seg.text),
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            textDirection = TextDirection.Content
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                is MarkdownSegment.CodeBlock -> {
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = seg.language,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontFamily = FontFamily.Monospace
-                                    )
-                                    TextButton(
-                                        onClick = { onCopyCode(seg.code) },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                    ) {
-                                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Copy", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                                Text(
-                                    text = seg.code,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = FontFamily.Monospace
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+    Card(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

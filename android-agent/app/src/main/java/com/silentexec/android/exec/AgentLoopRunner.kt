@@ -384,15 +384,22 @@ class AgentLoopRunner(
                 toolSummary = toolSummary,
                 planSummary = planSummary,
                 sessionNotes = combinedNotes,
-                enableThinking = false
+                enableThinking = false,
+                jsonPrefill = true
             )
 
             LiveOverlayController.updateStatus("Step $currentStepIndex: Thinking...")
             val rawDecision = try {
                 obtainDecisionWithTimeout(prompt, cleanGoal, stepIndex = currentStepIndex)
             } catch (e: Exception) {
-                LiveOverlayController.updateStatus("Error: ${e.message ?: "Decision failed"}")
-                onUpdate(AgentStepUpdate.StepFailed(currentStepIndex, maxSteps, "Decision failed: ${e.message}"))
+                val detail = buildString {
+                    append(e.message ?: "Decision failed")
+                    e.cause?.message?.takeIf { it.isNotBlank() && it != e.message }?.let {
+                        append(" | Cause: ").append(it)
+                    }
+                }
+                LiveOverlayController.updateStatus("Error: $detail")
+                onUpdate(AgentStepUpdate.StepFailed(currentStepIndex, maxSteps, detail))
                 return
             }
 
@@ -886,7 +893,7 @@ class AgentLoopRunner(
             val res = llamaEngine.inferActionCommand(
                 userQuery = prompt,
                 grammarText = gbnf,
-                maxTokens = 192
+                maxTokens = 256
             )
             val cmd = res.getOrThrow()
             return ActionJson.toJson(cmd)
@@ -896,7 +903,7 @@ class AgentLoopRunner(
             val res = llamaEngine.inferActionCommand(
                 userQuery = prompt,
                 grammarText = gbnf,
-                maxTokens = 192
+                maxTokens = 256
             )
             val cmd = res.getOrThrow()
             return ActionJson.toJson(cmd)

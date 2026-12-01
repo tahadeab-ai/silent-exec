@@ -48,14 +48,62 @@ static void release_llama_state_locked() {
     g_vocab = nullptr;
 }
 
-extern "C" {
+static bool init_context_with_config_locked(
+    int safe_threads,
+    int requested_ctx,
+    int kv_quant_mode
+) {
+    uint32_t safe_ctx = static_cast<uint32_t>(std::clamp(requested_ctx, 512, 262144));
 
-JNIEXPORT jboolean JNICALL
-Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeLoadModel(
+    auto build_params = [&](uint32_t ctx_len, int q_mode) -> llama_context_params {
+        llama_context_params p = llama_context_default_params();
+        p.n_ctx = ctx_len;
+        p.n_batch = 256;
+        p.n_ubatch = 256;
+        p.n_threads = safe_threads;
+        p.n_threads_batch = safe_threads;
+        if (q_mode == 2) {
+            p.type_k = GGML_TYPE_Q4_0;
+            p.type_v = GGML_TYPE_Q4_0;
+            p.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        } else if (q_mode == 1) {
+            p.type_k = GGML_TYPE_Q8_0;
+            p.type_v = GGML_TYPE_Q8_0;
+            p.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        } else {
+            p.type_k = GGML_TYPE_F16;
+            p.type_v = GGML_TYPE_F16;
+            p.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+        }
+        return p;
+    };
+
+    llama_context_params ctx_params = build_params(safe_ctx, kv_quant_mode);
+    g_ctx = llama_init_from_model(g_model, ctx_params);
+
+    // Safe fallback to FP16 if quantized KV + Flash Attention fails on this model/architecture
+    if (g_ctx == nullptr && kv_quant_mode != 0) {
+        LOGI("KV quant mode %d failed for n_ctx=%u, falling back to FP16", kv_quant_mode, safe_ctx);
+        ctx_params = build_params(safe_ctx, 0);
+        g_ctx = llama_init_from_model(g_model, ctx_params);
+    }
+
+    // Safe fallback to 2048 FP16 if high n_ctx fails due to mobile RAM limits
+    if (g_ctx == nullptr && safe_ctx > 2048) {
+        LOGI("n_ctx=%u failed, falling back to n_ctx=2048 FP16", safe_ctx);
+        ctx_params = build_params(2048, 0);
+        g_ctx = llama_init_from_model(g_model, ctx_params);
+    }
+
+    return g_ctx != nullptr;
+}
+
+static jboolean load_model_internal(
     JNIEnv* env,
-    jobject /* this */,
     jstring model_path,
-    jint threads
+    jint threads,
+    jint n_ctx,
+    jint kv_quant_mode
 ) {
     if (env == nullptr || model_path == nullptr) {
         std::lock_guard<std::mutex> lock(g_llama_mutex);
@@ -82,7 +130,6 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeLoadModel(
     std::lock_guard<std::mutex> lock(g_llama_mutex);
     g_last_error.clear();
 
-    // Cleanly free any stale context/model before loading
     if (g_model != nullptr || g_ctx != nullptr) {
         LOGI("Releasing stale llama context/model before loading new model");
         release_llama_state_locked();
@@ -125,24 +172,60 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeLoadModel(
         safe_threads = 1;
     }
 
-    llama_context_params ctx_params = llama_context_default_params();
-    ctx_params.n_ctx = 2048;
-    ctx_params.n_batch = 256;
-    ctx_params.n_ubatch = 256;
-    ctx_params.n_threads = safe_threads;
-    ctx_params.n_threads_batch = safe_threads;
-    ctx_params.type_k = GGML_TYPE_Q8_0;
-
-    g_ctx = llama_init_from_model(g_model, ctx_params);
-    if (g_ctx == nullptr) {
-        g_last_error = "llama_init_from_model failed (n_ctx=2048, n_batch=256, n_threads=" + std::to_string(safe_threads) + ", insufficient RAM)";
+    if (!init_context_with_config_locked(safe_threads, n_ctx, kv_quant_mode)) {
+        g_last_error = "llama_init_from_model failed (n_ctx=" + std::to_string(n_ctx) + ", n_batch=256, n_threads=" + std::to_string(safe_threads) + ", insufficient RAM)";
         LOGE("%s", g_last_error.c_str());
         release_llama_state_locked();
         return JNI_FALSE;
     }
 
-    LOGI("Model loaded successfully (n_ctx=2048, n_batch=256, n_threads=%d)", safe_threads);
+    LOGI("Model loaded successfully (n_ctx=%u, n_batch=256, n_threads=%d, kv_mode=%d)",
+         llama_n_ctx(g_ctx), safe_threads, kv_quant_mode);
     return JNI_TRUE;
+}
+
+extern "C" {
+
+JNIEXPORT jboolean JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeLoadModel(
+    JNIEnv* env,
+    jobject /* this */,
+    jstring model_path,
+    jint threads
+) {
+    return load_model_internal(env, model_path, threads, 2048, 1);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeLoadModelWithConfig(
+    JNIEnv* env,
+    jobject /* this */,
+    jstring model_path,
+    jint threads,
+    jint n_ctx,
+    jint kv_quant_mode
+) {
+    return load_model_internal(env, model_path, threads, n_ctx, kv_quant_mode);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGetModelTrainCtx(
+    JNIEnv* /* env */,
+    jobject /* this */
+) {
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
+    if (g_model == nullptr) return 0;
+    return static_cast<jint>(llama_model_n_ctx_train(g_model));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGetActiveCtx(
+    JNIEnv* /* env */,
+    jobject /* this */
+) {
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
+    if (g_ctx == nullptr) return 0;
+    return static_cast<jint>(llama_n_ctx(g_ctx));
 }
 
 JNIEXPORT jstring JNICALL
@@ -191,7 +274,8 @@ static std::string run_generation_locked(
     const std::string& grammar_str,
     int max_tokens,
     bool stop_on_json,
-    jobject callback
+    jobject callback,
+    float temperature = -1.0f
 ) {
     try {
         g_cancel_requested.store(false);
@@ -321,7 +405,10 @@ static std::string run_generation_locked(
             llama_sampler_chain_add(smpl, top_p_smpl);
         }
 
-        llama_sampler* temp_smpl = llama_sampler_init_temp(stop_on_json ? 0.20f : 0.65f);
+        const float effective_temp = (temperature >= 0.0f)
+            ? std::clamp(temperature, 0.0f, 2.0f)
+            : (stop_on_json ? 0.15f : 0.70f);
+        llama_sampler* temp_smpl = llama_sampler_init_temp(effective_temp);
         if (temp_smpl != nullptr) {
             llama_sampler_chain_add(smpl, temp_smpl);
         }
@@ -356,6 +443,10 @@ static std::string run_generation_locked(
         bool in_string = false;
         bool escape_next = false;
         int brace_depth = 0;
+        if (stop_on_json && !prompt_text.empty() && prompt_text.back() == '{') {
+            saw_open_brace = true;
+            brace_depth = 1;
+        }
         size_t scan_idx = 0;
         bool passed_think = false;
         bool was_cancelled = false;
@@ -582,7 +673,45 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStream(
     }
 
     std::lock_guard<std::mutex> lock(g_llama_mutex);
-    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, false, callback);
+    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, false, callback, -1.0f);
+    return env->NewStringUTF(result.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp(
+    JNIEnv* env,
+    jobject /* this */,
+    jstring prompt,
+    jstring grammar_text,
+    jint max_tokens,
+    jfloat temperature,
+    jobject callback
+) {
+    if (env == nullptr) {
+        return nullptr;
+    }
+    if (prompt == nullptr) {
+        return env->NewStringUTF("{\"error\":\"Invalid prompt\"}");
+    }
+
+    const char* prompt_str = env->GetStringUTFChars(prompt, nullptr);
+    if (!prompt_str) {
+        return env->NewStringUTF("{\"error\":\"Invalid prompt\"}");
+    }
+    std::string prompt_text(prompt_str);
+    env->ReleaseStringUTFChars(prompt, prompt_str);
+
+    std::string grammar_str;
+    if (grammar_text != nullptr) {
+        const char* g_chars = env->GetStringUTFChars(grammar_text, nullptr);
+        if (g_chars != nullptr) {
+            grammar_str.assign(g_chars);
+            env->ReleaseStringUTFChars(grammar_text, g_chars);
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
+    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, false, callback, temperature);
     return env->NewStringUTF(result.c_str());
 }
 

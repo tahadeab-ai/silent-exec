@@ -28,7 +28,8 @@ class ConstrainedInferenceAndA11yTest {
         assertTrue(PromptFormatter.needsNonThinkingRetry("   <think>done</think>   "))
 
         val nonThinkingPrompt = PromptFormatter.buildNonThinkingPrompt("افتح اليوتيوب")
-        assertTrue(nonThinkingPrompt.contains("/no_think"))
+        assertFalse(nonThinkingPrompt.contains("/no_think"))
+        assertTrue(nonThinkingPrompt.endsWith("<|im_start|>assistant\n<think></think>\n{"))
         assertTrue(PromptFormatter.ACTION_COMMAND_GBNF.contains("root ::="))
 
         // Closed <think> followed by valid JSON parses cleanly without needing retry

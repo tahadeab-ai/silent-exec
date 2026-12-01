@@ -222,6 +222,26 @@ class AppSettings(
         get() = prefs.getBoolean(KEY_STRICT_GBNF_GRAMMAR, false)
         set(value) = prefs.edit().putBoolean(KEY_STRICT_GBNF_GRAMMAR, value).apply()
 
+    var contextWindowSize: Int
+        get() = prefs.getInt(KEY_CONTEXT_WINDOW_SIZE, DEFAULT_CONTEXT_WINDOW_SIZE).coerceIn(2048, 262144)
+        set(value) = prefs.edit().putInt(KEY_CONTEXT_WINDOW_SIZE, value.coerceIn(2048, 262144)).apply()
+
+    var maxOutputTokens: Int
+        get() = prefs.getInt(KEY_MAX_OUTPUT_TOKENS, DEFAULT_MAX_OUTPUT_TOKENS)
+        set(value) = prefs.edit().putInt(KEY_MAX_OUTPUT_TOKENS, value.coerceAtLeast(0)).apply()
+
+    var kvCacheQuant: String
+        get() = prefs.getString(KEY_KV_CACHE_QUANT, DEFAULT_KV_CACHE_QUANT) ?: DEFAULT_KV_CACHE_QUANT
+        set(value) = prefs.edit().putString(KEY_KV_CACHE_QUANT, value).apply()
+
+    var chatTemperature: Float
+        get() = prefs.getFloat(KEY_CHAT_TEMPERATURE, DEFAULT_CHAT_TEMPERATURE).coerceIn(0.0f, 1.5f)
+        set(value) = prefs.edit().putFloat(KEY_CHAT_TEMPERATURE, value.coerceIn(0.0f, 1.5f)).apply()
+
+    var chatSystemPrompt: String
+        get() = prefs.getString(KEY_CHAT_SYSTEM_PROMPT, DEFAULT_CHAT_SYSTEM_PROMPT) ?: DEFAULT_CHAT_SYSTEM_PROMPT
+        set(value) = prefs.edit().putString(KEY_CHAT_SYSTEM_PROMPT, value).apply()
+
     fun applyLocale() {
         runCatching {
             val appLocale: LocaleListCompat = LocaleListCompat.forLanguageTags(language)
@@ -267,9 +287,23 @@ class AppSettings(
         const val KEY_THINKING_MODE = "setting_thinking_mode"
         const val KEY_SAFE_MODE = "setting_safe_mode"
         const val KEY_STRICT_GBNF_GRAMMAR = "setting_strict_gbnf_grammar"
+        const val KEY_CONTEXT_WINDOW_SIZE = "setting_context_window_size"
+        const val KEY_MAX_OUTPUT_TOKENS = "setting_max_output_tokens"
+        const val KEY_KV_CACHE_QUANT = "setting_kv_cache_quant"
+        const val KEY_CHAT_TEMPERATURE = "setting_chat_temperature"
+        const val KEY_CHAT_SYSTEM_PROMPT = "setting_chat_system_prompt"
 
         const val DEFAULT_LANGUAGE = "ar"
         const val DEFAULT_OPENAI_API_BASE = "https://api.openai.com/v1"
         const val DEFAULT_OPENAI_API_MODEL = "gpt-4o-mini"
+        const val DEFAULT_CONTEXT_WINDOW_SIZE = 8192
+        const val DEFAULT_MAX_OUTPUT_TOKENS = 2048
+        const val DEFAULT_KV_CACHE_QUANT = "Q8_0"
+        const val DEFAULT_CHAT_TEMPERATURE = 0.7f
+        const val DEFAULT_CHAT_SYSTEM_PROMPT = "You are SilentExec, a helpful bilingual (Arabic & English) AI assistant."
+
+        val CONTEXT_PRESETS = listOf(2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144)
+        val MAX_OUTPUT_PRESETS = listOf(512, 1024, 2048, 4096, 8192, 0) // 0 = Unlimited
+        val KV_QUANT_PRESETS = listOf("FP16", "Q8_0", "Q4_0")
     }
 }

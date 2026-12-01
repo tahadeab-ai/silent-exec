@@ -27,9 +27,11 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,6 +43,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -48,7 +55,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
+import com.silentexec.android.core.HfRepoSummary
+import com.silentexec.android.core.ModelCatalog
+import com.silentexec.android.core.RamTier
 import com.silentexec.android.net.DownloadStatus
+import com.silentexec.android.net.ModelReleaseItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.silentexec.android.nlp.ProviderCatalog
 import com.silentexec.android.nlp.ProviderPreset
 import com.silentexec.android.ui.AgentUiState
@@ -72,10 +86,31 @@ fun ModelsProvidersScreen(
     onCancelModel: (ModelCardState) -> Unit,
     onActivateModel: (ModelCardState) -> Unit,
     onDeleteModel: (ModelCardState) -> Unit,
+    onDownloadCustomModel: (ModelReleaseItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ar = state.isArabic
     val selectedPreset = ProviderCatalog.findById(state.selectedPresetId)
+    val scope = rememberCoroutineScope()
+
+    var selectedTier by remember { mutableStateOf<RamTier?>(null) }
+    var hfQuery by remember { mutableStateOf("") }
+    var hfSearching by remember { mutableStateOf(false) }
+    var hfError by remember { mutableStateOf<String?>(null) }
+    var hfRepos by remember { mutableStateOf<List<HfRepoSummary>>(emptyList()) }
+    var selectedRepoId by remember { mutableStateOf<String?>(null) }
+    var repoFiles by remember { mutableStateOf<List<ModelReleaseItem>>(emptyList()) }
+    var loadingFiles by remember { mutableStateOf(false) }
+
+    val filteredModels = remember(state.models.toList(), selectedTier) {
+        if (selectedTier == null) {
+            state.models
+        } else {
+            state.models.filter { m ->
+                ModelCatalog.findByFilename(m.release.filename)?.ramTier == selectedTier
+            }
+        }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -105,9 +140,27 @@ fun ModelsProvidersScreen(
                     Icon(Icons.Default.Refresh, contentDescription = null)
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = selectedTier == null,
+                    onClick = { selectedTier = null },
+                    label = { Text(if (ar) "الكل" else "All") }
+                )
+                RamTier.entries.forEach { tier ->
+                    FilterChip(
+                        selected = selectedTier == tier,
+                        onClick = { selectedTier = tier },
+                        label = { Text(if (ar) tier.labelAr else tier.labelEn) }
+                    )
+                }
+            }
         }
 
-        items(state.models, key = { it.release.filename }) { model ->
+        items(filteredModels, key = { it.release.filename }) { model ->
             EdgeModelCard(
                 model = model,
                 activeEngine = state.executionEngine,
@@ -119,6 +172,177 @@ fun ModelsProvidersScreen(
                 onActivate = { onActivateModel(model) },
                 onDelete = { onDeleteModel(model) }
             )
+        }
+
+        // Live Hugging Face GGUF Search Card
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (ar) "بحث مباشر في Hugging Face (GGUF)" else "Search Hugging Face (GGUF)",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = hfQuery,
+                            onValueChange = { hfQuery = it },
+                            label = { Text(if (ar) "ابحث عن نموذج (مثل Qwen3.5)" else "Search model (e.g. Qwen3.5)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                val q = hfQuery.trim()
+                                if (q.isNotEmpty() && !hfSearching) {
+                                    hfSearching = true
+                                    hfError = null
+                                    selectedRepoId = null
+                                    repoFiles = emptyList()
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            ModelCatalog.searchHuggingFaceRepos(q)
+                                        }
+                                        hfSearching = false
+                                        res.fold(
+                                            onSuccess = { hfRepos = it },
+                                            onFailure = { hfError = it.message ?: "Search failed" }
+                                        )
+                                    }
+                                }
+                            },
+                            enabled = hfQuery.isNotBlank() && !hfSearching
+                        ) {
+                            if (hfSearching) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text(if (ar) "بحث" else "Search")
+                            }
+                        }
+                    }
+
+                    hfError?.let { err ->
+                        Spacer(Modifier.height(8.dp))
+                        LtrCodeBlock(text = err, borderColor = SilentExecColors.Error)
+                    }
+
+                    if (hfRepos.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        hfRepos.forEach { repo ->
+                            val isSelected = selectedRepoId == repo.repoId
+                            Surface(
+                                onClick = {
+                                    selectedRepoId = repo.repoId
+                                    loadingFiles = true
+                                    repoFiles = emptyList()
+                                    hfError = null
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            ModelCatalog.listHuggingFaceGgufFiles(repo.repoId)
+                                        }
+                                        loadingFiles = false
+                                        res.fold(
+                                            onSuccess = { repoFiles = it },
+                                            onFailure = { hfError = it.message ?: "Failed to list GGUF files" }
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = repo.repoId,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "⬇ ${repo.downloads}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (loadingFiles) {
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+
+                    if (repoFiles.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = if (ar) "ملفات GGUF في $selectedRepoId:" else "GGUF files in $selectedRepoId:",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        repoFiles.forEach { fileItem ->
+                            val sizeGb = String.format(Locale.US, "%.2f GB", fileItem.sizeBytes / (1024.0 * 1024.0 * 1024.0))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = fileItem.filename,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = sizeGb,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onDownloadCustomModel(fileItem) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (ar) "تنزيل" else "Download", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Cloud & Ollama Providers Card
@@ -228,9 +452,11 @@ private fun EdgeModelCard(
     onDelete: () -> Unit
 ) {
     val filename = model.release.filename
-    val isDefaultRecommended = filename.contains("Qwen3.5-2B", ignoreCase = true)
-    val ramReq = when {
-        filename.contains("2B", ignoreCase = true) -> "RAM ≥ 3 GB"
+    val catalogEntry = ModelCatalog.findByFilename(filename)
+    val isDefaultRecommended = catalogEntry?.isDefaultRecommended ?: filename.contains("Qwen3.5-2B", ignoreCase = true)
+    val ramReq = catalogEntry?.let { if (isArabic) it.ramTier.labelAr else it.ramTier.labelEn } ?: when {
+        filename.contains("4B", ignoreCase = true) -> "RAM ≥ 6 GB"
+        filename.contains("2B", ignoreCase = true) || filename.contains("2.6B", ignoreCase = true) -> "RAM ≥ 3 GB"
         filename.contains("1.7B", ignoreCase = true) -> "RAM ≥ 2.5 GB"
         else -> "RAM ≥ 1.5 GB"
     }
@@ -288,6 +514,13 @@ private fun EdgeModelCard(
             ) {
                 LtrTechnicalBanner(text = sizeGb)
                 LtrTechnicalBanner(text = ramReq)
+                catalogEntry?.badges?.forEach { badge ->
+                    LtrTechnicalBanner(
+                        text = badge,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
                 LtrTechnicalBanner(
                     text = activeEngine,
                     containerColor = MaterialTheme.colorScheme.primaryContainer,

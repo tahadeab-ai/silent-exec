@@ -79,6 +79,9 @@ class CloudApiClient(
     fun generateChatStream(
         messages: List<Pair<String, String>>,
         systemPrompt: String = "You are SilentExec, a helpful bilingual (Arabic & English) AI assistant.",
+        temperature: Float = 0.7f,
+        maxTokens: Int = 2048,
+        imageDataUrls: List<String> = emptyList(),
         onToken: (String) -> Unit,
         isCancelled: () -> Boolean = { false }
     ): Result<String> = runCatching {
@@ -96,6 +99,7 @@ class CloudApiClient(
             conn.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
         }
 
+        val lastUserIdx = messages.indexOfLast { it.first.equals("user", ignoreCase = true) }
         val msgArray = buildJsonArray {
             if (systemPrompt.isNotBlank()) {
                 add(buildJsonObject {
@@ -103,18 +107,41 @@ class CloudApiClient(
                     put("content", systemPrompt)
                 })
             }
-            for ((role, content) in messages) {
-                add(buildJsonObject {
-                    put("role", role)
-                    put("content", content)
-                })
+            messages.forEachIndexed { idx, (role, content) ->
+                if (idx == lastUserIdx && imageDataUrls.isNotEmpty()) {
+                    add(buildJsonObject {
+                        put("role", role)
+                        put("content", buildJsonArray {
+                            add(buildJsonObject {
+                                put("type", "text")
+                                put("text", content)
+                            })
+                            for (dataUrl in imageDataUrls) {
+                                add(buildJsonObject {
+                                    put("type", "image_url")
+                                    put("image_url", buildJsonObject {
+                                        put("url", dataUrl)
+                                    })
+                                })
+                            }
+                        })
+                    })
+                } else {
+                    add(buildJsonObject {
+                        put("role", role)
+                        put("content", content)
+                    })
+                }
             }
         }
 
         val body = buildJsonObject {
             put("model", model)
             put("messages", msgArray)
-            put("temperature", 0.6)
+            put("temperature", temperature.coerceIn(0.0f, 1.5f).toDouble())
+            if (maxTokens > 0) {
+                put("max_tokens", maxTokens)
+            }
             put("stream", true)
         }
 

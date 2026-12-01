@@ -1,0 +1,129 @@
+package com.silentexec.android.nlp
+
+/**
+ * Result of parsing streamed or complete LLM output into separate reasoning and answer channels.
+ */
+data class ThinkStreamState(
+    val reasoningContent: String = "",
+    val answerContent: String = "",
+    val isThinking: Boolean = false
+)
+
+/**
+ * Streaming `<think>...</think>` state machine.
+ *
+ * Separates model reasoning traces from user-facing answer content in real time:
+ * - Handles optional leading whitespace before `<think>` (e.g. `\n<think>`).
+ * - Handles partial tag prefixes at chunk boundaries (`<thi`, `</thi`) without flashing raw tags.
+ * - Handles unclosed `<think>` while streaming (`isThinking = true`).
+ * - Suppresses empty/whitespace-only `<think></think>` blocks so no blank box ever renders.
+ */
+class ThinkStreamParser {
+
+    private val rawBuffer = StringBuilder()
+
+    fun reset() {
+        rawBuffer.clear()
+    }
+
+    fun feed(token: String): ThinkStreamState {
+        rawBuffer.append(token)
+        return parse(rawBuffer.toString())
+    }
+
+    fun currentState(): ThinkStreamState = parse(rawBuffer.toString())
+
+    companion object {
+        private const val OPEN_TAG = "<think>"
+        private const val CLOSE_TAG = "</think>"
+
+        fun parse(raw: String): ThinkStreamState {
+            if (raw.isEmpty()) return ThinkStreamState()
+
+            val reasoning = StringBuilder()
+            val answer = StringBuilder()
+            var index = 0
+            var inThink = false
+            val len = raw.length
+            val lower = raw.lowercase()
+
+            // Skip optional leading whitespace before an opening <think> tag
+            var firstNonWs = 0
+            while (firstNonWs < len && raw[firstNonWs].isWhitespace()) {
+                firstNonWs++
+            }
+            if (firstNonWs < len && lower.startsWith(OPEN_TAG, startIndex = firstNonWs)) {
+                index = firstNonWs
+            } else if (firstNonWs < len && isPartialPrefix(lower.substring(firstNonWs), OPEN_TAG)) {
+                // Leading whitespace followed by a partial "<think" prefix at stream start — hold it
+                return ThinkStreamState(reasoningContent = "", answerContent = "", isThinking = false)
+            }
+
+            while (index < len) {
+                if (!inThink) {
+                    val nextOpen = lower.indexOf(OPEN_TAG, startIndex = index)
+                    if (nextOpen == -1) {
+                        val remaining = raw.substring(index)
+                        val partialLen = trailingPartialTagLength(remaining.lowercase(), OPEN_TAG)
+                        if (partialLen > 0) {
+                            answer.append(remaining, 0, remaining.length - partialLen)
+                        } else {
+                            answer.append(remaining)
+                        }
+                        break
+                    } else {
+                        if (nextOpen > index) {
+                            answer.append(raw, index, nextOpen)
+                        }
+                        inThink = true
+                        index = nextOpen + OPEN_TAG.length
+                    }
+                } else {
+                    val nextClose = lower.indexOf(CLOSE_TAG, startIndex = index)
+                    if (nextClose == -1) {
+                        val remaining = raw.substring(index)
+                        val partialLen = trailingPartialTagLength(remaining.lowercase(), CLOSE_TAG)
+                        if (partialLen > 0) {
+                            reasoning.append(remaining, 0, remaining.length - partialLen)
+                        } else {
+                            reasoning.append(remaining)
+                        }
+                        break
+                    } else {
+                        if (nextClose > index) {
+                            reasoning.append(raw, index, nextClose)
+                        }
+                        inThink = false
+                        index = nextClose + CLOSE_TAG.length
+                        // Skip single newline/whitespace immediately following </think> before answer
+                        while (index < len && (raw[index] == '\n' || raw[index] == '\r')) {
+                            index++
+                        }
+                    }
+                }
+            }
+
+            val cleanReasoning = reasoning.toString().trim()
+            val cleanAnswer = answer.toString().trimStart('\r', '\n')
+            return ThinkStreamState(
+                reasoningContent = cleanReasoning,
+                answerContent = cleanAnswer,
+                isThinking = inThink
+            )
+        }
+
+        private fun isPartialPrefix(candidate: String, tag: String): Boolean {
+            return candidate.isNotEmpty() && candidate.length < tag.length && tag.startsWith(candidate)
+        }
+
+        private fun trailingPartialTagLength(text: String, tag: String): Int {
+            val maxCheck = minOf(text.length, tag.length - 1)
+            for (len in maxCheck downTo 1) {
+                if (text.endsWith(tag.substring(0, len))) {
+                    return len
+                }
+            }
+            return 0
+        }
+    }
+}

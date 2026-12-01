@@ -1,0 +1,51 @@
+package com.silentexec.android
+
+import com.silentexec.android.nlp.ThinkStreamParser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ThinkStreamParserTest {
+
+    @Test
+    fun testLeadingWhitespaceAndStreamingThinkSplit() {
+        val parser = ThinkStreamParser()
+
+        val s1 = parser.feed("\n<thi")
+        assertEquals("", s1.reasoningContent)
+        assertEquals("", s1.answerContent)
+        assertFalse(s1.isThinking)
+
+        val s2 = parser.feed("nk>\nAnalyzing step 1")
+        assertEquals("Analyzing step 1", s2.reasoningContent)
+        assertEquals("", s2.answerContent)
+        assertTrue(s2.isThinking)
+
+        val s3 = parser.feed(" and step 2.</thi")
+        assertEquals("Analyzing step 1 and step 2.", s3.reasoningContent)
+        assertEquals("", s3.answerContent)
+        assertTrue(s3.isThinking)
+
+        val s4 = parser.feed("nk>\nHello world!")
+        assertEquals("Analyzing step 1 and step 2.", s4.reasoningContent)
+        assertEquals("Hello world!", s4.answerContent)
+        assertFalse(s4.isThinking)
+    }
+
+    @Test
+    fun testEmptyThinkBlockIsSuppressed() {
+        val state = ThinkStreamParser.parse("\n<think>   \n  </think>\nFinal answer here.")
+        assertEquals("", state.reasoningContent)
+        assertEquals("Final answer here.", state.answerContent)
+        assertFalse(state.isThinking)
+    }
+
+    @Test
+    fun testPlainAnswerWithoutThinkTags() {
+        val state = ThinkStreamParser.parse("2 + 2 = 4")
+        assertEquals("", state.reasoningContent)
+        assertEquals("2 + 2 = 4", state.answerContent)
+        assertFalse(state.isThinking)
+    }
+}

@@ -64,36 +64,119 @@ object PromptFormatter {
         "ws ::= [ \\t\\n\\r]*"
 
     /**
-     * Constructs a standard ChatML prompt for Qwen2.5 / Qwen3 / Qwen3.5 / ChatML-tuned models.
-     * When `enableThinking = false`, appends `/no_think` so reasoning models emit direct JSON.
+     * Constructs a standard ChatML prompt for Qwen2.5 / Qwen3 / Qwen3.5 / LFM / ChatML-tuned models.
+     * Uses Universal Assistant Prefill (`<think></think>\n`) when `enableThinking = false` instead of
+     * model-specific `/no_think` tags, and optionally prefills `{` for strict JSON action steps.
      */
     fun buildChatMLPrompt(
         systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
         userQuery: String,
-        enableThinking: Boolean = true
+        enableThinking: Boolean = true,
+        jsonPrefill: Boolean = false
     ): String {
         val cleanUser = userQuery.trim()
-        val effectiveUser = if (!enableThinking && !cleanUser.contains("/no_think")) {
-            "$cleanUser /no_think"
-        } else {
-            cleanUser
+        val assistantPrefix = when {
+            enableThinking -> "<|im_start|>assistant\n"
+            jsonPrefill -> "<|im_start|>assistant\n<think></think>\n{"
+            else -> "<|im_start|>assistant\n<think></think>\n"
         }
         return "<|im_start|>system\n${systemPrompt.trim()}<|im_end|>\n" +
-               "<|im_start|>user\n$effectiveUser<|im_end|>\n" +
-               "<|im_start|>assistant\n"
+               "<|im_start|>user\n$cleanUser<|im_end|>\n" +
+               assistantPrefix
     }
 
     /**
-     * Builds a strict non-thinking ChatML prompt for automatic retry when `<think>`
-     * exhausts the token budget or leaves an empty response.
+     * Estimates token count for rolling context budget management (~3.5 chars per token for EN/AR).
+     */
+    fun estimateTokens(text: String): Int {
+        if (text.isEmpty()) return 0
+        return ((text.length / 3.5) + 0.5).toInt().coerceAtLeast(1)
+    }
+
+    /**
+     * Fits prior conversation turns into `contextLimitTokens`, always preserving `systemPrompt`,
+     * any attached document context, and `currentUserQuery`, while stripping `<think>...</think>`
+     * from prior assistant turns so reasoning traces do not waste context budget.
+     */
+    fun trimHistoryToBudget(
+        systemPrompt: String,
+        history: List<Pair<String, String>>,
+        currentUserQuery: String,
+        contextLimitTokens: Int,
+        reserveOutputTokens: Int = 512
+    ): List<Pair<String, String>> {
+        val effectiveBudget = (contextLimitTokens - reserveOutputTokens).coerceAtLeast(512)
+        val fixedTokens = estimateTokens(systemPrompt) + estimateTokens(currentUserQuery) + 32
+        var remaining = (effectiveBudget - fixedTokens).coerceAtLeast(0)
+
+        val keptReversed = mutableListOf<Pair<String, String>>()
+        for ((role, rawContent) in history.asReversed()) {
+            val cleanContent = if (role.equals("assistant", ignoreCase = true)) {
+                stripThinkBlocks(rawContent).cleanContent
+            } else {
+                rawContent.trim()
+            }
+            if (cleanContent.isBlank()) continue
+            val cost = estimateTokens(cleanContent) + 8
+            if (cost <= remaining) {
+                keptReversed.add(role to cleanContent)
+                remaining -= cost
+            } else {
+                break
+            }
+        }
+        return keptReversed.asReversed()
+    }
+
+    /**
+     * Constructs a full multi-turn ChatML prompt for Chat mode, stripping `<think>...</think>`
+     * from prior assistant turns and applying Universal Assistant Prefill (`<think></think>\n`)
+     * when `enableThinking = false`.
+     */
+    fun buildMultiTurnChatMLPrompt(
+        systemPrompt: String,
+        history: List<Pair<String, String>>,
+        currentUserQuery: String,
+        enableThinking: Boolean = false,
+        contextLimitTokens: Int = 8192
+    ): String {
+        val trimmedHistory = trimHistoryToBudget(
+            systemPrompt = systemPrompt,
+            history = history,
+            currentUserQuery = currentUserQuery,
+            contextLimitTokens = contextLimitTokens
+        )
+        val sb = StringBuilder()
+        if (systemPrompt.isNotBlank()) {
+            sb.append("<|im_start|>system\n").append(systemPrompt.trim()).append("<|im_end|>\n")
+        }
+        for ((role, content) in trimmedHistory) {
+            val normalizedRole = if (role.equals("assistant", ignoreCase = true)) "assistant" else "user"
+            sb.append("<|im_start|>").append(normalizedRole).append('\n')
+                .append(content.trim()).append("<|im_end|>\n")
+        }
+        sb.append("<|im_start|>user\n").append(currentUserQuery.trim()).append("<|im_end|>\n")
+        if (enableThinking) {
+            sb.append("<|im_start|>assistant\n")
+        } else {
+            sb.append("<|im_start|>assistant\n<think></think>\n")
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Builds a strict non-thinking ChatML prompt with JSON prefill (`<think></think>\n{`)
+     * for automatic retry when `<think>` exhausts the token budget or leaves an empty response.
      */
     fun buildNonThinkingPrompt(
         userQuery: String,
-        systemPrompt: String = DEFAULT_SYSTEM_PROMPT
+        systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
+        jsonPrefill: Boolean = true
     ): String {
         val stripped = userQuery
             .replace("<|im_start|>system\n", "")
             .replace("<|im_start|>assistant\n", "")
+            .replace("<think></think>", "")
             .trim()
         val baseQuery = if (stripped.contains("<|im_start|>user\n")) {
             stripped.substringAfter("<|im_start|>user\n").substringBefore("<|im_end|>").trim()
@@ -103,7 +186,8 @@ object PromptFormatter {
         return buildChatMLPrompt(
             systemPrompt = systemPrompt,
             userQuery = "$baseQuery\nRespond ONLY with valid ActionCommand JSON.",
-            enableThinking = false
+            enableThinking = false,
+            jsonPrefill = jsonPrefill
         )
     }
 
@@ -129,7 +213,8 @@ object PromptFormatter {
         toolSummary: String? = null,
         planSummary: String? = null,
         sessionNotes: String? = null,
-        enableThinking: Boolean = false
+        enableThinking: Boolean = false,
+        jsonPrefill: Boolean = !enableThinking
     ): String {
         val memorySection = if (memories.isNotEmpty()) {
             "User Preferences & Context:\n" + memories.joinToString("\n") { "- ${it.key}: ${it.content}" }
@@ -161,7 +246,12 @@ object PromptFormatter {
         ).filter { it.isNotBlank() }
 
         val userQuery = sections.joinToString("\n\n")
-        return buildChatMLPrompt(DEFAULT_SYSTEM_PROMPT, userQuery, enableThinking = enableThinking)
+        return buildChatMLPrompt(
+            systemPrompt = DEFAULT_SYSTEM_PROMPT,
+            userQuery = userQuery,
+            enableThinking = enableThinking,
+            jsonPrefill = jsonPrefill
+        )
     }
 
     /**
@@ -197,7 +287,12 @@ Fix it and emit ONLY valid ActionCommand JSON adhering to schema, e.g.:
 {"thought":"Tap the search button on screen","action":"ui_click","target":"#0","platform":"android","confidence":0.9}
 """.trimIndent()
 
-        return buildChatMLPrompt(DEFAULT_SYSTEM_PROMPT, userQuery, enableThinking = false)
+        return buildChatMLPrompt(
+            systemPrompt = DEFAULT_SYSTEM_PROMPT,
+            userQuery = userQuery,
+            enableThinking = false,
+            jsonPrefill = true
+        )
     }
 
     private val CLOSED_THINK_REGEX = Regex("""<think>([\s\S]*?)</think>""", RegexOption.IGNORE_CASE)

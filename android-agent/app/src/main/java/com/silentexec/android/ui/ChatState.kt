@@ -5,6 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.ChatAttachment
+import com.silentexec.android.nlp.PromptFormatter
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -39,6 +42,10 @@ data class ChatMessage(
     val id: String = UUID.randomUUID().toString(),
     val role: ChatRole,
     val content: String,
+    val reasoningContent: String = "",
+    val isThinking: Boolean = false,
+    val thinkingDurationSec: Double? = null,
+    val attachmentNames: List<String> = emptyList(),
     val timestampMs: Long = System.currentTimeMillis(),
     val telemetry: ChatTelemetry? = null,
     val isStreaming: Boolean = false
@@ -87,7 +94,26 @@ class ChatUiState {
     var activeSessionId by mutableStateOf(UUID.randomUUID().toString())
     val sessions = mutableStateListOf<ChatSession>()
     val messages = mutableStateListOf<ChatMessage>()
+    val pendingAttachments = mutableStateListOf<ChatAttachment>()
     var composerText by mutableStateOf("")
     var isStreaming by mutableStateOf(false)
     var showSessionSwitcher by mutableStateOf(false)
+    var showParametersSheet by mutableStateOf(false)
+    var contextWindowSize by mutableStateOf(AppSettings.DEFAULT_CONTEXT_WINDOW_SIZE)
+    var maxOutputTokens by mutableStateOf(AppSettings.DEFAULT_MAX_OUTPUT_TOKENS)
+    var kvCacheQuant by mutableStateOf(AppSettings.DEFAULT_KV_CACHE_QUANT)
+    var chatTemperature by mutableStateOf(AppSettings.DEFAULT_CHAT_TEMPERATURE)
+    var chatSystemPrompt by mutableStateOf(AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT)
+    var contextWarning by mutableStateOf<String?>(null)
+
+    fun estimatedUsedTokens(): Int {
+        val sysTok = PromptFormatter.estimateTokens(chatSystemPrompt)
+        val msgTok = messages
+            .filter { it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT }
+            .sumOf { PromptFormatter.estimateTokens(it.content) + 8 }
+        val attachTok = pendingAttachments.sumOf {
+            PromptFormatter.estimateTokens(it.extractedText.orEmpty())
+        }
+        return sysTok + msgTok + attachTok
+    }
 }

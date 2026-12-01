@@ -34,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.silentexec.android.BuildConfig
 import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.AttachmentExtractor
+import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.TaskStateStore
@@ -54,12 +56,15 @@ import com.silentexec.android.net.AppUpdater
 import com.silentexec.android.net.DownloadStatus
 import com.silentexec.android.net.GitHubReleaseClient
 import com.silentexec.android.net.ModelDownloader
+import com.silentexec.android.net.ModelReleaseItem
 import com.silentexec.android.net.UpdateCheckResult
 import com.silentexec.android.nlp.CloudApiClient
+import com.silentexec.android.nlp.KvCacheQuant
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PromptFormatter
 import com.silentexec.android.nlp.ProviderCatalog
 import com.silentexec.android.nlp.ProviderPreset
+import com.silentexec.android.nlp.ThinkStreamParser
 import com.silentexec.android.ui.screens.AgentScreen
 import com.silentexec.android.ui.screens.ChatScreen
 import com.silentexec.android.ui.screens.ModelsProvidersScreen
@@ -241,6 +246,15 @@ class MainActivity : AppCompatActivity() {
                             Toast.LENGTH_SHORT
                         ).show()
                     },
+                    onAttachDocument = { uri -> attachDocumentUri(uri) },
+                    onAttachImage = { uri -> attachImageUri(uri) },
+                    onRemoveAttachment = { id -> chatState.pendingAttachments.removeAll { it.id == id } },
+                    onSetContextWindow = { nCtx -> updateContextWindow(nCtx) },
+                    onSetMaxOutputTokens = { maxTok -> updateMaxOutputTokens(maxTok) },
+                    onSetKvCacheQuant = { quant -> updateKvCacheQuant(quant) },
+                    onSetTemperature = { temp -> updateChatTemperature(temp) },
+                    onSetSystemPrompt = { sys -> updateChatSystemPrompt(sys) },
+                    onDownloadCustomModel = { release -> downloadCustomHuggingFaceModel(release) },
                     onSelectLocalEngine = {
                         settings.inferenceSource = InferenceSource.OFFLINE
                         uiState.inferenceSource = InferenceSource.OFFLINE
@@ -359,6 +373,14 @@ class MainActivity : AppCompatActivity() {
         uiState.bridgeHost = settings.bridgeHost
         uiState.bridgePort = settings.bridgePort.toString()
         uiState.bridgeToken = settings.bridgeToken
+
+        chatState.contextWindowSize = settings.contextWindowSize
+        chatState.maxOutputTokens = settings.maxOutputTokens
+        chatState.kvCacheQuant = settings.kvCacheQuant
+        chatState.chatTemperature = settings.chatTemperature
+        chatState.chatSystemPrompt = settings.chatSystemPrompt
+        llamaEngine.configuredContextSize = settings.contextWindowSize
+        llamaEngine.configuredKvQuant = KvCacheQuant.fromString(settings.kvCacheQuant)
     }
 
     private fun requestShizukuPermission() {
@@ -574,7 +596,12 @@ class MainActivity : AppCompatActivity() {
                 CrashDiagnosticStore.recordEvent("AGENT_ERR", event.message)
                 overlayController.updateStatus(if (uiState.isArabic) "خطأ: ${event.message}" else "Error: ${event.message}")
                 overlayController.hide()
-                uiState.traceItems.add(TraceItem.Error(message = event.message))
+                uiState.traceItems.add(
+                    TraceItem.Error(
+                        message = event.message,
+                        technicalDetails = CrashDiagnosticStore.getEvents().takeLast(5).joinToString("\n") { it.formatLine() }
+                    )
+                )
             }
             AgentTraceEvent.Cancelled -> {
                 stopThinkingTicker()
@@ -977,6 +1004,103 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateContextWindow(nCtx: Int) {
+        settings.contextWindowSize = nCtx
+        chatState.contextWindowSize = nCtx
+        chatState.contextWarning = null
+        if (settings.inferenceSource == InferenceSource.OFFLINE && llamaEngine.isLoaded()) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val res = llamaEngine.reloadContextConfig(nCtx, KvCacheQuant.fromString(settings.kvCacheQuant))
+                mainHandler.post {
+                    res.fold(
+                        onSuccess = { (safeCtx, warning) ->
+                            chatState.contextWindowSize = safeCtx
+                            settings.contextWindowSize = safeCtx
+                            chatState.contextWarning = warning
+                        },
+                        onFailure = { err ->
+                            chatState.contextWarning = err.message
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun updateMaxOutputTokens(maxTok: Int) {
+        settings.maxOutputTokens = maxTok
+        chatState.maxOutputTokens = maxTok
+    }
+
+    private fun updateKvCacheQuant(quant: String) {
+        settings.kvCacheQuant = quant
+        chatState.kvCacheQuant = quant
+        chatState.contextWarning = null
+        if (settings.inferenceSource == InferenceSource.OFFLINE && llamaEngine.isLoaded()) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val res = llamaEngine.reloadContextConfig(settings.contextWindowSize, KvCacheQuant.fromString(quant))
+                mainHandler.post {
+                    res.fold(
+                        onSuccess = { (safeCtx, warning) ->
+                            chatState.contextWindowSize = safeCtx
+                            settings.contextWindowSize = safeCtx
+                            chatState.contextWarning = warning
+                        },
+                        onFailure = { err ->
+                            chatState.contextWarning = err.message
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun updateChatTemperature(temp: Float) {
+        settings.chatTemperature = temp
+        chatState.chatTemperature = temp
+    }
+
+    private fun updateChatSystemPrompt(prompt: String) {
+        settings.chatSystemPrompt = prompt
+        chatState.chatSystemPrompt = prompt
+    }
+
+    private fun attachDocumentUri(uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val res = AttachmentExtractor.extractDocument(this@MainActivity, uri)
+            mainHandler.post {
+                res.fold(
+                    onSuccess = { chatState.pendingAttachments.add(it) },
+                    onFailure = { err ->
+                        Toast.makeText(this@MainActivity, err.message ?: "Failed to read document", Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+        }
+    }
+
+    private fun attachImageUri(uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val res = AttachmentExtractor.extractImage(this@MainActivity, uri)
+            mainHandler.post {
+                res.fold(
+                    onSuccess = { chatState.pendingAttachments.add(it) },
+                    onFailure = { err ->
+                        Toast.makeText(this@MainActivity, err.message ?: "Failed to read image", Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+        }
+    }
+
+    private fun downloadCustomHuggingFaceModel(release: ModelReleaseItem) {
+        val existing = uiState.models.firstOrNull { it.release.filename.equals(release.filename, ignoreCase = true) }
+        val card = existing ?: ModelCardState(release = release).also {
+            uiState.models.add(0, it)
+        }
+        startModelDownload(card)
+    }
+
     private fun regenerateChatMessage(assistantMsgId: String) {
         if (chatState.isStreaming) return
         val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
@@ -990,13 +1114,30 @@ class MainActivity : AppCompatActivity() {
 
     private fun sendChatMessage(userText: String) {
         val clean = userText.trim()
-        if (clean.isEmpty() || chatState.isStreaming) return
-        chatState.messages.add(ChatMessage(role = ChatRole.USER, content = clean))
+        if ((clean.isEmpty() && chatState.pendingAttachments.isEmpty()) || chatState.isStreaming) return
+        val attachmentsSnapshot = chatState.pendingAttachments.toList()
+        chatState.pendingAttachments.clear()
+        val effectiveUserText = AttachmentExtractor.buildPromptWithDocuments(
+            userText = clean.ifEmpty { "Analyze the attached file." },
+            attachments = attachmentsSnapshot,
+            contextLimitTokens = chatState.contextWindowSize
+        )
+        val imageUrls = attachmentsSnapshot
+            .filter { it.kind == AttachmentKind.IMAGE && !it.base64DataUrl.isNullOrBlank() }
+            .mapNotNull { it.base64DataUrl }
+
+        chatState.messages.add(
+            ChatMessage(
+                role = ChatRole.USER,
+                content = clean.ifEmpty { "Analyze attachment" },
+                attachmentNames = attachmentsSnapshot.map { it.displayName }
+            )
+        )
         persistCurrentChatSession()
-        streamAssistantReply(clean)
+        streamAssistantReply(effectiveUserText, imageUrls)
     }
 
-    private fun streamAssistantReply(userText: String) {
+    private fun streamAssistantReply(userText: String, imageDataUrls: List<String> = emptyList()) {
         chatCancelled.set(false)
         chatState.isStreaming = true
         val assistantMsgId = UUID.randomUUID().toString()
@@ -1009,18 +1150,30 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
-        val historyPairs = chatState.messages
-            .dropLast(1)
+        // Prior turns excluding the newly added USER message (last-1) and the streaming ASSISTANT placeholder (last)
+        val priorMessages = if (chatState.messages.size >= 2) {
+            chatState.messages.dropLast(2)
+        } else {
+            emptyList()
+        }
+        val priorHistoryPairs = priorMessages
             .filter { it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT }
-            .takeLast(12)
             .map { (if (it.role == ChatRole.USER) "user" else "assistant") to it.content }
+
+        val systemPrompt = settings.chatSystemPrompt.ifBlank { AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT }
+        val contextLimit = settings.contextWindowSize
+        val maxOut = settings.maxOutputTokens
+        val temperature = settings.chatTemperature
 
         activeChatJob?.cancel()
         activeChatJob = lifecycleScope.launch(Dispatchers.IO) {
             val startNs = System.nanoTime()
             var firstTokenNs = 0L
+            var thinkStartNs = 0L
+            var thinkDurationSec: Double? = null
             var tokenCount = 0
-            val buffer = StringBuilder()
+            val rawBuffer = StringBuilder()
+            val thinkParser = ThinkStreamParser()
 
             val useCloud = settings.inferenceSource == InferenceSource.OPENAI_COMPAT
             val engineLabel = if (useCloud) {
@@ -1029,56 +1182,73 @@ class MainActivity : AppCompatActivity() {
                 "Local (llama.cpp)"
             }
 
+            fun handleStreamToken(tok: String) {
+                if (firstTokenNs == 0L) firstTokenNs = System.nanoTime()
+                tokenCount++
+                rawBuffer.append(tok)
+                val parsedState = thinkParser.feed(tok)
+                if (parsedState.isThinking && thinkStartNs == 0L) {
+                    thinkStartNs = System.nanoTime()
+                }
+                if (!parsedState.isThinking && thinkStartNs > 0L && thinkDurationSec == null) {
+                    thinkDurationSec = (System.nanoTime() - thinkStartNs) / 1_000_000_000.0
+                }
+                mainHandler.post {
+                    val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
+                    if (idx >= 0) {
+                        chatState.messages[idx] = chatState.messages[idx].copy(
+                            content = parsedState.answerContent,
+                            reasoningContent = parsedState.reasoningContent,
+                            isThinking = parsedState.isThinking,
+                            thinkingDurationSec = thinkDurationSec
+                        )
+                    }
+                }
+            }
+
             val result = if (useCloud) {
+                val trimmedHistory = PromptFormatter.trimHistoryToBudget(
+                    systemPrompt = systemPrompt,
+                    history = priorHistoryPairs,
+                    currentUserQuery = userText,
+                    contextLimitTokens = contextLimit
+                )
+                val cloudMessages = trimmedHistory + ("user" to userText)
                 val client = CloudApiClient(
                     baseUrl = settings.openAiApiBase,
                     model = settings.openAiApiModel,
                     apiKey = settings.openAiApiKey
                 )
                 client.generateChatStream(
-                    messages = historyPairs,
-                    onToken = { tok ->
-                        if (firstTokenNs == 0L) firstTokenNs = System.nanoTime()
-                        tokenCount++
-                        buffer.append(tok)
-                        val snapshot = buffer.toString()
-                        mainHandler.post {
-                            val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
-                            if (idx >= 0) {
-                                chatState.messages[idx] = chatState.messages[idx].copy(content = snapshot)
-                            }
-                        }
-                    },
+                    messages = cloudMessages,
+                    systemPrompt = systemPrompt,
+                    temperature = temperature,
+                    maxTokens = maxOut,
+                    imageDataUrls = imageDataUrls,
+                    onToken = { tok -> handleStreamToken(tok) },
                     isCancelled = { chatCancelled.get() }
                 )
             } else {
-                val prompt = PromptFormatter.buildChatMLPrompt(
-                    systemPrompt = "You are SilentExec, a helpful bilingual (Arabic & English) AI assistant.",
-                    userQuery = userText,
-                    enableThinking = settings.thinkingModeEnabled
+                val activeCtx = llamaEngine.getActiveContextSize().coerceAtLeast(2048)
+                val prompt = PromptFormatter.buildMultiTurnChatMLPrompt(
+                    systemPrompt = systemPrompt,
+                    history = priorHistoryPairs,
+                    currentUserQuery = userText,
+                    enableThinking = settings.thinkingModeEnabled,
+                    contextLimitTokens = minOf(contextLimit, activeCtx)
                 )
                 llamaEngine.generateChatStream(
                     prompt = prompt,
-                    maxTokens = 512,
-                    onToken = { tok ->
-                        if (firstTokenNs == 0L) firstTokenNs = System.nanoTime()
-                        tokenCount++
-                        buffer.append(tok)
-                        val snapshot = buffer.toString()
-                        mainHandler.post {
-                            val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
-                            if (idx >= 0) {
-                                chatState.messages[idx] = chatState.messages[idx].copy(content = snapshot)
-                            }
-                        }
-                    }
+                    maxTokens = maxOut,
+                    temperature = temperature,
+                    onToken = { tok -> handleStreamToken(tok) }
                 )
             }
 
             val endNs = System.nanoTime()
             val totalSec = ((endNs - startNs).coerceAtLeast(1L)) / 1_000_000_000.0
             val ttftSec = if (firstTokenNs > 0L) ((firstTokenNs - startNs).coerceAtLeast(0L)) / 1_000_000_000.0 else totalSec
-            val effectiveTokens = if (tokenCount > 0) tokenCount else (buffer.length / 4).coerceAtLeast(1)
+            val effectiveTokens = if (tokenCount > 0) tokenCount else (rawBuffer.length / 4).coerceAtLeast(1)
             val tokPerSec = effectiveTokens / totalSec
             val ramMb = llamaEngine.getFreeRamMb()
             val ramGbStr = if (ramMb != null) String.format(Locale.US, "%.1fGB", ramMb / 1024.0) else "N/A"
@@ -1088,10 +1258,17 @@ class MainActivity : AppCompatActivity() {
                 val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
                 result.fold(
                     onSuccess = { fullText ->
-                        val finalContent = buffer.toString().ifBlank { fullText }
+                        val finalRaw = rawBuffer.toString().ifBlank { fullText }
+                        val finalParsed = ThinkStreamParser.parse(finalRaw)
+                        val finalAnswer = finalParsed.answerContent.ifBlank {
+                            if (finalParsed.reasoningContent.isBlank()) finalRaw else ""
+                        }
                         if (idx >= 0) {
                             chatState.messages[idx] = chatState.messages[idx].copy(
-                                content = finalContent,
+                                content = finalAnswer,
+                                reasoningContent = finalParsed.reasoningContent,
+                                isThinking = false,
+                                thinkingDurationSec = thinkDurationSec,
                                 isStreaming = false,
                                 telemetry = ChatTelemetry(
                                     tokensPerSec = tokPerSec,
@@ -1160,6 +1337,15 @@ private fun SilentExecApp(
     onSelectChatSession: (String) -> Unit,
     onClearChatSessions: () -> Unit,
     onCopyText: (String) -> Unit,
+    onAttachDocument: (Uri) -> Unit,
+    onAttachImage: (Uri) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onSetContextWindow: (Int) -> Unit,
+    onSetMaxOutputTokens: (Int) -> Unit,
+    onSetKvCacheQuant: (String) -> Unit,
+    onSetTemperature: (Float) -> Unit,
+    onSetSystemPrompt: (String) -> Unit,
+    onDownloadCustomModel: (ModelReleaseItem) -> Unit,
     onSelectLocalEngine: () -> Unit,
     onSelectCloudEngine: () -> Unit,
     onRequestShizuku: () -> Unit,
@@ -1215,6 +1401,15 @@ private fun SilentExecApp(
                 onSelectSession = onSelectChatSession,
                 onClearSessions = onClearChatSessions,
                 onCopyText = onCopyText,
+                onAttachDocument = onAttachDocument,
+                onAttachImage = onAttachImage,
+                onRemoveAttachment = onRemoveAttachment,
+                onSetThinkingMode = onSetThinkingMode,
+                onSetContextWindow = onSetContextWindow,
+                onSetMaxOutputTokens = onSetMaxOutputTokens,
+                onSetKvCacheQuant = onSetKvCacheQuant,
+                onSetTemperature = onSetTemperature,
+                onSetSystemPrompt = onSetSystemPrompt,
                 modifier = Modifier.padding(innerPadding)
             )
             AgentTab.AGENT -> AgentScreen(
@@ -1245,6 +1440,7 @@ private fun SilentExecApp(
                 onCancelModel = onCancelModel,
                 onActivateModel = onActivateModel,
                 onDeleteModel = onDeleteModel,
+                onDownloadCustomModel = onDownloadCustomModel,
                 modifier = Modifier.padding(innerPadding)
             )
             AgentTab.SETTINGS -> SettingsScreen(
@@ -1256,6 +1452,12 @@ private fun SilentExecApp(
                 onSetThinkingMode = onSetThinkingMode,
                 onSetSafeMode = onSetSafeMode,
                 onSetStrictGbnfGrammar = onSetStrictGbnfGrammar,
+                contextWindowSize = chatState.contextWindowSize,
+                maxOutputTokens = chatState.maxOutputTokens,
+                kvCacheQuant = chatState.kvCacheQuant,
+                onSetContextWindow = onSetContextWindow,
+                onSetMaxOutputTokens = onSetMaxOutputTokens,
+                onSetKvCacheQuant = onSetKvCacheQuant,
                 onRefreshDiagnostics = onRefreshDiagnostics,
                 onCopyDiagnosticReport = onCopyDiagnosticReport,
                 onClearCrashLog = onClearCrashLog,
