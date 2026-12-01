@@ -1095,7 +1095,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun downloadCustomHuggingFaceModel(release: ModelReleaseItem) {
         val existing = uiState.models.firstOrNull { it.release.filename.equals(release.filename, ignoreCase = true) }
-        val card = existing ?: ModelCardState(release = release).also {
+        val card = existing ?: ModelCardState(
+            release = release,
+            isDownloaded = false,
+            isActive = false
+        ).also {
             uiState.models.add(0, it)
         }
         startModelDownload(card)
