@@ -94,13 +94,17 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(10.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Cactus", "llama.cpp").forEach { engine ->
-                            FilterChip(
-                                selected = state.executionEngine == engine,
-                                onClick = { onSetExecutionEngine(engine) },
-                                label = { LtrTechnicalBanner(text = engine) }
-                            )
-                        }
+                        FilterChip(
+                            selected = state.executionEngine != "Cactus",
+                            onClick = { onSetExecutionEngine("llama.cpp") },
+                            label = { LtrTechnicalBanner(text = "llama.cpp") }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {},
+                            enabled = false,
+                            label = { LtrTechnicalBanner(text = "Cactus (Coming Soon)") }
+                        )
                     }
 
                     Spacer(Modifier.height(12.dp))
@@ -115,7 +119,7 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = if (ar) "معطّل افتراضياً لتسريع استدعاء الأدوات" else "Disabled by default for fast tool-calling",
+                                text = if (ar) "معطّل لخطوات استدعاء الأدوات (JSON) لضمان دقة الأوامر" else "Disabled for JSON tool-calling steps to ensure valid actions",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

@@ -358,6 +358,36 @@ class SilentExecAccessibilityService : AccessibilityService() {
         return if (isSelfPackage(rawPkg)) "" else rawPkg
     }
 
+    /**
+     * Polls up to [timeoutMs] (in [intervalMs] steps) until a non-self foreground window is active
+     * AND has at least one pruned UI node, preventing premature "Observed 0 nodes" during transitions.
+     */
+    fun awaitNonSelfWindowWithNodes(
+        selfPkg: String,
+        timeoutMs: Long = 2000L,
+        intervalMs: Long = 200L,
+        isCancelled: () -> Boolean = { false }
+    ): Pair<String, List<UiElementInfo>> {
+        var waitedMs = 0L
+        var lastPkg = activePackageName()
+        var lastNodes = extractPrunedUiTree()
+        while (waitedMs < timeoutMs && !isCancelled()) {
+            val nonSelf = lastPkg.isNotBlank() && lastPkg != selfPkg && !isSelfPackage(lastPkg)
+            if (nonSelf && lastNodes.isNotEmpty()) {
+                return lastPkg to lastNodes
+            }
+            try {
+                Thread.sleep(intervalMs)
+            } catch (_: InterruptedException) {
+                break
+            }
+            waitedMs += intervalMs
+            lastPkg = activePackageName()
+            lastNodes = extractPrunedUiTree()
+        }
+        return lastPkg to lastNodes
+    }
+
     fun computeScreenSignature(): String {
         val pkg = activePackageName()
         val elements = extractPrunedUiStrings()

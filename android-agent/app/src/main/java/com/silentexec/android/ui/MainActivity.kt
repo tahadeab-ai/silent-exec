@@ -8,9 +8,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -50,6 +52,9 @@ import com.silentexec.android.ui.screens.AgentScreen
 import com.silentexec.android.ui.screens.ModelsProvidersScreen
 import com.silentexec.android.ui.screens.SettingsScreen
 import com.silentexec.android.ui.theme.SilentExecTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
@@ -74,7 +79,26 @@ class MainActivity : AppCompatActivity() {
 
     private val uiState = AgentUiState()
     private var activeEngine: AccessibilityAgentEngine? = null
+    private var activeAgentJob: Job? = null
     private var voiceInputHelper: VoiceInputHelper? = null
+
+    private val shizukuPermissionListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == 1002) {
+            mainHandler.post {
+                val granted = grantResult == PackageManager.PERMISSION_GRANTED
+                uiState.shizukuAuthorized = granted && ShizukuInputFallback.isAvailable()
+                Toast.makeText(
+                    this,
+                    if (granted) {
+                        if (uiState.isArabic) "تم تصريح Shizuku بنجاح" else "Shizuku authorized"
+                    } else {
+                        if (uiState.isArabic) "تم رفض إذن Shizuku" else "Shizuku permission denied"
+                    },
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
 
     private val recordAudioLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -101,6 +125,7 @@ class MainActivity : AppCompatActivity() {
         modelDownloader = ModelDownloader(this)
         appUpdater = AppUpdater(this, releaseClient)
         overlayController = LiveOverlayController(this)
+        runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
 
         syncStateFromSettings()
         refreshModelsList()
@@ -202,6 +227,9 @@ class MainActivity : AppCompatActivity() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        runCatching { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
+        activeAgentJob?.cancel()
+        activeAgentJob = null
         activeEngine?.cancel()
         voiceInputHelper?.destroy()
         overlayController.hide()
@@ -230,14 +258,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestShizukuPermission() {
-        runCatching {
-            if (rikka.shizuku.Shizuku.pingBinder() &&
-                rikka.shizuku.Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED
-            ) {
-                rikka.shizuku.Shizuku.requestPermission(1002)
-            }
+        val binderAlive = runCatching { rikka.shizuku.Shizuku.pingBinder() }.getOrDefault(false)
+        if (!binderAlive) {
+            uiState.shizukuAuthorized = false
+            Toast.makeText(
+                this,
+                if (uiState.isArabic) {
+                    "خدمة Shizuku لا تعمل — افتح تطبيق Shizuku وقم بتشغيله أولاً"
+                } else {
+                    "Shizuku service is not running — open the Shizuku app and start it first"
+                },
+                Toast.LENGTH_LONG
+            ).show()
+            return
         }
-        uiState.shizukuAuthorized = ShizukuInputFallback.isAvailable()
+        val alreadyGranted = runCatching {
+            rikka.shizuku.Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        if (alreadyGranted) {
+            uiState.shizukuAuthorized = ShizukuInputFallback.isAvailable()
+            Toast.makeText(
+                this,
+                if (uiState.isArabic) "Shizuku مصرح به بالفعل" else "Shizuku is already authorized",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        runCatching { rikka.shizuku.Shizuku.requestPermission(1002) }
     }
 
     private fun runAgentGoal(goal: String) {
@@ -269,8 +316,8 @@ class MainActivity : AppCompatActivity() {
             llamaEngine = llamaEngine
         )
         activeEngine = engine
-
-        thread(name = "silentexec-agent") {
+        activeAgentJob?.cancel()
+        activeAgentJob = lifecycleScope.launch(Dispatchers.IO) {
             engine.run(clean) { event ->
                 mainHandler.post { handleAgentEvent(event) }
             }
@@ -279,7 +326,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleAgentEvent(event: AgentTraceEvent) {
         when (event) {
-            is AgentTraceEvent.Started -> Unit
+            is AgentTraceEvent.Started -> {
+                overlayController.updateStatus(
+                    if (uiState.isArabic) "بدء التنفيذ..." else "Starting..."
+                )
+            }
             is AgentTraceEvent.Observed -> {
                 uiState.traceItems.add(
                     TraceItem.Observation(
@@ -289,8 +340,13 @@ class MainActivity : AppCompatActivity() {
                         screenChanged = event.previousScreenChanged
                     )
                 )
-                overlayController.update(
+                overlayController.updateStatus(
                     if (uiState.isArabic) "خطوة ${event.step}: قراءة الشاشة" else "Step ${event.step}: Observing screen"
+                )
+            }
+            is AgentTraceEvent.Thinking -> {
+                overlayController.updateStatus(
+                    if (uiState.isArabic) "خطوة ${event.step}: تفكير..." else "Step ${event.step}: Thinking..."
                 )
             }
             is AgentTraceEvent.Reasoned -> {
@@ -302,7 +358,13 @@ class MainActivity : AppCompatActivity() {
                         target = event.command.target.orEmpty()
                     )
                 )
-                overlayController.update("${event.command.action.wireName}: ${event.command.target.orEmpty()}")
+                overlayController.updateStatus(
+                    if (uiState.isArabic) {
+                        "خطوة ${event.step}: تنفيذ ${event.command.action.wireName}"
+                    } else {
+                        "Step ${event.step}: Executing ${event.command.action.wireName}"
+                    }
+                )
             }
             is AgentTraceEvent.ConfirmRequired -> {
                 val resolvedOnce = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -353,16 +415,24 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             is AgentTraceEvent.Finished -> {
+                activeAgentJob = null
+                uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
+                overlayController.updateStatus(if (uiState.isArabic) "تم" else "Done")
                 overlayController.hide()
                 uiState.traceItems.add(TraceItem.Summary(text = event.summary, stepsTaken = event.stepsTaken))
             }
             is AgentTraceEvent.Failed -> {
+                activeAgentJob = null
+                uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
+                overlayController.updateStatus(if (uiState.isArabic) "خطأ: ${event.message}" else "Error: ${event.message}")
                 overlayController.hide()
                 uiState.traceItems.add(TraceItem.Error(message = event.message))
             }
             AgentTraceEvent.Cancelled -> {
+                activeAgentJob = null
+                uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 overlayController.hide()
                 uiState.traceItems.add(
@@ -381,7 +451,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopAgent() {
+        activeAgentJob?.cancel()
+        activeAgentJob = null
         activeEngine?.cancel()
+        uiState.activeTakeOverPrompt = null
         uiState.isRunning = false
         overlayController.hide()
     }
@@ -693,6 +766,7 @@ private fun SilentExecApp(
                 state = state,
                 onOpenModels = { state.activeTab = AgentTab.MODELS },
                 onOpenAccessibility = onOpenAccessibility,
+                onRequestShizuku = onRequestShizuku,
                 onNewSession = onNewSession,
                 onSendGoal = onSendGoal,
                 onStop = onStop,

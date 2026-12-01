@@ -14,7 +14,7 @@ interface InferenceEngine {
     fun loadModelAsync(modelFile: File, threads: Int = 4, onComplete: (Result<Unit>) -> Unit)
     fun inferActionCommand(
         userQuery: String,
-        grammarText: String = "",
+        grammarText: String = PromptFormatter.ACTION_COMMAND_GBNF,
         maxTokens: Int = 384
     ): Result<ActionCommand>
     fun unload()

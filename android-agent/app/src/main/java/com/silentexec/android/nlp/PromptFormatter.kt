@@ -10,6 +10,7 @@ import com.silentexec.android.core.Platform
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import java.net.URLEncoder
 
@@ -47,26 +48,28 @@ object PromptFormatter {
         "Emit action \"done\" ONLY when the entire user goal is genuinely complete."
 
     /**
-     * GBNF grammar constraining llama.cpp output to a valid ActionCommand JSON object
-     * (never `<think>` traces or conversational prose).
+     * GBNF grammar constraining llama.cpp output to a valid ActionCommand or MultiStepPlan JSON object
+     * matching `parsePlanOrSingleAction()` (never `<think>` traces or conversational prose).
      */
     const val ACTION_COMMAND_GBNF: String =
-        "root ::= \"{\" ws " +
-        "\"\\\"thought\\\"\" ws \":\" ws string \",\" ws " +
+        "root ::= action-cmd | multi-step-plan\n" +
+        "multi-step-plan ::= \"{\" ws \"\\\"steps\\\"\" ws \":\" ws \"[\" ws action-cmd (\",\" ws action-cmd)* ws \"]\" ws \"}\"\n" +
+        "action-cmd ::= \"{\" ws " +
+        "(\"\\\"thought\\\"\" ws \":\" ws (string | \"null\") \",\" ws)? " +
         "\"\\\"action\\\"\" ws \":\" ws string " +
         "(\",\" ws \"\\\"target\\\"\" ws \":\" ws (string | \"null\"))? " +
+        "(\",\" ws \"\\\"folder\\\"\" ws \":\" ws (string | \"null\"))? " +
+        "(\",\" ws \"\\\"args\\\"\" ws \":\" ws (object | \"null\"))? " +
         "(\",\" ws \"\\\"platform\\\"\" ws \":\" ws string)? " +
         "(\",\" ws \"\\\"confidence\\\"\" ws \":\" ws number)? " +
         "ws \"}\"\n" +
+        "object ::= \"{\" ws (pair (\",\" ws pair)*)? ws \"}\"\n" +
+        "pair ::= string ws \":\" ws value\n" +
+        "value ::= string | number | object | array | \"true\" | \"false\" | \"null\"\n" +
+        "array ::= \"[\" ws (value (\",\" ws value)*)? ws \"]\"\n" +
         "string ::= \"\\\"\" ([^\"\\\\] | \"\\\\\" ([\"\\\\/bfnrt] | \"u\" [0-9a-fA-F]{4}))* \"\\\"\"\n" +
-        "number ::= [0-9]+ (\".\" [0-9]+)?\n" +
+        "number ::= \"-\"? [0-9]+ (\".\" [0-9]+)?\n" +
         "ws ::= [ \\t\\n\\r]*"
-
-    private val CHATTER_INDICATORS = listOf(
-        "sure", "here is", "here's", "certainly", "i can", "of course",
-        "sorry", "as requested", "here you go", "note that", "please find",
-        "حاضر", "بالتأكيد", "تفضل", "إليك", "سأقوم"
-    )
 
     /**
      * Constructs a standard ChatML prompt for Qwen2.5 / Qwen3 / Qwen3.5 / ChatML-tuned models.
@@ -133,7 +136,8 @@ object PromptFormatter {
         memories: List<MemoryItem> = MemoryStore.getRelevantMemories(userGoal, limit = 4),
         toolSummary: String? = null,
         planSummary: String? = null,
-        sessionNotes: String? = null
+        sessionNotes: String? = null,
+        enableThinking: Boolean = false
     ): String {
         val memorySection = if (memories.isNotEmpty()) {
             "User Preferences & Context:\n" + memories.joinToString("\n") { "- ${it.key}: ${it.content}" }
@@ -165,7 +169,7 @@ object PromptFormatter {
         ).filter { it.isNotBlank() }
 
         val userQuery = sections.joinToString("\n\n")
-        return buildChatMLPrompt(DEFAULT_SYSTEM_PROMPT, userQuery, enableThinking = false)
+        return buildChatMLPrompt(DEFAULT_SYSTEM_PROMPT, userQuery, enableThinking = enableThinking)
     }
 
     /**
@@ -201,7 +205,7 @@ Fix it and emit ONLY valid ActionCommand JSON adhering to schema, e.g.:
 {"thought":"Tap the search button on screen","action":"ui_click","target":"#0","platform":"android","confidence":0.9}
 """.trimIndent()
 
-        return buildChatMLPrompt(DEFAULT_SYSTEM_PROMPT, userQuery)
+        return buildChatMLPrompt(DEFAULT_SYSTEM_PROMPT, userQuery, enableThinking = false)
     }
 
     private val CLOSED_THINK_REGEX = Regex("""<think>([\s\S]*?)</think>""", RegexOption.IGNORE_CASE)
@@ -308,8 +312,8 @@ Fix it and emit ONLY valid ActionCommand JSON adhering to schema, e.g.:
     }
 
     /**
-     * Strictly extracts ActionCommand or MultiStepPlan JSON from raw model output.
-     * Strips `<think>` blocks, ChatML EOS tokens, markdown code fences, and unconditionally rejects conversational chatter.
+     * Extracts the first balanced ActionCommand or MultiStepPlan JSON object (or array) from raw model output.
+     * Strips `<think>` blocks, ChatML EOS tokens, and markdown code fences, tolerating surrounding prose.
      */
     fun extractActionJson(rawOutput: String): String {
         val stripped = stripThinkBlocks(rawOutput).cleanContent
@@ -318,59 +322,72 @@ Fix it and emit ONLY valid ActionCommand JSON adhering to schema, e.g.:
             throw IllegalArgumentException("Model output is empty")
         }
 
-        var cleaned = trimmed
-        if (cleaned.endsWith("<|im_end|>")) {
-            cleaned = cleaned.removeSuffix("<|im_end|>").trim()
-        }
-        if (cleaned.endsWith("<|endoftext|>")) {
-            cleaned = cleaned.removeSuffix("<|endoftext|>").trim()
-        }
+        val cleaned = trimmed
+            .replace("<|im_end|>", "")
+            .replace("<|endoftext|>", "")
+            .replace(Regex("""```(?:json)?\s*""", RegexOption.IGNORE_CASE), "")
+            .replace("```", "")
+            .trim()
 
-        // Strip markdown code fences if present
-        if (cleaned.startsWith("```")) {
-            val lines = cleaned.lines()
-            if (lines.size >= 2 && lines.last().trim().startsWith("```")) {
-                cleaned = lines.subList(1, lines.size - 1).joinToString("\n").trim()
+        val balanced = extractFirstBalancedJson(cleaned)
+            ?: throw IllegalArgumentException("No balanced JSON object or array found in output: '$cleaned'")
+
+        return if (balanced.startsWith("{")) {
+            val candidate = sanitizeDuplicateJsonKeys(balanced)
+            val element = Json.parseToJsonElement(candidate)
+            element.jsonObject
+            candidate
+        } else {
+            val element = Json.parseToJsonElement(balanced)
+            element.jsonArray
+            balanced
+        }
+    }
+
+    private fun extractFirstBalancedJson(text: String): String? {
+        var startIdx = -1
+        var openChar = '{'
+        var closeChar = '}'
+        for (i in text.indices) {
+            val c = text[i]
+            if (c == '{' || c == '[') {
+                startIdx = i
+                openChar = c
+                closeChar = if (c == '{') '}' else ']'
+                break
             }
         }
+        if (startIdx == -1) return null
 
-        val startIdx = cleaned.indexOf('{')
-        if (startIdx == -1) {
-            throw IllegalArgumentException("No JSON object found in output: '$cleaned'")
-        }
-
-        val endIdx = cleaned.lastIndexOf('}')
-        if (endIdx < startIdx) {
-            throw IllegalArgumentException("Unterminated JSON object in output: '$cleaned'")
-        }
-
-        val prefix = cleaned.substring(0, startIdx).trim()
-        val suffix = cleaned.substring(endIdx + 1).trim()
-
-        val prefixLower = prefix.lowercase()
-        val suffixLower = suffix.lowercase()
-
-        for (indicator in CHATTER_INDICATORS) {
-            if (prefixLower.contains(indicator) || suffixLower.contains(indicator)) {
-                throw IllegalArgumentException("Conversational chatter detected in model response: '$cleaned'")
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in startIdx until text.length) {
+            val c = text[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (c == '\\' && inString) {
+                escaped = true
+                continue
+            }
+            if (c == '"') {
+                inString = !inString
+                continue
+            }
+            if (!inString) {
+                if (c == openChar) {
+                    depth++
+                } else if (c == closeChar) {
+                    depth--
+                    if (depth == 0) {
+                        return text.substring(startIdx, i + 1)
+                    }
+                }
             }
         }
-
-        // Reject if prefix or suffix contains words
-        if (prefix.any { it.isLetter() }) {
-            throw IllegalArgumentException("Conversational prefix text rejected: '$prefix'")
-        }
-        if (suffix.any { it.isLetter() }) {
-            throw IllegalArgumentException("Conversational suffix text rejected: '$suffix'")
-        }
-
-        val candidate = sanitizeDuplicateJsonKeys(cleaned.substring(startIdx, endIdx + 1))
-
-        // Validate JSON object structure
-        val element = Json.parseToJsonElement(candidate)
-        element.jsonObject // throws if not a JSON object
-
-        return candidate
+        return null
     }
 
     /**

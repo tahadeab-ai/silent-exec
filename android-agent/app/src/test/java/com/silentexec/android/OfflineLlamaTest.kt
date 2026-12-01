@@ -84,7 +84,7 @@ class OfflineLlamaTest {
     }
 
     @Test
-    fun test06_extractActionJsonRejectsEnglishChatter() {
+    fun test06_extractActionJsonHandlesEnglishProseAroundJson() {
         val chatterOutputs = listOf(
             """Sure! Here is the JSON: {"action":"open_url","target":"https://google.com","platform":"android","confidence":0.9}""",
             """{"action":"open_url","target":"https://google.com","platform":"android","confidence":0.9} Here you go!""",
@@ -92,38 +92,24 @@ class OfflineLlamaTest {
         )
 
         for (chatter in chatterOutputs) {
-            try {
-                PromptFormatter.extractActionJson(chatter)
-                fail("Expected IllegalArgumentException for conversational chatter: $chatter")
-            } catch (expected: IllegalArgumentException) {
-                assertTrue(
-                    expected.message!!.contains("Conversational chatter") ||
-                    expected.message!!.contains("prefix") ||
-                    expected.message!!.contains("suffix")
-                )
-            }
+            val extracted = PromptFormatter.extractActionJson(chatter)
+            val cmd = ActionJson.fromLlmJson(extracted)
+            assertTrue(cmd.action == ActionType.OPEN_URL || cmd.action == ActionType.LAUNCH_APP)
         }
     }
 
     @Test
-    fun test07_extractActionJsonRejectsArabicChatter() {
+    fun test07_extractActionJsonHandlesArabicProseAroundJson() {
         val arabicChatter = listOf(
             """تفضل هذا هو الأمر: {"action":"set_volume","target":"50","platform":"android","confidence":0.9}""",
             """{"action":"set_volume","target":"50","platform":"android","confidence":0.9} حاضر سأقوم بذلك""",
-            """بالتأكيد! إليك الناتج المطلوبة: {"action":"open_android_app","target":"camera","platform":"android","confidence":0.9}"""
+            """بالتأكيد! إليك الناتج المطلوب: {"action":"open_android_app","target":"camera","platform":"android","confidence":0.9}"""
         )
 
         for (chatter in arabicChatter) {
-            try {
-                PromptFormatter.extractActionJson(chatter)
-                fail("Expected IllegalArgumentException for Arabic chatter: $chatter")
-            } catch (expected: IllegalArgumentException) {
-                assertTrue(
-                    expected.message!!.contains("Conversational chatter") ||
-                    expected.message!!.contains("prefix") ||
-                    expected.message!!.contains("suffix")
-                )
-            }
+            val extracted = PromptFormatter.extractActionJson(chatter)
+            val cmd = ActionJson.fromLlmJson(extracted)
+            assertTrue(cmd.action == ActionType.SET_VOLUME || cmd.action == ActionType.OPEN_ANDROID_APP)
         }
     }
 

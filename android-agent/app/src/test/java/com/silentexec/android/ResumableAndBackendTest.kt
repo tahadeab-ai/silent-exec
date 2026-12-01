@@ -229,20 +229,17 @@ class ResumableAndBackendTest {
     }
 
     @Test
-    fun test10_promptFormatter_rejectsConversationalChatter() {
+    fun test10_promptFormatter_extractsJsonWrappedInConversationalProse() {
         val responsesWithChatter = listOf(
             "Sure! Here is the JSON:\n{\"action\":\"ui_back\",\"platform\":\"android\",\"confidence\":1.0}",
             "Certainly, I can help with that: {\"action\":\"ui_home\",\"platform\":\"android\",\"confidence\":1.0}",
             "حاضر، إليك الأمر: {\"action\":\"ui_back\",\"platform\":\"android\",\"confidence\":1.0}"
         )
 
-        for (badResponse in responsesWithChatter) {
-            try {
-                PromptFormatter.extractActionJson(badResponse)
-                fail("Expected IllegalArgumentException for conversational chatter: $badResponse")
-            } catch (e: IllegalArgumentException) {
-                assertTrue(e.message?.contains("chatter") == true || e.message?.contains("prefix") == true)
-            }
+        for (response in responsesWithChatter) {
+            val extracted = PromptFormatter.extractActionJson(response)
+            val parsed = PromptFormatter.parsePlanOrSingleAction(extracted)
+            assertTrue(parsed is PlanOrAction.Action)
         }
     }
 

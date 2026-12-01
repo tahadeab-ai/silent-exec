@@ -80,6 +80,7 @@ fun AgentScreen(
     state: AgentUiState,
     onOpenModels: () -> Unit,
     onOpenAccessibility: () -> Unit,
+    onRequestShizuku: () -> Unit,
     onNewSession: () -> Unit,
     onSendGoal: (String) -> Unit,
     onStop: () -> Unit,
@@ -140,7 +141,7 @@ fun AgentScreen(
                     }
                 }
 
-                // Accessibility + Shizuku status dots
+                // Split Accessibility & Shizuku status pills
                 Surface(
                     onClick = onOpenAccessibility,
                     shape = RoundedCornerShape(12.dp),
@@ -148,15 +149,29 @@ fun AgentScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         StatusDot(active = state.accessibilityEnabled)
                         Text(
                             text = "A11y",
                             style = MaterialTheme.typography.labelMedium
                         )
+                    }
+                }
+
+                Surface(
+                    onClick = onRequestShizuku,
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
                         StatusDot(active = state.shizukuAuthorized)
                         Text(
                             text = "Shizuku",

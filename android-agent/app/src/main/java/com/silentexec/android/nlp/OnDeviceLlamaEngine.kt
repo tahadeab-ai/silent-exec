@@ -176,6 +176,7 @@ class OnDeviceLlamaEngine : InferenceEngine {
                 }
             }
             val effectiveMaxTokens = maxTokens.coerceAtLeast(384)
+            val effectiveGrammar = grammarText.ifBlank { PromptFormatter.ACTION_COMMAND_GBNF }
             val prompt = if (userQuery.contains("<|im_start|>")) {
                 userQuery
             } else {
@@ -185,15 +186,14 @@ class OnDeviceLlamaEngine : InferenceEngine {
                 )
             }
             var rawOutput = try {
-                nativeGenerateJson(prompt, grammarText, effectiveMaxTokens)
+                nativeGenerateJson(prompt, effectiveGrammar, effectiveMaxTokens)
             } catch (t: Throwable) {
                 throw IllegalStateException("فشل تشغيل النموذج المحلي: ${t.message ?: "Unknown error"}", t)
             }
             if (PromptFormatter.needsNonThinkingRetry(rawOutput)) {
                 val retryPrompt = PromptFormatter.buildNonThinkingPrompt(userQuery)
-                val retryGrammar = grammarText.ifBlank { PromptFormatter.ACTION_COMMAND_GBNF }
                 rawOutput = try {
-                    nativeGenerateJson(retryPrompt, retryGrammar, effectiveMaxTokens)
+                    nativeGenerateJson(retryPrompt, effectiveGrammar, effectiveMaxTokens)
                 } catch (t: Throwable) {
                     throw IllegalStateException("فشل إعادة المحاولة للنموذج المحلي: ${t.message ?: "Unknown error"}", t)
                 }

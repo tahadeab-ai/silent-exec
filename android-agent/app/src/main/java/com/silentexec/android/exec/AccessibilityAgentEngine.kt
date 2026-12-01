@@ -15,7 +15,9 @@ import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PromptFormatter
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class ScreenObservation(
@@ -51,6 +53,8 @@ sealed interface AgentTraceEvent {
         val thought: String,
         val command: ActionCommand
     ) : AgentTraceEvent
+
+    data class Thinking(val step: Int) : AgentTraceEvent
 
     data class ConfirmRequired(
         val step: Int,
@@ -127,6 +131,31 @@ class AccessibilityAgentEngine(
         var recoveryDirective: String? = null
         var consecutiveRecoveryTurns = 0
 
+        // Step 0: Fast direct app-launch check before requiring UI nodes
+        if (customDecider == null) {
+            val compound = CompoundIntentGuard.decompose(cleanGoal)
+            val firstHint = compound.steps.firstOrNull()?.actionHint
+            if (firstHint != null &&
+                (firstHint.action == ActionType.LAUNCH_APP || firstHint.action == ActionType.OPEN_ANDROID_APP) &&
+                !firstHint.target.isNullOrBlank()
+            ) {
+                onEvent(AgentTraceEvent.Reasoned(0, "Direct app launch", firstHint))
+                val res = performer.perform(firstHint, settings.executionMode)
+                onEvent(AgentTraceEvent.Acted(0, firstHint, res))
+                if (res.success) {
+                    stepHistory.add("Step 0: ${firstHint.action.wireName}(${firstHint.target}) -> ok")
+                    actionHistory.add(StepRecord(0, firstHint.action, normalizeTarget(firstHint.target), "", true))
+                    if (completedSubGoals < subGoals.size) completedSubGoals++
+                    if (settleDelayMs > 0) {
+                        try { Thread.sleep(maxOf(settleDelayMs, 800L)) } catch (_: InterruptedException) {
+                            onEvent(AgentTraceEvent.Cancelled)
+                            return
+                        }
+                    }
+                }
+            }
+        }
+
         for (step in 1..maxSteps) {
             if (isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
@@ -145,6 +174,7 @@ class AccessibilityAgentEngine(
             )
 
             // 2. Reason
+            onEvent(AgentTraceEvent.Thinking(step))
             val prompt = buildObservationPrompt(
                 goal = cleanGoal,
                 obs = beforeObs,
@@ -155,7 +185,7 @@ class AccessibilityAgentEngine(
                 recoveryDirective = recoveryDirective
             )
             val rawOutput = try {
-                decideNextJson(prompt)
+                decideNextJsonWithTimeout(prompt)
             } catch (t: Throwable) {
                 onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed"))
                 return
@@ -331,6 +361,20 @@ class AccessibilityAgentEngine(
         )
         latch.await(120, TimeUnit.SECONDS)
         return approved.get() && !isCancelled
+    }
+
+    private fun decideNextJsonWithTimeout(prompt: String, timeoutMs: Long = 45_000L): String {
+        customDecider?.let { return it(prompt) }
+        val pool = Executors.newSingleThreadExecutor()
+        val future = pool.submit<String> { decideNextJson(prompt) }
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            future.cancel(true)
+            throw IllegalStateException("Step timed out after ${timeoutMs / 1000}s")
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     private fun decideNextJson(prompt: String): String {
@@ -514,9 +558,20 @@ class AccessibilityAgentEngine(
             if (svc == null) {
                 ScreenObservation(packageName = "", elements = emptyList())
             } else {
+                var pkg = svc.activePackageName()
+                var nodes = svc.extractPrunedUiTree()
+                if (pkg.isBlank() || nodes.isEmpty()) {
+                    val polled = svc.awaitNonSelfWindowWithNodes(
+                        selfPkg = svc.applicationContext.packageName,
+                        timeoutMs = 2000L,
+                        intervalMs = 200L
+                    )
+                    pkg = polled.first
+                    nodes = polled.second
+                }
                 ScreenObservation(
-                    packageName = svc.activePackageName(),
-                    elements = svc.extractPrunedUiStrings()
+                    packageName = pkg,
+                    elements = nodes.map { it.formatForPrompt() }
                 )
             }
         }

@@ -119,7 +119,7 @@ class AgentUiState {
     var overlayEnabled by mutableStateOf(false)
     var developerDebugOverlay by mutableStateOf(false)
 
-    var executionEngine by mutableStateOf("Cactus")
+    var executionEngine by mutableStateOf("llama.cpp")
     var thinkingModeEnabled by mutableStateOf(false)
     var safeModeEnabled by mutableStateOf(true)
     var bridgeHost by mutableStateOf("")

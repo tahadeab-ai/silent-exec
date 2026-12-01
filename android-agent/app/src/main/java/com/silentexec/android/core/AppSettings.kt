@@ -207,7 +207,7 @@ class AppSettings(
         set(value) = prefs.edit().putString(KEY_PROVIDER_PRESET, value).apply()
 
     var executionEngine: String
-        get() = prefs.getString(KEY_EXECUTION_ENGINE, "Cactus") ?: "Cactus"
+        get() = prefs.getString(KEY_EXECUTION_ENGINE, "llama.cpp") ?: "llama.cpp"
         set(value) = prefs.edit().putString(KEY_EXECUTION_ENGINE, value).apply()
 
     var thinkingModeEnabled: Boolean

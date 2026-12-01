@@ -18,10 +18,14 @@ import com.silentexec.android.nlp.PlanOrAction
 import com.silentexec.android.nlp.PromptFormatter
 import com.silentexec.android.nlp.ToolRegistry
 import com.silentexec.android.skills.BuiltInSkills
+import com.silentexec.android.ui.LiveOverlayController
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 sealed class AgentStepUpdate {
     data class Understanding(val goal: String) : AgentStepUpdate()
@@ -146,31 +150,6 @@ class AgentLoopRunner(
             )
         }
 
-        // Prevent Android Self-Inspection Loop: call moveTaskToBack(true) with 450ms settle delay
-        // BEFORE Step 1 observation whenever the task targets an external app or SilentExec is foreground.
-        if (uiObserver == null) {
-            val svc = SilentExecAccessibilityService.get()
-            val selfPkg = executor.getAppPackageName() ?: "com.silentexec.android"
-            val movedToBack = executor.moveTaskToBackIfActivity()
-            if (movedToBack) {
-                try { Thread.sleep(450L) } catch (_: InterruptedException) {}
-            } else if (svc != null && (svc.activePackageName().isEmpty() || svc.activePackageName() == selfPkg)) {
-                svc.performUiHome()
-                try { Thread.sleep(450L) } catch (_: InterruptedException) {}
-            }
-            if (svc != null) {
-                var waitedMs = 0L
-                while (waitedMs < 900L && !isCancelled) {
-                    val currentPkg = svc.activePackageName()
-                    if (currentPkg.isNotBlank() && currentPkg != selfPkg) {
-                        break
-                    }
-                    try { Thread.sleep(150L) } catch (_: InterruptedException) {}
-                    waitedMs += 150L
-                }
-            }
-        }
-
         val stepHistory = mutableListOf<String>()
         val maxSteps = 15
         val reflector = StateHashReflector()
@@ -184,14 +163,17 @@ class AgentLoopRunner(
         var lastExecutedCommand: ActionCommand? = null
         var lastExecutedPackage: String = ""
 
-        // 2.5. Deterministic Native Intent Execution (0 LLM calls for leading native steps)
+        // Step 0: Deterministic Native Intent Execution BEFORE requiring UI nodes
+        // so commands like "Open YouTube..." launch com.google.android.youtube immediately.
         while (!isCancelled && currentStepIndex <= maxSteps) {
             val nextStep = planManager.nextRunnableStep() ?: break
             val hintCmd = nextStep.actionHint ?: break
             planManager.markInProgress(nextStep.id)
+            LiveOverlayController.updateStatus("Step $currentStepIndex: Executing ${hintCmd.action.wireName}")
             val ok = executeStepInLoop(hintCmd, currentStepIndex, maxSteps, onUpdate, onConfirmStep)
             if (!ok) {
                 planManager.markFailed(nextStep.id)
+                LiveOverlayController.updateStatus("Error: ${hintCmd.action.wireName} failed")
                 return
             }
             planManager.markDone(nextStep.id)
@@ -209,14 +191,49 @@ class AgentLoopRunner(
         }
 
         if (compoundPlan.steps.isNotEmpty() && planManager.remainingCount() == 0 && stepHistory.isNotEmpty()) {
+            LiveOverlayController.updateStatus("Done")
             onUpdate(AgentStepUpdate.AllCompleted(currentStepIndex - 1))
             return
         }
 
+        // Prevent Android Self-Inspection Loop: move SilentExec to background and poll up to 2000ms (200ms intervals)
+        // until activePackageName() != selfPkg AND extractPrunedUiTree().isNotEmpty().
+        if (uiObserver == null) {
+            val svc = SilentExecAccessibilityService.get()
+            val selfPkg = executor.getAppPackageName() ?: "com.silentexec.android"
+            val alreadyInTargetApp = svc != null &&
+                svc.activePackageName().let { it.isNotBlank() && it != selfPkg }
+            if (!alreadyInTargetApp) {
+                val movedToBack = executor.moveTaskToBackIfActivity()
+                if (movedToBack) {
+                    try { Thread.sleep(250L) } catch (_: InterruptedException) {}
+                } else if (svc != null && (svc.activePackageName().isEmpty() || svc.activePackageName() == selfPkg)) {
+                    svc.performUiHome()
+                    try { Thread.sleep(250L) } catch (_: InterruptedException) {}
+                }
+            }
+            svc?.awaitNonSelfWindowWithNodes(
+                selfPkg = selfPkg,
+                timeoutMs = 2000L,
+                intervalMs = 200L,
+                isCancelled = { isCancelled }
+            )
+        }
+
         while (currentStepIndex <= maxSteps && !isLoopFinished && !isCancelled) {
+            LiveOverlayController.updateStatus("Step $currentStepIndex: Observing screen")
             val svc = if (uiObserver == null) SilentExecAccessibilityService.get() else null
+            val selfPkg = executor.getAppPackageName() ?: "com.silentexec.android"
+            var uiTreeElements = svc?.extractPrunedUiTree().orEmpty()
+            if (uiObserver == null && svc != null && uiTreeElements.isEmpty()) {
+                uiTreeElements = svc.awaitNonSelfWindowWithNodes(
+                    selfPkg = selfPkg,
+                    timeoutMs = 2000L,
+                    intervalMs = 200L,
+                    isCancelled = { isCancelled }
+                ).second
+            }
             val phoneState = svc?.getPhoneState()
-            val uiTreeElements = svc?.extractPrunedUiTree().orEmpty()
             val screenElements = uiObserver?.invoke()
                 ?: uiTreeElements.map { it.formatForPrompt() }
 
@@ -264,12 +281,15 @@ class AgentLoopRunner(
                 stepHistory = stepHistory,
                 toolSummary = toolSummary,
                 planSummary = planSummary,
-                sessionNotes = combinedNotes
+                sessionNotes = combinedNotes,
+                enableThinking = false
             )
 
+            LiveOverlayController.updateStatus("Step $currentStepIndex: Thinking...")
             val rawDecision = try {
-                obtainDecision(prompt, cleanGoal)
+                obtainDecisionWithTimeout(prompt, cleanGoal)
             } catch (e: Exception) {
+                LiveOverlayController.updateStatus("Error: ${e.message ?: "Decision failed"}")
                 onUpdate(AgentStepUpdate.StepFailed(currentStepIndex, maxSteps, "Decision failed: ${e.message}"))
                 return
             }
@@ -315,6 +335,7 @@ class AgentLoopRunner(
                     val cmd = planOrAction.actionCommand
 
                     if (cmd.action == ActionType.DONE) {
+                        LiveOverlayController.updateStatus("Done")
                         onUpdate(AgentStepUpdate.AllCompleted(currentStepIndex - 1))
                         isLoopFinished = true
                         break
@@ -369,8 +390,10 @@ class AgentLoopRunner(
                     val prePkg = svc?.activePackageName().orEmpty()
                     reflector.recordBefore(preSig, prePkg)
 
+                    LiveOverlayController.updateStatus("Step $currentStepIndex: Executing ${cmd.action.wireName}")
                     val stepSuccess = executeStepInLoop(cmd, currentStepIndex, maxSteps, onUpdate, onConfirmStep)
                     if (!stepSuccess) {
+                        LiveOverlayController.updateStatus("Error: ${cmd.action.wireName} failed")
                         return
                     }
 
@@ -624,6 +647,24 @@ class AgentLoopRunner(
                 onUpdate(AgentStepUpdate.StepFailed(stepIndex, totalSteps, res.message))
                 false
             }
+        }
+    }
+
+    private fun obtainDecisionWithTimeout(
+        prompt: String,
+        fallbackGoal: String,
+        timeoutMs: Long = 45_000L
+    ): String {
+        decider?.let { return it(prompt) }
+        val pool = Executors.newSingleThreadExecutor()
+        val future = pool.submit<String> { obtainDecision(prompt, fallbackGoal) }
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            future.cancel(true)
+            throw IllegalStateException("Step decision timed out after ${timeoutMs / 1000}s")
+        } finally {
+            pool.shutdownNow()
         }
     }
 

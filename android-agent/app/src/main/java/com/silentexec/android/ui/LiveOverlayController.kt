@@ -52,6 +52,10 @@ class LiveOverlayController(private val context: Context) {
         fun setMomentarilyInvisible(invisible: Boolean) {
             activeInstance?.applyMomentaryInvisibility(invisible)
         }
+
+        fun updateStatus(statusText: String) {
+            activeInstance?.update(statusText)
+        }
     }
 
     init {
@@ -269,6 +273,10 @@ class LiveOverlayController(private val context: Context) {
                 fallbackNotifier?.invoke(stepText)
             }
         }
+    }
+
+    fun updateStatus(statusText: String, fallbackNotifier: ((String) -> Unit)? = null) {
+        update(statusText, fallbackNotifier)
     }
 
     fun showConfirmation(
