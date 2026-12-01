@@ -73,7 +73,7 @@ class AgentLoopRunnerTest {
         )
 
         val updates = mutableListOf<AgentStepUpdate>()
-        runner.run("Open YouTube and search NLP", onUpdate = { updates.add(it) })
+        runner.run("Open YouTube then search NLP", onUpdate = { updates.add(it) })
 
         val planResolved = updates.filterIsInstance<AgentStepUpdate.PlanResolved>()
         assertEquals(1, planResolved.size)

@@ -604,17 +604,6 @@ class AgentLoopRunner(
                     lastExecutedCommand = cmd
                     lastExecutedPackage = prePkg
                     currentStepIndex++
-
-                    if (compoundPlan.steps.size == 1 &&
-                        planManager.remainingCount() == 0 &&
-                        (cmd.action == ActionType.OPEN_ANDROID_APP || cmd.action == ActionType.LAUNCH_APP)
-                    ) {
-                        LiveOverlayController.updateStatus("Done")
-                        TaskStateStore.clear(appContext)
-                        onUpdate(AgentStepUpdate.AllCompleted(currentStepIndex - 1))
-                        isLoopFinished = true
-                        break
-                    }
                 }
             }
         }
