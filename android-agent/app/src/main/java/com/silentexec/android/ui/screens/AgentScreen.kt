@@ -384,7 +384,7 @@ fun AgentScreen(
                                 }
                             }
                             is TraceItem.Summary -> SummaryCard(item.text, item.stepsTaken, ar)
-                            is TraceItem.Error -> ErrorAccordionCard(item.message, item.technicalDetails, ar)
+                            is TraceItem.Error -> ErrorAccordionCard(item.step, item.message, item.technicalDetails, ar)
                         }
                     }
 
@@ -779,14 +779,15 @@ private fun ThinkingPulseIndicator(isArabic: Boolean, elapsedSeconds: Int? = nul
 }
 
 @Composable
-private fun ErrorAccordionCard(message: String, technicalDetails: String?, isArabic: Boolean) {
+private fun ErrorAccordionCard(step: Int, message: String, technicalDetails: String?, isArabic: Boolean) {
     ToolCallCard(
-        step = 0,
+        step = step,
         toolName = "ERROR",
-        target = if (isArabic) "تعذر إكمال الخطوة" else "Step failed",
+        target = message.ifBlank { if (isArabic) "تعذر إكمال الخطوة" else "Step failed" },
         elapsedMs = null,
         success = false,
-        details = listOfNotNull(message, technicalDetails).joinToString("\n"),
-        isArabic = isArabic
+        details = listOfNotNull(message.takeIf { it.isNotBlank() }, technicalDetails?.takeIf { it.isNotBlank() }).joinToString("\n\n"),
+        isArabic = isArabic,
+        initiallyExpanded = true
     )
 }

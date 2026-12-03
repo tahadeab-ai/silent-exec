@@ -13,7 +13,10 @@ import com.silentexec.android.core.SafetyGate
 import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
+import com.silentexec.android.nlp.PlanOrAction
 import com.silentexec.android.nlp.PromptFormatter
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -70,7 +73,8 @@ sealed interface AgentTraceEvent {
     ) : AgentTraceEvent
 
     data class Finished(val summary: String, val stepsTaken: Int) : AgentTraceEvent
-    data class Failed(val message: String) : AgentTraceEvent
+    data class Failed(val message: String, val rawOutput: String? = null, val step: Int = 0) : AgentTraceEvent
+    data class PlanStepUpdated(val completedCount: Int, val totalSteps: Int) : AgentTraceEvent
     data object Cancelled : AgentTraceEvent
 }
 
@@ -139,13 +143,34 @@ class AccessibilityAgentEngine(
                 (firstHint.action == ActionType.LAUNCH_APP || firstHint.action == ActionType.OPEN_ANDROID_APP) &&
                 !firstHint.target.isNullOrBlank()
             ) {
-                onEvent(AgentTraceEvent.Reasoned(0, "Direct app launch", firstHint))
-                val res = performer.perform(firstHint, settings.executionMode)
-                onEvent(AgentTraceEvent.Acted(0, firstHint, res))
+                val ytSearchQuery = extractYouTubeSearchQuery(firstHint, compound.steps.getOrNull(1)?.description)
+                val step0Cmd = if (ytSearchQuery != null) {
+                    firstHint.copy(args = buildJsonObject { put("query", JsonPrimitive(ytSearchQuery)) })
+                } else {
+                    firstHint
+                }
+                onEvent(AgentTraceEvent.Reasoned(0, "Direct app launch", step0Cmd))
+                val res = performer.perform(step0Cmd, settings.executionMode)
+                onEvent(AgentTraceEvent.Acted(0, step0Cmd, res))
                 if (res.success) {
-                    stepHistory.add("Step 0: ${firstHint.action.wireName}(${firstHint.target}) -> ok")
-                    actionHistory.add(StepRecord(0, firstHint.action, normalizeTarget(firstHint.target), "", true))
-                    if (completedSubGoals < subGoals.size) completedSubGoals++
+                    val completedLabel = subGoals.firstOrNull() ?: step0Cmd.target.orEmpty()
+                    if (ytSearchQuery != null) {
+                        completedSubGoals = minOf(2, subGoals.size)
+                        onEvent(AgentTraceEvent.PlanStepUpdated(completedSubGoals, subGoals.size))
+                        stepHistory.add("Completed: 1. $completedLabel and 2. search $ytSearchQuery (via YouTube search intent)")
+                        actionHistory.add(StepRecord(0, step0Cmd.action, normalizeTarget(step0Cmd.target), "", true))
+                        if (subGoals.size <= 2) {
+                            onEvent(AgentTraceEvent.Finished(res.message, 1))
+                            return
+                        }
+                    } else {
+                        if (completedSubGoals < subGoals.size) completedSubGoals++
+                        onEvent(AgentTraceEvent.PlanStepUpdated(completedSubGoals, subGoals.size))
+                        val nextGoal = subGoals.getOrNull(completedSubGoals).orEmpty()
+                        val nextHint = if (nextGoal.isNotBlank()) ". Current step to execute NOW: ${completedSubGoals + 1}. $nextGoal" else ""
+                        stepHistory.add("Completed: 1. $completedLabel$nextHint")
+                        actionHistory.add(StepRecord(0, step0Cmd.action, normalizeTarget(step0Cmd.target), "", true))
+                    }
                     if (settleDelayMs > 0) {
                         try { Thread.sleep(maxOf(settleDelayMs, 800L)) } catch (_: InterruptedException) {
                             onEvent(AgentTraceEvent.Cancelled)
@@ -187,15 +212,23 @@ class AccessibilityAgentEngine(
             val rawOutput = try {
                 decideNextJsonWithTimeout(prompt)
             } catch (t: Throwable) {
-                onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed"))
+                onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
                 return
             }
 
             val cmd = try {
-                val jsonStr = PromptFormatter.extractActionJson(rawOutput)
-                PromptFormatter.normalizeCommand(ActionJson.fromLlmJson(jsonStr))
+                when (val parsed = PromptFormatter.parsePlanOrSingleAction(rawOutput)) {
+                    is PlanOrAction.Action -> parsed.actionCommand
+                    is PlanOrAction.Plan -> parsed.multiStepPlan.steps.first()
+                }
             } catch (t: Throwable) {
-                onEvent(AgentTraceEvent.Failed("Invalid action JSON: ${t.message}"))
+                onEvent(
+                    AgentTraceEvent.Failed(
+                        message = "Invalid action JSON at Step $step: ${t.message}",
+                        rawOutput = rawOutput,
+                        step = step
+                    )
+                )
                 return
             }
 
@@ -298,6 +331,7 @@ class AccessibilityAgentEngine(
                 consecutiveRecoveryTurns = 0
                 if (completedSubGoals < subGoals.size) {
                     completedSubGoals++
+                    onEvent(AgentTraceEvent.PlanStepUpdated(completedSubGoals, subGoals.size))
                 }
             } else if (recoveryDirective != null) {
                 consecutiveRecoveryTurns++
@@ -553,25 +587,40 @@ class AccessibilityAgentEngine(
             return SENSITIVE_KEYWORDS.any { target.contains(it) }
         }
 
+        fun extractYouTubeSearchQuery(firstHint: ActionCommand, secondClause: String?): String? {
+            val target = firstHint.target?.lowercase().orEmpty()
+            if (!target.contains("youtube") && !target.contains("يوتيوب")) return null
+            val clause = secondClause?.trim() ?: return null
+            val m = Regex("^(?:search(?:\\s+for)?|ابحث\\s+عن|بحث\\s+عن)\\s+(.+)$", RegexOption.IGNORE_CASE)
+                .matchEntire(clause) ?: return null
+            return m.groupValues[1].trim().takeIf { it.isNotEmpty() }
+        }
+
         fun defaultObserver(): ScreenObserver = ScreenObserver {
             val svc = SilentExecAccessibilityService.get()
             if (svc == null) {
                 ScreenObservation(packageName = "", elements = emptyList())
             } else {
                 var pkg = svc.activePackageName()
-                var nodes = svc.extractPrunedUiTree()
-                if (pkg.isBlank() || nodes.isEmpty()) {
+                var compressed = svc.extractCompressedUiTree()
+                if (pkg.isBlank() || compressed.isEmpty()) {
                     val polled = svc.awaitNonSelfWindowWithNodes(
                         selfPkg = svc.applicationContext.packageName,
                         timeoutMs = 2000L,
                         intervalMs = 200L
                     )
                     pkg = polled.first
-                    nodes = polled.second
+                    compressed = svc.extractCompressedUiTree()
+                    if (compressed.isEmpty() && polled.second.isNotEmpty()) {
+                        return@ScreenObserver ScreenObservation(
+                            packageName = pkg,
+                            elements = TreeCompressor.fromUiElements(polled.second)
+                        )
+                    }
                 }
                 ScreenObservation(
                     packageName = pkg,
-                    elements = nodes.map { it.formatForPrompt() }
+                    elements = compressed.map { it.formatLine() }
                 )
             }
         }

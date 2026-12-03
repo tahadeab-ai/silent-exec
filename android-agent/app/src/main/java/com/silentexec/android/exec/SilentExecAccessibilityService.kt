@@ -278,9 +278,12 @@ class SilentExecAccessibilityService : AccessibilityService() {
         }.getOrDefault(emptyList())
     }
 
+    @Volatile
+    private var lastCompressedElements: List<CompressedUiElement> = emptyList()
+
     /**
      * Extracts a full node snapshot tree with parent links and scroll flags, then runs
-     * `TreeCompressor` to fold child labels, deduplicate, and cap at 28 compact lines.
+     * `TreeCompressor` to fold child labels, deduplicate, and cap at 22 compact lines.
      */
     fun extractCompressedUiTree(goal: String = ""): List<CompressedUiElement> {
         return runCatching {
@@ -331,7 +334,9 @@ class SilentExecAccessibilityService : AccessibilityService() {
 
             walk(root, -1, 0)
             val keywords = goal.split(Regex("\\s+")).filter { it.length >= 2 }
-            TreeCompressor.compress(snapshots, keywords, dm.heightPixels)
+            val compressed = TreeCompressor.compress(snapshots, keywords, dm.heightPixels)
+            lastCompressedElements = compressed
+            compressed
         }.getOrDefault(emptyList())
     }
 
@@ -468,10 +473,17 @@ class SilentExecAccessibilityService : AccessibilityService() {
         val trimmed = target.trim()
         if (trimmed.isEmpty()) return false
 
-        // 1. Direct Index Click: "#0", "#1", "0", "1"
-        val indexMatch = Regex("""^#?(\d+)$""").matchEntire(trimmed)
+        // 1. Direct Index Click: "#4", "[4]", "4"
+        val indexMatch = Regex("""^\[?#?(\d+)]?$""").matchEntire(trimmed)
         if (indexMatch != null) {
             val targetIndex = indexMatch.groupValues[1].toInt()
+            val compressedMatch = lastCompressedElements.find { it.index == targetIndex }
+            if (compressedMatch != null) {
+                val cx = compressedMatch.centerX.toFloat()
+                val cy = compressedMatch.centerY.toFloat()
+                if (dispatchTapGesture(cx, cy)) return true
+                return ShizukuInputFallback.tap(applicationContext, cx, cy)
+            }
             val elements = extractPrunedUiTree()
             val matched = elements.find { it.index == targetIndex }
             if (matched != null) {
@@ -563,17 +575,24 @@ class SilentExecAccessibilityService : AccessibilityService() {
 
         var targetNode: AccessibilityNodeInfo? = null
 
-        // 1. If targetField index provided ("#0")
+        // 1. If targetField index provided ("#2", "[2]", "2")
         if (!targetField.isNullOrBlank()) {
-            val indexMatch = Regex("""^#?(\d+)$""").matchEntire(targetField.trim())
+            val indexMatch = Regex("""^\[?#?(\d+)]?$""").matchEntire(targetField.trim())
             if (indexMatch != null) {
                 val targetIndex = indexMatch.groupValues[1].toInt()
-                val elements = extractPrunedUiTree()
-                val matched = elements.find { it.index == targetIndex }
-                if (matched != null) {
-                    dispatchTapGesture(matched.bounds.centerX().toFloat(), matched.bounds.centerY().toFloat())
-                    try { Thread.sleep(200) } catch (_: InterruptedException) {}
+                val compressedMatch = lastCompressedElements.find { it.index == targetIndex }
+                if (compressedMatch != null) {
+                    dispatchTapGesture(compressedMatch.centerX.toFloat(), compressedMatch.centerY.toFloat())
+                    try { Thread.sleep(220) } catch (_: InterruptedException) {}
                     targetNode = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                } else {
+                    val elements = extractPrunedUiTree()
+                    val matched = elements.find { it.index == targetIndex }
+                    if (matched != null) {
+                        dispatchTapGesture(matched.bounds.centerX().toFloat(), matched.bounds.centerY().toFloat())
+                        try { Thread.sleep(220) } catch (_: InterruptedException) {}
+                        targetNode = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    }
                 }
             }
         }
@@ -630,24 +649,32 @@ class SilentExecAccessibilityService : AccessibilityService() {
         }
 
         if (typed && pressEnter) {
-            // Attempt to trigger search/send button if visible
-            fun tryClickSendOrSearch(n: AccessibilityNodeInfo?) {
-                if (n == null) return
-                val desc = normalizeText(n.contentDescription?.toString() ?: "")
-                val txt = normalizeText(n.text?.toString() ?: "")
-                if (desc.contains("send") || desc.contains("search") || desc.contains("ارسال") || desc.contains("بحث") ||
-                    txt.contains("send") || txt.contains("search") || txt.contains("ارسال") || txt.contains("بحث")
-                ) {
-                    if (n.isClickable) {
-                        n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        return
+            var submitted = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                submitted = runCatching {
+                    node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                }.getOrDefault(false)
+            }
+            if (!submitted) {
+                // Attempt to trigger search/send button if visible
+                fun tryClickSendOrSearch(n: AccessibilityNodeInfo?) {
+                    if (n == null || submitted) return
+                    val desc = normalizeText(n.contentDescription?.toString() ?: "")
+                    val txt = normalizeText(n.text?.toString() ?: "")
+                    if (desc.contains("send") || desc.contains("search") || desc.contains("ارسال") || desc.contains("بحث") ||
+                        txt.contains("send") || txt.contains("search") || txt.contains("ارسال") || txt.contains("بحث")
+                    ) {
+                        if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                            submitted = true
+                            return
+                        }
+                    }
+                    for (i in 0 until n.childCount) {
+                        tryClickSendOrSearch(n.getChild(i))
                     }
                 }
-                for (i in 0 until n.childCount) {
-                    tryClickSendOrSearch(n.getChild(i))
-                }
+                tryClickSendOrSearch(rootInActiveWindow)
             }
-            tryClickSendOrSearch(rootInActiveWindow)
         }
 
         return typed

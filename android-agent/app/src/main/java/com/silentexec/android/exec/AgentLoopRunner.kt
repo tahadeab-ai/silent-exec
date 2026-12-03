@@ -205,9 +205,25 @@ class AgentLoopRunner(
             val totalPlanSteps = compoundPlan.steps.size.coerceAtLeast(1)
             while (!isCancelled && currentStepIndex <= maxSteps) {
                 val nextStep = planManager.nextRunnableStep() ?: break
-                val hintCmd = nextStep.actionHint ?: break
-                planManager.markInProgress(nextStep.id)
+                val rawHintCmd = nextStep.actionHint ?: break
                 val stepZeroBased = compoundPlan.steps.indexOfFirst { it.id == nextStep.id }
+                val ytQuery = if (stepZeroBased == 0 &&
+                    compoundPlan.steps.size > 2 &&
+                    (rawHintCmd.action == ActionType.OPEN_ANDROID_APP || rawHintCmd.action == ActionType.LAUNCH_APP)
+                ) {
+                    AccessibilityAgentEngine.extractYouTubeSearchQuery(
+                        rawHintCmd,
+                        compoundPlan.steps.getOrNull(1)?.description
+                    )
+                } else {
+                    null
+                }
+                val hintCmd = if (ytQuery != null) {
+                    rawHintCmd.copy(args = buildJsonObject { put("query", JsonPrimitive(ytQuery)) })
+                } else {
+                    rawHintCmd
+                }
+                planManager.markInProgress(nextStep.id)
                 if (stepZeroBased >= 0) {
                     workingMemory.markStepStatus(stepZeroBased, WorkingStepStatus.IN_PROGRESS)
                 }
@@ -229,6 +245,11 @@ class AgentLoopRunner(
                 if (stepZeroBased >= 0) {
                     workingMemory.markStepStatus(stepZeroBased, WorkingStepStatus.COMPLETED)
                 }
+                if (ytQuery != null && compoundPlan.steps.size > 1) {
+                    val secondStep = compoundPlan.steps[1]
+                    planManager.markDone(secondStep.id)
+                    workingMemory.markStepStatus(1, WorkingStepStatus.COMPLETED)
+                }
                 lastExecutedCommand = hintCmd
                 val resolvedTarget = hintCmd.target ?: ""
                 workingMemory.putFact("last_opened_app", resolvedTarget)
@@ -239,7 +260,12 @@ class AgentLoopRunner(
                 )
                 val pkgTag = if (resolvedTarget.contains(".")) resolvedTarget else "android"
                 journal.appendDigest(currentStepIndex, pkgTag, "${hintCmd.action.wireName} $resolvedTarget", "OK")
-                stepHistory.add("Step $currentStepIndex: [$pkgTag] ${hintCmd.action.wireName}($resolvedTarget) -> OK")
+                val nextPendingDesc = planManager.nextRunnableStep()?.description
+                if (nextPendingDesc != null) {
+                    stepHistory.add("Completed: ${stepZeroBased + 1}. ${nextStep.description}. Current step to execute NOW: $nextPendingDesc")
+                } else {
+                    stepHistory.add("Step $currentStepIndex: [$pkgTag] ${hintCmd.action.wireName}($resolvedTarget) -> OK")
+                }
                 TaskStateStore.save(
                     appContext,
                     PersistedTaskState(cleanGoal, workingMemory, stepHistory.toList())

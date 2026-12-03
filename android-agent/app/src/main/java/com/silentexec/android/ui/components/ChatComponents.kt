@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -32,7 +34,9 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -55,11 +59,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -73,10 +80,11 @@ import com.silentexec.android.ui.ChatUiState
 import com.silentexec.android.ui.theme.SilentExecColors
 import java.util.Locale
 
-private val CodeBlockBg = Color(0xFF131722)
-private val CodeBlockHeaderBg = Color(0xFF1D2333)
-private val CodeBlockText = Color(0xFFE2E8F0)
-private val CodeInlineBg = Color(0x227C8BA1)
+private val CodeBlockBg = Color(0xFF0D1117)
+private val CodeBlockHeaderBg = Color(0xFF161B22)
+private val CodeBlockText = Color(0xFFE6EDF3)
+private val CodeInlineBg = Color(0x287C8BA1)
+private val ArabicCharRegex = Regex("[\\u0600-\\u06FF]")
 
 fun formatCompactTokens(tokens: Int): String {
     return when {
@@ -95,10 +103,17 @@ fun ContextUsageBar(
     limitTokens: Int,
     warning: String?,
     isArabic: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeEngineContextLimit: Int = 0,
+    modelMaxContext: Int = 0,
+    isOffline: Boolean = false
 ) {
-    val safeLimit = limitTokens.coerceAtLeast(1)
-    val ratio = (usedTokens.toFloat() / safeLimit.toFloat()).coerceIn(0f, 1f)
+    val effectiveLimit = if (isOffline && activeEngineContextLimit > 0) {
+        activeEngineContextLimit
+    } else {
+        limitTokens
+    }.coerceAtLeast(1)
+    val ratio = (usedTokens.toFloat() / effectiveLimit.toFloat()).coerceIn(0f, 1f)
     val barColor = when {
         ratio > 0.88f -> SilentExecColors.Error
         ratio > 0.70f -> SilentExecColors.Warning
@@ -119,12 +134,29 @@ fun ContextUsageBar(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Text(
-                text = "${formatCompactTokens(usedTokens)} / ${formatCompactTokens(safeLimit)} tokens",
-                style = MaterialTheme.typography.labelSmall,
-                fontFamily = FontFamily.Monospace,
-                color = barColor
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isOffline && activeEngineContextLimit > 0) {
+                        "Active: ${formatCompactTokens(usedTokens)} / ${formatCompactTokens(effectiveLimit)}"
+                    } else {
+                        "${formatCompactTokens(usedTokens)} / ${formatCompactTokens(effectiveLimit)}"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = barColor
+                )
+                if (isOffline && modelMaxContext > effectiveLimit) {
+                    Text(
+                        text = "(Model max ${formatCompactTokens(modelMaxContext)})",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(3.dp))
         LinearProgressIndicator(
@@ -371,27 +403,53 @@ fun ProChatMessageItem(
 
                 if (!message.isStreaming && message.content.isNotBlank()) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(top = 4.dp)
                     ) {
-                        TextButton(
-                            onClick = { onCopy(message.content) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        var copiedMessage by remember { mutableStateOf(false) }
+                        LaunchedEffect(copiedMessage) {
+                            if (copiedMessage) {
+                                kotlinx.coroutines.delay(1500L)
+                                copiedMessage = false
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                onCopy(message.content)
+                                copiedMessage = true
+                            },
+                            modifier = Modifier.size(30.dp)
                         ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (isArabic) "نسخ" else "Copy", style = MaterialTheme.typography.labelSmall)
+                            Icon(
+                                imageVector = if (copiedMessage) Icons.Default.Check else Icons.Default.ContentCopy,
+                                contentDescription = if (isArabic) "نسخ" else "Copy",
+                                tint = if (copiedMessage) SilentExecColors.Success else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
                         }
                         if (!isStreamingGlobal) {
-                            TextButton(
+                            IconButton(
                                 onClick = onRegenerate,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                modifier = Modifier.size(30.dp)
                             ) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (isArabic) "إعادة توليد" else "Regenerate", style = MaterialTheme.typography.labelSmall)
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = if (isArabic) "إعادة توليد" else "Regenerate",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp)
+                                )
                             }
+                        }
+                        message.telemetry?.let { t ->
+                            val tokSec = String.format(Locale.US, "%.1f", t.tokensPerSec)
+                            Text(
+                                text = "⚡ $tokSec tok/s · ${t.tokenCount} tok",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                modifier = Modifier.padding(start = 4.dp)
+                            )
                         }
                     }
                 }
@@ -400,36 +458,97 @@ fun ProChatMessageItem(
     }
 }
 
-private sealed interface MdSegment {
+sealed interface MdSegment {
     data class TextBlock(val text: String) : MdSegment
     data class CodeBlock(val language: String, val code: String) : MdSegment
+    data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MdSegment
+    data object HorizontalRule : MdSegment
 }
 
-private fun splitMarkdownBlocks(input: String): List<MdSegment> {
-    val segments = mutableListOf<MdSegment>()
-    val regex = Regex("```([a-zA-Z0-9_+-]*)\\n?([\\s\\S]*?)(?:```|$)")
-    var lastIndex = 0
-    for (match in regex.findAll(input)) {
-        if (match.range.first > lastIndex) {
-            val textPart = input.substring(lastIndex, match.range.first).trim()
-            if (textPart.isNotEmpty()) segments.add(MdSegment.TextBlock(textPart))
+object MarkdownParser {
+    private val FENCE_REGEX = Regex("```([a-zA-Z0-9_+-]*)\\n?([\\s\\S]*?)(?:```|$)")
+    private val HR_REGEX = Regex("^\\s*(?:-{3,}|\\*{3,}|_{3,})\\s*$")
+    private val TABLE_SEP_REGEX = Regex("^\\s*\\|?(?:\\s*:?-{2,}:?\\s*\\|)+\\s*:?-{2,}:?\\s*\\|?\\s*$")
+
+    fun splitMarkdownBlocks(input: String): List<MdSegment> {
+        val segments = mutableListOf<MdSegment>()
+        var lastIndex = 0
+        for (match in FENCE_REGEX.findAll(input)) {
+            if (match.range.first > lastIndex) {
+                val textPart = input.substring(lastIndex, match.range.first)
+                parseTextSubBlocks(textPart, segments)
+            }
+            val lang = match.groupValues[1].trim().ifEmpty { "code" }
+            val code = match.groupValues[2].trimEnd()
+            segments.add(MdSegment.CodeBlock(lang, code))
+            lastIndex = match.range.last + 1
         }
-        val lang = match.groupValues[1].trim().ifEmpty { "code" }
-        val code = match.groupValues[2].trimEnd()
-        segments.add(MdSegment.CodeBlock(lang, code))
-        lastIndex = match.range.last + 1
+        if (lastIndex < input.length) {
+            parseTextSubBlocks(input.substring(lastIndex), segments)
+        }
+        if (segments.isEmpty()) {
+            segments.add(MdSegment.TextBlock(input))
+        }
+        return segments
     }
-    if (lastIndex < input.length) {
-        val tail = input.substring(lastIndex).trim()
-        if (tail.isNotEmpty()) segments.add(MdSegment.TextBlock(tail))
+
+    private fun parseTextSubBlocks(text: String, out: MutableList<MdSegment>) {
+        val lines = text.lines()
+        val buf = mutableListOf<String>()
+
+        fun flushBuf() {
+            val joined = buf.joinToString("\n").trim()
+            if (joined.isNotEmpty()) {
+                out.add(MdSegment.TextBlock(joined))
+            }
+            buf.clear()
+        }
+
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            if (HR_REGEX.matches(line)) {
+                flushBuf()
+                out.add(MdSegment.HorizontalRule)
+                i++
+                continue
+            }
+            if (i + 1 < lines.size &&
+                line.trim().startsWith("|") &&
+                line.trim().endsWith("|") &&
+                TABLE_SEP_REGEX.matches(lines[i + 1])
+            ) {
+                flushBuf()
+                val headers = parseTableRow(line)
+                i += 2
+                val rows = mutableListOf<List<String>>()
+                while (i < lines.size) {
+                    val rowLine = lines[i].trim()
+                    if (!rowLine.startsWith("|") || !rowLine.contains("|")) break
+                    rows.add(parseTableRow(rowLine))
+                    i++
+                }
+                if (headers.isNotEmpty()) {
+                    out.add(MdSegment.TableBlock(headers, rows))
+                }
+                continue
+            }
+            buf.add(line)
+            i++
+        }
+        flushBuf()
     }
-    if (segments.isEmpty()) {
-        segments.add(MdSegment.TextBlock(input))
+
+    private fun parseTableRow(line: String): List<String> {
+        return line.trim()
+            .removePrefix("|")
+            .removeSuffix("|")
+            .split("|")
+            .map { it.trim() }
     }
-    return segments
 }
 
-private fun formatRichInline(text: String): AnnotatedString {
+private fun formatRichInline(text: String, linkColor: Color): AnnotatedString {
     val lines = text.lines()
     return buildAnnotatedString {
         lines.forEachIndexed { idx, rawLine ->
@@ -437,36 +556,36 @@ private fun formatRichInline(text: String): AnnotatedString {
             when {
                 trimmed.startsWith("### ") -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 15.sp)) {
-                        appendInlineSpans(trimmed.removePrefix("### "))
+                        appendInlineSpans(trimmed.removePrefix("### "), linkColor)
                     }
                 }
                 trimmed.startsWith("## ") -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 16.sp)) {
-                        appendInlineSpans(trimmed.removePrefix("## "))
+                        appendInlineSpans(trimmed.removePrefix("## "), linkColor)
                     }
                 }
                 trimmed.startsWith("# ") -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 18.sp)) {
-                        appendInlineSpans(trimmed.removePrefix("# "))
+                        appendInlineSpans(trimmed.removePrefix("# "), linkColor)
                     }
                 }
                 trimmed.startsWith("- ") -> {
                     append("• ")
-                    appendInlineSpans(trimmed.removePrefix("- "))
+                    appendInlineSpans(trimmed.removePrefix("- "), linkColor)
                 }
                 trimmed.startsWith("* ") -> {
                     append("• ")
-                    appendInlineSpans(trimmed.removePrefix("* "))
+                    appendInlineSpans(trimmed.removePrefix("* "), linkColor)
                 }
-                else -> appendInlineSpans(rawLine)
+                else -> appendInlineSpans(rawLine, linkColor)
             }
             if (idx < lines.lastIndex) append("\n")
         }
     }
 }
 
-private fun AnnotatedString.Builder.appendInlineSpans(line: String) {
-    val tokenRegex = Regex("(`[^`]+`|\\*\\*[^*]+\\*\\*|\\*[^*]+\\*)")
+private fun AnnotatedString.Builder.appendInlineSpans(line: String, linkColor: Color) {
+    val tokenRegex = Regex("(\\*\\*[^*]+\\*\\*|\\[[^\\]]+]\\([^)]+\\)|`[^`]+`|\\*[^*]+\\*)")
     var pos = 0
     for (m in tokenRegex.findAll(line)) {
         if (m.range.first > pos) {
@@ -474,6 +593,34 @@ private fun AnnotatedString.Builder.appendInlineSpans(line: String) {
         }
         val tok = m.value
         when {
+            tok.startsWith("**") && tok.endsWith("**") && tok.length >= 4 -> {
+                val inner = tok.substring(2, tok.length - 2)
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    appendInlineCodeAndText(inner)
+                }
+            }
+            tok.startsWith("[") && tok.contains("](") && tok.endsWith(")") -> {
+                val splitIdx = tok.indexOf("](")
+                val label = tok.substring(1, splitIdx)
+                val url = tok.substring(splitIdx + 2, tok.length - 1).trim()
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    pushLink(
+                        LinkAnnotation.Url(
+                            url = url,
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = linkColor,
+                                    textDecoration = TextDecoration.Underline
+                                )
+                            )
+                        )
+                    )
+                    append(label)
+                    pop()
+                } else {
+                    append(label)
+                }
+            }
             tok.startsWith("`") && tok.endsWith("`") && tok.length >= 2 -> {
                 withStyle(
                     SpanStyle(
@@ -485,14 +632,9 @@ private fun AnnotatedString.Builder.appendInlineSpans(line: String) {
                     append(" ${tok.substring(1, tok.length - 1)} ")
                 }
             }
-            tok.startsWith("**") && tok.endsWith("**") && tok.length >= 4 -> {
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                    append(tok.substring(2, tok.length - 2))
-                }
-            }
             tok.startsWith("*") && tok.endsWith("*") && tok.length >= 2 -> {
                 withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                    append(tok.substring(1, tok.length - 1))
+                    appendInlineCodeAndText(tok.substring(1, tok.length - 1))
                 }
             }
             else -> append(tok)
@@ -504,81 +646,261 @@ private fun AnnotatedString.Builder.appendInlineSpans(line: String) {
     }
 }
 
+private fun AnnotatedString.Builder.appendInlineCodeAndText(text: String) {
+    val codeRegex = Regex("`([^`]+)`")
+    var pos = 0
+    for (m in codeRegex.findAll(text)) {
+        if (m.range.first > pos) {
+            append(text.substring(pos, m.range.first))
+        }
+        withStyle(
+            SpanStyle(
+                fontFamily = FontFamily.Monospace,
+                background = CodeInlineBg,
+                fontSize = 13.sp
+            )
+        ) {
+            append(" ${m.groupValues[1]} ")
+        }
+        pos = m.range.last + 1
+    }
+    if (pos < text.length) {
+        append(text.substring(pos))
+    }
+}
+
+private val SYNTAX_KEYWORDS = setOf(
+    "def", "class", "return", "import", "from", "as", "if", "elif", "else", "for", "while",
+    "in", "not", "and", "or", "with", "try", "except", "finally", "raise", "async", "await",
+    "fun", "val", "var", "object", "when", "sealed", "data", "private", "public", "override",
+    "const", "let", "function", "export", "default", "interface", "type", "true", "false", "null",
+    "None", "True", "False", "SELECT", "FROM", "WHERE", "INSERT", "UPDATE", "DELETE", "JOIN",
+    "int", "void", "bool", "std", "auto", "struct", "include", "echo", "fi", "then", "do", "done"
+)
+
+private fun highlightCodeSyntax(code: String, language: String): AnnotatedString {
+    val lang = language.lowercase()
+    val commentPattern = when {
+        lang in setOf("python", "py", "bash", "sh", "zsh", "yaml", "yml") -> "#[^\\n]*"
+        lang in setOf("sql") -> "--[^\\n]*"
+        else -> "//[^\\n]*|/\\*[\\s\\S]*?\\*/|#[^\\n]*"
+    }
+    val tokenRegex = Regex(
+        "($commentPattern)|" +
+            "(\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*')|" +
+            "(\\b\\d+(?:\\.\\d+)?\\b)|" +
+            "(\\b[A-Za-z_][A-Za-z0-9_]*\\b)"
+    )
+    return buildAnnotatedString {
+        var pos = 0
+        for (m in tokenRegex.findAll(code)) {
+            if (m.range.first > pos) {
+                append(code.substring(pos, m.range.first))
+            }
+            val commentGrp = m.groups[1]?.value
+            val stringGrp = m.groups[2]?.value
+            val numberGrp = m.groups[3]?.value
+            val identGrp = m.groups[4]?.value
+            when {
+                commentGrp != null -> withStyle(SpanStyle(color = Color(0xFF8B949E), fontStyle = FontStyle.Italic)) {
+                    append(commentGrp)
+                }
+                stringGrp != null -> withStyle(SpanStyle(color = Color(0xFF9ECE6A))) {
+                    append(stringGrp)
+                }
+                numberGrp != null -> withStyle(SpanStyle(color = Color(0xFFFFCB6B))) {
+                    append(numberGrp)
+                }
+                identGrp != null -> {
+                    val nextChar = code.getOrNull(m.range.last + 1)
+                    when {
+                        identGrp in SYNTAX_KEYWORDS -> withStyle(SpanStyle(color = Color(0xFFC792EA), fontWeight = FontWeight.Medium)) {
+                            append(identGrp)
+                        }
+                        nextChar == '(' -> withStyle(SpanStyle(color = Color(0xFF7DCFFF))) {
+                            append(identGrp)
+                        }
+                        else -> append(identGrp)
+                    }
+                }
+                else -> append(m.value)
+            }
+            pos = m.range.last + 1
+        }
+        if (pos < code.length) {
+            append(code.substring(pos))
+        }
+    }
+}
+
 @Composable
 fun RichMarkdownContent(
     markdown: String,
     onCopyCode: (String) -> Unit
 ) {
-    val segments = remember(markdown) { splitMarkdownBlocks(markdown) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        segments.forEach { seg ->
-            when (seg) {
-                is MdSegment.TextBlock -> {
-                    Text(
-                        text = formatRichInline(seg.text),
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            textDirection = TextDirection.Content,
-                            lineHeight = 22.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                is MdSegment.CodeBlock -> {
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = CodeBlockBg,
-                            border = BorderStroke(1.dp, Color(0xFF2A3245)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(CodeBlockHeaderBg)
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = seg.language,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF93C5FD),
-                                        fontFamily = FontFamily.Monospace
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable { onCopyCode(seg.code) }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.ContentCopy,
-                                            contentDescription = null,
-                                            tint = Color(0xFFCBD5E1),
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                        Text(
-                                            text = "Copy code",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFFCBD5E1)
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = seg.code,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        lineHeight = 19.sp
-                                    ),
-                                    color = CodeBlockText,
+    val segments = remember(markdown) { MarkdownParser.splitMarkdownBlocks(markdown) }
+    val linkColor = MaterialTheme.colorScheme.primary
+    SelectionContainer {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            segments.forEach { seg ->
+                when (seg) {
+                    is MdSegment.TextBlock -> {
+                        val isRtlParagraph = ArabicCharRegex.containsMatchIn(seg.text)
+                        Text(
+                            text = formatRichInline(seg.text, linkColor),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                textDirection = if (isRtlParagraph) TextDirection.ContentOrRtl else TextDirection.Ltr,
+                                lineHeight = 22.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    is MdSegment.HorizontalRule -> {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                    }
+                    is MdSegment.TableBlock -> {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .horizontalScroll(rememberScrollState())
-                                        .padding(12.dp)
-                                )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                                            .padding(vertical = 8.dp, horizontal = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        seg.headers.forEach { header ->
+                                            Text(
+                                                text = header,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.widthIn(min = 84.dp, max = 180.dp)
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                                    seg.rows.forEachIndexed { rIdx, row ->
+                                        Row(
+                                            modifier = Modifier
+                                                .background(
+                                                    if (rIdx % 2 == 1) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                                                    else Color.Transparent
+                                                )
+                                                .padding(vertical = 7.dp, horizontal = 10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            for (cIdx in seg.headers.indices) {
+                                                val cell = row.getOrElse(cIdx) { "" }
+                                                Text(
+                                                    text = formatRichInline(cell, linkColor),
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        textDirection = TextDirection.Content
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.widthIn(min = 84.dp, max = 180.dp)
+                                                )
+                                            }
+                                        }
+                                        if (rIdx < seg.rows.lastIndex) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is MdSegment.CodeBlock -> {
+                        var copiedCode by remember(seg.code) { mutableStateOf(false) }
+                        LaunchedEffect(copiedCode) {
+                            if (copiedCode) {
+                                kotlinx.coroutines.delay(1500L)
+                                copiedCode = false
+                            }
+                        }
+                        val highlighted = remember(seg.code, seg.language) {
+                            highlightCodeSyntax(seg.code, seg.language)
+                        }
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = CodeBlockBg,
+                                border = BorderStroke(1.dp, Color(0xFF21262D)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(CodeBlockHeaderBg)
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = Color(0xFF21262D)
+                                        ) {
+                                            Text(
+                                                text = seg.language,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF7DCFFF),
+                                                fontFamily = FontFamily.Monospace,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    onCopyCode(seg.code)
+                                                    copiedCode = true
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (copiedCode) Icons.Default.Check else Icons.Default.ContentCopy,
+                                                contentDescription = null,
+                                                tint = if (copiedCode) SilentExecColors.Success else Color(0xFFCBD5E1),
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = if (copiedCode) "Copied ✓" else "Copy",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (copiedCode) SilentExecColors.Success else Color(0xFFCBD5E1)
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                    ) {
+                                        Text(
+                                            text = highlighted,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                lineHeight = 19.sp
+                                            ),
+                                            color = CodeBlockText,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

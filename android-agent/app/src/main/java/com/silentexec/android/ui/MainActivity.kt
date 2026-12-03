@@ -578,12 +578,35 @@ class MainActivity : AppCompatActivity() {
                         message = event.result.message
                     )
                 )
+                if (event.step == 0 && event.result.success && uiState.planSteps.isNotEmpty()) {
+                    uiState.planSteps[0] = uiState.planSteps[0].copy(status = com.silentexec.android.exec.PlanStepStatus.COMPLETED)
+                    if (uiState.planSteps.size > 1 && uiState.planSteps[1].status == com.silentexec.android.exec.PlanStepStatus.PENDING) {
+                        uiState.planSteps[1] = uiState.planSteps[1].copy(status = com.silentexec.android.exec.PlanStepStatus.IN_PROGRESS)
+                    }
+                }
+            }
+            is AgentTraceEvent.PlanStepUpdated -> {
+                for (i in uiState.planSteps.indices) {
+                    val newStatus = when {
+                        i < event.completedCount -> com.silentexec.android.exec.PlanStepStatus.COMPLETED
+                        i == event.completedCount -> com.silentexec.android.exec.PlanStepStatus.IN_PROGRESS
+                        else -> com.silentexec.android.exec.PlanStepStatus.PENDING
+                    }
+                    if (uiState.planSteps[i].status != newStatus) {
+                        uiState.planSteps[i] = uiState.planSteps[i].copy(status = newStatus)
+                    }
+                }
             }
             is AgentTraceEvent.Finished -> {
                 stopThinkingTicker()
                 activeAgentJob = null
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
+                for (i in uiState.planSteps.indices) {
+                    if (uiState.planSteps[i].status != com.silentexec.android.exec.PlanStepStatus.COMPLETED) {
+                        uiState.planSteps[i] = uiState.planSteps[i].copy(status = com.silentexec.android.exec.PlanStepStatus.COMPLETED)
+                    }
+                }
                 overlayController.updateStatus(if (uiState.isArabic) "تم" else "Done")
                 overlayController.hide()
                 uiState.traceItems.add(TraceItem.Summary(text = event.summary, stepsTaken = event.stepsTaken))
@@ -596,10 +619,16 @@ class MainActivity : AppCompatActivity() {
                 CrashDiagnosticStore.recordEvent("AGENT_ERR", event.message)
                 overlayController.updateStatus(if (uiState.isArabic) "خطأ: ${event.message}" else "Error: ${event.message}")
                 overlayController.hide()
+                val rawSnippet = event.rawOutput?.takeIf { it.isNotBlank() }?.let { raw ->
+                    "Raw LLM Output:\n${raw.take(600)}"
+                }
+                val diagTail = CrashDiagnosticStore.getEvents().takeLast(5).joinToString("\n") { it.formatLine() }
+                val details = listOfNotNull(rawSnippet, diagTail.takeIf { it.isNotBlank() }).joinToString("\n\n")
                 uiState.traceItems.add(
                     TraceItem.Error(
                         message = event.message,
-                        technicalDetails = CrashDiagnosticStore.getEvents().takeLast(5).joinToString("\n") { it.formatLine() }
+                        technicalDetails = details,
+                        step = event.step
                     )
                 )
             }
@@ -654,8 +683,16 @@ class MainActivity : AppCompatActivity() {
                 onResult = { text ->
                     mainHandler.post {
                         uiState.isListening = false
-                        uiState.composerText = text
-                        runAgentGoal(text)
+                        if (uiState.activeTab == AgentTab.CHAT) {
+                            chatState.composerText = if (chatState.composerText.isBlank()) {
+                                text
+                            } else {
+                                "${chatState.composerText.trimEnd()} $text"
+                            }
+                        } else {
+                            uiState.composerText = text
+                            runAgentGoal(text)
+                        }
                     }
                 },
                 onError = { err ->
@@ -983,6 +1020,16 @@ class MainActivity : AppCompatActivity() {
         chatState.messages.addAll(target.messages)
     }
 
+    private fun deleteChatSession(sessionId: String) {
+        if (chatState.activeSessionId == sessionId) {
+            stopChatStreaming()
+            chatState.messages.clear()
+            chatState.activeSessionId = UUID.randomUUID().toString()
+        }
+        chatState.sessions.removeAll { it.id == sessionId }
+        ChatHistoryStore.saveSessions(this, chatState.sessions.toList())
+    }
+
     private fun clearChatSessions() {
         stopChatStreaming()
         chatState.sessions.clear()
@@ -1016,6 +1063,8 @@ class MainActivity : AppCompatActivity() {
                         onSuccess = { (safeCtx, warning) ->
                             chatState.contextWindowSize = safeCtx
                             settings.contextWindowSize = safeCtx
+                            chatState.activeEngineContextLimit = safeCtx
+                            chatState.activeModelMaxContext = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
                             chatState.contextWarning = warning
                         },
                         onFailure = { err ->
@@ -1044,6 +1093,8 @@ class MainActivity : AppCompatActivity() {
                         onSuccess = { (safeCtx, warning) ->
                             chatState.contextWindowSize = safeCtx
                             settings.contextWindowSize = safeCtx
+                            chatState.activeEngineContextLimit = safeCtx
+                            chatState.activeModelMaxContext = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
                             chatState.contextWarning = warning
                         },
                         onFailure = { err ->
@@ -1234,6 +1285,11 @@ class MainActivity : AppCompatActivity() {
                 )
             } else {
                 val activeCtx = llamaEngine.getActiveContextSize().coerceAtLeast(2048)
+                val modelMaxCtx = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
+                mainHandler.post {
+                    chatState.activeEngineContextLimit = activeCtx
+                    chatState.activeModelMaxContext = modelMaxCtx
+                }
                 val prompt = PromptFormatter.buildMultiTurnChatMLPrompt(
                     systemPrompt = systemPrompt,
                     history = priorHistoryPairs,
@@ -1403,7 +1459,9 @@ private fun SilentExecApp(
                 onRegenerateMessage = onRegenerateChatMessage,
                 onNewChat = onNewChat,
                 onSelectSession = onSelectChatSession,
+                onDeleteSession = { id -> deleteChatSession(id) },
                 onClearSessions = onClearChatSessions,
+                onVoiceClick = onVoiceClick,
                 onCopyText = onCopyText,
                 onAttachDocument = onAttachDocument,
                 onAttachImage = onAttachImage,

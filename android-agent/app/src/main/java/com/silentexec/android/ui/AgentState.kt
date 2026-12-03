@@ -79,7 +79,8 @@ sealed interface TraceItem {
     data class Error(
         override val id: String = UUID.randomUUID().toString(),
         val message: String,
-        val technicalDetails: String? = null
+        val technicalDetails: String? = null,
+        val step: Int = 0
     ) : TraceItem
 }
 

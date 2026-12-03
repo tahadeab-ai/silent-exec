@@ -11,7 +11,17 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 @Serializable
 enum class ActionType {
@@ -75,6 +85,9 @@ enum class ActionType {
     @SerialName("ui_home")
     UI_HOME,
 
+    @SerialName("wait")
+    WAIT,
+
     @SerialName("done")
     DONE,
 
@@ -129,6 +142,7 @@ enum class ActionType {
             UI_SCROLL -> "ui_scroll"
             UI_BACK -> "ui_back"
             UI_HOME -> "ui_home"
+            WAIT -> "wait"
             DONE -> "done"
             REPLY -> "reply"
             READ_FILE -> "read_file"
@@ -239,11 +253,122 @@ object ActionJson {
     }
 
     fun fromLlmJson(jsonStr: String): ActionCommand {
-        return runtime.decodeFromString<ActionCommand>(jsonStr)
+        val elem = runtime.parseToJsonElement(jsonStr)
+        val obj = elem as? JsonObject ?: return runtime.decodeFromString<ActionCommand>(jsonStr)
+        return decodeLenientCommand(obj)
     }
 
     fun planFromLlmJson(jsonStr: String): MultiStepPlan {
-        return runtime.decodeFromString<MultiStepPlan>(jsonStr)
+        val elem = runtime.parseToJsonElement(jsonStr)
+        val obj = elem as? JsonObject ?: return runtime.decodeFromString<MultiStepPlan>(jsonStr)
+        val stepsArr = obj["steps"] as? JsonArray
+            ?: return runtime.decodeFromString<MultiStepPlan>(jsonStr)
+        val steps = stepsArr.map { stepElem ->
+            val stepObj = stepElem as? JsonObject
+                ?: throw IllegalArgumentException("Plan step is not a JSON object")
+            decodeLenientCommand(stepObj)
+        }
+        return MultiStepPlan(steps)
+    }
+
+    private fun decodeLenientCommand(obj: JsonObject): ActionCommand {
+        val rawAction = (obj["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
+            ?: throw IllegalArgumentException("Missing 'action' field")
+
+        val actionType = normalizeActionType(rawAction)
+        val rawId = extractNodeIdString(obj["id"]) ?: extractNodeIdString(obj["node_id"])
+        val rawTarget = (obj["target"] as? JsonPrimitive)?.contentOrNull?.trim()
+        val normalizedTargetId = rawTarget?.let { t ->
+            val bracketMatch = Regex("^\\[?#?(\\d+)]?$").matchEntire(t)
+            if (bracketMatch != null) "#${bracketMatch.groupValues[1]}" else t
+        }
+        val rawText = (obj["text"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["args"] as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
+        val rawMsg = (obj["msg"] as? JsonPrimitive)?.contentOrNull
+            ?: (obj["message"] as? JsonPrimitive)?.contentOrNull
+        val rawDir = (obj["dir"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
+            ?: (obj["direction"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
+        val enterFlag = (obj["enter"] as? JsonPrimitive)?.booleanOrNull
+            ?: (obj["args"] as? JsonObject)?.get("enter")?.jsonPrimitive?.booleanOrNull
+
+        val resolvedTarget: String? = when (actionType) {
+            ActionType.UI_CLICK -> rawId ?: normalizedTargetId
+            ActionType.UI_TYPE -> rawText ?: rawTarget
+            ActionType.UI_SCROLL -> when {
+                rawAction.contains("up") -> "up"
+                rawAction.contains("down") -> "down"
+                else -> rawDir ?: rawTarget ?: "down"
+            }
+            ActionType.DONE -> rawMsg ?: rawTarget
+            else -> rawTarget ?: rawId
+        }
+
+        val resolvedArgs: JsonElement? = when {
+            actionType == ActionType.UI_TYPE && (rawId != null || enterFlag != null || rawText != null) -> {
+                buildJsonObject {
+                    val existing = obj["args"] as? JsonObject
+                    existing?.forEach { (k, v) -> put(k, v) }
+                    if (rawId != null) put("field", JsonPrimitive(rawId))
+                    if (enterFlag != null) put("enter", JsonPrimitive(enterFlag))
+                    if (rawText != null) put("text", JsonPrimitive(rawText))
+                }
+            }
+            else -> obj["args"]
+        }
+
+        val platform = (obj["platform"] as? JsonPrimitive)?.contentOrNull?.let { p ->
+            when (p.trim().lowercase()) {
+                "pc", "windows", "linux", "macos" -> Platform.PC
+                "any" -> Platform.ANY
+                else -> Platform.ANDROID
+            }
+        } ?: Platform.ANDROID
+
+        val confidence = (obj["confidence"] as? JsonPrimitive)?.doubleOrNull?.coerceIn(0.0, 1.0) ?: 0.85
+        val thought = (obj["thought"] as? JsonPrimitive)?.contentOrNull
+        val folder = (obj["folder"] as? JsonPrimitive)?.contentOrNull
+
+        val actionsList = (obj["actions"] as? JsonArray)?.mapNotNull {
+            (it as? JsonObject)?.let { sub -> runCatching { decodeLenientCommand(sub) }.getOrNull() }
+        }
+        val batchList = (obj["batch"] as? JsonArray)?.mapNotNull {
+            (it as? JsonObject)?.let { sub -> runCatching { decodeLenientCommand(sub) }.getOrNull() }
+        }
+
+        return ActionCommand(
+            action = actionType,
+            target = resolvedTarget,
+            folder = folder,
+            args = resolvedArgs,
+            actions = actionsList,
+            batch = batchList,
+            platform = platform,
+            confidence = confidence,
+            thought = thought
+        )
+    }
+
+    private fun extractNodeIdString(elem: JsonElement?): String? {
+        val prim = elem as? JsonPrimitive ?: return null
+        val content = prim.contentOrNull?.trim() ?: return null
+        if (content.isEmpty()) return null
+        val match = Regex("^\\[?#?(\\d+)]?$").matchEntire(content)
+        return if (match != null) "#${match.groupValues[1]}" else content
+    }
+
+    private fun normalizeActionType(raw: String): ActionType {
+        return when (raw) {
+            "tap", "click", "press", "tap_node", "click_node", "ui_click" -> ActionType.UI_CLICK
+            "type", "input", "input_text", "set_text", "search", "type_text", "ui_type" -> ActionType.UI_TYPE
+            "open_app", "open", "launch", "launch_app", "open_android_app" -> ActionType.OPEN_ANDROID_APP
+            "scroll", "scroll_down", "scroll_up", "swipe_down", "swipe_up", "swipe", "ui_scroll" -> ActionType.UI_SCROLL
+            "back", "ui_back" -> ActionType.UI_BACK
+            "home", "ui_home" -> ActionType.UI_HOME
+            "wait", "sleep", "pause" -> ActionType.WAIT
+            "done", "finish", "complete", "stop" -> ActionType.DONE
+            else -> ActionType.entries.find { it.wireName == raw }
+                ?: throw IllegalArgumentException("Unknown action '$raw'")
+        }
     }
 
     fun toJson(cmd: ActionCommand): String {

@@ -282,9 +282,10 @@ fun ToolCallCard(
     success: Boolean?,
     details: String?,
     isArabic: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    initiallyExpanded: Boolean = false
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
     val statusColor = when (success) {
         true -> SilentExecColors.Success
         false -> SilentExecColors.Error

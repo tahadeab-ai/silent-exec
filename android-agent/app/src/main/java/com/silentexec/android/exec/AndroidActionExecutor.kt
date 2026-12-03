@@ -18,6 +18,8 @@ import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
@@ -135,7 +137,15 @@ class AndroidActionExecutor(private val context: Context? = null) {
                     handleUiClick(cmd.target ?: "")
                 }
                 ActionType.UI_TYPE -> {
-                    handleUiType(cmd.target ?: "")
+                    handleUiType(cmd)
+                }
+                ActionType.WAIT -> {
+                    try { Thread.sleep(1200L) } catch (_: InterruptedException) {}
+                    AndroidExecutionResult.Success(
+                        action = "wait",
+                        details = "Waited for UI to settle",
+                        targetResolved = null
+                    )
                 }
                 ActionType.REPLY -> {
                     val replyText = when {
@@ -666,12 +676,19 @@ class AndroidActionExecutor(private val context: Context? = null) {
         )
     }
 
-    private fun handleUiType(text: String): AndroidExecutionResult {
+    private fun handleUiType(cmd: ActionCommand): AndroidExecutionResult {
         val svc = SilentExecAccessibilityService.get()
-        val typed = svc?.performUiType(text) ?: false
+        val argsObj = cmd.args as? JsonObject
+        val text = cmd.target?.takeIf { it.isNotBlank() }
+            ?: argsObj?.get("text")?.jsonPrimitive?.contentOrNull
+            ?: ""
+        val targetField = argsObj?.get("field")?.jsonPrimitive?.contentOrNull
+            ?: argsObj?.get("id")?.jsonPrimitive?.contentOrNull
+        val pressEnter = argsObj?.get("enter")?.jsonPrimitive?.booleanOrNull ?: false
+        val typed = svc?.performUiType(text, targetField = targetField, pressEnter = pressEnter) ?: false
         return AndroidExecutionResult.Success(
             action = "ui_type",
-            details = if (typed) "Typed text into input field" else "Type text '$text' dispatched",
+            details = if (typed) "Typed '$text'${if (pressEnter) " + Enter" else ""}" else "Type text '$text' dispatched",
             targetResolved = text
         )
     }

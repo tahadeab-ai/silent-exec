@@ -268,6 +268,68 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeUnload(
     LOGI("Model unloaded successfully");
 }
 
+static jbyteArray to_jbyte_array(JNIEnv* env, const std::string& str) {
+    if (env == nullptr) return nullptr;
+    const jsize len = static_cast<jsize>(str.size());
+    jbyteArray arr = env->NewByteArray(len);
+    if (arr != nullptr && len > 0) {
+        env->SetByteArrayRegion(arr, 0, len, reinterpret_cast<const jbyte*>(str.data()));
+    }
+    return arr;
+}
+
+static std::string extract_complete_utf8_prefix(std::string& pending) {
+    size_t i = 0;
+    size_t valid_end = 0;
+    const size_t n = pending.size();
+    while (i < n) {
+        const unsigned char b = static_cast<unsigned char>(pending[i]);
+        size_t seq_len = 1;
+        if ((b & 0x80) == 0x00) {
+            seq_len = 1;
+        } else if ((b & 0xE0) == 0xC0) {
+            seq_len = 2;
+        } else if ((b & 0xF0) == 0xE0) {
+            seq_len = 3;
+        } else if ((b & 0xF8) == 0xF0) {
+            seq_len = 4;
+        } else {
+            // Invalid leading or orphan continuation byte: advance past it safely
+            i += 1;
+            valid_end = i;
+            continue;
+        }
+
+        if (i + seq_len > n) {
+            // Incomplete multi-byte UTF-8 sequence at end of buffer; keep in pending
+            break;
+        }
+
+        bool valid_cont = true;
+        for (size_t j = 1; j < seq_len; ++j) {
+            if ((static_cast<unsigned char>(pending[i + j]) & 0xC0) != 0x80) {
+                valid_cont = false;
+                break;
+            }
+        }
+
+        if (valid_cont) {
+            i += seq_len;
+            valid_end = i;
+        } else {
+            i += 1;
+            valid_end = i;
+        }
+    }
+
+    if (valid_end == 0) {
+        return "";
+    }
+    std::string ready = pending.substr(0, valid_end);
+    pending.erase(0, valid_end);
+    return ready;
+}
+
 static std::string run_generation_locked(
     JNIEnv* env,
     const std::string& prompt_text,
@@ -424,26 +486,51 @@ static std::string run_generation_locked(
         if (dist_smpl != nullptr) {
             llama_sampler_chain_add(smpl, dist_smpl);
         } else {
-            llama_sampler_free(smpl);
+            if (!utf8_pending.empty()) {
+            emit_token_bytes(utf8_pending);
+            utf8_pending.clear();
+        }
+
+        llama_sampler_free(smpl);
             clear_kv_cache_locked();
             return "{\"error\":\"Failed to initialize dist sampler\"}";
         }
 
-        jmethodID on_token_mid = nullptr;
+        jmethodID on_token_bytes_mid = nullptr;
         if (callback != nullptr && env != nullptr) {
             jclass cb_cls = env->GetObjectClass(callback);
             if (cb_cls != nullptr) {
-                on_token_mid = env->GetMethodID(cb_cls, "onToken", "(Ljava/lang/String;)V");
+                on_token_bytes_mid = env->GetMethodID(cb_cls, "onTokenBytes", "([B)V");
                 env->DeleteLocalRef(cb_cls);
             }
         }
 
+        auto emit_token_bytes = [&](const std::string& bytes) {
+            if (on_token_bytes_mid == nullptr || bytes.empty() || env == nullptr || callback == nullptr) {
+                return;
+            }
+            if (env->PushLocalFrame(8) == 0) {
+                jbyteArray arr = to_jbyte_array(env, bytes);
+                if (arr != nullptr) {
+                    env->CallVoidMethod(callback, on_token_bytes_mid, arr);
+                }
+                env->PopLocalFrame(nullptr);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                }
+            }
+        };
+
         std::string output_str;
+        std::string utf8_pending;
         bool saw_open_brace = false;
         bool in_string = false;
         bool escape_next = false;
         int brace_depth = 0;
-        if (stop_on_json && !prompt_text.empty() && prompt_text.back() == '{') {
+        const size_t prompt_last_non_ws = prompt_text.find_last_not_of(" \t\r\n");
+        const bool prefill_open_brace =
+            (prompt_last_non_ws != std::string::npos && prompt_text[prompt_last_non_ws] == '{');
+        if (stop_on_json && prefill_open_brace) {
             saw_open_brace = true;
             brace_depth = 1;
         }
@@ -487,16 +574,11 @@ static std::string run_generation_locked(
                 break;
             }
 
-            if (on_token_mid != nullptr && !piece.empty()) {
-                if (env->PushLocalFrame(8) == 0) {
-                    jstring j_piece = env->NewStringUTF(piece.c_str());
-                    if (j_piece != nullptr) {
-                        env->CallVoidMethod(callback, on_token_mid, j_piece);
-                    }
-                    env->PopLocalFrame(nullptr);
-                    if (env->ExceptionCheck()) {
-                        env->ExceptionClear();
-                    }
+            if (on_token_bytes_mid != nullptr && !piece.empty()) {
+                utf8_pending.append(piece);
+                std::string ready = extract_complete_utf8_prefix(utf8_pending);
+                if (!ready.empty()) {
+                    emit_token_bytes(ready);
                 }
             }
 
@@ -585,6 +667,11 @@ static std::string run_generation_locked(
             }
         }
 
+        if (!utf8_pending.empty()) {
+            emit_token_bytes(utf8_pending);
+            utf8_pending.clear();
+        }
+
         llama_sampler_free(smpl);
         if (was_cancelled) {
             clear_kv_cache_locked();
@@ -604,7 +691,7 @@ static std::string run_generation_locked(
     }
 }
 
-JNIEXPORT jstring JNICALL
+JNIEXPORT jbyteArray JNICALL
 Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
     JNIEnv* env,
     jobject /* this */,
@@ -616,12 +703,12 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
         return nullptr;
     }
     if (prompt == nullptr) {
-        return env->NewStringUTF("{\"error\":\"Invalid prompt\"}");
+        return to_jbyte_array(env, "{\"error\":\"Invalid prompt\"}");
     }
 
     const char* prompt_str = env->GetStringUTFChars(prompt, nullptr);
     if (!prompt_str) {
-        return env->NewStringUTF("{\"error\":\"Invalid prompt\"}");
+        return to_jbyte_array(env, "{\"error\":\"Invalid prompt\"}");
     }
     std::string prompt_text(prompt_str);
     env->ReleaseStringUTFChars(prompt, prompt_str);
@@ -637,10 +724,10 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
 
     std::lock_guard<std::mutex> lock(g_llama_mutex);
     std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, true, nullptr);
-    return env->NewStringUTF(result.c_str());
+    return to_jbyte_array(env, result);
 }
 
-JNIEXPORT jstring JNICALL
+JNIEXPORT jbyteArray JNICALL
 Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStream(
     JNIEnv* env,
     jobject /* this */,
@@ -653,12 +740,12 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStream(
         return nullptr;
     }
     if (prompt == nullptr) {
-        return env->NewStringUTF("{\"error\":\"Invalid prompt\"}");
+        return to_jbyte_array(env, "{\"error\":\"Invalid prompt\"}");
     }
 
     const char* prompt_str = env->GetStringUTFChars(prompt, nullptr);
     if (!prompt_str) {
-        return env->NewStringUTF("{\"error\":\"Invalid prompt\"}");
+        return to_jbyte_array(env, "{\"error\":\"Invalid prompt\"}");
     }
     std::string prompt_text(prompt_str);
     env->ReleaseStringUTFChars(prompt, prompt_str);
@@ -674,10 +761,10 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStream(
 
     std::lock_guard<std::mutex> lock(g_llama_mutex);
     std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, false, callback, -1.0f);
-    return env->NewStringUTF(result.c_str());
+    return to_jbyte_array(env, result);
 }
 
-JNIEXPORT jstring JNICALL
+JNIEXPORT jbyteArray JNICALL
 Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp(
     JNIEnv* env,
     jobject /* this */,
@@ -691,12 +778,12 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp
         return nullptr;
     }
     if (prompt == nullptr) {
-        return env->NewStringUTF("{\"error\":\"Invalid prompt\"}");
+        return to_jbyte_array(env, "{\"error\":\"Invalid prompt\"}");
     }
 
     const char* prompt_str = env->GetStringUTFChars(prompt, nullptr);
     if (!prompt_str) {
-        return env->NewStringUTF("{\"error\":\"Invalid prompt\"}");
+        return to_jbyte_array(env, "{\"error\":\"Invalid prompt\"}");
     }
     std::string prompt_text(prompt_str);
     env->ReleaseStringUTFChars(prompt, prompt_str);
@@ -712,7 +799,7 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp
 
     std::lock_guard<std::mutex> lock(g_llama_mutex);
     std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, false, callback, temperature);
-    return env->NewStringUTF(result.c_str());
+    return to_jbyte_array(env, result);
 }
 
 } // extern "C"

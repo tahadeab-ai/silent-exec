@@ -239,7 +239,10 @@ class AppSettings(
         set(value) = prefs.edit().putFloat(KEY_CHAT_TEMPERATURE, value.coerceIn(0.0f, 1.5f)).apply()
 
     var chatSystemPrompt: String
-        get() = prefs.getString(KEY_CHAT_SYSTEM_PROMPT, DEFAULT_CHAT_SYSTEM_PROMPT) ?: DEFAULT_CHAT_SYSTEM_PROMPT
+        get() {
+            val saved = prefs.getString(KEY_CHAT_SYSTEM_PROMPT, DEFAULT_CHAT_SYSTEM_PROMPT) ?: DEFAULT_CHAT_SYSTEM_PROMPT
+            return if (saved == LEGACY_CHAT_SYSTEM_PROMPT) DEFAULT_CHAT_SYSTEM_PROMPT else saved
+        }
         set(value) = prefs.edit().putString(KEY_CHAT_SYSTEM_PROMPT, value).apply()
 
     fun applyLocale() {
@@ -300,7 +303,11 @@ class AppSettings(
         const val DEFAULT_MAX_OUTPUT_TOKENS = 2048
         const val DEFAULT_KV_CACHE_QUANT = "Q8_0"
         const val DEFAULT_CHAT_TEMPERATURE = 0.7f
-        const val DEFAULT_CHAT_SYSTEM_PROMPT = "You are SilentExec, a helpful bilingual (Arabic & English) AI assistant."
+        private const val LEGACY_CHAT_SYSTEM_PROMPT = "You are SilentExec, a helpful bilingual (Arabic & English) AI assistant."
+        const val DEFAULT_CHAT_SYSTEM_PROMPT =
+            "You are SilentExec, an expert AI assistant. Always respond in the EXACT language used by the user " +
+            "(reply in clear, natural Arabic if the user writes in Arabic; reply in English if the user writes in English). " +
+            "Keep code and technical identifiers in English."
 
         val CONTEXT_PRESETS = listOf(2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144)
         val MAX_OUTPUT_PRESETS = listOf(512, 1024, 2048, 4096, 8192, 0) // 0 = Unlimited

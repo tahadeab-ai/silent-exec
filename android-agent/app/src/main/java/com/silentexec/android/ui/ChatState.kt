@@ -100,6 +100,8 @@ class ChatUiState {
     var showSessionSwitcher by mutableStateOf(false)
     var showParametersSheet by mutableStateOf(false)
     var contextWindowSize by mutableStateOf(AppSettings.DEFAULT_CONTEXT_WINDOW_SIZE)
+    var activeEngineContextLimit by mutableStateOf(0)
+    var activeModelMaxContext by mutableStateOf(0)
     var maxOutputTokens by mutableStateOf(AppSettings.DEFAULT_MAX_OUTPUT_TOKENS)
     var kvCacheQuant by mutableStateOf(AppSettings.DEFAULT_KV_CACHE_QUANT)
     var chatTemperature by mutableStateOf(AppSettings.DEFAULT_CHAT_TEMPERATURE)

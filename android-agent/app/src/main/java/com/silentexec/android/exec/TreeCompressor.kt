@@ -67,7 +67,7 @@ data class CompressedUiElement(
  */
 object TreeCompressor {
 
-    const val MAX_ELEMENTS = 28
+    const val MAX_ELEMENTS = 22
 
     fun compress(
         nodes: List<UiNodeSnapshot>,

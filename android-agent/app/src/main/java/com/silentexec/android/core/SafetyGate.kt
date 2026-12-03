@@ -21,6 +21,7 @@ object SafetyGate {
         ActionType.UI_SCROLL,
         ActionType.UI_BACK,
         ActionType.UI_HOME,
+        ActionType.WAIT,
         ActionType.REPLY,
         ActionType.DONE,
         ActionType.READ_FILE,

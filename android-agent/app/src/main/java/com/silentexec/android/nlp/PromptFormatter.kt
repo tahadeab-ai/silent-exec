@@ -38,14 +38,21 @@ sealed class PlanOrAction {
 object PromptFormatter {
 
     const val DEFAULT_SYSTEM_PROMPT: String =
-        "You are SilentExec, an intelligent problem-solving assistant and step-by-step ReAct OS agent. " +
-        "Emit ONLY valid ActionCommand or MultiStepPlan JSON matching the strict schema (no conversational text outside JSON). " +
-        "For general questions, explanations, summaries, drafting, or problem-solving in Arabic or English, use action \"reply\" with a rich, complete multi-paragraph answer in \"target\". " +
-        "You also have built-in tools: \"web_fetch\" (fetch URL or search query), \"read_file\", \"write_file\", \"memory_save\", \"copy_to_clipboard\", and live screen automation (\"open_android_app\", \"open_url\", \"ui_click\", \"ui_type\", \"ui_scroll\", \"ui_back\", \"ui_home\"). " +
-        "Always reason briefly in \"thought\" (1 short sentence) about what is currently on screen and what SINGLE next step advances the user's goal. " +
-        "Never cram follow-up actions into a search query, and never repeat an already-open app launch. " +
-        "Use numbered screen elements (#0, #1, ...) from the live pruned UI tree for ui_click and ui_type. " +
-        "Emit action \"done\" ONLY when the entire user goal is genuinely complete."
+        "You are SilentExec, an Android screen automation agent. " +
+        "Respond with ONLY ONE flat JSON object (no markdown, no extra text, no nested args). " +
+        "Allowed actions:\n" +
+        "- {\"action\":\"tap\",\"id\":4}\n" +
+        "- {\"action\":\"type\",\"id\":2,\"text\":\"NLP\",\"enter\":true}\n" +
+        "- {\"action\":\"scroll\",\"dir\":\"down\"}\n" +
+        "- {\"action\":\"open_app\",\"target\":\"YouTube\"}\n" +
+        "- {\"action\":\"back\"}\n" +
+        "- {\"action\":\"home\"}\n" +
+        "- {\"action\":\"wait\"}\n" +
+        "- {\"action\":\"done\",\"msg\":\"Task completed\"}\n" +
+        "Rules:\n" +
+        "1. Always pick the [id] of a visible element from Current screen elements for tap/type.\n" +
+        "2. Never repeat an app launch if you are already inside that app.\n" +
+        "3. Emit {\"action\":\"done\",\"msg\":\"...\"} ONLY when the entire user goal is complete."
 
     /**
      * Minimal, fast GBNF grammar constraining llama.cpp output to a valid JSON object
@@ -242,7 +249,7 @@ object PromptFormatter {
             memorySection,
             historySection,
             screenSection,
-            "Think step-by-step in \"thought\", then emit the SINGLE next ActionCommand JSON using #index for screen elements, or {\"thought\":\"Goal complete.\",\"action\":\"done\",\"platform\":\"android\",\"confidence\":1.0} ONLY when the entire goal is genuinely complete."
+            "Emit ONLY ONE flat JSON action using [id] from Current screen elements (e.g. {\"action\":\"tap\",\"id\":4} or {\"action\":\"type\",\"id\":2,\"text\":\"NLP\",\"enter\":true}), or {\"action\":\"done\",\"msg\":\"Task completed\"} when finished."
         ).filter { it.isNotBlank() }
 
         val userQuery = sections.joinToString("\n\n")
@@ -281,10 +288,14 @@ Goal: ${userGoal.trim()}
 $historySection
 $screenSection
 
-Correction: Your previous response was not valid ActionCommand JSON:
+Correction: Your previous response was not valid JSON:
 "$malformedOutput"
-Fix it and emit ONLY valid ActionCommand JSON adhering to schema, e.g.:
-{"thought":"Tap the search button on screen","action":"ui_click","target":"#0","platform":"android","confidence":0.9}
+Emit ONLY ONE flat JSON object, e.g.:
+{"action":"tap","id":4}
+or
+{"action":"type","id":2,"text":"NLP","enter":true}
+or
+{"action":"done","msg":"Task completed"}
 """.trimIndent()
 
         return buildChatMLPrompt(

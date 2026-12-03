@@ -37,7 +37,7 @@ class OnDeviceLlamaEngine(
     override val engineName: String = "llama.cpp"
 
     fun interface TokenCallback {
-        fun onToken(token: String)
+        fun onTokenBytes(bytes: ByteArray)
     }
 
     companion object {
@@ -90,20 +90,20 @@ class OnDeviceLlamaEngine(
     external fun nativeIsLoaded(): Boolean
     external fun nativeCancelGeneration()
     external fun nativeUnload()
-    external fun nativeGenerateJson(prompt: String, grammarText: String, maxTokens: Int): String
+    external fun nativeGenerateJson(prompt: String, grammarText: String, maxTokens: Int): ByteArray
     external fun nativeGenerateStream(
         prompt: String,
         grammarText: String,
         maxTokens: Int,
         callback: TokenCallback?
-    ): String
+    ): ByteArray
     external fun nativeGenerateStreamWithTemp(
         prompt: String,
         grammarText: String,
         maxTokens: Int,
         temperature: Float,
         callback: TokenCallback?
-    ): String
+    ): ByteArray
 
     override fun cancel() {
         if (isNativeLoaded) {
@@ -394,7 +394,7 @@ class OnDeviceLlamaEngine(
                 var rawOutput = try {
                     prependPrefilledBraceIfNeeded(
                         prompt,
-                        nativeGenerateJson(prompt, effectiveGrammar, effectiveMaxTokens)
+                        String(nativeGenerateJson(prompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
                     )
                 } catch (t: Throwable) {
                     CrashDiagnosticStore.recordEvent("LLAMA_ERR", "nativeGenerateJson threw: ${t.message}")
@@ -408,7 +408,7 @@ class OnDeviceLlamaEngine(
                     rawOutput = try {
                         prependPrefilledBraceIfNeeded(
                             retryPrompt,
-                            nativeGenerateJson(retryPrompt, effectiveGrammar, effectiveMaxTokens)
+                            String(nativeGenerateJson(retryPrompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
                         )
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل إعادة المحاولة للنموذج المحلي: ${t.message ?: "Unknown error"}", t)
@@ -421,7 +421,7 @@ class OnDeviceLlamaEngine(
                     val fallbackOutput = try {
                         prependPrefilledBraceIfNeeded(
                             prompt,
-                            nativeGenerateJson(prompt, "", effectiveMaxTokens)
+                            String(nativeGenerateJson(prompt, "", effectiveMaxTokens), Charsets.UTF_8)
                         )
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل تشغيل النموذج المحلي بدون GBNF: ${t.message ?: "Unknown error"}", t)
@@ -463,13 +463,19 @@ class OnDeviceLlamaEngine(
                 "Start stream (promptChars=${prompt.length}, maxTok=$effectiveMaxTokens, temp=$effectiveTemp)"
             )
             val raw = runBlocking(inferenceDispatcher) {
-                nativeGenerateStreamWithTemp(
+                val bytes = nativeGenerateStreamWithTemp(
                     prompt = prompt,
                     grammarText = "",
                     maxTokens = effectiveMaxTokens,
                     temperature = effectiveTemp,
-                    callback = TokenCallback { tok -> onToken(tok) }
+                    callback = TokenCallback { tokBytes ->
+                        val decoded = String(tokBytes, Charsets.UTF_8)
+                        if (decoded.isNotEmpty()) {
+                            onToken(decoded)
+                        }
+                    }
                 )
+                String(bytes, Charsets.UTF_8)
             }
             val elapsedMs = System.currentTimeMillis() - startMs
             CrashDiagnosticStore.recordEvent("LLAMA_CHAT", "Stream finished in ${elapsedMs}ms (${raw.length} chars)")
