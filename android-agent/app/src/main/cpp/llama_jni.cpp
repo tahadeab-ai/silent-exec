@@ -486,12 +486,7 @@ static std::string run_generation_locked(
         if (dist_smpl != nullptr) {
             llama_sampler_chain_add(smpl, dist_smpl);
         } else {
-            if (!utf8_pending.empty()) {
-            emit_token_bytes(utf8_pending);
-            utf8_pending.clear();
-        }
-
-        llama_sampler_free(smpl);
+            llama_sampler_free(smpl);
             clear_kv_cache_locked();
             return "{\"error\":\"Failed to initialize dist sampler\"}";
         }
