@@ -47,7 +47,7 @@ class TreeCompressorTest {
     }
 
     @Test
-    fun compress_capsOutputAt28NodesAndPrioritizesEditText() {
+    fun compress_capsOutputAt22NodesAndPrioritizesEditText() {
         val nodes = mutableListOf<UiNodeSnapshot>()
         for (i in 1..40) {
             nodes.add(
@@ -82,7 +82,7 @@ class TreeCompressorTest {
         )
 
         val compressed = TreeCompressor.compress(nodes, goalKeywords = listOf("search"))
-        assertEquals(28, compressed.size)
+        assertEquals(22, compressed.size)
         val firstLine = compressed[0].formatLine()
         assertTrue("EditText should be prioritized first: $firstLine", firstLine.contains("EditText"))
         assertTrue(firstLine.contains("editable"))
