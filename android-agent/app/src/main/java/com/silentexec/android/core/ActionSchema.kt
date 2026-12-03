@@ -360,7 +360,8 @@ object ActionJson {
         return when (raw) {
             "tap", "click", "press", "tap_node", "click_node", "ui_click" -> ActionType.UI_CLICK
             "type", "input", "input_text", "set_text", "search", "type_text", "ui_type" -> ActionType.UI_TYPE
-            "open_app", "open", "launch", "launch_app", "open_android_app" -> ActionType.OPEN_ANDROID_APP
+            "launch_app" -> ActionType.LAUNCH_APP
+            "open_app", "open", "launch", "open_android_app" -> ActionType.OPEN_ANDROID_APP
             "scroll", "scroll_down", "scroll_up", "swipe_down", "swipe_up", "swipe", "ui_scroll" -> ActionType.UI_SCROLL
             "back", "ui_back" -> ActionType.UI_BACK
             "home", "ui_home" -> ActionType.UI_HOME
