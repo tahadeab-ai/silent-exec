@@ -238,6 +238,7 @@ class MainActivity : AppCompatActivity() {
                     onRegenerateChatMessage = { msgId -> regenerateChatMessage(msgId) },
                     onNewChat = { newChatSession() },
                     onSelectChatSession = { id -> selectChatSession(id) },
+                    onDeleteChatSession = { id -> deleteChatSession(id) },
                     onClearChatSessions = { clearChatSessions() },
                     onCopyText = {
                         Toast.makeText(
@@ -579,7 +580,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
                 if (event.step == 0 && event.result.success && uiState.planSteps.isNotEmpty()) {
-                    uiState.planSteps[0] = uiState.planSteps[0].copy(status = com.silentexec.android.exec.PlanStepStatus.COMPLETED)
+                    uiState.planSteps[0] = uiState.planSteps[0].copy(status = com.silentexec.android.exec.PlanStepStatus.DONE)
                     if (uiState.planSteps.size > 1 && uiState.planSteps[1].status == com.silentexec.android.exec.PlanStepStatus.PENDING) {
                         uiState.planSteps[1] = uiState.planSteps[1].copy(status = com.silentexec.android.exec.PlanStepStatus.IN_PROGRESS)
                     }
@@ -588,7 +589,7 @@ class MainActivity : AppCompatActivity() {
             is AgentTraceEvent.PlanStepUpdated -> {
                 for (i in uiState.planSteps.indices) {
                     val newStatus = when {
-                        i < event.completedCount -> com.silentexec.android.exec.PlanStepStatus.COMPLETED
+                        i < event.completedCount -> com.silentexec.android.exec.PlanStepStatus.DONE
                         i == event.completedCount -> com.silentexec.android.exec.PlanStepStatus.IN_PROGRESS
                         else -> com.silentexec.android.exec.PlanStepStatus.PENDING
                     }
@@ -603,8 +604,8 @@ class MainActivity : AppCompatActivity() {
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 for (i in uiState.planSteps.indices) {
-                    if (uiState.planSteps[i].status != com.silentexec.android.exec.PlanStepStatus.COMPLETED) {
-                        uiState.planSteps[i] = uiState.planSteps[i].copy(status = com.silentexec.android.exec.PlanStepStatus.COMPLETED)
+                    if (uiState.planSteps[i].status != com.silentexec.android.exec.PlanStepStatus.DONE) {
+                        uiState.planSteps[i] = uiState.planSteps[i].copy(status = com.silentexec.android.exec.PlanStepStatus.DONE)
                     }
                 }
                 overlayController.updateStatus(if (uiState.isArabic) "تم" else "Done")
@@ -1395,6 +1396,7 @@ private fun SilentExecApp(
     onRegenerateChatMessage: (String) -> Unit,
     onNewChat: () -> Unit,
     onSelectChatSession: (String) -> Unit,
+    onDeleteChatSession: (String) -> Unit,
     onClearChatSessions: () -> Unit,
     onCopyText: (String) -> Unit,
     onAttachDocument: (Uri) -> Unit,
@@ -1459,7 +1461,7 @@ private fun SilentExecApp(
                 onRegenerateMessage = onRegenerateChatMessage,
                 onNewChat = onNewChat,
                 onSelectSession = onSelectChatSession,
-                onDeleteSession = { id -> deleteChatSession(id) },
+                onDeleteSession = onDeleteChatSession,
                 onClearSessions = onClearChatSessions,
                 onVoiceClick = onVoiceClick,
                 onCopyText = onCopyText,
