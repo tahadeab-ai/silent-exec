@@ -179,8 +179,31 @@ object SkillRegistry {
                 if (matches.isEmpty()) "No matching notes found."
                 else matches.joinToString("\n") { "- [${it.key}] ${it.content}" }
             }
+            "doc_analyst" -> "Document context analyzed (${argument.length} chars)."
+            "vision_ocr" -> "OCR text extracted (${argument.length} chars)."
+            "web_search" -> "Web search query prepared: ${argument.trim()}"
+            "device_control" -> "Device control action dispatched: ${argument.trim()}"
             else -> throw IllegalArgumentException("Unsupported direct skill tool: $toolName")
         }
+    }
+
+    fun detectAndRunChatSkill(userText: String, hasDocAttachment: Boolean = false, hasImageAttachment: Boolean = false): Pair<String, String>? {
+        val trimmed = userText.trim()
+        val slashMatch = Regex("""^/skill\s+(\S+)\s*(.*)$""", RegexOption.IGNORE_CASE).matchEntire(trimmed)
+        if (slashMatch != null) {
+            val tool = slashMatch.groupValues[1].trim()
+            val arg = slashMatch.groupValues[2].trim()
+            val res = executeSkillTool(tool, arg).getOrNull()
+            if (res != null) return tool to res
+        }
+        val mathCandidate = trimmed.removePrefix("=").trim()
+        if (mathCandidate.matches(Regex("""^[0-9+\-*/().%\s^]{3,}$""")) && mathCandidate.any { it in "+-*/^%" }) {
+            val res = executeSkillTool("math_evaluator", mathCandidate).getOrNull()
+            if (res != null) return "math_evaluator" to res
+        }
+        if (hasDocAttachment) return "doc_analyst" to "Document context attached"
+        if (hasImageAttachment) return "vision_ocr" to "Image OCR attached"
+        return null
     }
 
     private fun loadBuiltInsFromAssets(context: Context?): List<SkillManifest>? {

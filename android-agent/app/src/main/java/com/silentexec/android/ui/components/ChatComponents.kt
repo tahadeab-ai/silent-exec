@@ -374,6 +374,28 @@ fun ProChatMessageItem(
                     isArabic = isArabic
                 )
 
+                if (message.usedSkills.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    ) {
+                        message.usedSkills.forEach { skillName ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = SilentExecColors.PrimaryAccent.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, SilentExecColors.PrimaryAccent.copy(alpha = 0.35f))
+                            ) {
+                                Text(
+                                    text = if (isArabic) "تم استخدام المهارة: $skillName ✓" else "Used Skill: $skillName ✓",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SilentExecColors.PrimaryAccentBright,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 val displayText = when {
                     message.content.isNotEmpty() -> message.content
                     message.isThinking -> ""

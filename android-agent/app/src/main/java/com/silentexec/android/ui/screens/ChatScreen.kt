@@ -146,6 +146,8 @@ fun ChatScreen(
     onSendAgentGoal: (String) -> Unit = {},
     onStopAgent: () -> Unit = {},
     onReadAloud: (String) -> Unit = {},
+    onResumeInterruptedTask: () -> Unit = {},
+    onDismissResumableTask: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ar = agentState.isArabic
@@ -484,6 +486,53 @@ fun ChatScreen(
                     }
                 }
             }
+
+        // Resumable Interrupted Task Banner
+        val resumable = agentState.resumableTask
+        if (resumable != null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = resumable.goal,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onResumeInterruptedTask,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(if (ar) "استئناف" else "Resume", style = MaterialTheme.typography.labelSmall)
+                    }
+                    IconButton(
+                        onClick = onDismissResumableTask,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = if (ar) "تجاهل" else "Dismiss", modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
 
         // Message Stream or 4-Card Empty Starter Grid
         Box(modifier = Modifier.weight(1f)) {

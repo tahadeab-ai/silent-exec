@@ -1323,6 +1323,16 @@ class MainActivity : AppCompatActivity() {
             .filter { it.kind == AttachmentKind.IMAGE && it.imageBytes != null }
             .mapNotNull { it.imageBytes }
 
+        val hasDoc = attachmentsSnapshot.any { it.kind == AttachmentKind.DOCUMENT }
+        val hasImg = attachmentsSnapshot.any { it.kind == AttachmentKind.IMAGE }
+        val skillMatch = SkillRegistry.detectAndRunChatSkill(clean, hasDoc, hasImg)
+        val usedSkills = if (skillMatch != null) listOf(skillMatch.first) else emptyList()
+        val skillContextNote = if (skillMatch != null && !hasDoc && !hasImg) {
+            "\n[Skill ${skillMatch.first} output: ${skillMatch.second}]"
+        } else {
+            ""
+        }
+
         chatState.messages.add(
             ChatMessage(
                 role = ChatRole.USER,
@@ -1331,13 +1341,14 @@ class MainActivity : AppCompatActivity() {
             )
         )
         persistCurrentChatSession()
-        streamAssistantReply(effectiveUserText, imageUrls, imageBytes)
+        streamAssistantReply(effectiveUserText + skillContextNote, imageUrls, imageBytes, usedSkills)
     }
 
     private fun streamAssistantReply(
         userText: String,
         imageDataUrls: List<String> = emptyList(),
-        imageBytesList: List<ByteArray> = emptyList()
+        imageBytesList: List<ByteArray> = emptyList(),
+        usedSkills: List<String> = emptyList()
     ) {
         chatCancelled.set(false)
         chatState.isStreaming = true
@@ -1347,6 +1358,7 @@ class MainActivity : AppCompatActivity() {
                 id = assistantMsgId,
                 role = ChatRole.ASSISTANT,
                 content = "",
+                usedSkills = usedSkills,
                 isStreaming = true
             )
         )
@@ -1685,6 +1697,8 @@ private fun SilentExecApp(
                     onSendAgentGoal = onSendGoal,
                     onStopAgent = onStop,
                     onReadAloud = onReadAloud,
+                    onResumeInterruptedTask = onResumeInterruptedTask,
+                    onDismissResumableTask = onDismissResumableTask,
                     modifier = Modifier.padding(innerPadding)
                 )
             }

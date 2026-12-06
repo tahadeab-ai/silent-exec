@@ -46,6 +46,7 @@ data class ChatMessage(
     val isThinking: Boolean = false,
     val thinkingDurationSec: Double? = null,
     val attachmentNames: List<String> = emptyList(),
+    val usedSkills: List<String> = emptyList(),
     val timestampMs: Long = System.currentTimeMillis(),
     val telemetry: ChatTelemetry? = null,
     val isStreaming: Boolean = false
