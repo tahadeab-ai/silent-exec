@@ -593,13 +593,6 @@ fun ModelsProvidersScreen(
     }
 }
 
-private enum class ModelRuntimeFilterTab(val labelEn: String, val labelAr: String) {
-    ALL("All", "الكل"),
-    GGUF("GGUF", "GGUF"),
-    LITERT_LM("LiteRT-LM", "LiteRT-LM"),
-    CLOUD_LAN("Cloud & LAN", "سحابي / LAN")
-}
-
 @Composable
 private fun EdgeModelCard(
     model: ModelCardState,
