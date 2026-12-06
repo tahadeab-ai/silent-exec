@@ -108,8 +108,8 @@ fun ContextUsageBar(
     modelMaxContext: Int = 0,
     isOffline: Boolean = false
 ) {
-    val effectiveLimit = if (isOffline && activeEngineContextLimit > 0) {
-        activeEngineContextLimit
+    val effectiveLimit = if (isOffline) {
+        if (activeEngineContextLimit > 0) activeEngineContextLimit else limitTokens.coerceAtMost(4096)
     } else {
         limitTokens
     }.coerceAtLeast(1)
@@ -139,10 +139,10 @@ fun ContextUsageBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isOffline && activeEngineContextLimit > 0) {
+                    text = if (isOffline) {
                         "Active: ${formatCompactTokens(usedTokens)} / ${formatCompactTokens(effectiveLimit)}"
                     } else {
-                        "${formatCompactTokens(usedTokens)} / ${formatCompactTokens(effectiveLimit)}"
+                        "Cloud: ${formatCompactTokens(usedTokens)} / ${formatCompactTokens(effectiveLimit)}"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
@@ -362,21 +362,6 @@ fun ProChatMessageItem(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    message.telemetry?.let { t ->
-                        val tokSec = String.format(Locale.US, "%.1f", t.tokensPerSec)
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant
-                        ) {
-                            Text(
-                                text = "⚡ $tokSec tok/s · ${t.tokenCount} tok",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
                 }
 
                 ThinkingAccordion(
@@ -745,15 +730,47 @@ fun RichMarkdownContent(
             segments.forEach { seg ->
                 when (seg) {
                     is MdSegment.TextBlock -> {
-                        val isRtlParagraph = ArabicCharRegex.containsMatchIn(seg.text)
-                        Text(
-                            text = formatRichInline(seg.text, linkColor),
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                textDirection = if (isRtlParagraph) TextDirection.ContentOrRtl else TextDirection.Ltr,
-                                lineHeight = 22.sp
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        val mathSegments = remember(seg.text) { MathTextFormatter.parseSegments(seg.text) }
+                        mathSegments.forEach { mSeg ->
+                            when (mSeg) {
+                                is MathSegment.Prose -> {
+                                    val isRtlParagraph = ArabicCharRegex.containsMatchIn(mSeg.text)
+                                    Text(
+                                        text = formatRichInline(mSeg.text, linkColor),
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            textDirection = if (isRtlParagraph) TextDirection.ContentOrRtl else TextDirection.Ltr,
+                                            lineHeight = 22.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                is MathSegment.DisplayFormula -> {
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = mSeg.formula,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    textDirection = TextDirection.Ltr,
+                                                    fontWeight = FontWeight.Medium
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier
+                                                    .horizontalScroll(rememberScrollState())
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     is MdSegment.HorizontalRule -> {
                         HorizontalDivider(

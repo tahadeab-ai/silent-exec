@@ -38,10 +38,13 @@ import com.silentexec.android.core.AttachmentExtractor
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.SkillManifest
+import com.silentexec.android.core.SkillRegistry
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.ui.components.EngineSwitcherSheet
 import com.silentexec.android.ui.components.PermissionsHubSheet
+import com.silentexec.android.ui.components.SkillsManagerSheet
 import com.silentexec.android.exec.AccessibilityAgentEngine
 import com.silentexec.android.exec.ActionPerformer
 import com.silentexec.android.exec.AgentActionResult
@@ -60,10 +63,16 @@ import com.silentexec.android.net.ModelReleaseItem
 import com.silentexec.android.net.UpdateCheckResult
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.KvCacheQuant
+import com.silentexec.android.nlp.LiteRtLmRuntime
+import com.silentexec.android.nlp.LlamaCppRuntime
+import com.silentexec.android.nlp.ModelRuntimeEngine
+import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PromptFormatter
 import com.silentexec.android.nlp.ProviderCatalog
 import com.silentexec.android.nlp.ProviderPreset
+import com.silentexec.android.nlp.RemoteOpenAiRuntime
+import com.silentexec.android.nlp.RuntimeMessage
 import com.silentexec.android.nlp.ThinkStreamParser
 import com.silentexec.android.ui.screens.AgentScreen
 import com.silentexec.android.ui.screens.ChatScreen
@@ -97,7 +106,22 @@ class MainActivity : AppCompatActivity() {
     private lateinit var overlayController: LiveOverlayController
     private val releaseClient = GitHubReleaseClient()
     private val llamaEngine = OnDeviceLlamaEngine()
+    private val llamaRuntime by lazy { LlamaCppRuntime(llamaEngine) }
+    private val liteRtLmRuntime = LiteRtLmRuntime()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun activeRuntimeEngine(): ModelRuntimeEngine {
+        return when {
+            settings.inferenceSource == InferenceSource.OPENAI_COMPAT -> RemoteOpenAiRuntime(
+                baseUrl = settings.openAiApiBase,
+                modelId = settings.openAiApiModel,
+                apiKey = settings.openAiApiKey,
+                contextLimit = settings.contextWindowSize
+            )
+            ModelRuntimeType.fromFilename(settings.activeModelFile) == ModelRuntimeType.LITERT_LM -> liteRtLmRuntime
+            else -> llamaRuntime
+        }
+    }
 
     private val uiState = AgentUiState()
     private val chatState = ChatUiState()
@@ -256,6 +280,7 @@ class MainActivity : AppCompatActivity() {
                     onSetTemperature = { temp -> updateChatTemperature(temp) },
                     onSetSystemPrompt = { sys -> updateChatSystemPrompt(sys) },
                     onDownloadCustomModel = { release -> downloadCustomHuggingFaceModel(release) },
+                    onImportLocalModel = { uri -> importLocalModelUri(uri) },
                     onSelectLocalEngine = {
                         settings.inferenceSource = InferenceSource.OFFLINE
                         uiState.inferenceSource = InferenceSource.OFFLINE
@@ -831,17 +856,85 @@ class MainActivity : AppCompatActivity() {
     private fun loadActiveModelIfAvailable() {
         if (settings.inferenceSource == InferenceSource.OFFLINE && settings.activeModelFile.isNotBlank()) {
             val file = OnDeviceLlamaEngine.resolveCanonicalModelFile(filesDir, settings.activeModelFile)
-            llamaEngine.setModelFile(file)
-            val validationError = llamaEngine.validateModelFile(file)
-            if (validationError == null && OnDeviceLlamaEngine.isNativeLoaded && !llamaEngine.isLoaded()) {
-                llamaEngine.loadModelAsync(file) { res ->
-                    res.onFailure { err ->
+            val runtimeType = ModelRuntimeType.fromFilename(settings.activeModelFile)
+            if (runtimeType == ModelRuntimeType.LITERT_LM) {
+                llamaEngine.unload()
+                if (file.exists() && !liteRtLmRuntime.isLoaded()) {
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        val res = liteRtLmRuntime.loadModel(
+                            modelFile = file,
+                            contextSize = settings.contextWindowSize.coerceIn(2048, 8192)
+                        )
                         mainHandler.post {
-                            uiState.traceItems.add(
-                                TraceItem.Error(message = err.message ?: "Failed to restore local model")
-                            )
+                            chatState.activeEngineContextLimit = liteRtLmRuntime.activeContextLimit()
+                            chatState.activeModelMaxContext = liteRtLmRuntime.modelMaxContext()
+                            res.onFailure { err ->
+                                uiState.traceItems.add(
+                                    TraceItem.Error(message = err.message ?: "Failed to load LiteRT-LM model")
+                                )
+                            }
                         }
                     }
+                }
+            } else {
+                liteRtLmRuntime.unload()
+                llamaEngine.setModelFile(file)
+                val validationError = llamaEngine.validateModelFile(file)
+                if (validationError == null && OnDeviceLlamaEngine.isNativeLoaded && !llamaEngine.isLoaded()) {
+                    llamaEngine.loadModelAsync(file) { res ->
+                        res.onFailure { err ->
+                            mainHandler.post {
+                                uiState.traceItems.add(
+                                    TraceItem.Error(message = err.message ?: "Failed to restore local model")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun importLocalModelUri(uri: Uri) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                val resolver = contentResolver
+                var displayName = "imported_model.gguf"
+                resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) displayName = c.getString(idx) ?: displayName
+                    }
+                }
+                val lower = displayName.lowercase(Locale.ROOT)
+                require(lower.endsWith(".gguf") || lower.endsWith(".litertlm") || lower.endsWith(".task")) {
+                    "Unsupported model file: $displayName. Select a .gguf or .litertlm file."
+                }
+                val modelsDir = File(filesDir, "models").apply { mkdirs() }
+                val dest = File(modelsDir, File(displayName).name)
+                resolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("Unable to read selected file")
+                dest
+            }
+            mainHandler.post {
+                res.onSuccess { dest ->
+                    settings.providerPreset = "LOCAL_GGUF"
+                    settings.inferenceSource = InferenceSource.OFFLINE
+                    settings.activeModelFile = dest.name
+                    uiState.inferenceSource = InferenceSource.OFFLINE
+                    uiState.activeModelFile = dest.name
+                    uiState.selectedPresetId = "LOCAL_GGUF"
+                    uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
+                    refreshModelsList()
+                    loadActiveModelIfAvailable()
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (uiState.isArabic) "تم استيراد النموذج: ${dest.name}" else "Imported model: ${dest.name}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }.onFailure { err ->
+                    Toast.makeText(this@MainActivity, err.message ?: "Import failed", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -1173,14 +1266,19 @@ class MainActivity : AppCompatActivity() {
         if ((clean.isEmpty() && chatState.pendingAttachments.isEmpty()) || chatState.isStreaming) return
         val attachmentsSnapshot = chatState.pendingAttachments.toList()
         chatState.pendingAttachments.clear()
+        val activeRuntime = activeRuntimeEngine()
         val effectiveUserText = AttachmentExtractor.buildPromptWithDocuments(
             userText = clean.ifEmpty { "Analyze the attached file." },
             attachments = attachmentsSnapshot,
-            contextLimitTokens = chatState.contextWindowSize
+            contextLimitTokens = chatState.contextWindowSize,
+            supportsNativeVision = activeRuntime.capabilities.supportsVision
         )
         val imageUrls = attachmentsSnapshot
             .filter { it.kind == AttachmentKind.IMAGE && !it.base64DataUrl.isNullOrBlank() }
             .mapNotNull { it.base64DataUrl }
+        val imageBytes = attachmentsSnapshot
+            .filter { it.kind == AttachmentKind.IMAGE && it.imageBytes != null }
+            .mapNotNull { it.imageBytes }
 
         chatState.messages.add(
             ChatMessage(
@@ -1190,10 +1288,14 @@ class MainActivity : AppCompatActivity() {
             )
         )
         persistCurrentChatSession()
-        streamAssistantReply(effectiveUserText, imageUrls)
+        streamAssistantReply(effectiveUserText, imageUrls, imageBytes)
     }
 
-    private fun streamAssistantReply(userText: String, imageDataUrls: List<String> = emptyList()) {
+    private fun streamAssistantReply(
+        userText: String,
+        imageDataUrls: List<String> = emptyList(),
+        imageBytesList: List<ByteArray> = emptyList()
+    ) {
         chatCancelled.set(false)
         chatState.isStreaming = true
         val assistantMsgId = UUID.randomUUID().toString()
@@ -1216,7 +1318,9 @@ class MainActivity : AppCompatActivity() {
             .filter { it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT }
             .map { (if (it.role == ChatRole.USER) "user" else "assistant") to it.content }
 
-        val systemPrompt = settings.chatSystemPrompt.ifBlank { AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT }
+        val baseSystemPrompt = settings.chatSystemPrompt.ifBlank { AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT }
+        val skillsSummary = SkillRegistry.formatEnabledSkillsPromptSummary()
+        val systemPrompt = if (skillsSummary.isNotBlank()) "$baseSystemPrompt\n$skillsSummary" else baseSystemPrompt
         val contextLimit = settings.contextWindowSize
         val maxOut = settings.maxOutputTokens
         val temperature = settings.chatTemperature
@@ -1231,11 +1335,12 @@ class MainActivity : AppCompatActivity() {
             val rawBuffer = StringBuilder()
             val thinkParser = ThinkStreamParser()
 
-            val useCloud = settings.inferenceSource == InferenceSource.OPENAI_COMPAT
-            val engineLabel = if (useCloud) {
-                "Cloud (${uiState.selectedPresetId})"
-            } else {
-                "Local (llama.cpp)"
+            val activeRuntime = activeRuntimeEngine()
+            val useCloud = activeRuntime.runtimeType == ModelRuntimeType.REMOTE_OPENAI
+            val engineLabel = when (activeRuntime.runtimeType) {
+                ModelRuntimeType.REMOTE_OPENAI -> "Cloud (${uiState.selectedPresetId})"
+                ModelRuntimeType.LITERT_LM -> "Local (LiteRT-LM)"
+                ModelRuntimeType.LLAMA_CPP -> "Local (llama.cpp)"
             }
 
             fun handleStreamToken(tok: String) {
@@ -1262,7 +1367,29 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val result = if (useCloud) {
+            val result = if (activeRuntime.runtimeType == ModelRuntimeType.LITERT_LM) {
+                mainHandler.post {
+                    chatState.activeEngineContextLimit = activeRuntime.activeContextLimit()
+                    chatState.activeModelMaxContext = activeRuntime.modelMaxContext()
+                }
+                val runtimeMessages = priorHistoryPairs.map {
+                    RuntimeMessage(role = it.first, text = it.second)
+                } + RuntimeMessage(
+                    role = "user",
+                    text = userText,
+                    imageBytesList = imageBytesList,
+                    imageDataUrls = imageDataUrls
+                )
+                activeRuntime.generateStream(
+                    messages = runtimeMessages,
+                    systemPrompt = systemPrompt,
+                    temperature = temperature,
+                    maxTokens = maxOut,
+                    enableThinking = settings.thinkingModeEnabled,
+                    onToken = { tok -> handleStreamToken(tok) },
+                    isCancelled = { chatCancelled.get() }
+                )
+            } else if (useCloud) {
                 val trimmedHistory = PromptFormatter.trimHistoryToBudget(
                     systemPrompt = systemPrompt,
                     history = priorHistoryPairs,
@@ -1408,6 +1535,7 @@ private fun SilentExecApp(
     onSetTemperature: (Float) -> Unit,
     onSetSystemPrompt: (String) -> Unit,
     onDownloadCustomModel: (ModelReleaseItem) -> Unit,
+    onImportLocalModel: (Uri) -> Unit = {},
     onSelectLocalEngine: () -> Unit,
     onSelectCloudEngine: () -> Unit,
     onRequestShizuku: () -> Unit,
@@ -1421,6 +1549,8 @@ private fun SilentExecApp(
     onInstallUpdate: () -> Unit
 ) {
     val ar = state.isArabic
+    var showSkillsSheet by remember { mutableStateOf(false) }
+    var skillsList by remember { mutableStateOf(SkillRegistry.listSkills()) }
     Scaffold(
         bottomBar = {
             NavigationBar {
@@ -1474,6 +1604,10 @@ private fun SilentExecApp(
                 onSetKvCacheQuant = onSetKvCacheQuant,
                 onSetTemperature = onSetTemperature,
                 onSetSystemPrompt = onSetSystemPrompt,
+                onOpenSkillsManager = {
+                    skillsList = SkillRegistry.listSkills()
+                    showSkillsSheet = true
+                },
                 modifier = Modifier.padding(innerPadding)
             )
             AgentTab.AGENT -> AgentScreen(
@@ -1505,6 +1639,7 @@ private fun SilentExecApp(
                 onActivateModel = onActivateModel,
                 onDeleteModel = onDeleteModel,
                 onDownloadCustomModel = onDownloadCustomModel,
+                onImportLocalModel = onImportLocalModel,
                 modifier = Modifier.padding(innerPadding)
             )
             AgentTab.SETTINGS -> SettingsScreen(
@@ -1557,6 +1692,26 @@ private fun SilentExecApp(
                 onRequestNotifications = onRequestNotifications,
                 onRequestMicrophone = onRequestMicrophone,
                 onShizukuAction = onRequestShizuku
+            )
+        }
+
+        if (showSkillsSheet) {
+            SkillsManagerSheet(
+                isArabic = state.isArabic,
+                skills = skillsList,
+                onToggleSkill = { id, enabled ->
+                    SkillRegistry.toggleSkill(id, enabled)
+                    skillsList = SkillRegistry.listSkills()
+                },
+                onCreateCustomSkill = { name, desc, instr ->
+                    SkillRegistry.addCustomSkill(name, desc, instr)
+                    skillsList = SkillRegistry.listSkills()
+                },
+                onDeleteCustomSkill = { id ->
+                    SkillRegistry.removeCustomSkill(id)
+                    skillsList = SkillRegistry.listSkills()
+                },
+                onDismiss = { showSkillsSheet = false }
             )
         }
     }

@@ -1,0 +1,98 @@
+[
+  {
+    "id": "ui_navigator",
+    "name": "UI Navigator",
+    "nameAr": "متحكم الواجهة",
+    "icon": "👆",
+    "description": "Tap, type, scroll, open apps, and navigate the Android UI tree.",
+    "descriptionAr": "النقر والكتابة والتمرير وفتح التطبيقات والتنقل في واجهة أندرويد.",
+    "toolName": "ui_navigate",
+    "enabled": true,
+    "isBuiltIn": true,
+    "instructions": "Use compact UI element IDs [1..N] to tap, type, scroll, or open_app."
+  },
+  {
+    "id": "web_search",
+    "name": "Web Search",
+    "nameAr": "بحث الويب",
+    "icon": "🌐",
+    "description": "Live DuckDuckGo search & clean web text summary fetcher.",
+    "descriptionAr": "بحث مباشر عبر الويب وجلب ملخصات نصية نظيفة.",
+    "toolName": "web_search",
+    "enabled": true,
+    "isBuiltIn": true,
+    "instructions": "Fetch live web snippets for current facts, news, or documentation."
+  },
+  {
+    "id": "doc_analyst",
+    "name": "Document Analyst",
+    "nameAr": "محلل المستندات",
+    "icon": "📄",
+    "description": "Analyze attached PDFs, CSVs, Markdown, and source code files.",
+    "descriptionAr": "تحليل ملفات PDF وCSV وMarkdown والأكواد المرفقة.",
+    "toolName": "analyze_document",
+    "enabled": true,
+    "isBuiltIn": true,
+    "instructions": "Read <attached_document> blocks and extract key facts, tables, or code insights."
+  },
+  {
+    "id": "vision_ocr",
+    "name": "Vision & OCR",
+    "nameAr": "الرؤية وقراءة الصور",
+    "icon": "🖼️",
+    "description": "Extract text and visual context from attached images & screenshots.",
+    "descriptionAr": "استخراج النصوص والمعلومات من الصور ولقطات الشاشة المرفقة.",
+    "toolName": "vision_ocr",
+    "enabled": true,
+    "isBuiltIn": true,
+    "instructions": "Use native vision when supported or <attached_image> ML Kit OCR text."
+  },
+  {
+    "id": "device_control",
+    "name": "Device Control",
+    "nameAr": "التحكم بالجهاز",
+    "icon": "⚙️",
+    "description": "Set alarms/timers, open system settings (Wi-Fi/Bluetooth/Battery), read clipboard.",
+    "descriptionAr": "ضبط المنبهات والمؤقتات وفتح إعدادات النظام وقراءة الحافظة.",
+    "toolName": "device_control",
+    "enabled": true,
+    "isBuiltIn": true,
+    "instructions": "Trigger Android system intents for settings, volume, and clipboard."
+  },
+  {
+    "id": "math_evaluator",
+    "name": "Math Evaluator",
+    "nameAr": "حاسبة دقيقة",
+    "icon": "🧮",
+    "description": "Exact Kotlin expression evaluator (eval_math) for zero-error arithmetic.",
+    "descriptionAr": "مقيم تعبيرات رياضية دقيق يمنع أخطاء الحساب للنماذج الصغيرة.",
+    "toolName": "eval_math",
+    "enabled": true,
+    "isBuiltIn": true,
+    "instructions": "Evaluate arithmetic, powers, roots, and trig expressions deterministically."
+  },
+  {
+    "id": "memory_notes",
+    "name": "Memory & Notes",
+    "nameAr": "الذاكرة والملاحظات",
+    "icon": "🧠",
+    "description": "Save and recall persistent user notes and facts across chats.",
+    "descriptionAr": "حفظ واسترجاع الملاحظات والحقائق الدائمة عبر المحادثات.",
+    "toolName": "save_note",
+    "enabled": true,
+    "isBuiltIn": true,
+    "instructions": "Persist user preferences and facts via save_note and search_notes."
+  },
+  {
+    "id": "task_planner",
+    "name": "Task Planner",
+    "nameAr": "مخطط المهام",
+    "icon": "🗺️",
+    "description": "Structured multi-step decomposition and reflection helper.",
+    "descriptionAr": "تفكيك المهام المعقدة إلى خطوات منظمة ومراجعتها.",
+    "toolName": "plan_task",
+    "enabled": true,
+    "isBuiltIn": true,
+    "instructions": "Break complex multi-app goals into sequential verifiable checkpoints."
+  }
+]

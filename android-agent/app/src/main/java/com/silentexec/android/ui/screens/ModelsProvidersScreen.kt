@@ -1,5 +1,8 @@
 package com.silentexec.android.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +26,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -63,12 +67,14 @@ import com.silentexec.android.net.ModelReleaseItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.ProviderCatalog
 import com.silentexec.android.nlp.ProviderPreset
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.ModelCardState
 import com.silentexec.android.ui.components.LtrCodeBlock
 import com.silentexec.android.ui.components.LtrTechnicalBanner
+import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.ui.theme.SilentExecColors
 import java.util.Locale
 
@@ -87,11 +93,22 @@ fun ModelsProvidersScreen(
     onActivateModel: (ModelCardState) -> Unit,
     onDeleteModel: (ModelCardState) -> Unit,
     onDownloadCustomModel: (ModelReleaseItem) -> Unit = {},
+    onImportLocalModel: (Uri) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ar = state.isArabic
     val selectedPreset = ProviderCatalog.findById(state.selectedPresetId)
     val scope = rememberCoroutineScope()
+
+    val localModelPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportLocalModel(uri)
+    }
+
+    var discoveredModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var discoveringModels by remember { mutableStateOf(false) }
+    var discoverError by remember { mutableStateOf<String?>(null) }
 
     var selectedTier by remember { mutableStateOf<RamTier?>(null) }
     var hfQuery by remember { mutableStateOf("") }
@@ -141,6 +158,21 @@ fun ModelsProvidersScreen(
                 }
             }
             Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = { localModelPicker.launch(arrayOf("*/*")) },
+                shape = DesignTokens.PrimaryButtonShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(DesignTokens.PrimaryButtonHeight)
+            ) {
+                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (ar) "استيراد نموذج من الجهاز (.gguf / .litertlm)"
+                    else "Local File Import (.gguf / .litertlm)"
+                )
+            }
+            Spacer(Modifier.height(8.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -415,16 +447,86 @@ fun ModelsProvidersScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onSaveCloudConfig,
-                            modifier = Modifier.weight(1f)
+                            shape = DesignTokens.PrimaryButtonShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(DesignTokens.PrimaryButtonHeight)
                         ) {
                             Text(if (ar) "حفظ وتفعيل" else "Save & Activate")
                         }
                         OutlinedButton(
                             onClick = onTestConnection,
                             enabled = !state.isTestingConnection,
-                            modifier = Modifier.weight(1f)
+                            shape = DesignTokens.PrimaryButtonShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(DesignTokens.PrimaryButtonHeight)
                         ) {
-                            Text(if (ar) "اختبار الاتصال" else "Test Connection")
+                            Text(if (ar) "اختبار" else "Test")
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            discoveringModels = true
+                            discoverError = null
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    CloudApiClient(
+                                        baseUrl = state.apiBaseUrl,
+                                        model = state.apiModel,
+                                        apiKey = state.apiKey
+                                    ).fetchModels()
+                                }
+                                discoveringModels = false
+                                res.onSuccess { list ->
+                                    discoveredModels = list
+                                    if (list.isEmpty()) {
+                                        discoverError = if (ar) "لم يتم العثور على نماذج في /v1/models" else "No models returned by /v1/models"
+                                    }
+                                }.onFailure { err ->
+                                    discoverError = err.message ?: "Discovery failed"
+                                }
+                            }
+                        },
+                        enabled = !discoveringModels && state.apiBaseUrl.isNotBlank(),
+                        shape = DesignTokens.PrimaryButtonShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(DesignTokens.PrimaryButtonHeight)
+                    ) {
+                        Text(
+                            if (discoveringModels) {
+                                if (ar) "جارٍ اكتشاف النماذج..." else "Discovering /v1/models..."
+                            } else {
+                                if (ar) "اكتشاف النماذج المتاحة (/v1/models)" else "Discover Models (/v1/models)"
+                            }
+                        )
+                    }
+
+                    if (!discoverError.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = discoverError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SilentExecColors.Error
+                        )
+                    }
+
+                    if (discoveredModels.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            discoveredModels.take(16).forEach { modelId ->
+                                FilterChip(
+                                    selected = state.apiModel == modelId,
+                                    onClick = { state.apiModel = modelId },
+                                    label = { Text(modelId, maxLines = 1) }
+                                )
+                            }
                         }
                     }
 

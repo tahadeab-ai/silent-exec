@@ -189,6 +189,36 @@ class CloudApiClient(
         fullText.toString()
     }
 
+    /**
+     * Discovers available model IDs from an OpenAI-compatible `/v1/models` endpoint
+     * (works with OpenAI, Groq, OpenRouter, Gemini OpenAI-compat, Ollama, and LM Studio).
+     */
+    fun fetchModels(): Result<List<String>> = runCatching {
+        val trimmed = baseUrl.trim().trimEnd('/')
+        val endpoint = if (trimmed.endsWith("/models")) trimmed else "$trimmed/models"
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = connectTimeoutMs
+            readTimeout = 10_000
+            instanceFollowRedirects = true
+            setRequestProperty("Accept", "application/json")
+            if (apiKey.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+            }
+        }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+            throw IllegalStateException("HTTP $code from /models: $err")
+        }
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        val root = json.parseToJsonElement(body).jsonObject
+        val data = root["data"]?.jsonArray ?: return@runCatching emptyList()
+        data.mapNotNull { item ->
+            runCatching { item.jsonObject["id"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+        }.distinct()
+    }
+
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
 

@@ -55,6 +55,21 @@ object PromptFormatter {
         "3. Emit {\"action\":\"done\",\"msg\":\"...\"} ONLY when the entire user goal is complete."
 
     /**
+     * Ultra-compact Agent system prompt (<= 340 chars) for fast on-device prefill (<10s on SD855).
+     */
+    const val COMPACT_AGENT_SYSTEM_PROMPT: String =
+        "Android UI agent. Reply ONLY 1 flat JSON:\n" +
+        "{\"action\":\"tap\",\"id\":1}\n" +
+        "{\"action\":\"type\",\"id\":1,\"text\":\"hi\",\"enter\":true}\n" +
+        "{\"action\":\"scroll\",\"dir\":\"down\"}\n" +
+        "{\"action\":\"open_app\",\"target\":\"App\"}\n" +
+        "{\"action\":\"back\"}\n" +
+        "{\"action\":\"home\"}\n" +
+        "{\"action\":\"wait\"}\n" +
+        "{\"action\":\"done\",\"msg\":\"ok\"}\n" +
+        "Use element id [1..N]. Never repeat open_app if already in Foreground."
+
+    /**
      * Minimal, fast GBNF grammar constraining llama.cpp output to a valid JSON object
      * matching `parsePlanOrSingleAction()` without deep backtracking/alternation.
      */
@@ -257,6 +272,41 @@ object PromptFormatter {
             systemPrompt = DEFAULT_SYSTEM_PROMPT,
             userQuery = userQuery,
             enableThinking = enableThinking,
+            jsonPrefill = jsonPrefill
+        )
+    }
+
+    /**
+     * Builds an ultra-compact Agent prompt strictly capped to `<= 900` chars total
+     * so on-device models (e.g., Snapdragon 855) complete prefill + generation in 4-9 seconds.
+     */
+    fun buildCompactAgentPrompt(
+        userGoal: String,
+        foregroundPkg: String,
+        compactScreen: String,
+        lastHistoryLine: String? = null,
+        guardNote: String? = null,
+        jsonPrefill: Boolean = true,
+        maxTotalChars: Int = 900
+    ): String {
+        val header = buildString {
+            append("Goal: ").append(userGoal.trim().take(120)).append('\n')
+            append("Foreground: ").append(foregroundPkg.ifBlank { "unknown" }.take(60))
+            if (!lastHistoryLine.isNullOrBlank()) {
+                append('\n').append("Prev: ").append(lastHistoryLine.trim().take(90))
+            }
+            if (!guardNote.isNullOrBlank()) {
+                append('\n').append("Note: ").append(guardNote.trim().take(100))
+            }
+        }
+        val overhead = COMPACT_AGENT_SYSTEM_PROMPT.length + header.length + 75 // ChatML tags + "\nUI: "
+        val uiBudget = (maxTotalChars - overhead).coerceIn(60, 260)
+        val uiText = compactScreen.trim().ifBlank { "none" }.take(uiBudget)
+        val userQuery = "$header\nUI: $uiText"
+        return buildChatMLPrompt(
+            systemPrompt = COMPACT_AGENT_SYSTEM_PROMPT,
+            userQuery = userQuery,
+            enableThinking = false,
             jsonPrefill = jsonPrefill
         )
     }

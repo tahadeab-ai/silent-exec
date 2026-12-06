@@ -102,6 +102,7 @@ import com.silentexec.android.ui.components.ChatParametersSheet
 import com.silentexec.android.ui.components.ContextUsageBar
 import com.silentexec.android.ui.components.LtrTechnicalBanner
 import com.silentexec.android.ui.components.ProChatMessageItem
+import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.ui.theme.SilentExecColors
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -130,6 +131,7 @@ fun ChatScreen(
     onSetKvCacheQuant: (String) -> Unit = {},
     onSetTemperature: (Float) -> Unit = {},
     onSetSystemPrompt: (String) -> Unit = {},
+    onOpenSkillsManager: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ar = agentState.isArabic
@@ -354,12 +356,13 @@ fun ChatScreen(
                     ) {
                         IconButton(
                             onClick = { scope.launch { drawerState.open() } },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(DesignTokens.HeaderButtonSize)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Menu,
                                 contentDescription = if (ar) "سجل المحادثات" else "Chat History",
-                                tint = MaterialTheme.colorScheme.onSurface
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
                             )
                         }
 
@@ -398,19 +401,32 @@ fun ChatScreen(
                         }
 
                         IconButton(
+                            onClick = onOpenSkillsManager,
+                            modifier = Modifier.size(DesignTokens.HeaderButtonSize)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = if (ar) "المهارات" else "Skills",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
+                            )
+                        }
+
+                        IconButton(
                             onClick = { chatState.showParametersSheet = true },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(DesignTokens.HeaderButtonSize)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Tune,
                                 contentDescription = if (ar) "إعدادات السياق" else "Chat Parameters",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
                             )
                         }
 
                         IconButton(
                             onClick = onNewChat,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(DesignTokens.HeaderButtonSize)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.AddComment,
@@ -513,13 +529,15 @@ fun ChatScreen(
                 if (hasImage && isLocalTextOnly) {
                     Text(
                         text = if (ar) {
-                            "ملاحظة: النموذج المحلي نصي فقط؛ استخدم مزود سحابي (مثل Gemini) لتحليل الصور."
+                            "تم استخراج النص عبر OCR للنموذج المحلي؛ اضغط هنا للتبديل إلى Cloud/LiteRT-LM Vision لتحليل الصورة بصرياً."
                         } else {
-                            "Note: Local GGUF is text-only; switch to a Cloud Vision provider (e.g. Gemini) to analyze images."
+                            "On-device OCR extracted text for local GGUF; tap to switch to Cloud/LiteRT-LM Vision."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = SilentExecColors.Warning,
-                        modifier = Modifier.padding(top = 2.dp)
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .clickable { onOpenEngineSwitcher() }
                     )
                 }
             }

@@ -6,11 +6,17 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 enum class AttachmentKind {
     DOCUMENT,
@@ -25,16 +31,33 @@ data class ChatAttachment(
     val sizeBytes: Long,
     val extractedText: String? = null,
     val base64DataUrl: String? = null,
+    val imageBytes: ByteArray? = null,
+    val imageWidth: Int = 0,
+    val imageHeight: Int = 0,
+    val extractionError: String? = null,
     val uriString: String? = null
 ) {
     fun formattedSummary(): String {
-        val sizeKb = (sizeBytes / 1024L).coerceAtLeast(1L)
+        if (!extractionError.isNullOrBlank()) {
+            return "❌ $displayName · $extractionError"
+        }
         return when (kind) {
             AttachmentKind.DOCUMENT -> {
                 val chars = extractedText?.length ?: 0
-                "$displayName (${sizeKb}KB · $chars chars)"
+                val charLabel = if (chars >= 1000) {
+                    String.format(Locale.US, "%.1fK", chars / 1000.0)
+                } else {
+                    "$chars"
+                }
+                "📄 $displayName · $charLabel chars ready ✓"
             }
-            AttachmentKind.IMAGE -> "$displayName (${sizeKb}KB)"
+            AttachmentKind.IMAGE -> {
+                if (!extractedText.isNullOrBlank()) {
+                    "🖼️ $displayName · OCR extracted ✓"
+                } else {
+                    "🖼️ $displayName · ${imageWidth}x${imageHeight}"
+                }
+            }
         }
     }
 }
@@ -104,6 +127,20 @@ object AttachmentExtractor {
         } ?: throw IllegalStateException("Unable to decode image")
 
         val scaled = scaleBitmapIfNeeded(original, maxDimensionPx)
+        val scaledW = scaled.width
+        val scaledH = scaled.height
+
+        // On-device ML Kit OCR so text-only local GGUF models can also read image text
+        val ocrText = runCatching {
+            val inputImage = InputImage.fromBitmap(scaled, 0)
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            try {
+                Tasks.await(recognizer.process(inputImage), 8, TimeUnit.SECONDS)?.text?.trim()
+            } finally {
+                runCatching { recognizer.close() }
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+
         val out = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
         if (scaled !== original) scaled.recycle()
@@ -118,36 +155,59 @@ object AttachmentExtractor {
             displayName = name,
             mimeType = mime,
             sizeBytes = size.coerceAtLeast(bytes.size.toLong()),
+            extractedText = ocrText,
             base64DataUrl = dataUrl,
+            imageBytes = bytes,
+            imageWidth = scaledW,
+            imageHeight = scaledH,
             uriString = uri.toString()
         )
     }
 
     /**
-     * Builds the user prompt payload with attached document contents injected cleanly,
-     * truncated proportionally to fit `contextLimitTokens`.
+     * Builds the user prompt payload with attached document contents and (for non-vision models)
+     * OCR-extracted image text injected cleanly in `<attached_document>` / `<attached_image>` tags.
      */
     fun buildPromptWithDocuments(
         userText: String,
         attachments: List<ChatAttachment>,
-        contextLimitTokens: Int
+        contextLimitTokens: Int,
+        supportsNativeVision: Boolean = false
     ): String {
         val docs = attachments.filter { it.kind == AttachmentKind.DOCUMENT && !it.extractedText.isNullOrBlank() }
-        if (docs.isEmpty()) return userText
+        val imgs = attachments.filter { it.kind == AttachmentKind.IMAGE }
+        if (docs.isEmpty() && (imgs.isEmpty() || supportsNativeVision)) return userText
 
-        val maxDocChars = ((contextLimitTokens * 0.55) * 3.5).toInt().coerceIn(2000, 300_000)
-        val perDocBudget = (maxDocChars / docs.size).coerceAtLeast(1000)
+        val maxDocChars = ((contextLimitTokens * 0.55) * 3.5).toInt().coerceIn(1800, 300_000)
+        val perDocBudget = if (docs.isNotEmpty()) (maxDocChars / docs.size).coerceAtLeast(900) else maxDocChars
 
         val sb = StringBuilder()
         for (doc in docs) {
             val text = doc.extractedText.orEmpty()
             val snippet = if (text.length > perDocBudget) {
-                text.take(perDocBudget) + "\n...[truncated]..."
+                val headLen = (perDocBudget * 0.65).toInt()
+                val tailLen = (perDocBudget * 0.30).toInt()
+                text.take(headLen) + "\n...[truncated middle]...\n" + text.takeLast(tailLen)
             } else {
                 text
             }
-            sb.append("[Attached File: ").append(doc.displayName).append("]\n")
-            sb.append("```\n").append(snippet).append("\n```\n\n")
+            sb.append("<attached_document name=\"").append(doc.displayName).append("\">\n")
+            sb.append(snippet).append("\n</attached_document>\n\n")
+        }
+        if (!supportsNativeVision) {
+            for (img in imgs) {
+                val ocr = img.extractedText.orEmpty()
+                val escapedOcr = ocr.replace("\"", "'")
+                sb.append("<attached_image name=\"").append(img.displayName)
+                    .append("\" size=\"").append(img.imageWidth).append("x").append(img.imageHeight)
+                    .append("\" ocr_text=\"").append(escapedOcr.take(1500)).append("\">\n")
+                if (ocr.isBlank()) {
+                    sb.append("[No text detected by on-device OCR. Switch to Cloud Vision or LiteRT-LM Vision for visual analysis.]\n")
+                } else {
+                    sb.append(ocr.take(2500)).append('\n')
+                }
+                sb.append("</attached_image>\n\n")
+            }
         }
         sb.append(userText.trim())
         return sb.toString()

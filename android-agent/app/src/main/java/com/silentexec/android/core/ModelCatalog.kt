@@ -1,6 +1,7 @@
 package com.silentexec.android.core
 
 import com.silentexec.android.net.ModelReleaseItem
+import com.silentexec.android.nlp.ModelRuntimeType
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -28,7 +29,8 @@ data class CatalogModelEntry(
     val ramTier: RamTier,
     val badges: List<String>,
     val description: String,
-    val isDefaultRecommended: Boolean = false
+    val isDefaultRecommended: Boolean = false,
+    val runtimeType: ModelRuntimeType = ModelRuntimeType.LLAMA_CPP
 ) {
     fun toModelReleaseItem(): ModelReleaseItem = ModelReleaseItem(
         tag = "curated-edge",
@@ -157,8 +159,34 @@ object ModelCatalog {
             sizeBytes = 3_339_337_072L, // 3.11 GB
             contextLength = 131_072,
             ramTier = RamTier.PRO,
-            badges = listOf("Vision", "128K Context", "2026 Edge"),
+            badges = listOf("GGUF (llama.cpp)", "Vision", "128K Context", "2026 Edge"),
             description = "unsloth/gemma-4-E2B-it • Google 2026 Edge model (6–8GB RAM)"
+        ),
+        CatalogModelEntry(
+            id = "gemma3-1b-it-litertlm",
+            displayName = "Gemma3-1B-IT (LiteRT-LM)",
+            repoId = "litert-community/Gemma3-1B-IT",
+            filename = "Gemma3-1B-IT_multi-prefill-seq_q4_ekv4096.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/Gemma3-1B-IT/resolve/main/Gemma3-1B-IT_multi-prefill-seq_q4_ekv4096.litertlm",
+            sizeBytes = 584_417_280L, // 557 MB
+            contextLength = 4096,
+            ramTier = RamTier.ULTRA_LIGHT,
+            badges = listOf("LiteRT-LM", "CPU/GPU", "4K Context"),
+            description = "litert-community/Gemma3-1B-IT • Official Google AI Edge .litertlm bundle",
+            runtimeType = ModelRuntimeType.LITERT_LM
+        ),
+        CatalogModelEntry(
+            id = "qwen2.5-1.5b-litertlm",
+            displayName = "Qwen2.5-1.5B-Instruct (LiteRT-LM)",
+            repoId = "litert-community/Qwen2.5-1.5B-Instruct",
+            filename = "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm",
+            sizeBytes = 1_597_922_856L, // 1.49 GB
+            contextLength = 4096,
+            ramTier = RamTier.RECOMMENDED,
+            badges = listOf("LiteRT-LM", "Arabic ✓", "4K Context"),
+            description = "litert-community/Qwen2.5-1.5B-Instruct • High-speed LiteRT-LM Q8 bundle",
+            runtimeType = ModelRuntimeType.LITERT_LM
         )
     )
 

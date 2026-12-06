@@ -20,6 +20,7 @@ import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.WorkingStepStatus
 import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
+import com.silentexec.android.nlp.ModelRuntimeEngine
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PlanOrAction
 import com.silentexec.android.nlp.PromptFormatter
@@ -85,7 +86,8 @@ class AgentLoopRunner(
     private val uiObserver: (() -> List<String>)? = null,
     private val decider: ((prompt: String) -> String)? = null,
     private val appContext: Context? = null,
-    private val maxSteps: Int = AgentWorkingMemory.DEFAULT_MAX_STEPS
+    private val maxSteps: Int = AgentWorkingMemory.DEFAULT_MAX_STEPS,
+    private val runtimeEngine: ModelRuntimeEngine? = null
 ) {
 
     @Volatile
@@ -111,31 +113,7 @@ class AgentLoopRunner(
         onUpdate(AgentStepUpdate.Understanding(cleanGoal))
 
         if (resumedState == null) {
-            // 1. FastRuleRouter check (<15ms)
-            if (settings.fastRouterEnabled) {
-                val fastAction = FastRuleRouter.route(cleanGoal)
-                if (fastAction != null) {
-                    onUpdate(AgentStepUpdate.FastRuleMatched(fastAction))
-                    executeSingleStep(fastAction, 1, 1, onUpdate, onConfirmStep)
-                    TaskStateStore.clear(appContext)
-                    return
-                }
-            }
-
-            // 1.5. Built-In & Custom Skills Router (runs BEFORE weak 0.5B single-step weights)
-            val skillSteps = BuiltInSkills.resolve(cleanGoal)
-            if (!skillSteps.isNullOrEmpty()) {
-                if (skillSteps.size == 1) {
-                    onUpdate(AgentStepUpdate.FastRuleMatched(skillSteps[0]))
-                    executeSingleStep(skillSteps[0], 1, 1, onUpdate, onConfirmStep)
-                } else {
-                    executeMultiStepPlan(skillSteps, onUpdate, onConfirmStep)
-                }
-                TaskStateStore.clear(appContext)
-                return
-            }
-
-            // 2. Direct JSON check
+            // Direct JSON check (only if user/caller pasted an explicit JSON action/plan)
             val directPlanOrAction = runCatching {
                 PromptFormatter.parsePlanOrSingleAction(cleanGoal)
             }.getOrNull()
@@ -156,7 +134,12 @@ class AgentLoopRunner(
             }
         }
 
-        // 3. Multi-Step Screen-Aware ReAct Loop (up to 25 steps)
+        // Enforce fast 4K context for local llama.cpp in Agent mode
+        if (settings.inferenceSource == InferenceSource.OFFLINE) {
+            llamaEngine?.ensureAgentContext4K()
+        }
+
+        // 3. Multi-Step Screen-Aware ReAct Loop (100% model-driven)
         if (settings.inferenceSource == InferenceSource.OFFLINE &&
             settings.activeModelFile.contains("0.5B", ignoreCase = true)
         ) {
@@ -198,102 +181,7 @@ class AgentLoopRunner(
         var isLoopFinished = false
         var lastExecutedCommand: ActionCommand? = null
         var lastExecutedPackage: String = ""
-
-        // Step 0: Deterministic Native Intent Execution BEFORE requiring UI nodes
-        // so commands like "افتح الواتس" or "Open YouTube and search NLP" launch immediately.
-        if (resumedState == null) {
-            val totalPlanSteps = compoundPlan.steps.size.coerceAtLeast(1)
-            while (!isCancelled && currentStepIndex <= maxSteps) {
-                val nextStep = planManager.nextRunnableStep() ?: break
-                val rawHintCmd = nextStep.actionHint ?: break
-                val stepZeroBased = compoundPlan.steps.indexOfFirst { it.id == nextStep.id }
-                val ytQuery = if (stepZeroBased == 0 &&
-                    compoundPlan.steps.size > 2 &&
-                    (rawHintCmd.action == ActionType.OPEN_ANDROID_APP || rawHintCmd.action == ActionType.LAUNCH_APP)
-                ) {
-                    AccessibilityAgentEngine.extractYouTubeSearchQuery(
-                        rawHintCmd,
-                        compoundPlan.steps.getOrNull(1)?.description
-                    )
-                } else {
-                    null
-                }
-                val hintCmd = if (ytQuery != null) {
-                    rawHintCmd.copy(args = buildJsonObject { put("query", JsonPrimitive(ytQuery)) })
-                } else {
-                    rawHintCmd
-                }
-                planManager.markInProgress(nextStep.id)
-                if (stepZeroBased >= 0) {
-                    workingMemory.markStepStatus(stepZeroBased, WorkingStepStatus.IN_PROGRESS)
-                }
-                LiveOverlayController.updateStatus("Step $currentStepIndex/$totalPlanSteps: ${hintCmd.action.wireName}")
-                val ok = executeStepInLoop(hintCmd, currentStepIndex, totalPlanSteps, onUpdate, onConfirmStep)
-                if (!ok) {
-                    planManager.markFailed(nextStep.id)
-                    if (stepZeroBased >= 0) {
-                        workingMemory.markStepStatus(stepZeroBased, WorkingStepStatus.FAILED)
-                    }
-                    TaskStateStore.save(
-                        appContext,
-                        PersistedTaskState(cleanGoal, workingMemory, stepHistory.toList())
-                    )
-                    LiveOverlayController.updateStatus("Error: ${hintCmd.action.wireName} failed")
-                    return
-                }
-                planManager.markDone(nextStep.id)
-                if (stepZeroBased >= 0) {
-                    workingMemory.markStepStatus(stepZeroBased, WorkingStepStatus.COMPLETED)
-                }
-                if (ytQuery != null && compoundPlan.steps.size > 1) {
-                    val secondStep = compoundPlan.steps[1]
-                    planManager.markDone(secondStep.id)
-                    workingMemory.markStepStatus(1, WorkingStepStatus.COMPLETED)
-                }
-                lastExecutedCommand = hintCmd
-                val resolvedTarget = hintCmd.target ?: ""
-                workingMemory.putFact("last_opened_app", resolvedTarget)
-                notetaker.recordOnSuccess(
-                    ActionOutcome.SUCCESS,
-                    nextStep.id,
-                    "${hintCmd.action.wireName}:$resolvedTarget"
-                )
-                val pkgTag = if (resolvedTarget.contains(".")) resolvedTarget else "android"
-                journal.appendDigest(currentStepIndex, pkgTag, "${hintCmd.action.wireName} $resolvedTarget", "OK")
-                val nextPendingDesc = planManager.nextRunnableStep()?.description
-                if (nextPendingDesc != null) {
-                    stepHistory.add("Completed: ${stepZeroBased + 1}. ${nextStep.description}. Current step to execute NOW: $nextPendingDesc")
-                } else {
-                    stepHistory.add("Step $currentStepIndex: [$pkgTag] ${hintCmd.action.wireName}($resolvedTarget) -> OK")
-                }
-                TaskStateStore.save(
-                    appContext,
-                    PersistedTaskState(cleanGoal, workingMemory, stepHistory.toList())
-                )
-                currentStepIndex++
-
-                // Single-step deterministic goal (e.g., "افتح الواتس"): finish immediately without observing!
-                if (compoundPlan.steps.size == 1 && planManager.remainingCount() == 0) {
-                    LiveOverlayController.updateStatus("Done")
-                    TaskStateStore.clear(appContext)
-                    onUpdate(AgentStepUpdate.AllCompleted(1))
-                    return
-                }
-
-                // Multi-step goal: advance active pointer to next pending step so UI & LLM know Step 1 is done
-                workingMemory.markNextPendingInProgress()
-                if (stepDelayMs > 0 && planManager.remainingCount() > 0 && !isCancelled) {
-                    try { Thread.sleep(maxOf(stepDelayMs, 800L)) } catch (_: InterruptedException) {}
-                }
-            }
-
-            if (compoundPlan.steps.isNotEmpty() && planManager.remainingCount() == 0 && stepHistory.isNotEmpty()) {
-                LiveOverlayController.updateStatus("Done")
-                TaskStateStore.clear(appContext)
-                onUpdate(AgentStepUpdate.AllCompleted(currentStepIndex - 1))
-                return
-            }
-        }
+        var guardNote: String? = null
 
         // Prevent Android Self-Inspection Loop: move SilentExec to background and poll up to 2000ms (200ms intervals)
         // until activePackageName() != selfPkg AND extractPrunedUiTree().isNotEmpty().
@@ -338,6 +226,17 @@ class AgentLoopRunner(
             } else {
                 emptyList()
             }
+            val compactSnapshot = if (compressedElements.isNotEmpty()) {
+                TreeCompressor.compressElementsForAgent(compressedElements)
+            } else {
+                val obsLines = uiObserver?.invoke()
+                    ?: TreeCompressor.fromUiElements(uiTreeElements, cleanGoal)
+                CompactScreenSnapshot(
+                    promptText = obsLines.take(TreeCompressor.MAX_AGENT_ELEMENTS)
+                        .joinToString(" ") { it.take(36) },
+                    nodeMap = emptyMap()
+                )
+            }
             val screenElements = uiObserver?.invoke()
                 ?: if (compressedElements.isNotEmpty()) {
                     compressedElements.map { it.formatLine() }
@@ -381,38 +280,20 @@ class AgentLoopRunner(
                 }
             }
 
-            val toolSummary = ToolRegistry.formatActiveToolsSummary(cleanGoal, fastMode)
-            val workingPlanText = workingMemory.formatForPrompt()
-            val planSummary = when {
-                workingPlanText.isNotBlank() -> workingPlanText
-                !fastMode || compoundPlan.isCompound -> "Plan Progress:\n${planManager.formatProgressSummary()}"
-                else -> null
-            }
-
-            val appSkillHint = AppSkillHints.hintsForPackage(observedPkg)
             val combinedNotes = listOfNotNull(
-                journal.stuckWarning(),
-                appSkillHint,
-                notetaker.formatForPrompt().takeIf { it.isNotBlank() },
-                visionFallbackHint
-            ).joinToString("\n").takeIf { it.isNotBlank() }
+                guardNote,
+                journal.stuckWarning()
+            ).joinToString(" ").takeIf { it.isNotBlank() }
 
-            val compressedHistory = if (journal.historyLines().isNotEmpty()) {
-                journal.historyLines()
-            } else {
-                stepHistory
-            }
-
-            val prompt = PromptFormatter.buildScreenAwarePrompt(
+            val prompt = PromptFormatter.buildCompactAgentPrompt(
                 userGoal = cleanGoal,
-                prunedUiTree = screenElements,
-                stepHistory = compressedHistory,
-                toolSummary = toolSummary,
-                planSummary = planSummary,
-                sessionNotes = combinedNotes,
-                enableThinking = false,
+                foregroundPkg = observedPkg,
+                compactScreen = compactSnapshot.promptText,
+                lastHistoryLine = stepHistory.lastOrNull(),
+                guardNote = combinedNotes,
                 jsonPrefill = true
             )
+            guardNote = null
 
             LiveOverlayController.updateStatus("Step $currentStepIndex: Thinking...")
             val rawDecision = try {
@@ -519,7 +400,19 @@ class AgentLoopRunner(
                         continue
                     }
 
-                    // Guard against small local models emitting empty target on open_android_app or repeating Step 1 identically
+                    // Foreground Package Guard: never relaunch an app that is already in the foreground
+                    if ((cmd.action == ActionType.OPEN_ANDROID_APP || cmd.action == ActionType.LAUNCH_APP) &&
+                        isSameAppAsForeground(cmd.target, observedPkg)
+                    ) {
+                        val obsMsg = "Already inside $observedPkg. Choose a UI element id [1..N] or done."
+                        guardNote = obsMsg
+                        stepHistory.add("Step $currentStepIndex: [$observedPkg] open_app(${cmd.target}) -> $obsMsg")
+                        onUpdate(AgentStepUpdate.StepCompleted(currentStepIndex, maxSteps, obsMsg))
+                        currentStepIndex++
+                        continue
+                    }
+
+                    // Guard against small local models emitting empty target on open_android_app
                     if (cmd.action == ActionType.OPEN_ANDROID_APP && cmd.target.isNullOrBlank()) {
                         onUpdate(
                             AgentStepUpdate.StepFailed(
@@ -912,6 +805,16 @@ class AgentLoopRunner(
         }
 
         val gbnf = if (settings.strictGbnfGrammar) PromptFormatter.ACTION_COMMAND_GBNF else ""
+        if (runtimeEngine != null && runtimeEngine.isLoaded()) {
+            val res = runtimeEngine.generateActionJson(
+                systemPrompt = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT,
+                userPrompt = prompt,
+                grammarText = gbnf,
+                maxTokens = 96
+            )
+            return res.getOrThrow()
+        }
+
         if (settings.inferenceSource == InferenceSource.OFFLINE) {
             if (llamaEngine == null || !llamaEngine.isLoaded()) {
                 throw IllegalStateException("يرجى تحميل نموذج من تبويب النماذج أو اختيار Cloud API من الإعدادات")
@@ -919,7 +822,7 @@ class AgentLoopRunner(
             val res = llamaEngine.inferActionCommand(
                 userQuery = prompt,
                 grammarText = gbnf,
-                maxTokens = 256
+                maxTokens = 96
             )
             val cmd = res.getOrThrow()
             return ActionJson.toJson(cmd)
@@ -929,7 +832,7 @@ class AgentLoopRunner(
             val res = llamaEngine.inferActionCommand(
                 userQuery = prompt,
                 grammarText = gbnf,
-                maxTokens = 256
+                maxTokens = 96
             )
             val cmd = res.getOrThrow()
             return ActionJson.toJson(cmd)
@@ -942,25 +845,6 @@ class AgentLoopRunner(
 
     private fun parseLocalIntentFallback(text: String): ActionCommand {
         val lower = text.lowercase(Locale.ROOT).trim()
-
-        // Check for compound YouTube search task: "افتح اليوتيوب وابحث عن <query>" or "open youtube and search <query>"
-        if ((lower.contains("youtube") || lower.contains("يوتيوب")) &&
-            (lower.contains("search") || lower.contains("ابحث") || lower.contains("بحث"))
-        ) {
-            val query = text.replace(
-                Regex(".*(?:ابحث عن|بحث عن|ابحث|search for|search)\\s+", RegexOption.IGNORE_CASE),
-                ""
-            ).trim()
-            return ActionCommand(
-                action = ActionType.LAUNCH_APP,
-                target = "com.google.android.youtube",
-                args = buildJsonObject {
-                    put("query", JsonPrimitive(query))
-                },
-                platform = Platform.ANDROID,
-                confidence = 0.95
-            )
-        }
 
         val action = when {
             lower == "ارجع" || lower == "back" -> ActionType.UI_BACK
@@ -985,5 +869,32 @@ class AgentLoopRunner(
             platform = Platform.ANDROID,
             confidence = 0.90
         )
+    }
+
+    companion object {
+        private val APP_PACKAGE_ALIASES = mapOf(
+            "chatgpt" to "com.openai.chatgpt",
+            "whatsapp" to "com.whatsapp",
+            "youtube" to "com.google.android.youtube",
+            "telegram" to "org.telegram.messenger",
+            "chrome" to "com.android.chrome",
+            "settings" to "com.android.settings",
+            "gmail" to "com.google.android.gm",
+            "maps" to "com.google.android.apps.maps"
+        )
+
+        /**
+         * Returns true if [target] refers to the app currently in [foregroundPkg].
+         */
+        fun isSameAppAsForeground(target: String?, foregroundPkg: String): Boolean {
+            val t = target?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val fg = foregroundPkg.trim().lowercase(Locale.ROOT)
+            if (t.isBlank() || fg.isBlank()) return false
+            if (t == fg) return true
+            val aliased = APP_PACKAGE_ALIASES[t]
+            if (aliased != null && fg == aliased) return true
+            if (t.length >= 4 && fg.contains(t)) return true
+            return false
+        }
     }
 }

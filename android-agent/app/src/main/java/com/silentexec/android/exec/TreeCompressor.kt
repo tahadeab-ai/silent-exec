@@ -59,7 +59,35 @@ data class CompressedUiElement(
         val flagsPart = if (flags.isNotBlank()) " $flags" else ""
         return "[$index] $className$quotedLabel$flagsPart ($centerX,$centerY)"
     }
+
+    /**
+     * Ultra-compact token-budget representation for on-device Agent prompts:
+     * e.g. `1:Search(btn)` or `2:Message(input)` with coordinates stored internally in Kotlin.
+     */
+    fun formatUltraCompact(): String {
+        val role = when {
+            isEditable -> "input"
+            isCheckable -> "chk"
+            isScrollable && !isClickable -> "scroll"
+            className.contains("Tab", ignoreCase = true) -> "tab"
+            isClickable -> "btn"
+            else -> "txt"
+        }
+        val cleanLabel = label
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(20)
+            .ifBlank {
+                resourceId.substringAfterLast('/').take(16).ifBlank { "item" }
+            }
+        return "$index:$cleanLabel($role)"
+    }
 }
+
+data class CompactScreenSnapshot(
+    val promptText: String,
+    val nodeMap: Map<Int, CompressedUiElement>
+)
 
 /**
  * Compresses raw accessibility node trees into a token-efficient, 1-line-per-element
@@ -68,6 +96,26 @@ data class CompressedUiElement(
 object TreeCompressor {
 
     const val MAX_ELEMENTS = 22
+    const val MAX_AGENT_ELEMENTS = 14
+
+    fun compressForAgent(
+        nodes: List<UiNodeSnapshot>,
+        goal: String = "",
+        viewportHeight: Int = 2400
+    ): CompactScreenSnapshot {
+        val keywords = goal.split(Regex("\\s+")).filter { it.length >= 2 }
+        val elements = compress(nodes, keywords, viewportHeight, MAX_AGENT_ELEMENTS)
+        return compressElementsForAgent(elements)
+    }
+
+    fun compressElementsForAgent(elements: List<CompressedUiElement>): CompactScreenSnapshot {
+        val capped = elements.take(MAX_AGENT_ELEMENTS).mapIndexed { idx, el ->
+            el.copy(index = idx + 1)
+        }
+        val nodeMap = capped.associateBy { it.index }
+        val promptText = capped.joinToString(" ") { it.formatUltraCompact() }
+        return CompactScreenSnapshot(promptText = promptText, nodeMap = nodeMap)
+    }
 
     fun compress(
         nodes: List<UiNodeSnapshot>,

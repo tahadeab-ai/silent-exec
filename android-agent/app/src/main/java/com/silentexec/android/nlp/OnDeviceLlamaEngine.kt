@@ -228,6 +228,20 @@ class OnDeviceLlamaEngine(
     }
 
     /**
+     * Ensures Agent mode uses a fast 4096-token context on local llama.cpp instead of 16K/32K.
+     */
+    @Synchronized
+    fun ensureAgentContext4K() {
+        if (!isLoaded()) {
+            if (configuredContextSize > 4096) configuredContextSize = 4096
+            return
+        }
+        if (getActiveContextSize() > 4096) {
+            reloadContextConfig(4096, configuredKvQuant)
+        }
+    }
+
+    /**
      * Loads a quantized GGUF model into memory for fast inference.
      * Guarded with file checks (>= 5 MB) and JNI exception safety.
      */

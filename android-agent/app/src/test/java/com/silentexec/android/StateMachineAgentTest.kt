@@ -48,7 +48,7 @@ class StateMachineAgentTest {
         assertEquals(ActionType.OPEN_ANDROID_APP, step1Hint!!.action)
         assertEquals("com.google.android.youtube", step1Hint.target)
 
-        // Verify AgentLoopRunner executes Step 1 natively in 0 LLM calls before calling decider for Step 2
+        // Verify AgentLoopRunner is 100% model-driven (calls decider from Step 1)
         var llmCalls = 0
         val settings = AppSettings().apply {
             fastRouterEnabled = true
@@ -59,10 +59,14 @@ class StateMachineAgentTest {
             executor = AndroidActionExecutor(null),
             settings = settings,
             stepDelayMs = 0L,
-            uiObserver = { listOf("[0] button: Search") },
+            uiObserver = { listOf("1:Search(btn)") },
             decider = {
                 llmCalls++
-                """{"thought":"Done","action":"done","platform":"android","confidence":1.0}"""
+                if (llmCalls == 1) {
+                    """{"thought":"Open YouTube","action":"open_android_app","target":"com.google.android.youtube","platform":"android","confidence":1.0}"""
+                } else {
+                    """{"thought":"Done","action":"done","platform":"android","confidence":1.0}"""
+                }
             }
         )
         val updates = mutableListOf<AgentStepUpdate>()
@@ -72,7 +76,7 @@ class StateMachineAgentTest {
         assertTrue(started.isNotEmpty())
         assertEquals(ActionType.OPEN_ANDROID_APP, started[0].command.action)
         assertEquals("com.google.android.youtube", started[0].command.target)
-        assertEquals(1, llmCalls) // 0 LLM calls for Step 1; 1 LLM call for remaining GUI step
+        assertEquals(2, llmCalls)
     }
 
     @Test

@@ -85,6 +85,7 @@ import com.silentexec.android.ui.components.PlanCard
 import com.silentexec.android.ui.components.ReasoningAccordion
 import com.silentexec.android.ui.components.ToolCallCard
 import com.silentexec.android.ui.components.tactilePressScale
+import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.ui.theme.SilentExecColors
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -406,21 +407,21 @@ fun AgentScreen(
             }
         }
 
-        // Elevated Floating Pill-Shaped Composer Bar
+        // Unified Tonal Composer Bar (matches ChatScreen)
         var composerFocused by remember { mutableStateOf(false) }
         val composerBorderColor = if (composerFocused) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
         } else {
-            MaterialTheme.colorScheme.outline
+            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
         }
         Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(if (composerFocused) 1.5.dp else 1.dp, composerBorderColor),
-            tonalElevation = 4.dp,
+            shape = DesignTokens.ComposerShape,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+            border = BorderStroke(1.dp, composerBorderColor),
+            tonalElevation = 2.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = 10.dp)
         ) {
             Row(
                 modifier = Modifier
