@@ -217,7 +217,7 @@ class AgentLoopRunner(
                 }
                 is SafetyDecision.RequireConfirm -> {
                     if (settings.executionMode == ExecutionMode.DRY_RUN) {
-                        onUpdate(AgentStepUpdate.DryRunValidated(stepNum, steps.size, cmd, "Dry-run validated"))
+                        onUpdate(AgentStepUpdate.DryRunValidated(stepNum, steps.size, cmd, "Dry-run validated (Tier 2: ${decision.reason})"))
                         continue
                     }
                     if (onConfirmStep != null) {
@@ -242,10 +242,36 @@ class AgentLoopRunner(
                         }
                     }
                 }
-                is SafetyDecision.AllowSilent -> Unit
+                is SafetyDecision.AllowSilent -> {
+                    if (settings.executionMode == ExecutionMode.DRY_RUN) {
+                        onUpdate(AgentStepUpdate.DryRunValidated(stepNum, steps.size, cmd, "Dry-run validated (Tier 1: AllowSilent)"))
+                        continue
+                    }
+                    if (settings.executionMode == ExecutionMode.INTERACTIVE && onConfirmStep != null) {
+                        val latch = CountDownLatch(1)
+                        var dec = StepDecision.STOP
+                        onUpdate(AgentStepUpdate.AwaitingConfirmation(stepNum, steps.size, cmd, "Interactive mode confirmation"))
+                        onConfirmStep(cmd, stepNum, steps.size) { d ->
+                            dec = d
+                            latch.countDown()
+                        }
+                        latch.await(120, TimeUnit.SECONDS)
+                        when (dec) {
+                            StepDecision.RUN -> Unit
+                            StepDecision.SKIP -> {
+                                onUpdate(AgentStepUpdate.StepSkipped(stepNum, steps.size))
+                                continue
+                            }
+                            StepDecision.STOP -> {
+                                onUpdate(AgentStepUpdate.Aborted("Stopped by user at step $stepNum"))
+                                return
+                            }
+                        }
+                    }
+                }
             }
             if (settings.executionMode == ExecutionMode.DRY_RUN) {
-                onUpdate(AgentStepUpdate.DryRunValidated(stepNum, steps.size, cmd, "Dry-run validated"))
+                onUpdate(AgentStepUpdate.DryRunValidated(stepNum, steps.size, cmd, "Dry-run validated (Tier 1)"))
                 continue
             }
             onUpdate(AgentStepUpdate.StepStarted(stepNum, steps.size, cmd))

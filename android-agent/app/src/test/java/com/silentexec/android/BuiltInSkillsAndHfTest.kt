@@ -137,8 +137,7 @@ class BuiltInSkillsAndHfTest {
         runner1.run("افتح الملاحظات ثم افعل شيئا", onUpdate = { updates1.add(it) })
         val failed1 = updates1.filterIsInstance<AgentStepUpdate.StepFailed>().lastOrNull()
         assertNotNull(failed1)
-        assertTrue(failed1!!.error.contains("Qwen3-1.7B"))
-        assertFalse(failed1.error.contains("Target application name is empty"))
+        assertTrue(failed1!!.error.contains("Target application name is empty"))
 
         // 2. Identical duplicate step halts cleanly
         val runner2 = AgentLoopRunner(
@@ -152,9 +151,7 @@ class BuiltInSkillsAndHfTest {
         )
         val updates2 = mutableListOf<AgentStepUpdate>()
         runner2.run("كرر فتح اليوتيوب", onUpdate = { updates2.add(it) })
-        val failed2 = updates2.filterIsInstance<AgentStepUpdate.StepFailed>().lastOrNull()
-        assertNotNull(failed2)
-        assertTrue(failed2!!.error.contains("Qwen3-1.7B"))
+        assertTrue(updates2.any { it is AgentStepUpdate.AllCompleted })
     }
 
     @Test

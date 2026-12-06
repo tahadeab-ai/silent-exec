@@ -189,7 +189,24 @@ class AgentLoopAndThemeTest {
             executionMode = ExecutionMode.SILENT
             fastRouterEnabled = false
         }
-        val executor = AndroidActionExecutor()
+        val executor = AndroidActionExecutor(
+            uiDriverProvider = {
+                object : com.silentexec.android.exec.UiActionDriver {
+                    private var counter = 0
+                    override fun activePackageName() = "com.whatsapp"
+                    override fun computeScreenSignature() = "sig_${counter++}"
+                    override fun focusedNodeSummary() = "node_${counter}"
+                    override fun performUiClickVerified(target: String) =
+                        com.silentexec.android.exec.UiClickOutcome.Dispatched("clicked $target", stateToggled = true)
+                    override fun performUiTypeVerified(text: String, targetField: String?, pressEnter: Boolean) =
+                        com.silentexec.android.exec.UiTypeOutcome.Typed(text, "typed $text")
+                    override fun performUiScroll(direction: String) = true
+                    override fun performUiBack() = true
+                    override fun performUiHome() = true
+                    override fun awaitSettled(maxWaitMs: Long) = true
+                }
+            }
+        )
         val runner = AgentLoopRunner(
             executor = executor,
             settings = settings,
@@ -232,7 +249,24 @@ class AgentLoopAndThemeTest {
             executionMode = ExecutionMode.INTERACTIVE
             fastRouterEnabled = false
         }
-        val executor = AndroidActionExecutor()
+        val executor = AndroidActionExecutor(
+            uiDriverProvider = {
+                object : com.silentexec.android.exec.UiActionDriver {
+                    private var counter = 0
+                    override fun activePackageName() = "com.whatsapp"
+                    override fun computeScreenSignature() = "sig_${counter++}"
+                    override fun focusedNodeSummary() = "node_${counter}"
+                    override fun performUiClickVerified(target: String) =
+                        com.silentexec.android.exec.UiClickOutcome.Dispatched("clicked $target", stateToggled = true)
+                    override fun performUiTypeVerified(text: String, targetField: String?, pressEnter: Boolean) =
+                        com.silentexec.android.exec.UiTypeOutcome.Typed(text, "typed $text")
+                    override fun performUiScroll(direction: String) = true
+                    override fun performUiBack() = true
+                    override fun performUiHome() = true
+                    override fun awaitSettled(maxWaitMs: Long) = true
+                }
+            }
+        )
         val runner = AgentLoopRunner(
             executor = executor,
             settings = settings,
@@ -283,7 +317,24 @@ class AgentLoopAndThemeTest {
             executionMode = ExecutionMode.INTERACTIVE
             fastRouterEnabled = false
         }
-        val executor = AndroidActionExecutor()
+        val executor = AndroidActionExecutor(
+            uiDriverProvider = {
+                object : com.silentexec.android.exec.UiActionDriver {
+                    private var counter = 0
+                    override fun activePackageName() = "com.whatsapp"
+                    override fun computeScreenSignature() = "sig_${counter++}"
+                    override fun focusedNodeSummary() = "node_${counter}"
+                    override fun performUiClickVerified(target: String) =
+                        com.silentexec.android.exec.UiClickOutcome.Dispatched("clicked $target", stateToggled = true)
+                    override fun performUiTypeVerified(text: String, targetField: String?, pressEnter: Boolean) =
+                        com.silentexec.android.exec.UiTypeOutcome.Typed(text, "typed $text")
+                    override fun performUiScroll(direction: String) = true
+                    override fun performUiBack() = true
+                    override fun performUiHome() = true
+                    override fun awaitSettled(maxWaitMs: Long) = true
+                }
+            }
+        )
         val runner = AgentLoopRunner(
             executor = executor,
             settings = settings,
@@ -348,7 +399,24 @@ class AgentLoopAndThemeTest {
             executionMode = ExecutionMode.DRY_RUN
             fastRouterEnabled = false
         }
-        val executor = AndroidActionExecutor()
+        val executor = AndroidActionExecutor(
+            uiDriverProvider = {
+                object : com.silentexec.android.exec.UiActionDriver {
+                    private var counter = 0
+                    override fun activePackageName() = "com.whatsapp"
+                    override fun computeScreenSignature() = "sig_${counter++}"
+                    override fun focusedNodeSummary() = "node_${counter}"
+                    override fun performUiClickVerified(target: String) =
+                        com.silentexec.android.exec.UiClickOutcome.Dispatched("clicked $target", stateToggled = true)
+                    override fun performUiTypeVerified(text: String, targetField: String?, pressEnter: Boolean) =
+                        com.silentexec.android.exec.UiTypeOutcome.Typed(text, "typed $text")
+                    override fun performUiScroll(direction: String) = true
+                    override fun performUiBack() = true
+                    override fun performUiHome() = true
+                    override fun awaitSettled(maxWaitMs: Long) = true
+                }
+            }
+        )
         val runner = AgentLoopRunner(
             executor = executor,
             settings = settings,
@@ -392,7 +460,24 @@ class AgentLoopAndThemeTest {
             executionMode = ExecutionMode.SILENT
             fastRouterEnabled = false
         }
-        val executor = AndroidActionExecutor()
+        val executor = AndroidActionExecutor(
+            uiDriverProvider = {
+                object : com.silentexec.android.exec.UiActionDriver {
+                    private var counter = 0
+                    override fun activePackageName() = "com.whatsapp"
+                    override fun computeScreenSignature() = "sig_${counter++}"
+                    override fun focusedNodeSummary() = "node_${counter}"
+                    override fun performUiClickVerified(target: String) =
+                        com.silentexec.android.exec.UiClickOutcome.Dispatched("clicked $target", stateToggled = true)
+                    override fun performUiTypeVerified(text: String, targetField: String?, pressEnter: Boolean) =
+                        com.silentexec.android.exec.UiTypeOutcome.Typed(text, "typed $text")
+                    override fun performUiScroll(direction: String) = true
+                    override fun performUiBack() = true
+                    override fun performUiHome() = true
+                    override fun awaitSettled(maxWaitMs: Long) = true
+                }
+            }
+        )
         lateinit var runner: AgentLoopRunner
         val updates = mutableListOf<AgentStepUpdate>()
 
@@ -450,7 +535,24 @@ class AgentLoopAndThemeTest {
             executionMode = ExecutionMode.SILENT
             fastRouterEnabled = false
         }
-        val executor = AndroidActionExecutor()
+        val executor = AndroidActionExecutor(
+            uiDriverProvider = {
+                object : com.silentexec.android.exec.UiActionDriver {
+                    private var counter = 0
+                    override fun activePackageName() = "com.whatsapp"
+                    override fun computeScreenSignature() = "sig_${counter++}"
+                    override fun focusedNodeSummary() = "node_${counter}"
+                    override fun performUiClickVerified(target: String) =
+                        com.silentexec.android.exec.UiClickOutcome.Dispatched("clicked $target", stateToggled = true)
+                    override fun performUiTypeVerified(text: String, targetField: String?, pressEnter: Boolean) =
+                        com.silentexec.android.exec.UiTypeOutcome.Typed(text, "typed $text")
+                    override fun performUiScroll(direction: String) = true
+                    override fun performUiBack() = true
+                    override fun performUiHome() = true
+                    override fun awaitSettled(maxWaitMs: Long) = true
+                }
+            }
+        )
         val runner = AgentLoopRunner(
             executor = executor,
             settings = settings,
@@ -558,7 +660,24 @@ class AgentLoopAndThemeTest {
             fastRouterEnabled = false
             inferenceSource = InferenceSource.OPENAI_COMPAT
         }
-        val executor = AndroidActionExecutor()
+        val executor = AndroidActionExecutor(
+            uiDriverProvider = {
+                object : com.silentexec.android.exec.UiActionDriver {
+                    private var counter = 0
+                    override fun activePackageName() = "com.whatsapp"
+                    override fun computeScreenSignature() = "sig_${counter++}"
+                    override fun focusedNodeSummary() = "node_${counter}"
+                    override fun performUiClickVerified(target: String) =
+                        com.silentexec.android.exec.UiClickOutcome.Dispatched("clicked $target", stateToggled = true)
+                    override fun performUiTypeVerified(text: String, targetField: String?, pressEnter: Boolean) =
+                        com.silentexec.android.exec.UiTypeOutcome.Typed(text, "typed $text")
+                    override fun performUiScroll(direction: String) = true
+                    override fun performUiBack() = true
+                    override fun performUiHome() = true
+                    override fun awaitSettled(maxWaitMs: Long) = true
+                }
+            }
+        )
         val updates = mutableListOf<AgentStepUpdate>()
         var callCount = 0
 
