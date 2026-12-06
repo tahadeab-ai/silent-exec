@@ -511,56 +511,58 @@ fun ChatScreen(
             }
 
             // Inline "Loading model..." pill shown only during on-demand first load
-            AnimatedVisibility(
-                visible = chatState.isModelLoading,
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 12.dp)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                    shadowElevation = 4.dp
-                ) {
-                    Text(
-                        text = if (ar) "جارٍ تحميل النموذج..." else "Loading model...",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                    )
+                androidx.compose.animation.AnimatedVisibility(visible = chatState.isModelLoading) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        shadowElevation = 4.dp
+                    ) {
+                        Text(
+                            text = if (ar) "جارٍ تحميل النموذج..." else "Loading model...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
                 }
             }
 
             // Floating "↓" Jump to latest button when user disengaged auto-scroll
             val showJumpToLatest = !autoScrollEngaged && (!isNearBottom || chatState.isStreaming) && chatState.messages.isNotEmpty()
-            AnimatedVisibility(
-                visible = showJumpToLatest,
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(16.dp)
             ) {
-                FilledIconButton(
-                    onClick = {
-                        scrollLatch.onJumpToLatest()
-                        autoScrollEngaged = true
-                        scope.launch {
-                            val lastIdx = chatState.messages.lastIndex
-                            if (lastIdx >= 0) listState.animateScrollToItem(lastIdx)
-                        }
-                    },
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    ),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ArrowDownward,
-                        contentDescription = if (ar) "الانتقال إلى الأحدث" else "Jump to latest",
-                        modifier = Modifier.size(20.dp)
-                    )
+                androidx.compose.animation.AnimatedVisibility(visible = showJumpToLatest) {
+                    FilledIconButton(
+                        onClick = {
+                            scrollLatch.onJumpToLatest()
+                            autoScrollEngaged = true
+                            scope.launch {
+                                val lastIdx = chatState.messages.lastIndex
+                                if (lastIdx >= 0) listState.animateScrollToItem(lastIdx)
+                            }
+                        },
+                        shape = CircleShape,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ArrowDownward,
+                            contentDescription = if (ar) "الانتقال إلى الأحدث" else "Jump to latest",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }

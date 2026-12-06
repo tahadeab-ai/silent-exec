@@ -133,7 +133,7 @@ object PerformanceMetrics {
 
     fun estimateKvCacheMb(contextSize: Int, kvQuant: KvCacheQuant): Double {
         val bytesPerToken = when (kvQuant) {
-            KvCacheQuant.F16 -> 131_072.0 // ~128 KB/token for ~1.5B-2B model
+            KvCacheQuant.FP16 -> 131_072.0 // ~128 KB/token for ~1.5B-2B model
             KvCacheQuant.Q8_0 -> 65_536.0
             KvCacheQuant.Q4_0 -> 32_768.0
         }
