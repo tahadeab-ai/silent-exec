@@ -20,33 +20,34 @@ import androidx.compose.ui.unit.sp
 import com.silentexec.android.core.ThemeMode
 
 object SilentExecColors {
-    val CanvasDark = Color(0xFF0B0F17)
-    val ElevatedCardDark = Color(0xFF131A26)
-    val SubtleBorderDark = Color(0xFF1F2B3E)
-    val PrimaryAccent = Color(0xFF22D3EE)
+    val CanvasDark = Color(0xFF090B10)
+    val ElevatedCardDark = Color(0xFF11151E)
+    val SubtleBorderDark = Color(0xFF1E2536)
+    val SurfacePillDark = Color(0xFF19202E)
+    val PrimaryAccent = Color(0xFF3B82F6)
     val Success = Color(0xFF10B981)
     val Warning = Color(0xFFF59E0B)
     val Error = Color(0xFFEF4444)
-    val TextPrimaryDark = Color(0xFFF1F5F9)
+    val TextPrimaryDark = Color(0xFFF8FAFC)
     val TextSecondaryDark = Color(0xFF94A3B8)
 }
 
 private val DarkColors = darkColorScheme(
     primary = SilentExecColors.PrimaryAccent,
-    onPrimary = Color(0xFF062033),
-    primaryContainer = Color(0xFF0F2942),
-    onPrimaryContainer = Color(0xFFBAE6FD),
-    secondary = SilentExecColors.Success,
-    onSecondary = Color(0xFF042F22),
-    secondaryContainer = Color(0xFF0F2C26),
-    onSecondaryContainer = Color(0xFFA7F3D0),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF1E3A5F),
+    onPrimaryContainer = Color(0xFFDBEAFE),
+    secondary = SilentExecColors.PrimaryAccent,
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFF1E293B),
+    onSecondaryContainer = Color(0xFFDBEAFE),
     tertiary = SilentExecColors.Warning,
     onTertiary = Color(0xFF2B1900),
     background = SilentExecColors.CanvasDark,
     onBackground = SilentExecColors.TextPrimaryDark,
     surface = SilentExecColors.ElevatedCardDark,
     onSurface = SilentExecColors.TextPrimaryDark,
-    surfaceVariant = Color(0xFF192233),
+    surfaceVariant = SilentExecColors.SurfacePillDark,
     onSurfaceVariant = SilentExecColors.TextSecondaryDark,
     outline = SilentExecColors.SubtleBorderDark,
     error = SilentExecColors.Error,

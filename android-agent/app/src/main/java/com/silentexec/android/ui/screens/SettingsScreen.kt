@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -36,6 +37,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,12 +49,15 @@ import androidx.compose.ui.unit.dp
 import com.silentexec.android.BuildConfig
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.SkillRegistry
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.components.LtrCodeBlock
 import com.silentexec.android.ui.components.LtrTechnicalBanner
 import com.silentexec.android.ui.components.formatCompactTokens
+import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.ui.theme.SilentExecColors
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -78,6 +84,9 @@ fun SettingsScreen(
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenPermissionsHub: () -> Unit = {},
+    onOpenSkillsManager: () -> Unit = {},
+    onRunModelSpeedTest: () -> Unit = {},
+    onRunAgentJsonTest: () -> Unit = {},
     onToggleDeveloperDebugOverlay: (Boolean) -> Unit = {},
     onCheckForUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
@@ -127,8 +136,54 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Button(onClick = onOpenPermissionsHub, shape = RoundedCornerShape(12.dp)) {
+                    Button(
+                        onClick = onOpenPermissionsHub,
+                        shape = DesignTokens.PrimaryButtonShape,
+                        modifier = Modifier.height(DesignTokens.CompactButtonHeight)
+                    ) {
                         Text(if (ar) "فتح" else "Open")
+                    }
+                }
+            }
+        }
+
+        // 0.5. Skills Manager Card
+        item {
+            val allSkills = SkillRegistry.listSkills()
+            val activeSkills = allSkills.count { it.enabled }
+            Card(
+                shape = DesignTokens.CardShape,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Extension, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (ar) "مدير المهارات ($activeSkills/${allSkills.size} نشط)"
+                            else "Skills Manager ($activeSkills/${allSkills.size} Active)",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = if (ar) "تفعيل/تعطيل المهارات المدمجة أو إنشاء مهارة مخصصة"
+                            else "Toggle built-in skills or create custom model tools",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenSkillsManager,
+                        shape = DesignTokens.CompactButtonShape,
+                        modifier = Modifier.height(DesignTokens.CompactButtonHeight)
+                    ) {
+                        Text(if (ar) "إدارة" else "Manage")
                     }
                 }
             }
@@ -147,23 +202,27 @@ fun SettingsScreen(
                         Icon(Icons.Default.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (ar) "محرك التنفيذ المحلي" else "On-Device Inference Engine",
+                            text = if (ar) "محركات التشغيل النشطة" else "Active Runtime Engines",
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
                     Spacer(Modifier.height(10.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = state.executionEngine != "Cactus",
-                            onClick = { onSetExecutionEngine("llama.cpp") },
-                            label = { LtrTechnicalBanner(text = "llama.cpp") }
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = {},
-                            enabled = false,
-                            label = { LtrTechnicalBanner(text = "Cactus (Coming Soon)") }
-                        )
+                        listOf("llama.cpp ✓", "LiteRT-LM ✓", "Cloud / LAN ✓").forEach { badge ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                            ) {
+                                Text(
+                                    text = badge,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(12.dp))
@@ -211,45 +270,65 @@ fun SettingsScreen(
                         )
                     }
                     Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = if (ar) "نافذة السياق (n_ctx)" else "Context Window (n_ctx)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    val ctxPresets = AppSettings.CONTEXT_PRESETS
+                    val ctxIdx = ctxPresets.indexOf(contextWindowSize).let { if (it >= 0) it else 1 }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AppSettings.CONTEXT_PRESETS.forEach { preset ->
-                            FilterChip(
-                                selected = contextWindowSize == preset,
-                                onClick = { onSetContextWindow(preset) },
-                                label = { Text(formatCompactTokens(preset)) }
-                            )
-                        }
+                        Text(
+                            text = if (ar) "نافذة السياق (n_ctx)" else "Context Window (n_ctx)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = formatCompactTokens(ctxPresets[ctxIdx]),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = if (ar) "الحد الأقصى للإخراج (Max Output)" else "Max Output Tokens",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
+                    Slider(
+                        value = ctxIdx.toFloat(),
+                        onValueChange = { raw ->
+                            val idx = raw.roundToInt().coerceIn(0, ctxPresets.lastIndex)
+                            onSetContextWindow(ctxPresets[idx])
+                        },
+                        valueRange = 0f..ctxPresets.lastIndex.toFloat(),
+                        steps = (ctxPresets.size - 2).coerceAtLeast(0)
                     )
+
                     Spacer(Modifier.height(6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    val outPresets = AppSettings.MAX_OUTPUT_PRESETS
+                    val outIdx = outPresets.indexOf(maxOutputTokens).let { if (it >= 0) it else 2 }
+                    val outVal = outPresets[outIdx]
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AppSettings.MAX_OUTPUT_PRESETS.forEach { preset ->
-                            FilterChip(
-                                selected = maxOutputTokens == preset,
-                                onClick = { onSetMaxOutputTokens(preset) },
-                                label = {
-                                    Text(if (preset == 0) (if (ar) "غير محدود" else "Unlimited") else preset.toString())
-                                }
-                            )
-                        }
+                        Text(
+                            text = if (ar) "الحد الأقصى للإخراج (Max Output)" else "Max Output Tokens",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (outVal == 0) (if (ar) "غير محدود" else "Unlimited") else outVal.toString(),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
+                    Slider(
+                        value = outIdx.toFloat(),
+                        onValueChange = { raw ->
+                            val idx = raw.roundToInt().coerceIn(0, outPresets.lastIndex)
+                            onSetMaxOutputTokens(outPresets[idx])
+                        },
+                        valueRange = 0f..outPresets.lastIndex.toFloat(),
+                        steps = (outPresets.size - 2).coerceAtLeast(0)
+                    )
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = if (ar) "تكميم ذاكرة KV (llama.cpp)" else "KV Cache Quantization (llama.cpp)",
@@ -540,10 +619,33 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onRunModelSpeedTest,
+                            shape = DesignTokens.PrimaryButtonShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(DesignTokens.PrimaryButtonHeight)
+                        ) {
+                            Text(if (ar) "اختبار سرعة النموذج" else "Run Model Speed Test", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onRunAgentJsonTest,
+                            shape = DesignTokens.PrimaryButtonShape,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(DesignTokens.PrimaryButtonHeight)
+                        ) {
+                            Text(if (ar) "اختبار JSON للوكيل" else "Run Agent JSON Test", maxLines = 1)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onCopyDiagnosticReport,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(DesignTokens.PrimaryButtonHeight),
+                            shape = DesignTokens.PrimaryButtonShape
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.width(16.dp))
                             Spacer(Modifier.width(6.dp))

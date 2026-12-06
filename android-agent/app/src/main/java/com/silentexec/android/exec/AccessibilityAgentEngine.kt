@@ -4,14 +4,16 @@ import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ActionJson
 import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.ExecutionMode
-import com.silentexec.android.core.FastRuleRouter
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.Platform
 import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
 import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
+import com.silentexec.android.nlp.InferenceEngine
+import com.silentexec.android.nlp.ModelRuntimeEngine
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PlanOrAction
 import com.silentexec.android.nlp.PromptFormatter
@@ -54,7 +56,8 @@ sealed interface AgentTraceEvent {
     data class Reasoned(
         val step: Int,
         val thought: String,
-        val command: ActionCommand
+        val command: ActionCommand,
+        val rawJson: String = ""
     ) : AgentTraceEvent
 
     data class Thinking(val step: Int) : AgentTraceEvent
@@ -92,7 +95,9 @@ class AccessibilityAgentEngine(
     private val cloudApiClient: CloudApiClient? = null,
     private val customDecider: ((prompt: String) -> String)? = null,
     private val maxSteps: Int = 12,
-    private val settleDelayMs: Long = 550L
+    private val settleDelayMs: Long = 550L,
+    private val inferenceEngine: InferenceEngine? = null,
+    private val runtimeEngine: ModelRuntimeEngine? = null
 ) {
     @Volatile
     private var isCancelled: Boolean = false
@@ -111,20 +116,9 @@ class AccessibilityAgentEngine(
 
         onEvent(AgentTraceEvent.Started(cleanGoal))
 
-        // Fast deterministic 1-step router (back, home, volume, simple app launch)
-        if (settings.fastRouterEnabled) {
-            val fast = FastRuleRouter.route(cleanGoal)
-            if (fast != null) {
-                onEvent(AgentTraceEvent.Reasoned(1, "Fast deterministic route", fast))
-                if (!confirmIfSensitive(1, fast, onEvent)) {
-                    onEvent(AgentTraceEvent.Cancelled)
-                    return
-                }
-                val res = performer.perform(fast, settings.executionMode)
-                onEvent(AgentTraceEvent.Acted(1, fast, res))
-                onEvent(AgentTraceEvent.Finished(res.message, 1))
-                return
-            }
+        // Enforce fast 4096 context for local llama.cpp before Step 1
+        if (settings.inferenceSource == InferenceSource.OFFLINE) {
+            llamaEngine?.ensureAgentContext4K()
         }
 
         val stepHistory = mutableListOf<String>()
@@ -134,52 +128,6 @@ class AccessibilityAgentEngine(
         var lastScreenChanged: Boolean? = null
         var recoveryDirective: String? = null
         var consecutiveRecoveryTurns = 0
-
-        // Step 0: Fast direct app-launch check before requiring UI nodes
-        if (customDecider == null) {
-            val compound = CompoundIntentGuard.decompose(cleanGoal)
-            val firstHint = compound.steps.firstOrNull()?.actionHint
-            if (firstHint != null &&
-                (firstHint.action == ActionType.LAUNCH_APP || firstHint.action == ActionType.OPEN_ANDROID_APP) &&
-                !firstHint.target.isNullOrBlank()
-            ) {
-                val ytSearchQuery = extractYouTubeSearchQuery(firstHint, compound.steps.getOrNull(1)?.description)
-                val step0Cmd = if (ytSearchQuery != null) {
-                    firstHint.copy(args = buildJsonObject { put("query", JsonPrimitive(ytSearchQuery)) })
-                } else {
-                    firstHint
-                }
-                onEvent(AgentTraceEvent.Reasoned(0, "Direct app launch", step0Cmd))
-                val res = performer.perform(step0Cmd, settings.executionMode)
-                onEvent(AgentTraceEvent.Acted(0, step0Cmd, res))
-                if (res.success) {
-                    val completedLabel = subGoals.firstOrNull() ?: step0Cmd.target.orEmpty()
-                    if (ytSearchQuery != null) {
-                        completedSubGoals = minOf(2, subGoals.size)
-                        onEvent(AgentTraceEvent.PlanStepUpdated(completedSubGoals, subGoals.size))
-                        stepHistory.add("Completed: 1. $completedLabel and 2. search $ytSearchQuery (via YouTube search intent)")
-                        actionHistory.add(StepRecord(0, step0Cmd.action, normalizeTarget(step0Cmd.target), "", true))
-                        if (subGoals.size <= 2) {
-                            onEvent(AgentTraceEvent.Finished(res.message, 1))
-                            return
-                        }
-                    } else {
-                        if (completedSubGoals < subGoals.size) completedSubGoals++
-                        onEvent(AgentTraceEvent.PlanStepUpdated(completedSubGoals, subGoals.size))
-                        val nextGoal = subGoals.getOrNull(completedSubGoals).orEmpty()
-                        val nextHint = if (nextGoal.isNotBlank()) ". Current step to execute NOW: ${completedSubGoals + 1}. $nextGoal" else ""
-                        stepHistory.add("Completed: 1. $completedLabel$nextHint")
-                        actionHistory.add(StepRecord(0, step0Cmd.action, normalizeTarget(step0Cmd.target), "", true))
-                    }
-                    if (settleDelayMs > 0) {
-                        try { Thread.sleep(maxOf(settleDelayMs, 800L)) } catch (_: InterruptedException) {
-                            onEvent(AgentTraceEvent.Cancelled)
-                            return
-                        }
-                    }
-                }
-            }
-        }
 
         for (step in 1..maxSteps) {
             if (isCancelled) {
@@ -198,16 +146,23 @@ class AccessibilityAgentEngine(
                 )
             )
 
-            // 2. Reason
+            // 2. Reason (compact <= 900 chars prompt, 100% model-driven)
             onEvent(AgentTraceEvent.Thinking(step))
-            val prompt = buildObservationPrompt(
-                goal = cleanGoal,
-                obs = beforeObs,
-                history = stepHistory,
-                previousScreenChanged = lastScreenChanged,
-                subGoals = subGoals,
-                completedSubGoals = completedSubGoals,
-                recoveryDirective = recoveryDirective
+            val compactScreen = beforeObs.elements
+                .take(TreeCompressor.MAX_AGENT_ELEMENTS)
+                .joinToString(" ")
+            val prompt = PromptFormatter.buildCompactAgentPrompt(
+                userGoal = cleanGoal,
+                foregroundPkg = beforeObs.packageName,
+                compactScreen = compactScreen,
+                lastHistoryLine = stepHistory.lastOrNull(),
+                guardNote = recoveryDirective,
+                jsonPrefill = true
+            )
+            val activeCtx = llamaEngine?.getActiveContextSize() ?: 4096
+            CrashDiagnosticStore.recordEvent(
+                "AGENT_STEP",
+                "Step $step promptChars=${prompt.length} n_ctx=$activeCtx maxTok=96 nodes=${beforeObs.elements.size}"
             )
             val rawOutput = try {
                 decideNextJsonWithTimeout(prompt)
@@ -215,6 +170,7 @@ class AccessibilityAgentEngine(
                 onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
                 return
             }
+            CrashDiagnosticStore.recordEvent("AGENT_RAW_JSON", "Step $step: $rawOutput")
 
             val cmd = try {
                 when (val parsed = PromptFormatter.parsePlanOrSingleAction(rawOutput)) {
@@ -233,7 +189,7 @@ class AccessibilityAgentEngine(
             }
 
             val thought = cmd.thought?.takeIf { it.isNotBlank() } ?: "Step $step: ${cmd.action.wireName}"
-            onEvent(AgentTraceEvent.Reasoned(step, thought, cmd))
+            onEvent(AgentTraceEvent.Reasoned(step, thought, cmd, rawJson = rawOutput))
 
             // Done or Reply terminates loop cleanly
             if (cmd.action == ActionType.DONE) {
@@ -271,9 +227,7 @@ class AccessibilityAgentEngine(
                     return
                 }
                 val pkgDisplay = beforeObs.packageName.ifBlank { "current app" }
-                recoveryDirective =
-                    "BLOCKED REPEAT: You are ALREADY inside $pkgDisplay. Do NOT call open_url/open_android_app again. " +
-                    "Pick a visible element #index from the screen list below to click/type, or call done/reply."
+                recoveryDirective = "Already inside $pkgDisplay. Pick UI element [1..N] or done."
                 stepHistory.add("Step $step: BLOCKED repeat ${cmd.action.wireName}(${cmd.target ?: ""}) inside $pkgDisplay")
                 lastScreenChanged = false
                 continue
@@ -446,9 +400,22 @@ class AccessibilityAgentEngine(
             )
         }
 
-        val engine = llamaEngine
+        if (runtimeEngine != null && runtimeEngine.isLoaded()) {
+            return runtimeEngine.generateActionJson(
+                systemPrompt = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT,
+                userPrompt = prompt,
+                grammarText = "",
+                maxTokens = 96
+            ).getOrThrow()
+        }
+
+        val engine = inferenceEngine ?: llamaEngine
             ?: throw IllegalStateException("Local GGUF engine not initialized")
-        val cmd = engine.inferActionCommand(userQuery = prompt, maxTokens = 384).getOrThrow()
+        val cmd = engine.inferActionCommand(
+            userQuery = prompt,
+            grammarText = "",
+            maxTokens = 96
+        ).getOrThrow()
         return ActionJson.toJson(cmd)
     }
 
@@ -612,15 +579,38 @@ class AccessibilityAgentEngine(
                     pkg = polled.first
                     compressed = svc.extractCompressedUiTree()
                     if (compressed.isEmpty() && polled.second.isNotEmpty()) {
+                        val compact = TreeCompressor.compressElementsForAgent(
+                            TreeCompressor.compress(
+                                polled.second.mapIndexed { idx, el ->
+                                    UiNodeSnapshot(
+                                        id = idx + 1,
+                                        className = el.className,
+                                        text = el.text,
+                                        contentDescription = el.contentDescription,
+                                        resourceId = el.resourceId,
+                                        left = el.bounds.left,
+                                        top = el.bounds.top,
+                                        right = el.bounds.right,
+                                        bottom = el.bounds.bottom,
+                                        isVisible = true,
+                                        isClickable = el.isClickable,
+                                        isEditable = el.isEditable,
+                                        isScrollable = el.isScrollable
+                                    )
+                                },
+                                maxElements = TreeCompressor.MAX_AGENT_ELEMENTS
+                            )
+                        )
                         return@ScreenObserver ScreenObservation(
                             packageName = pkg,
-                            elements = TreeCompressor.fromUiElements(polled.second)
+                            elements = compact.nodeMap.values.map { it.formatUltraCompact() }
                         )
                     }
                 }
+                val compact = TreeCompressor.compressElementsForAgent(compressed)
                 ScreenObservation(
                     packageName = pkg,
-                    elements = compressed.map { it.formatLine() }
+                    elements = compact.nodeMap.values.map { it.formatUltraCompact() }
                 )
             }
         }

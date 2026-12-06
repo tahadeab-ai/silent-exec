@@ -234,11 +234,13 @@ class OnDeviceLlamaEngine(
     fun ensureAgentContext4K() {
         if (!isLoaded()) {
             if (configuredContextSize > 4096) configuredContextSize = 4096
+            CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Active n_ctx=${configuredContextSize}")
             return
         }
         if (getActiveContextSize() > 4096) {
             reloadContextConfig(4096, configuredKvQuant)
         }
+        CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Active n_ctx=${getActiveContextSize()}")
     }
 
     /**

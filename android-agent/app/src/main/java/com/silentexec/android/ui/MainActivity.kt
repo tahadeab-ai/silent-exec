@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -485,8 +486,6 @@ class MainActivity : AppCompatActivity() {
         uiState.composerText = ""
         uiState.isRunning = true
         uiState.planSteps.clear()
-        val decomposed = CompoundIntentGuard.decompose(clean)
-        uiState.planSteps.addAll(decomposed.steps)
         uiState.traceItems.add(TraceItem.UserGoal(text = clean))
 
         overlayController.show(
@@ -494,6 +493,7 @@ class MainActivity : AppCompatActivity() {
             onCancel = { stopAgent() }
         )
 
+        val currentRuntime = activeRuntimeEngine()
         val engine = AccessibilityAgentEngine(
             settings = settings,
             performer = ActionPerformer { cmd, _ ->
@@ -504,7 +504,8 @@ class MainActivity : AppCompatActivity() {
                     is AndroidExecutionResult.Error -> AgentActionResult(false, res.message)
                 }
             },
-            llamaEngine = llamaEngine
+            llamaEngine = llamaEngine,
+            runtimeEngine = currentRuntime
         )
         activeEngine = engine
         activeAgentJob?.cancel()
@@ -551,7 +552,8 @@ class MainActivity : AppCompatActivity() {
                         step = event.step,
                         thought = event.thought,
                         actionWire = event.command.action.wireName,
-                        target = event.command.target.orEmpty()
+                        target = event.command.target.orEmpty(),
+                        technicalDetails = event.rawJson.ifBlank { null }
                     )
                 )
                 overlayController.updateStatus(
@@ -1558,30 +1560,44 @@ private fun SilentExecApp(
     var skillsList by remember { mutableStateOf(SkillRegistry.listSkills()) }
     Scaffold(
         bottomBar = {
-            NavigationBar {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp
+            ) {
+                val navItemColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 NavigationBarItem(
                     selected = state.activeTab == AgentTab.CHAT,
                     onClick = { state.activeTab = AgentTab.CHAT },
                     icon = { Icon(Icons.Default.ChatBubbleOutline, contentDescription = null) },
-                    label = { Text(if (ar) "محادثة" else "Chat") }
+                    label = { Text(if (ar) "محادثة" else "Chat") },
+                    colors = navItemColors
                 )
                 NavigationBarItem(
                     selected = state.activeTab == AgentTab.AGENT,
                     onClick = { state.activeTab = AgentTab.AGENT },
                     icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
-                    label = { Text(if (ar) "الوكيل" else "Agent") }
+                    label = { Text(if (ar) "الوكيل" else "Agent") },
+                    colors = navItemColors
                 )
                 NavigationBarItem(
                     selected = state.activeTab == AgentTab.MODELS,
                     onClick = { state.activeTab = AgentTab.MODELS },
                     icon = { Icon(Icons.Default.Hub, contentDescription = null) },
-                    label = { Text(if (ar) "النماذج" else "Models") }
+                    label = { Text(if (ar) "النماذج" else "Models") },
+                    colors = navItemColors
                 )
                 NavigationBarItem(
                     selected = state.activeTab == AgentTab.SETTINGS,
                     onClick = { state.activeTab = AgentTab.SETTINGS },
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text(if (ar) "الإعدادات" else "Settings") }
+                    label = { Text(if (ar) "الإعدادات" else "Settings") },
+                    colors = navItemColors
                 )
             }
         }
@@ -1670,6 +1686,18 @@ private fun SilentExecApp(
                 onOpenAccessibilitySettings = onOpenAccessibility,
                 onOpenOverlaySettings = onOpenOverlay,
                 onOpenPermissionsHub = { state.showPermissionsHub = true },
+                onOpenSkillsManager = {
+                    skillsList = SkillRegistry.listSkills()
+                    showSkillsSheet = true
+                },
+                onRunModelSpeedTest = {
+                    state.activeTab = AgentTab.CHAT
+                    onSendChatMessage("Reply with OK and 2+2=?")
+                },
+                onRunAgentJsonTest = {
+                    state.activeTab = AgentTab.CHAT
+                    onSendChatMessage("Respond ONLY with valid JSON: {\"action\":\"open_app\",\"target\":\"YouTube\"}")
+                },
                 onToggleDeveloperDebugOverlay = onToggleDeveloperDebugOverlay,
                 onCheckForUpdate = onCheckForUpdate,
                 onInstallUpdate = onInstallUpdate,

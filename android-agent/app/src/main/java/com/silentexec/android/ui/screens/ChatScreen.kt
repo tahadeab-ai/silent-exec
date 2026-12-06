@@ -50,6 +50,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -405,7 +408,7 @@ fun ChatScreen(
                             modifier = Modifier.size(DesignTokens.HeaderButtonSize)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.AutoAwesome,
+                                imageVector = Icons.Rounded.Extension,
                                 contentDescription = if (ar) "المهارات" else "Skills",
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(DesignTokens.HeaderIconSize)
@@ -417,7 +420,7 @@ fun ChatScreen(
                             modifier = Modifier.size(DesignTokens.HeaderButtonSize)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Tune,
+                                imageVector = Icons.Rounded.Tune,
                                 contentDescription = if (ar) "إعدادات السياق" else "Chat Parameters",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(DesignTokens.HeaderIconSize)
@@ -429,23 +432,26 @@ fun ChatScreen(
                             modifier = Modifier.size(DesignTokens.HeaderButtonSize)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.AddComment,
+                                imageVector = Icons.Rounded.EditNote,
                                 contentDescription = if (ar) "محادثة جديدة" else "New Chat",
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
                             )
                         }
                     }
 
-                    // Honest Live Context Usage Bar
-                    ContextUsageBar(
-                        usedTokens = chatState.estimatedUsedTokens(),
-                        limitTokens = chatState.contextWindowSize,
-                        warning = chatState.contextWarning,
-                        isArabic = ar,
-                        activeEngineContextLimit = chatState.activeEngineContextLimit,
-                        modelMaxContext = chatState.activeModelMaxContext,
-                        isOffline = agentState.inferenceSource == InferenceSource.OFFLINE
-                    )
+                    // Honest Live Context Usage Bar (hidden on empty chats)
+                    if (chatState.messages.isNotEmpty()) {
+                        ContextUsageBar(
+                            usedTokens = chatState.estimatedUsedTokens(),
+                            limitTokens = chatState.contextWindowSize,
+                            warning = chatState.contextWarning,
+                            isArabic = ar,
+                            activeEngineContextLimit = chatState.activeEngineContextLimit,
+                            modelMaxContext = chatState.activeModelMaxContext,
+                            isOffline = agentState.inferenceSource == InferenceSource.OFFLINE
+                        )
+                    }
                 }
             }
 
@@ -832,20 +838,25 @@ private fun EmptyChatStarterGrid(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             StarterCard(
-                icon = Icons.Default.Speed,
-                title = if (isArabic) "اختبار النموذج" else "Test Model",
-                subtitle = if (isArabic) "تحقق سريع من السرعة" else "Quick speed check",
-                onClick = { onPickStarter("Reply with OK and 2+2=?") },
+                icon = Icons.Default.Description,
+                title = if (isArabic) "تلخيص ملف PDF" else "Summarize a PDF",
+                subtitle = if (isArabic) "تحليل مستند أو تقرير" else "Extract key takeaways",
+                onClick = {
+                    onPickStarter(
+                        if (isArabic) "لخّص أهم النقاط والأرقام من الملف المرفق بشكل منظم."
+                        else "Summarize the key points and action items from my attached document."
+                    )
+                },
                 modifier = Modifier.weight(1f)
             )
             StarterCard(
-                icon = Icons.Default.Code,
-                title = if (isArabic) "اختبار JSON" else "Quick JSON Test",
-                subtitle = if (isArabic) "فحص إخراج الوكيل" else "Verify Agent JSON",
+                icon = Icons.Default.Image,
+                title = if (isArabic) "تحليل صورة" else "Analyze an image",
+                subtitle = if (isArabic) "قراءة النصوص والمحتوى" else "OCR & visual insights",
                 onClick = {
                     onPickStarter(
-                        "Respond ONLY with valid JSON matching this schema: " +
-                            "{\"thought\":\"Open YouTube\",\"action\":\"open_android_app\",\"target\":\"YouTube\",\"platform\":\"android\",\"confidence\":0.95}"
+                        if (isArabic) "اقرأ النص والمحتوى في الصورة المرفقة واشرحه بوضوح."
+                        else "Extract and explain all text and details from the attached image."
                     )
                 },
                 modifier = Modifier.weight(1f)
@@ -857,25 +868,25 @@ private fun EmptyChatStarterGrid(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             StarterCard(
-                icon = Icons.Default.Psychology,
-                title = if (isArabic) "شرح مفهوم" else "Explain a Concept",
-                subtitle = if (isArabic) "شرح مبسط مع أمثلة" else "Clear breakdown",
+                icon = Icons.Default.Code,
+                title = if (isArabic) "كتابة كود Python" else "Write Python code",
+                subtitle = if (isArabic) "كود نظيف مع الشرح" else "Clean snippet & notes",
                 onClick = {
                     onPickStarter(
-                        if (isArabic) "اشرح لي آلية عمل الانتباه (Attention) في النماذج اللغوية باختصار مع مثال."
-                        else "Explain how KV cache quantization works in LLMs with a concise example."
+                        if (isArabic) "اكتب سكربت Python نظيف لمعالجة ملف CSV وحساب الإحصائيات."
+                        else "Write a clean Python script to parse a CSV and compute summary stats."
                     )
                 },
                 modifier = Modifier.weight(1f)
             )
             StarterCard(
-                icon = Icons.Default.Code,
-                title = if (isArabic) "كتابة كود" else "Write Code",
-                subtitle = if (isArabic) "كود نظيف مع الشرح" else "Clean snippet & notes",
+                icon = Icons.Default.Psychology,
+                title = if (isArabic) "شرح مفهوم" else "Explain a concept",
+                subtitle = if (isArabic) "شرح مبسط مع أمثلة" else "Clear breakdown",
                 onClick = {
                     onPickStarter(
-                        if (isArabic) "اكتب دالة Kotlin لفرز قائمة مهام حسب الأولوية."
-                        else "Write a clean Kotlin coroutine retry helper with exponential backoff."
+                        if (isArabic) "اشرح لي آلية عمل الانتباه (Attention) في النماذج اللغوية باختصار مع مثال."
+                        else "Explain how KV cache quantization works in LLMs with a concise example."
                     )
                 },
                 modifier = Modifier.weight(1f)
