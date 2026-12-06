@@ -51,7 +51,7 @@ class AccessibilityAgentEngineTest {
             when (turn) {
                 1 -> """{"thought":"Open YouTube","action":"open_android_app","target":"YouTube","platform":"android","confidence":0.95}"""
                 2 -> {
-                    assertTrue(prompt.contains("Previous action changed the screen."))
+                    assertTrue(prompt.contains("screenChanged=true"))
                     """{"thought":"Type search query","action":"ui_type","target":"#0","args":{"text":"nlp"},"platform":"android","confidence":0.94}"""
                 }
                 else -> """{"thought":"Search results loaded","action":"done","target":"YouTube search completed","platform":"android","confidence":0.99}"""
@@ -203,7 +203,7 @@ class AccessibilityAgentEngineTest {
 
         assertEquals(0, openAppExecutions)
         assertTrue(promptsSeen.size == 2)
-        assertTrue(promptsSeen[1].contains("BLOCKED REPEAT: You are ALREADY inside com.google.android.youtube"))
+        assertTrue(promptsSeen[1].contains("Already inside com.google.android.youtube"))
         val finished = events.filterIsInstance<AgentTraceEvent.Finished>().firstOrNull()
         assertNotNull(finished)
         assertEquals(2, finished!!.stepsTaken)
