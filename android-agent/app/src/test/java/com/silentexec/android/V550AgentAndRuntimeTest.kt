@@ -56,27 +56,6 @@ class V550AgentAndRuntimeTest {
         assertTrue(AgentLoopRunner.isSameAppAsForeground("com.openai.chatgpt", "com.openai.chatgpt"))
         assertFalse(AgentLoopRunner.isSameAppAsForeground("YouTube", "com.openai.chatgpt"))
 
-        val launchedApps = mutableListOf<String>()
-        val fakePerformer = object : ActionPerformer {
-            override fun launchApp(packageName: String) = AgentActionResult(true, "launched").also {
-                launchedApps.add(packageName)
-            }
-            override fun openAppByName(appName: String) = AgentActionResult(true, "opened").also {
-                launchedApps.add(appName)
-            }
-            override fun clickByTarget(target: String) = AgentActionResult(true, "clicked")
-            override fun inputText(target: String?, text: String, pressEnter: Boolean) = AgentActionResult(true, "typed")
-            override fun scroll(direction: String) = AgentActionResult(true, "scrolled")
-            override fun pressBack() = AgentActionResult(true, "back")
-            override fun pressHome() = AgentActionResult(true, "home")
-            override fun openUrl(url: String) = AgentActionResult(true, "url")
-            override fun copyToClipboard(text: String) = AgentActionResult(true, "copied")
-            override fun setVolume(percent: Int) = AgentActionResult(true, "vol")
-            override fun toggleSetting(setting: String, enable: Boolean?) = AgentActionResult(true, "setting")
-            override fun sendSms(to: String, body: String) = AgentActionResult(true, "sms")
-            override fun createNote(title: String, body: String) = AgentActionResult(true, "note")
-        }
-
         val settings = AppSettings().apply {
             executionMode = ExecutionMode.SILENT
             inferenceSource = InferenceSource.OFFLINE
@@ -84,7 +63,7 @@ class V550AgentAndRuntimeTest {
         }
         var turn = 0
         val runner = AgentLoopRunner(
-            executor = AndroidActionExecutor(fakePerformer),
+            executor = AndroidActionExecutor(null),
             settings = settings,
             stepDelayMs = 0L,
             uiObserver = { listOf("1:Ask anything(input)") },
