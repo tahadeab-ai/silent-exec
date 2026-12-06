@@ -255,9 +255,7 @@ fun SettingsScreen(
                 }
             }
         }
-
         } // end Simple permissions & skills
-        }
 
         if (selectedTier == 1) {
         // 1. Execution Engine & Thinking Mode Card
