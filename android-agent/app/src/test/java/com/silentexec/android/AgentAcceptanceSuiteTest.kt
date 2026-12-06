@@ -316,7 +316,8 @@ class AgentAcceptanceSuiteTest {
                 prompts.add(p)
                 turn++
                 when (turn) {
-                    1, 2 -> """{"action":"ui_type","target":"hello","platform":"android","confidence":0.9}"""
+                    1 -> """{"action":"ui_type","target":"hello","platform":"android","confidence":0.9}"""
+                    2 -> """{"action":"ui_type","target":"hello world","platform":"android","confidence":0.9}"""
                     else -> """{"action":"done","target":"typed","platform":"android","confidence":1.0}"""
                 }
             },
