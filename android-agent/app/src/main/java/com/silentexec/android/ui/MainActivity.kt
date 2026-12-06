@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import java.io.File
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -897,7 +898,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun importLocalModelUri(uri: Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
-            val res = runCatching {
+            val res = runCatching<File> {
                 val resolver = contentResolver
                 var displayName = "imported_model.gguf"
                 resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->

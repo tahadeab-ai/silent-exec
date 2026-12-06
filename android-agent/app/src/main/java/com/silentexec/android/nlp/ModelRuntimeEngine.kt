@@ -157,11 +157,10 @@ class LlamaCppRuntime(
             contextLimitTokens = activeContextLimit()
         )
         return llamaEngine.generateChatStream(
-            fullPrompt = prompt,
+            prompt = prompt,
             maxTokens = maxTokens,
             temperature = temperature,
-            onToken = onToken,
-            isCancelled = isCancelled
+            onToken = onToken
         )
     }
 
@@ -294,9 +293,9 @@ class LiteRtLmRuntime(
             val convConfig = ConversationConfig(
                 systemInstruction = if (systemPrompt.isNotBlank()) Contents.of(systemPrompt) else null,
                 samplerConfig = SamplerConfig(
-                    temperature = temperature.coerceIn(0.0f, 1.5f),
+                    temperature = temperature.coerceIn(0.0f, 1.5f).toDouble(),
                     topK = 40,
-                    topP = 0.95f
+                    topP = 0.95
                 )
             )
             // Recreate conversation cleanly with latest systemPrompt + turn context
