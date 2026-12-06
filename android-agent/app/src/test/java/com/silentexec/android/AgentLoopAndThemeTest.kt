@@ -539,7 +539,7 @@ class AgentLoopAndThemeTest {
             uiDriverProvider = {
                 object : com.silentexec.android.exec.UiActionDriver {
                     private var counter = 0
-                    override fun activePackageName() = "com.whatsapp"
+                    override fun activePackageName() = "com.android.chrome"
                     override fun computeScreenSignature() = "sig_${counter++}"
                     override fun focusedNodeSummary() = "node_${counter}"
                     override fun performUiClickVerified(target: String) =
