@@ -80,7 +80,7 @@ import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.ui.theme.SilentExecColors
 import java.util.Locale
 
-private enum class RuntimeFilterTab(val labelEn: String, val labelAr: String) {
+private enum class ModelRuntimeFilterTab(val labelEn: String, val labelAr: String) {
     ALL("All", "الكل"),
     GGUF("GGUF", "GGUF"),
     LITERT_LM("LiteRT-LM", "LiteRT-LM"),
@@ -120,7 +120,7 @@ fun ModelsProvidersScreen(
     var discoverError by remember { mutableStateOf<String?>(null) }
 
     var selectedTier by remember { mutableStateOf<RamTier?>(null) }
-    var selectedRuntimeTab by remember { mutableStateOf(RuntimeFilterTab.ALL) }
+    var selectedRuntimeTab by remember { mutableStateOf(ModelRuntimeFilterTab.ALL) }
     var hfQuery by remember { mutableStateOf("") }
     var hfSearching by remember { mutableStateOf(false) }
     var hfError by remember { mutableStateOf<String?>(null) }
@@ -130,16 +130,16 @@ fun ModelsProvidersScreen(
     var loadingFiles by remember { mutableStateOf(false) }
 
     val filteredModels = remember(state.models.toList(), selectedTier, selectedRuntimeTab) {
-        if (selectedRuntimeTab == RuntimeFilterTab.CLOUD_LAN) {
+        if (selectedRuntimeTab == ModelRuntimeFilterTab.CLOUD_LAN) {
             emptyList()
         } else {
             state.models.filter { m ->
                 val runtime = ModelRuntimeType.fromFilename(m.release.filename)
                 val runtimeMatch = when (selectedRuntimeTab) {
-                    RuntimeFilterTab.ALL -> true
-                    RuntimeFilterTab.GGUF -> runtime == ModelRuntimeType.LLAMA_CPP
-                    RuntimeFilterTab.LITERT_LM -> runtime == ModelRuntimeType.LITERT_LM
-                    RuntimeFilterTab.CLOUD_LAN -> false
+                    ModelRuntimeFilterTab.ALL -> true
+                    ModelRuntimeFilterTab.GGUF -> runtime == ModelRuntimeType.LLAMA_CPP
+                    ModelRuntimeFilterTab.LITERT_LM -> runtime == ModelRuntimeType.LITERT_LM
+                    ModelRuntimeFilterTab.CLOUD_LAN -> false
                 }
                 val tierMatch = selectedTier == null ||
                     ModelCatalog.findByFilename(m.release.filename)?.ramTier == selectedTier
@@ -161,7 +161,7 @@ fun ModelsProvidersScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                RuntimeFilterTab.entries.forEach { tab ->
+                ModelRuntimeFilterTab.entries.forEach { tab ->
                     val selected = selectedRuntimeTab == tab
                     Surface(
                         onClick = { selectedRuntimeTab = tab },
@@ -188,7 +188,7 @@ fun ModelsProvidersScreen(
         }
 
         // Section Header: On-Device Edge Models
-        if (selectedRuntimeTab != RuntimeFilterTab.CLOUD_LAN) {
+        if (selectedRuntimeTab != ModelRuntimeFilterTab.CLOUD_LAN) {
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -593,7 +593,7 @@ fun ModelsProvidersScreen(
     }
 }
 
-private enum class RuntimeFilterTab(val labelEn: String, val labelAr: String) {
+private enum class ModelRuntimeFilterTab(val labelEn: String, val labelAr: String) {
     ALL("All", "الكل"),
     GGUF("GGUF", "GGUF"),
     LITERT_LM("LiteRT-LM", "LiteRT-LM"),
