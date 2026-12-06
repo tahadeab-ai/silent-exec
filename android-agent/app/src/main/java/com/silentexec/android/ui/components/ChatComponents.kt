@@ -380,10 +380,41 @@ fun ProChatMessageItem(
                 }
 
                 if (displayText.isNotEmpty()) {
-                    RichMarkdownContent(
-                        markdown = displayText,
-                        onCopyCode = onCopy
-                    )
+                    if (message.isStreaming) {
+                        val splitIdx = remember(displayText.length) {
+                            displayText.lastIndexOf("\n\n")
+                        }
+                        if (splitIdx > 0) {
+                            val committedParagraphs = remember(message.id, splitIdx) {
+                                displayText.substring(0, splitIdx)
+                            }
+                            val liveTailParagraph = displayText.substring(splitIdx + 2)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                RichMarkdownContent(
+                                    markdown = committedParagraphs,
+                                    cacheKey = "${message.id}_committed_${committedParagraphs.length}",
+                                    onCopyCode = onCopy
+                                )
+                                if (liveTailParagraph.isNotBlank()) {
+                                    RichMarkdownContent(
+                                        markdown = liveTailParagraph,
+                                        onCopyCode = onCopy
+                                    )
+                                }
+                            }
+                        } else {
+                            RichMarkdownContent(
+                                markdown = displayText,
+                                onCopyCode = onCopy
+                            )
+                        }
+                    } else {
+                        RichMarkdownContent(
+                            markdown = displayText,
+                            cacheKey = "${message.id}_${displayText.length}",
+                            onCopyCode = onCopy
+                        )
+                    }
                 }
 
                 if (!message.isStreaming && message.content.isNotBlank()) {
@@ -721,9 +752,10 @@ private fun highlightCodeSyntax(code: String, language: String): AnnotatedString
 @Composable
 fun RichMarkdownContent(
     markdown: String,
+    cacheKey: Any = markdown,
     onCopyCode: (String) -> Unit
 ) {
-    val segments = remember(markdown) { MarkdownParser.splitMarkdownBlocks(markdown) }
+    val segments = remember(cacheKey) { MarkdownParser.splitMarkdownBlocks(markdown) }
     val linkColor = MaterialTheme.colorScheme.primary
     SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
+import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
@@ -77,11 +79,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,6 +105,7 @@ import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.ChatUiState
+import com.silentexec.android.ui.SmartScrollLatch
 import com.silentexec.android.ui.components.ChatParametersSheet
 import com.silentexec.android.ui.components.ContextUsageBar
 import com.silentexec.android.ui.components.LtrTechnicalBanner
@@ -158,15 +163,34 @@ fun ChatScreen(
         if (uri != null) onAttachImage(uri)
     }
 
+    val scrollLatch = remember { SmartScrollLatch() }
+    var autoScrollEngaged by remember { mutableStateOf(true) }
+    val isNearBottom by remember {
+        derivedStateOf {
+            val total = chatState.messages.size
+            if (total == 0) true
+            else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= total - 2
+            }
+        }
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            Triple(listState.isScrollInProgress, lastVisible, chatState.messages.size)
+        }.collect { (inProgress, lastVisible, total) ->
+            scrollLatch.onScrollStateChanged(inProgress, lastVisible, total)
+            autoScrollEngaged = scrollLatch.isAutoScrollEngaged
+        }
+    }
+
     val lastMsg = chatState.messages.lastOrNull()
     LaunchedEffect(chatState.messages.size, lastMsg?.content?.length, lastMsg?.reasoningContent?.length) {
-        if (chatState.messages.isNotEmpty()) {
+        if (chatState.messages.isNotEmpty() && autoScrollEngaged) {
             val lastIdx = chatState.messages.lastIndex
-            val layoutInfo = listState.layoutInfo
-            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            if (chatState.isStreaming || lastVisible >= (lastIdx - 2)) {
-                listState.scrollToItem(lastIdx)
-            }
+            listState.scrollToItem(lastIdx)
         }
     }
 
@@ -483,6 +507,60 @@ fun ChatScreen(
                             onRegenerate = { onRegenerateMessage(msg.id) }
                         )
                     }
+                }
+            }
+
+            // Inline "Loading model..." pill shown only during on-demand first load
+            AnimatedVisibility(
+                visible = chatState.isModelLoading,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    shadowElevation = 4.dp
+                ) {
+                    Text(
+                        text = if (ar) "جارٍ تحميل النموذج..." else "Loading model...",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                    )
+                }
+            }
+
+            // Floating "↓" Jump to latest button when user disengaged auto-scroll
+            val showJumpToLatest = !autoScrollEngaged && (!isNearBottom || chatState.isStreaming) && chatState.messages.isNotEmpty()
+            AnimatedVisibility(
+                visible = showJumpToLatest,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+            ) {
+                FilledIconButton(
+                    onClick = {
+                        scrollLatch.onJumpToLatest()
+                        autoScrollEngaged = true
+                        scope.launch {
+                            val lastIdx = chatState.messages.lastIndex
+                            if (lastIdx >= 0) listState.animateScrollToItem(lastIdx)
+                        }
+                    },
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowDownward,
+                        contentDescription = if (ar) "الانتقال إلى الأحدث" else "Jump to latest",
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
         }

@@ -90,6 +90,30 @@ object ChatHistoryStore {
     }
 }
 
+class SmartScrollLatch(initialEngaged: Boolean = true) {
+    var isAutoScrollEngaged: Boolean = initialEngaged
+        private set
+
+    fun onScrollStateChanged(isScrollInProgress: Boolean, lastVisibleIndex: Int, totalItems: Int) {
+        val isNearBottom = totalItems <= 0 || lastVisibleIndex >= (totalItems - 2)
+        if (isScrollInProgress && !isNearBottom) {
+            isAutoScrollEngaged = false
+        } else if (isNearBottom) {
+            isAutoScrollEngaged = true
+        }
+    }
+
+    fun onJumpToLatest() {
+        isAutoScrollEngaged = true
+    }
+
+    fun shouldShowJumpButton(lastVisibleIndex: Int, totalItems: Int, isStreaming: Boolean): Boolean {
+        if (totalItems <= 0) return false
+        val isNearBottom = lastVisibleIndex >= (totalItems - 2)
+        return !isAutoScrollEngaged && (!isNearBottom || isStreaming)
+    }
+}
+
 class ChatUiState {
     var activeSessionId by mutableStateOf(UUID.randomUUID().toString())
     val sessions = mutableStateListOf<ChatSession>()
@@ -97,6 +121,7 @@ class ChatUiState {
     val pendingAttachments = mutableStateListOf<ChatAttachment>()
     var composerText by mutableStateOf("")
     var isStreaming by mutableStateOf(false)
+    var isModelLoading by mutableStateOf(false)
     var showSessionSwitcher by mutableStateOf(false)
     var showParametersSheet by mutableStateOf(false)
     var contextWindowSize by mutableStateOf(AppSettings.DEFAULT_CONTEXT_WINDOW_SIZE)

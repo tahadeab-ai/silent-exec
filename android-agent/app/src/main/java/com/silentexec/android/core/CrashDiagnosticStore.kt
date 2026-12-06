@@ -171,6 +171,9 @@ object CrashDiagnosticStore {
             appendLine("Active Model: ${activeModel.ifBlank { snapshotActiveModel }}")
             appendLine("Last Agent Step: $snapshotLastStep")
             appendLine()
+            appendLine("--- Performance Telemetry ---")
+            appendLine(PerformanceMetrics.formatSummary())
+            appendLine()
             appendLine("--- Event Ring Buffer (${events.size}/$MAX_EVENTS) ---")
             if (events.isEmpty()) {
                 appendLine("(no events recorded)")

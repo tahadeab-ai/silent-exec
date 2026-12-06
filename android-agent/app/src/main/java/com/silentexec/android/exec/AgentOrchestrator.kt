@@ -7,6 +7,7 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.PerformanceMetrics
 import com.silentexec.android.core.Platform
 import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
@@ -146,7 +147,9 @@ class AgentOrchestrator(
             }
 
             // 1. Observe
+            val obsStartMs = System.currentTimeMillis()
             val beforeObs = observer.observe()
+            val observeMs = System.currentTimeMillis() - obsStartMs
             onEvent(
                 AgentTraceEvent.Observed(
                     step = step,
@@ -174,12 +177,14 @@ class AgentOrchestrator(
                 "AGENT_STEP",
                 "Step $step promptChars=${prompt.length} n_ctx=$activeCtx maxTok=$AGENT_MAX_TOKENS nodes=${beforeObs.elements.size}"
             )
+            val inferStartMs = System.currentTimeMillis()
             val rawOutput = try {
                 decideNextJsonWithTimeout(prompt)
             } catch (t: Throwable) {
                 onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
                 return
             }
+            val inferMs = System.currentTimeMillis() - inferStartMs
             CrashDiagnosticStore.recordEvent("AGENT_RAW_JSON", "Step $step: $rawOutput")
 
             val cmd = try {
@@ -251,18 +256,23 @@ class AgentOrchestrator(
             }
 
             // 4. Act
+            val actStartMs = System.currentTimeMillis()
             val execResult = executeCommand(cmd)
+            val actMs = System.currentTimeMillis() - actStartMs
             onEvent(AgentTraceEvent.Acted(step, cmd, execResult.toAgentActionResult()))
 
             // 5. Verify & Recover (do NOT advance plan step on failure)
+            val verifyStartMs = System.currentTimeMillis()
             when (execResult) {
                 is ActionExecutionResult.Blocked -> {
+                    PerformanceMetrics.recordAgentStep(step, observeMs, inferMs, actMs, System.currentTimeMillis() - verifyStartMs)
                     onEvent(AgentTraceEvent.Failed(execResult.reason, step = step))
                     return
                 }
                 is ActionExecutionResult.TargetNotFound,
                 is ActionExecutionResult.ExecutionFailed,
                 is ActionExecutionResult.VerificationFailed -> {
+                    PerformanceMetrics.recordAgentStep(step, observeMs, inferMs, actMs, System.currentTimeMillis() - verifyStartMs)
                     val failureTag = when (execResult) {
                         is ActionExecutionResult.TargetNotFound -> "TargetNotFound"
                         is ActionExecutionResult.ExecutionFailed -> "ExecutionFailed (${execResult.reason})"
@@ -303,6 +313,8 @@ class AgentOrchestrator(
                     }
 
                     val afterObs = observer.observe()
+                    val verifyMs = System.currentTimeMillis() - verifyStartMs
+                    PerformanceMetrics.recordAgentStep(step, observeMs, inferMs, actMs, verifyMs)
                     val changed = if (cmd.action in NON_UI_CONTENT_ACTIONS) {
                         true
                     } else {

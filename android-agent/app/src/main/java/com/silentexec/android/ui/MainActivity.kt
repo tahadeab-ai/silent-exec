@@ -46,10 +46,12 @@ import com.silentexec.android.core.AttachmentExtractor
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.PerformanceMetrics
 import com.silentexec.android.core.SkillManifest
 import com.silentexec.android.core.SkillRegistry
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.ThemeMode
+import com.silentexec.android.core.TokenBatcher
 import com.silentexec.android.ui.components.EngineSwitcherSheet
 import com.silentexec.android.ui.components.PermissionsHubSheet
 import com.silentexec.android.ui.components.SkillsManagerSheet
@@ -114,6 +116,7 @@ class MainActivity : AppCompatActivity() {
     private val llamaRuntime by lazy { LlamaCppRuntime(llamaEngine) }
     private val liteRtLmRuntime = LiteRtLmRuntime()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val modelLoadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private fun activeRuntimeEngine(): ModelRuntimeEngine {
         return when {
@@ -196,9 +199,12 @@ class MainActivity : AppCompatActivity() {
         loadPersistedChatSessions()
         refreshDiagnostics()
         refreshModelsList()
-        loadActiveModelIfAvailable()
+        // Lazy on-demand model loading: do NOT load local models during onCreate()
 
         setContent {
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                PerformanceMetrics.markFirstFrameDrawn()
+            }
             SilentExecTheme(
                 themeMode = uiState.themeMode,
                 isArabic = uiState.isArabic
@@ -502,6 +508,10 @@ class MainActivity : AppCompatActivity() {
         activeEngine = engine
         activeAgentJob?.cancel()
         activeAgentJob = lifecycleScope.launch(Dispatchers.IO) {
+            if (settings.inferenceSource == InferenceSource.OFFLINE) {
+                val future = modelLoadExecutor.submit<Boolean> { ensureLocalModelLoadedBlocking() }
+                runCatching { future.get() }
+            }
             engine.run(clean) { event ->
                 mainHandler.post { handleAgentEvent(event) }
             }
@@ -853,44 +863,64 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadActiveModelIfAvailable() {
-        if (settings.inferenceSource == InferenceSource.OFFLINE && settings.activeModelFile.isNotBlank()) {
-            val file = OnDeviceLlamaEngine.resolveCanonicalModelFile(filesDir, settings.activeModelFile)
-            val runtimeType = ModelRuntimeType.fromFilename(settings.activeModelFile)
-            if (runtimeType == ModelRuntimeType.LITERT_LM) {
-                llamaEngine.unload()
-                if (file.exists() && !liteRtLmRuntime.isLoaded()) {
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        val res = liteRtLmRuntime.loadModel(
-                            modelFile = file,
-                            contextSize = settings.contextWindowSize.coerceIn(2048, 8192)
-                        )
-                        mainHandler.post {
-                            chatState.activeEngineContextLimit = liteRtLmRuntime.activeContextLimit()
-                            chatState.activeModelMaxContext = liteRtLmRuntime.modelMaxContext()
-                            res.onFailure { err ->
-                                uiState.traceItems.add(
-                                    TraceItem.Error(message = err.message ?: "Failed to load LiteRT-LM model")
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                liteRtLmRuntime.unload()
-                llamaEngine.setModelFile(file)
-                val validationError = llamaEngine.validateModelFile(file)
-                if (validationError == null && OnDeviceLlamaEngine.isNativeLoaded && !llamaEngine.isLoaded()) {
-                    llamaEngine.loadModelAsync(file) { res ->
-                        res.onFailure { err ->
-                            mainHandler.post {
-                                uiState.traceItems.add(
-                                    TraceItem.Error(message = err.message ?: "Failed to restore local model")
-                                )
-                            }
-                        }
-                    }
+        modelLoadExecutor.execute {
+            ensureLocalModelLoadedBlocking()
+        }
+    }
+
+    private fun ensureLocalModelLoadedBlocking(): Boolean {
+        if (settings.inferenceSource != InferenceSource.OFFLINE || settings.activeModelFile.isBlank()) {
+            return true
+        }
+        val file = OnDeviceLlamaEngine.resolveCanonicalModelFile(filesDir, settings.activeModelFile)
+        val runtimeType = ModelRuntimeType.fromFilename(settings.activeModelFile)
+        if (runtimeType == ModelRuntimeType.LITERT_LM) {
+            if (liteRtLmRuntime.isLoaded()) return true
+            if (!file.exists()) return false
+            llamaEngine.unload()
+            mainHandler.post { chatState.isModelLoading = true }
+            val startMs = System.currentTimeMillis()
+            val res = liteRtLmRuntime.loadModel(
+                modelFile = file,
+                contextSize = settings.contextWindowSize.coerceIn(2048, 8192)
+            )
+            PerformanceMetrics.recordModelLoadMs(System.currentTimeMillis() - startMs, settings.activeModelFile)
+            mainHandler.post {
+                chatState.isModelLoading = false
+                chatState.activeEngineContextLimit = liteRtLmRuntime.activeContextLimit()
+                chatState.activeModelMaxContext = liteRtLmRuntime.modelMaxContext()
+                res.onFailure { err ->
+                    uiState.traceItems.add(
+                        TraceItem.Error(message = err.message ?: "Failed to load LiteRT-LM model")
+                    )
                 }
             }
+            return res.isSuccess
+        } else {
+            if (llamaEngine.isLoaded()) return true
+            liteRtLmRuntime.unload()
+            llamaEngine.setModelFile(file)
+            val validationError = llamaEngine.validateModelFile(file)
+            if (validationError != null || !OnDeviceLlamaEngine.isNativeLoaded) return false
+            mainHandler.post { chatState.isModelLoading = true }
+            val startMs = System.currentTimeMillis()
+            val latch = java.util.concurrent.CountDownLatch(1)
+            var loadedOk = false
+            llamaEngine.loadModelAsync(file) { res ->
+                loadedOk = res.isSuccess
+                PerformanceMetrics.recordModelLoadMs(System.currentTimeMillis() - startMs, settings.activeModelFile)
+                mainHandler.post {
+                    chatState.isModelLoading = false
+                    res.onFailure { err ->
+                        uiState.traceItems.add(
+                            TraceItem.Error(message = err.message ?: "Failed to load local model")
+                        )
+                    }
+                }
+                latch.countDown()
+            }
+            latch.await(90, java.util.concurrent.TimeUnit.SECONDS)
+            return loadedOk
         }
     }
 
@@ -1326,6 +1356,10 @@ class MainActivity : AppCompatActivity() {
 
         activeChatJob?.cancel()
         activeChatJob = lifecycleScope.launch(Dispatchers.IO) {
+            if (settings.inferenceSource == InferenceSource.OFFLINE) {
+                val future = modelLoadExecutor.submit<Boolean> { ensureLocalModelLoadedBlocking() }
+                runCatching { future.get() }
+            }
             val startNs = System.nanoTime()
             var firstTokenNs = 0L
             var thinkStartNs = 0L
@@ -1342,11 +1376,8 @@ class MainActivity : AppCompatActivity() {
                 ModelRuntimeType.LLAMA_CPP -> "Local (llama.cpp)"
             }
 
-            fun handleStreamToken(tok: String) {
-                if (firstTokenNs == 0L) firstTokenNs = System.nanoTime()
-                tokenCount++
-                rawBuffer.append(tok)
-                val parsedState = thinkParser.feed(tok)
+            val tokenBatcher = TokenBatcher(flushIntervalMs = 60L) { batch ->
+                val parsedState = thinkParser.feed(batch)
                 if (parsedState.isThinking && thinkStartNs == 0L) {
                     thinkStartNs = System.nanoTime()
                 }
@@ -1364,6 +1395,17 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 }
+            }
+
+            fun handleStreamToken(tok: String) {
+                if (firstTokenNs == 0L) {
+                    firstTokenNs = System.nanoTime()
+                    val ttftMs = ((firstTokenNs - startNs).coerceAtLeast(0L)) / 1_000_000L
+                    PerformanceMetrics.recordFirstTokenMs(ttftMs, engineLabel)
+                }
+                tokenCount++
+                rawBuffer.append(tok)
+                tokenBatcher.append(tok)
             }
 
             val result = if (activeRuntime.runtimeType == ModelRuntimeType.LITERT_LM) {
@@ -1432,6 +1474,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
 
+            tokenBatcher.flushNow()
             val endNs = System.nanoTime()
             val totalSec = ((endNs - startNs).coerceAtLeast(1L)) / 1_000_000_000.0
             val ttftSec = if (firstTokenNs > 0L) ((firstTokenNs - startNs).coerceAtLeast(0L)) / 1_000_000_000.0 else totalSec
