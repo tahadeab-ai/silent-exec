@@ -122,8 +122,8 @@ class StateMachineAgentTest {
         assertTrue(SafetyGate.evaluate(cmd) is SafetyDecision.AllowSilent)
 
         val res = AndroidActionExecutor(null).execute(cmd, confirmed = true)
-        assertTrue(res is AndroidExecutionResult.Success)
-        assertTrue((res as AndroidExecutionResult.Success).details.contains("2"))
+        // Without a connected accessibility service, UI batch actions must NOT report false success
+        assertTrue(res is AndroidExecutionResult.Error)
 
         // Reject > 4 sub-actions
         val tooMany = cmd.copy(actions = List(5) {

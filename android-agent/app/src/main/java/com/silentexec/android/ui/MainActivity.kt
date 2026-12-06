@@ -53,12 +53,9 @@ import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.ui.components.EngineSwitcherSheet
 import com.silentexec.android.ui.components.PermissionsHubSheet
 import com.silentexec.android.ui.components.SkillsManagerSheet
-import com.silentexec.android.exec.AccessibilityAgentEngine
-import com.silentexec.android.exec.ActionPerformer
-import com.silentexec.android.exec.AgentActionResult
+import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.AgentTraceEvent
 import com.silentexec.android.exec.AndroidActionExecutor
-import com.silentexec.android.exec.AndroidExecutionResult
 import com.silentexec.android.exec.CompoundIntentGuard
 import com.silentexec.android.exec.PlanStepStatus
 import com.silentexec.android.exec.ShizukuInputFallback
@@ -133,7 +130,7 @@ class MainActivity : AppCompatActivity() {
 
     private val uiState = AgentUiState()
     private val chatState = ChatUiState()
-    private var activeEngine: AccessibilityAgentEngine? = null
+    private var activeEngine: AgentOrchestrator? = null
     private var activeAgentJob: Job? = null
     private var activeChatJob: Job? = null
     private var thinkingTickerJob: Job? = null
@@ -496,16 +493,9 @@ class MainActivity : AppCompatActivity() {
         )
 
         val currentRuntime = activeRuntimeEngine()
-        val engine = AccessibilityAgentEngine(
+        val engine = AgentOrchestrator(
             settings = settings,
-            performer = ActionPerformer { cmd, _ ->
-                when (val res = executor.execute(cmd, confirmed = true)) {
-                    is AndroidExecutionResult.Success -> AgentActionResult(true, res.details)
-                    is AndroidExecutionResult.ConfirmationRequired -> AgentActionResult(false, res.reason)
-                    is AndroidExecutionResult.Blocked -> AgentActionResult(false, res.reason)
-                    is AndroidExecutionResult.Error -> AgentActionResult(false, res.message)
-                }
-            },
+            verifiedPerformer = { cmd, _ -> executor.executeVerified(cmd, confirmed = true) },
             llamaEngine = llamaEngine,
             runtimeEngine = currentRuntime
         )

@@ -17,8 +17,6 @@ import com.silentexec.android.nlp.ModelRuntimeEngine
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PlanOrAction
 import com.silentexec.android.nlp.PromptFormatter
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -81,21 +79,32 @@ sealed interface AgentTraceEvent {
     data object Cancelled : AgentTraceEvent
 }
 
+typealias AccessibilityAgentEngine = AgentOrchestrator
+
 /**
- * OpenPhoneUse-inspired Accessibility Screen-Control Loop:
- * Observe (Accessibility Tree) -> Reason (Tool Calling / JSON) -> Safety Confirmation ->
- * Act -> Verify Screen Changed -> Repeat until Done.
+ * Single unified AgentOrchestrator implementing:
+ * Observe -> Plan -> Act -> Verify -> Recover -> Continue.
+ *
+ * Enforces:
+ * - ensureAgentContext4K() (n_ctx = 4096 for local llama.cpp)
+ * - TreeCompressor.compressForAgent() (<= 14 nodes)
+ * - PromptFormatter.buildCompactAgentPrompt() (<= 900 chars total)
+ * - maxTokens = 96
+ * - Anti-repeat foreground package guard
+ * - Event-driven IdleWaiter screen settling
+ * - Structured failure recovery (max 2 retries per sub-step without advancing plan step)
  */
-class AccessibilityAgentEngine(
+class AgentOrchestrator(
     private val settings: AppSettings,
     private val observer: ScreenObserver = defaultObserver(),
-    private val performer: ActionPerformer,
+    private val performer: ActionPerformer? = null,
+    private val verifiedPerformer: ((ActionCommand, ExecutionMode) -> ActionExecutionResult)? = null,
     private val llamaEngine: OnDeviceLlamaEngine? = null,
     private val bridgeClient: LanBridgeClient? = null,
     private val cloudApiClient: CloudApiClient? = null,
     private val customDecider: ((prompt: String) -> String)? = null,
     private val maxSteps: Int = 12,
-    private val settleDelayMs: Long = 550L,
+    private val settleDelayMs: Long = IdleWaiter.DEFAULT_MAX_WAIT_MS,
     private val inferenceEngine: InferenceEngine? = null,
     private val runtimeEngine: ModelRuntimeEngine? = null
 ) {
@@ -104,6 +113,7 @@ class AccessibilityAgentEngine(
 
     fun cancel() {
         isCancelled = true
+        llamaEngine?.cancel()
     }
 
     fun run(
@@ -146,7 +156,7 @@ class AccessibilityAgentEngine(
                 )
             )
 
-            // 2. Reason (compact <= 900 chars prompt, 100% model-driven)
+            // 2. Plan / Reason (compact <= 900 chars prompt, 100% model-driven, zero hardcoded shortcuts)
             onEvent(AgentTraceEvent.Thinking(step))
             val compactScreen = beforeObs.elements
                 .take(TreeCompressor.MAX_AGENT_ELEMENTS)
@@ -162,7 +172,7 @@ class AccessibilityAgentEngine(
             val activeCtx = llamaEngine?.getActiveContextSize() ?: 4096
             CrashDiagnosticStore.recordEvent(
                 "AGENT_STEP",
-                "Step $step promptChars=${prompt.length} n_ctx=$activeCtx maxTok=96 nodes=${beforeObs.elements.size}"
+                "Step $step promptChars=${prompt.length} n_ctx=$activeCtx maxTok=$AGENT_MAX_TOKENS nodes=${beforeObs.elements.size}"
             )
             val rawOutput = try {
                 decideNextJsonWithTimeout(prompt)
@@ -198,13 +208,14 @@ class AccessibilityAgentEngine(
                 return
             }
             if (cmd.action == ActionType.REPLY) {
-                val res = performer.perform(cmd, settings.executionMode)
-                onEvent(AgentTraceEvent.Acted(step, cmd, res))
-                onEvent(AgentTraceEvent.Finished(cmd.target ?: res.message, step))
+                val res = executeCommand(cmd)
+                val legacyRes = res.toAgentActionResult()
+                onEvent(AgentTraceEvent.Acted(step, cmd, legacyRes))
+                onEvent(AgentTraceEvent.Finished(cmd.target ?: legacyRes.message, step))
                 return
             }
 
-            // Hard Repeat-Action Ban
+            // Anti-repeat foreground package guard
             val normTarget = normalizeTarget(cmd.target)
             val isNavAction = cmd.action in NAV_REPEAT_GUARD_ACTIONS
             val alreadyInsideTarget = isNavAction && packageMatchesTarget(beforeObs.packageName, cmd)
@@ -216,7 +227,7 @@ class AccessibilityAgentEngine(
 
             if (alreadyInsideTarget || sameAsPrevUnchanged || repeatedNavInSamePkg) {
                 consecutiveRecoveryTurns++
-                if (consecutiveRecoveryTurns >= 2) {
+                if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
                     val pkgLabel = beforeObs.packageName.ifBlank { "current screen" }
                     onEvent(
                         AgentTraceEvent.Finished(
@@ -233,85 +244,138 @@ class AccessibilityAgentEngine(
                 continue
             }
 
-            // 3. Safety Confirmation (only before delete/send/pay or Tier-2 in interactive mode)
+            // 3. Safety Confirmation
             if (!confirmIfSensitive(step, cmd, onEvent)) {
                 onEvent(AgentTraceEvent.Cancelled)
                 return
             }
 
             // 4. Act
-            val result = performer.perform(cmd, settings.executionMode)
-            onEvent(AgentTraceEvent.Acted(step, cmd, result))
+            val execResult = executeCommand(cmd)
+            onEvent(AgentTraceEvent.Acted(step, cmd, execResult.toAgentActionResult()))
 
-            if (!result.success) {
-                stepHistory.add("Step $step: ${cmd.action.wireName}(${cmd.target ?: ""}) -> FAILED: ${result.message}")
-                actionHistory.add(StepRecord(step, cmd.action, normTarget, beforeObs.packageName, false))
-                lastScreenChanged = false
-                if (recoveryDirective != null) {
+            // 5. Verify & Recover (do NOT advance plan step on failure)
+            when (execResult) {
+                is ActionExecutionResult.Blocked -> {
+                    onEvent(AgentTraceEvent.Failed(execResult.reason, step = step))
+                    return
+                }
+                is ActionExecutionResult.TargetNotFound,
+                is ActionExecutionResult.ExecutionFailed,
+                is ActionExecutionResult.VerificationFailed -> {
+                    val failureTag = when (execResult) {
+                        is ActionExecutionResult.TargetNotFound -> "TargetNotFound"
+                        is ActionExecutionResult.ExecutionFailed -> "ExecutionFailed (${execResult.reason})"
+                        is ActionExecutionResult.VerificationFailed -> "VerificationFailed (${execResult.reason})"
+                        else -> "Failed"
+                    }
+                    val targetDesc = cmd.target?.takeIf { it.isNotBlank() } ?: "target"
+                    val structuredFailure =
+                        "Previous action ${cmd.action.wireName}($targetDesc) FAILED: $failureTag. " +
+                            "Re-observe screen and choose an alternative element, scroll, or back."
+                    stepHistory.add("Step $step: ${cmd.action.wireName}($targetDesc) -> FAILED: $failureTag")
+                    actionHistory.add(StepRecord(step, cmd.action, normTarget, beforeObs.packageName, false))
+                    lastScreenChanged = false
+                    recoveryDirective = structuredFailure
                     consecutiveRecoveryTurns++
-                    if (consecutiveRecoveryTurns >= 2) {
+                    if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
                         onEvent(
                             AgentTraceEvent.Finished(
-                                "Stopped cleanly: recovery action failed (${result.message}).",
+                                "Paused cleanly after $MAX_RECOVERY_RETRIES recovery retries: $failureTag",
                                 step
                             )
                         )
                         return
                     }
+                    continue
                 }
-                continue
-            }
-
-            // 5. Verify Screen Changed
-            if (settleDelayMs > 0 && cmd.action in UI_TRANSITION_ACTIONS) {
-                try {
-                    Thread.sleep(settleDelayMs)
-                } catch (_: InterruptedException) {
-                    onEvent(AgentTraceEvent.Cancelled)
-                    return
-                }
-            }
-            val afterObs = observer.observe()
-            val changed = if (cmd.action in NON_UI_CONTENT_ACTIONS) {
-                true
-            } else {
-                afterObs.signatureHash != beforeObs.signatureHash
-            }
-            lastScreenChanged = changed
-            actionHistory.add(StepRecord(step, cmd.action, normTarget, beforeObs.packageName, changed))
-
-            if (changed) {
-                recoveryDirective = null
-                consecutiveRecoveryTurns = 0
-                if (completedSubGoals < subGoals.size) {
-                    completedSubGoals++
-                    onEvent(AgentTraceEvent.PlanStepUpdated(completedSubGoals, subGoals.size))
-                }
-            } else if (recoveryDirective != null) {
-                consecutiveRecoveryTurns++
-                if (consecutiveRecoveryTurns >= 2) {
-                    val pkgLabel = afterObs.packageName.ifBlank { "current screen" }
-                    onEvent(
-                        AgentTraceEvent.Finished(
-                            "Stopped cleanly: screen remained unchanged for 2 consecutive recovery turns in $pkgLabel.",
-                            step
+                is ActionExecutionResult.Success -> {
+                    // Event-driven screen settling
+                    if (settleDelayMs > 0L && cmd.action in UI_TRANSITION_ACTIONS) {
+                        IdleWaiter.awaitSettled(
+                            maxWaitMs = settleDelayMs.coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS),
+                            isCancelled = { isCancelled }
                         )
+                        if (isCancelled) {
+                            onEvent(AgentTraceEvent.Cancelled)
+                            return
+                        }
+                    }
+
+                    val afterObs = observer.observe()
+                    val changed = if (cmd.action in NON_UI_CONTENT_ACTIONS) {
+                        true
+                    } else {
+                        execResult.verified || afterObs.signatureHash != beforeObs.signatureHash
+                    }
+                    lastScreenChanged = changed
+                    actionHistory.add(StepRecord(step, cmd.action, normTarget, beforeObs.packageName, changed))
+
+                    if (changed) {
+                        recoveryDirective = null
+                        consecutiveRecoveryTurns = 0
+                        if (completedSubGoals < subGoals.size) {
+                            completedSubGoals++
+                            onEvent(AgentTraceEvent.PlanStepUpdated(completedSubGoals, subGoals.size))
+                        }
+                    } else {
+                        consecutiveRecoveryTurns++
+                        recoveryDirective =
+                            "Previous action ${cmd.action.wireName}(${cmd.target ?: ""}) produced no screen change. " +
+                                "Re-observe screen and choose an alternative element, scroll, or back."
+                        if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
+                            val pkgLabel = afterObs.packageName.ifBlank { "current screen" }
+                            onEvent(
+                                AgentTraceEvent.Finished(
+                                    "Stopped cleanly: screen remained unchanged for $MAX_RECOVERY_RETRIES consecutive recovery turns in $pkgLabel.",
+                                    step
+                                )
+                            )
+                            return
+                        }
+                    }
+
+                    val detailSuffix = if (cmd.action in NON_UI_CONTENT_ACTIONS && execResult.detail.isNotBlank()) {
+                        " | output: ${execResult.detail.take(1500)}"
+                    } else {
+                        ""
+                    }
+                    stepHistory.add(
+                        "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""}) -> ok (screenChanged=$changed)$detailSuffix"
                     )
-                    return
                 }
             }
-
-            val detailSuffix = if (cmd.action in NON_UI_CONTENT_ACTIONS && result.message.isNotBlank()) {
-                " | output: ${result.message.take(1500)}"
-            } else {
-                ""
-            }
-            stepHistory.add(
-                "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""}) -> ok (screenChanged=$changed)$detailSuffix"
-            )
         }
 
         onEvent(AgentTraceEvent.Finished("Completed $maxSteps steps", maxSteps))
+    }
+
+    private fun executeCommand(cmd: ActionCommand): ActionExecutionResult {
+        verifiedPerformer?.let { return it(cmd, settings.executionMode) }
+        val legacy = performer?.perform(cmd, settings.executionMode)
+            ?: return ActionExecutionResult.ExecutionFailed("No action performer configured")
+        return if (legacy.success) {
+            ActionExecutionResult.Success(legacy.message, verified = true)
+        } else {
+            val msg = legacy.message
+            when {
+                msg.startsWith("TargetNotFound:", ignoreCase = true) ->
+                    ActionExecutionResult.TargetNotFound(msg.substringAfter(":").trim())
+                msg.startsWith("VerificationFailed:", ignoreCase = true) ->
+                    ActionExecutionResult.VerificationFailed(msg.substringAfter(":").trim())
+                msg.startsWith("Blocked:", ignoreCase = true) ->
+                    ActionExecutionResult.Blocked(msg.substringAfter(":").trim())
+                else -> ActionExecutionResult.ExecutionFailed(msg)
+            }
+        }
+    }
+
+    private fun ActionExecutionResult.toAgentActionResult(): AgentActionResult = when (this) {
+        is ActionExecutionResult.Success -> AgentActionResult(true, detail)
+        is ActionExecutionResult.TargetNotFound -> AgentActionResult(false, "TargetNotFound: $target")
+        is ActionExecutionResult.ExecutionFailed -> AgentActionResult(false, reason)
+        is ActionExecutionResult.VerificationFailed -> AgentActionResult(false, "VerificationFailed: $reason")
+        is ActionExecutionResult.Blocked -> AgentActionResult(false, "Blocked: $reason")
     }
 
     private fun confirmIfSensitive(
@@ -405,7 +469,7 @@ class AccessibilityAgentEngine(
                 systemPrompt = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT,
                 userPrompt = prompt,
                 grammarText = "",
-                maxTokens = 96
+                maxTokens = AGENT_MAX_TOKENS
             ).getOrThrow()
         }
 
@@ -414,56 +478,9 @@ class AccessibilityAgentEngine(
         val cmd = engine.inferActionCommand(
             userQuery = prompt,
             grammarText = "",
-            maxTokens = 96
+            maxTokens = AGENT_MAX_TOKENS
         ).getOrThrow()
         return ActionJson.toJson(cmd)
-    }
-
-    private fun buildObservationPrompt(
-        goal: String,
-        obs: ScreenObservation,
-        history: List<String>,
-        previousScreenChanged: Boolean?,
-        subGoals: List<String> = emptyList(),
-        completedSubGoals: Int = 0,
-        recoveryDirective: String? = null
-    ): String {
-        val pkgLine = if (obs.packageName.isNotBlank()) "Foreground app: ${obs.packageName}" else "Foreground app: unknown"
-        val checklistSection = if (subGoals.size > 1) {
-            val lines = subGoals.mapIndexed { idx, item ->
-                val tag = when {
-                    idx < completedSubGoals -> " [DONE]"
-                    idx == completedSubGoals -> " [CURRENT]"
-                    else -> ""
-                }
-                "${idx + 1}. $item$tag"
-            }
-            "Progress Checklist:\n${lines.joinToString("\n")}"
-        } else {
-            ""
-        }
-        val changeLine = when (previousScreenChanged) {
-            true -> "Previous action changed the screen."
-            false -> "WARNING: Previous action did NOT change the screen. Try another element, scroll, or finish."
-            null -> ""
-        }
-        val directiveLine = recoveryDirective.orEmpty()
-        val historySection = if (history.isEmpty()) "Completed steps: none" else "Completed steps:\n${history.joinToString("\n")}"
-        val screenSection = if (obs.elements.isEmpty()) {
-            "Current screen elements: none visible"
-        } else {
-            "Current screen elements:\n${obs.elements.joinToString("\n")}"
-        }
-        return listOf(
-            "Goal: $goal",
-            pkgLine,
-            checklistSection,
-            changeLine,
-            directiveLine,
-            historySection,
-            screenSection,
-            "Return ONLY one valid ActionCommand JSON or call execute_device_action."
-        ).filter { it.isNotBlank() }.joinToString("\n\n")
     }
 
     private data class StepRecord(
@@ -475,6 +492,9 @@ class AccessibilityAgentEngine(
     )
 
     companion object {
+        const val AGENT_MAX_TOKENS = 96
+        const val MAX_RECOVERY_RETRIES = 2
+
         private val UI_TRANSITION_ACTIONS = setOf(
             ActionType.UI_CLICK,
             ActionType.UI_TYPE,
@@ -554,15 +574,6 @@ class AccessibilityAgentEngine(
             return SENSITIVE_KEYWORDS.any { target.contains(it) }
         }
 
-        fun extractYouTubeSearchQuery(firstHint: ActionCommand, secondClause: String?): String? {
-            val target = firstHint.target?.lowercase().orEmpty()
-            if (!target.contains("youtube") && !target.contains("يوتيوب")) return null
-            val clause = secondClause?.trim() ?: return null
-            val m = Regex("^(?:search(?:\\s+for)?|ابحث\\s+عن|بحث\\s+عن)\\s+(.+)$", RegexOption.IGNORE_CASE)
-                .matchEntire(clause) ?: return null
-            return m.groupValues[1].trim().takeIf { it.isNotEmpty() }
-        }
-
         fun defaultObserver(): ScreenObserver = ScreenObserver {
             val svc = SilentExecAccessibilityService.get()
             if (svc == null) {
@@ -579,27 +590,25 @@ class AccessibilityAgentEngine(
                     pkg = polled.first
                     compressed = svc.extractCompressedUiTree()
                     if (compressed.isEmpty() && polled.second.isNotEmpty()) {
-                        val compact = TreeCompressor.compressElementsForAgent(
-                            TreeCompressor.compress(
-                                polled.second.mapIndexed { idx, el ->
-                                    UiNodeSnapshot(
-                                        id = idx + 1,
-                                        className = el.className,
-                                        text = el.text,
-                                        contentDescription = el.contentDescription,
-                                        resourceId = el.resourceId,
-                                        left = el.bounds.left,
-                                        top = el.bounds.top,
-                                        right = el.bounds.right,
-                                        bottom = el.bounds.bottom,
-                                        isVisible = true,
-                                        isClickable = el.isClickable,
-                                        isEditable = el.isEditable,
-                                        isScrollable = el.isScrollable
-                                    )
-                                },
-                                maxElements = TreeCompressor.MAX_AGENT_ELEMENTS
-                            )
+                        val compact = TreeCompressor.compressForAgent(
+                            nodes = polled.second.mapIndexed { idx, el ->
+                                UiNodeSnapshot(
+                                    id = idx + 1,
+                                    className = el.className,
+                                    text = el.text,
+                                    contentDescription = el.contentDescription,
+                                    resourceId = el.resourceId,
+                                    left = el.bounds.left,
+                                    top = el.bounds.top,
+                                    right = el.bounds.right,
+                                    bottom = el.bounds.bottom,
+                                    isVisible = true,
+                                    isClickable = el.isClickable,
+                                    isEditable = el.isEditable,
+                                    isScrollable = el.isScrollable
+                                )
+                            },
+                            goal = ""
                         )
                         return@ScreenObserver ScreenObservation(
                             packageName = pkg,

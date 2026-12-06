@@ -24,6 +24,53 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 
+sealed class ActionExecutionResult {
+    data class Success(val detail: String, val verified: Boolean) : ActionExecutionResult()
+    data class TargetNotFound(val target: String) : ActionExecutionResult()
+    data class ExecutionFailed(val reason: String) : ActionExecutionResult()
+    data class VerificationFailed(val reason: String) : ActionExecutionResult()
+    data class Blocked(val reason: String) : ActionExecutionResult()
+}
+
+sealed class UiClickOutcome {
+    data class TargetNotFound(val target: String) : UiClickOutcome()
+    data class Failed(val reason: String) : UiClickOutcome()
+    data class Dispatched(val detail: String, val stateToggled: Boolean = false) : UiClickOutcome()
+}
+
+sealed class UiTypeOutcome {
+    data class TargetNotFound(val target: String) : UiTypeOutcome()
+    data class Failed(val reason: String) : UiTypeOutcome()
+    data class Typed(val actualText: String, val detail: String) : UiTypeOutcome()
+}
+
+interface UiActionDriver {
+    fun activePackageName(): String
+    fun computeScreenSignature(): String
+    fun focusedNodeSummary(): String?
+    fun performUiClickVerified(target: String): UiClickOutcome
+    fun performUiTypeVerified(text: String, targetField: String?, pressEnter: Boolean): UiTypeOutcome
+    fun performUiScroll(direction: String): Boolean
+    fun performUiBack(): Boolean
+    fun performUiHome(): Boolean
+    fun awaitSettled(maxWaitMs: Long = IdleWaiter.DEFAULT_MAX_WAIT_MS): Boolean
+}
+
+class AccessibilityServiceDriver(
+    private val service: SilentExecAccessibilityService
+) : UiActionDriver {
+    override fun activePackageName(): String = service.activePackageName()
+    override fun computeScreenSignature(): String = service.computeScreenSignature()
+    override fun focusedNodeSummary(): String? = service.focusedNodeSummary()
+    override fun performUiClickVerified(target: String): UiClickOutcome = service.performUiClickVerified(target)
+    override fun performUiTypeVerified(text: String, targetField: String?, pressEnter: Boolean): UiTypeOutcome =
+        service.performUiTypeVerified(text, targetField, pressEnter)
+    override fun performUiScroll(direction: String): Boolean = service.performUiScroll(direction)
+    override fun performUiBack(): Boolean = service.performUiBack()
+    override fun performUiHome(): Boolean = service.performUiHome()
+    override fun awaitSettled(maxWaitMs: Long): Boolean = IdleWaiter.awaitSettled(maxWaitMs = maxWaitMs)
+}
+
 sealed class AndroidExecutionResult {
     data class Success(
         val action: String,
@@ -49,7 +96,12 @@ sealed class AndroidExecutionResult {
     ) : AndroidExecutionResult()
 }
 
-class AndroidActionExecutor(private val context: Context? = null) {
+class AndroidActionExecutor(
+    private val context: Context? = null,
+    private val uiDriverProvider: () -> UiActionDriver? = {
+        SilentExecAccessibilityService.get()?.let { AccessibilityServiceDriver(it) }
+    }
+) {
 
     fun getAppPackageName(): String? = context?.packageName
 
@@ -64,6 +116,39 @@ class AndroidActionExecutor(private val context: Context? = null) {
     companion object {
         fun calculateVolumeIndex(pct: Int, maxVolume: Int = 15): Int {
             return Math.round((pct.coerceIn(0, 100) / 100.0) * maxVolume).toInt()
+        }
+    }
+
+    fun executeVerified(cmd: ActionCommand, confirmed: Boolean = false): ActionExecutionResult {
+        val actionName = cmd.action.wireName
+        when (val decision = SafetyGate.evaluate(cmd)) {
+            is SafetyDecision.Block -> return ActionExecutionResult.Blocked(decision.reason)
+            is SafetyDecision.RequireConfirm -> {
+                if (!confirmed) {
+                    return ActionExecutionResult.Blocked("Confirmation required: ${decision.reason}")
+                }
+            }
+            is SafetyDecision.AllowSilent -> Unit
+        }
+
+        return try {
+            when (cmd.action) {
+                ActionType.UI_CLICK -> handleUiClickVerified(cmd.target ?: "")
+                ActionType.UI_TYPE -> handleUiTypeVerified(cmd)
+                ActionType.UI_SCROLL -> handleUiScrollVerified(cmd.target ?: "down")
+                ActionType.UI_BACK -> handleUiBackVerified()
+                ActionType.OPEN_ANDROID_APP, ActionType.LAUNCH_APP ->
+                    handleOpenAppVerified(cmd.target ?: "", cmd.args)
+                ActionType.BATCH_ACTIONS -> handleBatchActionsVerified(cmd.actions.orEmpty(), confirmed)
+                else -> when (val res = execute(cmd, confirmed)) {
+                    is AndroidExecutionResult.Success -> ActionExecutionResult.Success(res.details, verified = true)
+                    is AndroidExecutionResult.Blocked -> ActionExecutionResult.Blocked(res.reason)
+                    is AndroidExecutionResult.ConfirmationRequired -> ActionExecutionResult.Blocked(res.reason)
+                    is AndroidExecutionResult.Error -> ActionExecutionResult.ExecutionFailed(res.message)
+                }
+            }
+        } catch (e: Exception) {
+            ActionExecutionResult.ExecutionFailed(e.message ?: "Unknown execution error in $actionName")
         }
     }
 
@@ -201,32 +286,45 @@ class AndroidActionExecutor(private val context: Context? = null) {
         }
     }
 
-    private fun handleBatchActions(subActions: List<ActionCommand>, confirmed: Boolean): AndroidExecutionResult {
+    private fun handleBatchActionsVerified(
+        subActions: List<ActionCommand>,
+        confirmed: Boolean
+    ): ActionExecutionResult {
         if (subActions.isEmpty() || subActions.size > 4) {
-            return AndroidExecutionResult.Error("batch_actions", "batch_actions requires 1..4 sub-actions")
+            return ActionExecutionResult.ExecutionFailed("batch_actions requires 1..4 sub-actions")
         }
         var executed = 0
         for ((idx, sub) in subActions.withIndex()) {
-            when (val res = execute(sub, confirmed = confirmed)) {
-                is AndroidExecutionResult.Success -> {
+            when (val res = executeVerified(sub, confirmed = confirmed)) {
+                is ActionExecutionResult.Success -> {
                     executed++
                     if (idx < subActions.lastIndex) {
-                        try { Thread.sleep(250L) } catch (_: InterruptedException) {}
+                        IdleWaiter.awaitSettled(maxWaitMs = 250L)
                     }
                 }
-                is AndroidExecutionResult.Blocked -> return res
-                is AndroidExecutionResult.ConfirmationRequired -> return res
-                is AndroidExecutionResult.Error -> return AndroidExecutionResult.Error(
-                    "batch_actions",
-                    "Batch step ${idx + 1} (${sub.action.wireName}) failed: ${res.message}"
-                )
+                is ActionExecutionResult.Blocked -> return res
+                is ActionExecutionResult.TargetNotFound ->
+                    return ActionExecutionResult.TargetNotFound("Batch step ${idx + 1} (${sub.action.wireName}): ${res.target}")
+                is ActionExecutionResult.VerificationFailed ->
+                    return ActionExecutionResult.VerificationFailed("Batch step ${idx + 1} (${sub.action.wireName}): ${res.reason}")
+                is ActionExecutionResult.ExecutionFailed ->
+                    return ActionExecutionResult.ExecutionFailed("Batch step ${idx + 1} (${sub.action.wireName}) failed: ${res.reason}")
             }
         }
-        return AndroidExecutionResult.Success(
-            action = "batch_actions",
-            details = "Executed $executed batched UI actions",
-            targetResolved = "${executed}_steps"
+        return ActionExecutionResult.Success(
+            detail = "Executed $executed batched UI actions",
+            verified = true
         )
+    }
+
+    private fun handleBatchActions(subActions: List<ActionCommand>, confirmed: Boolean): AndroidExecutionResult {
+        return when (val res = handleBatchActionsVerified(subActions, confirmed)) {
+            is ActionExecutionResult.Success -> AndroidExecutionResult.Success("batch_actions", res.detail)
+            is ActionExecutionResult.Blocked -> AndroidExecutionResult.Blocked("batch_actions", res.reason)
+            is ActionExecutionResult.TargetNotFound -> AndroidExecutionResult.Error("batch_actions", "Target not found: ${res.target}")
+            is ActionExecutionResult.VerificationFailed -> AndroidExecutionResult.Error("batch_actions", res.reason)
+            is ActionExecutionResult.ExecutionFailed -> AndroidExecutionResult.Error("batch_actions", res.reason)
+        }
     }
 
     private fun launchYouTubeSearch(query: String): AndroidExecutionResult {
@@ -630,13 +728,13 @@ class AndroidActionExecutor(private val context: Context? = null) {
     }
 
     private fun handleUiBack(): AndroidExecutionResult {
-        val svc = SilentExecAccessibilityService.get()
-        val handled = svc?.performUiBack() ?: false
-        return AndroidExecutionResult.Success(
-            action = "ui_back",
-            details = if (handled) "Navigated back via accessibility service" else "Dispatched back action",
-            targetResolved = null
-        )
+        return when (val res = handleUiBackVerified()) {
+            is ActionExecutionResult.Success -> AndroidExecutionResult.Success("ui_back", res.detail, null)
+            is ActionExecutionResult.ExecutionFailed -> AndroidExecutionResult.Error("ui_back", res.reason)
+            is ActionExecutionResult.VerificationFailed -> AndroidExecutionResult.Error("ui_back", res.reason)
+            is ActionExecutionResult.TargetNotFound -> AndroidExecutionResult.Error("ui_back", res.target)
+            is ActionExecutionResult.Blocked -> AndroidExecutionResult.Blocked("ui_back", res.reason)
+        }
     }
 
     private fun handleUiHome(): AndroidExecutionResult {
@@ -657,27 +755,147 @@ class AndroidActionExecutor(private val context: Context? = null) {
     }
 
     private fun handleUiScroll(direction: String): AndroidExecutionResult {
-        val svc = SilentExecAccessibilityService.get()
-        val scrolled = svc?.performUiScroll(direction) ?: false
-        return AndroidExecutionResult.Success(
-            action = "ui_scroll",
-            details = if (scrolled) "Scrolled $direction successfully" else "Scroll $direction dispatched",
-            targetResolved = direction
-        )
+        return when (val res = handleUiScrollVerified(direction)) {
+            is ActionExecutionResult.Success -> AndroidExecutionResult.Success("ui_scroll", res.detail, direction)
+            is ActionExecutionResult.ExecutionFailed -> AndroidExecutionResult.Error("ui_scroll", res.reason)
+            is ActionExecutionResult.VerificationFailed -> AndroidExecutionResult.Error("ui_scroll", res.reason)
+            is ActionExecutionResult.TargetNotFound -> AndroidExecutionResult.Error("ui_scroll", res.target)
+            is ActionExecutionResult.Blocked -> AndroidExecutionResult.Blocked("ui_scroll", res.reason)
+        }
     }
 
     private fun handleUiClick(target: String): AndroidExecutionResult {
-        val svc = SilentExecAccessibilityService.get()
-        val clicked = svc?.performUiClick(target) ?: false
-        return AndroidExecutionResult.Success(
-            action = "ui_click",
-            details = if (clicked) "Clicked UI element '$target'" else "Click dispatched for '$target'",
-            targetResolved = target
-        )
+        return when (val res = handleUiClickVerified(target)) {
+            is ActionExecutionResult.Success -> AndroidExecutionResult.Success("ui_click", res.detail, target)
+            is ActionExecutionResult.TargetNotFound -> AndroidExecutionResult.Error("ui_click", "TargetNotFound: ${res.target}")
+            is ActionExecutionResult.ExecutionFailed -> AndroidExecutionResult.Error("ui_click", res.reason)
+            is ActionExecutionResult.VerificationFailed -> AndroidExecutionResult.Error("ui_click", res.reason)
+            is ActionExecutionResult.Blocked -> AndroidExecutionResult.Blocked("ui_click", res.reason)
+        }
     }
 
     private fun handleUiType(cmd: ActionCommand): AndroidExecutionResult {
-        val svc = SilentExecAccessibilityService.get()
+        return when (val res = handleUiTypeVerified(cmd)) {
+            is ActionExecutionResult.Success -> AndroidExecutionResult.Success("ui_type", res.detail, cmd.target)
+            is ActionExecutionResult.TargetNotFound -> AndroidExecutionResult.Error("ui_type", "TargetNotFound: ${res.target}")
+            is ActionExecutionResult.ExecutionFailed -> AndroidExecutionResult.Error("ui_type", res.reason)
+            is ActionExecutionResult.VerificationFailed -> AndroidExecutionResult.Error("ui_type", res.reason)
+            is ActionExecutionResult.Blocked -> AndroidExecutionResult.Blocked("ui_type", res.reason)
+        }
+    }
+
+    private fun handleOpenAppVerified(target: String, args: JsonElement? = null): ActionExecutionResult {
+        val launchRes = handleOpenApp(target, args)
+        if (launchRes !is AndroidExecutionResult.Success) {
+            return when (launchRes) {
+                is AndroidExecutionResult.Error -> ActionExecutionResult.ExecutionFailed(launchRes.message)
+                is AndroidExecutionResult.Blocked -> ActionExecutionResult.Blocked(launchRes.reason)
+                is AndroidExecutionResult.ConfirmationRequired -> ActionExecutionResult.Blocked(launchRes.reason)
+                is AndroidExecutionResult.Success -> ActionExecutionResult.Success(launchRes.details, verified = true)
+            }
+        }
+        val driver = uiDriverProvider()
+            ?: return if (context == null) {
+                ActionExecutionResult.Success(launchRes.details, verified = true)
+            } else {
+                ActionExecutionResult.VerificationFailed("Cannot verify openApp('$target'): accessibility service not connected")
+            }
+
+        val resolvedTarget = (launchRes.targetResolved ?: target).trim()
+        val deadline = System.currentTimeMillis() + 2000L
+        while (System.currentTimeMillis() < deadline) {
+            val activePkg = driver.activePackageName()
+            if (packageMatchesTarget(activePkg, target, resolvedTarget)) {
+                return ActionExecutionResult.Success(
+                    detail = "Launched '$resolvedTarget' (active=$activePkg)",
+                    verified = true
+                )
+            }
+            driver.awaitSettled(maxWaitMs = 200L)
+        }
+        val actualPkg = driver.activePackageName().ifBlank { "unknown" }
+        return ActionExecutionResult.VerificationFailed(
+            "openApp('$target') did not bring target package to foreground within timeout (active=$actualPkg)"
+        )
+    }
+
+    private fun packageMatchesTarget(activePkg: String, target: String, resolvedTarget: String): Boolean {
+        if (activePkg.isBlank()) return false
+        val pkgLower = activePkg.lowercase()
+        val t1 = target.trim().lowercase()
+        val t2 = resolvedTarget.trim().lowercase()
+        if (pkgLower == t1 || pkgLower == t2) return true
+        if (t1.length >= 3 && pkgLower.contains(t1)) return true
+        if (t2.length >= 3 && pkgLower.contains(t2)) return true
+        return false
+    }
+
+    private fun handleUiBackVerified(): ActionExecutionResult {
+        val driver = uiDriverProvider()
+            ?: return ActionExecutionResult.ExecutionFailed("Accessibility service not connected for ui_back")
+        val beforeHash = driver.computeScreenSignature()
+        val beforePkg = driver.activePackageName()
+        if (!driver.performUiBack()) {
+            return ActionExecutionResult.ExecutionFailed("performGlobalAction(GLOBAL_ACTION_BACK) returned false")
+        }
+        driver.awaitSettled(maxWaitMs = 1500L)
+        val changed = driver.computeScreenSignature() != beforeHash || driver.activePackageName() != beforePkg
+        return if (changed) {
+            ActionExecutionResult.Success("Navigated back and screen updated", verified = true)
+        } else {
+            ActionExecutionResult.VerificationFailed("ui_back dispatched but screen state did not change")
+        }
+    }
+
+    private fun handleUiScrollVerified(direction: String): ActionExecutionResult {
+        val driver = uiDriverProvider()
+            ?: return ActionExecutionResult.ExecutionFailed("Accessibility service not connected for ui_scroll")
+        val beforeHash = driver.computeScreenSignature()
+        if (!driver.performUiScroll(direction)) {
+            return ActionExecutionResult.ExecutionFailed("Scroll '$direction' failed")
+        }
+        driver.awaitSettled(maxWaitMs = 1500L)
+        val changed = driver.computeScreenSignature() != beforeHash
+        return if (changed) {
+            ActionExecutionResult.Success("Scrolled $direction and screen updated", verified = true)
+        } else {
+            ActionExecutionResult.VerificationFailed("Scroll '$direction' dispatched but screen content did not change")
+        }
+    }
+
+    private fun handleUiClickVerified(target: String): ActionExecutionResult {
+        val driver = uiDriverProvider()
+            ?: return ActionExecutionResult.ExecutionFailed("Accessibility service not connected for ui_click('$target')")
+        val beforeHash = driver.computeScreenSignature()
+        val beforePkg = driver.activePackageName()
+        val beforeFocus = driver.focusedNodeSummary()
+
+        return when (val outcome = driver.performUiClickVerified(target)) {
+            is UiClickOutcome.TargetNotFound -> ActionExecutionResult.TargetNotFound(outcome.target)
+            is UiClickOutcome.Failed -> ActionExecutionResult.ExecutionFailed(outcome.reason)
+            is UiClickOutcome.Dispatched -> {
+                driver.awaitSettled(maxWaitMs = 1500L)
+                val afterHash = driver.computeScreenSignature()
+                val afterPkg = driver.activePackageName()
+                val afterFocus = driver.focusedNodeSummary()
+                val changed = outcome.stateToggled ||
+                    afterHash != beforeHash ||
+                    afterPkg != beforePkg ||
+                    afterFocus != beforeFocus
+                if (changed) {
+                    ActionExecutionResult.Success(outcome.detail, verified = true)
+                } else {
+                    ActionExecutionResult.VerificationFailed(
+                        "Click on '$target' dispatched but screen hash, package, focus, and state remained unchanged"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleUiTypeVerified(cmd: ActionCommand): ActionExecutionResult {
+        val driver = uiDriverProvider()
+            ?: return ActionExecutionResult.ExecutionFailed("Accessibility service not connected for ui_type")
         val argsObj = cmd.args as? JsonObject
         val text = cmd.target?.takeIf { it.isNotBlank() }
             ?: argsObj?.get("text")?.jsonPrimitive?.contentOrNull
@@ -685,11 +903,19 @@ class AndroidActionExecutor(private val context: Context? = null) {
         val targetField = argsObj?.get("field")?.jsonPrimitive?.contentOrNull
             ?: argsObj?.get("id")?.jsonPrimitive?.contentOrNull
         val pressEnter = argsObj?.get("enter")?.jsonPrimitive?.booleanOrNull ?: false
-        val typed = svc?.performUiType(text, targetField = targetField, pressEnter = pressEnter) ?: false
-        return AndroidExecutionResult.Success(
-            action = "ui_type",
-            details = if (typed) "Typed '$text'${if (pressEnter) " + Enter" else ""}" else "Type text '$text' dispatched",
-            targetResolved = text
-        )
+
+        return when (val outcome = driver.performUiTypeVerified(text, targetField = targetField, pressEnter = pressEnter)) {
+            is UiTypeOutcome.TargetNotFound -> ActionExecutionResult.TargetNotFound(outcome.target)
+            is UiTypeOutcome.Failed -> ActionExecutionResult.ExecutionFailed(outcome.reason)
+            is UiTypeOutcome.Typed -> {
+                if (text.isNotEmpty() && !outcome.actualText.contains(text, ignoreCase = true)) {
+                    ActionExecutionResult.VerificationFailed(
+                        "Typed '$text' but node text '${outcome.actualText}' does not reflect input"
+                    )
+                } else {
+                    ActionExecutionResult.Success(outcome.detail, verified = true)
+                }
+            }
+        }
     }
 }

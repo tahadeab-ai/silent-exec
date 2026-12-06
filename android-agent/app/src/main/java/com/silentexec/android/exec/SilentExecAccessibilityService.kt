@@ -16,6 +16,7 @@ import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class PhoneState(
     val packageName: String,
@@ -91,7 +92,13 @@ class SilentExecAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         runCatching {
-            if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val type = event?.eventType ?: return@runCatching
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+            ) {
+                lastAccessibilityEventAtMs.set(System.currentTimeMillis())
+            }
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 val cls = event.className?.toString().orEmpty()
                 val pkg = event.packageName?.toString().orEmpty()
                 if (cls.isNotBlank() && pkg != applicationContext.packageName) {
@@ -464,14 +471,28 @@ class SilentExecAccessibilityService : AccessibilityService() {
         return "$pkg|${elements.joinToString("\n")}".hashCode().toString()
     }
 
+    fun focusedNodeSummary(): String? {
+        val root = resolveTargetWindowRoot() ?: rootInActiveWindow ?: return null
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+            ?: return null
+        val id = focused.viewIdResourceName?.substringAfterLast('/').orEmpty()
+        val txt = focused.text?.toString()?.trim().orEmpty()
+        val desc = focused.contentDescription?.toString()?.trim().orEmpty()
+        return "$id|$txt|$desc|${focused.isChecked}|${focused.isSelected}"
+    }
+
     /**
      * Executes `ui_click` by index (`#0`, `1`) OR matching target label with Arabic/English normalization,
-     * clicking the node (or clickable parent), or falling back to a dispatchGesture tap at the center bounds.
-     * If element is not found, scrolls smoothly and attempts re-resolution once.
+     * returning a structured [UiClickOutcome] distinguishing TargetNotFound, Failed, and Dispatched.
      */
     fun performUiClick(target: String): Boolean {
+        return performUiClickVerified(target) is UiClickOutcome.Dispatched
+    }
+
+    fun performUiClickVerified(target: String): UiClickOutcome {
         val trimmed = target.trim()
-        if (trimmed.isEmpty()) return false
+        if (trimmed.isEmpty()) return UiClickOutcome.TargetNotFound(target)
 
         // 1. Direct Index Click: "#4", "[4]", "4"
         val indexMatch = Regex("""^\[?#?(\d+)]?$""").matchEntire(trimmed)
@@ -481,35 +502,46 @@ class SilentExecAccessibilityService : AccessibilityService() {
             if (compressedMatch != null) {
                 val cx = compressedMatch.centerX.toFloat()
                 val cy = compressedMatch.centerY.toFloat()
-                if (dispatchTapGesture(cx, cy)) return true
-                return ShizukuInputFallback.tap(applicationContext, cx, cy)
+                if (dispatchTapGesture(cx, cy)) {
+                    return UiClickOutcome.Dispatched("Tapped index #$targetIndex at ($cx,$cy)")
+                }
+                if (ShizukuInputFallback.tap(applicationContext, cx, cy)) {
+                    return UiClickOutcome.Dispatched("Shizuku tapped index #$targetIndex at ($cx,$cy)")
+                }
+                return UiClickOutcome.Failed("Tap dispatch failed for index #$targetIndex")
             }
             val elements = extractPrunedUiTree()
             val matched = elements.find { it.index == targetIndex }
             if (matched != null) {
                 val cx = matched.bounds.centerX().toFloat()
                 val cy = matched.bounds.centerY().toFloat()
-                if (dispatchTapGesture(cx, cy)) return true
-                return ShizukuInputFallback.tap(applicationContext, cx, cy)
+                if (dispatchTapGesture(cx, cy)) {
+                    return UiClickOutcome.Dispatched("Tapped element #$targetIndex at ($cx,$cy)")
+                }
+                if (ShizukuInputFallback.tap(applicationContext, cx, cy)) {
+                    return UiClickOutcome.Dispatched("Shizuku tapped element #$targetIndex at ($cx,$cy)")
+                }
+                return UiClickOutcome.Failed("Tap dispatch failed for element #$targetIndex")
             }
+            return UiClickOutcome.TargetNotFound(target)
         }
 
         // 2. Text Search
-        var clicked = clickByText(trimmed)
-        if (!clicked) {
+        var outcome = clickByTextVerified(trimmed)
+        if (outcome is UiClickOutcome.TargetNotFound) {
             // Scroll down smoothly once and try again
             performUiScroll("down")
-            try { Thread.sleep(350) } catch (_: InterruptedException) {}
-            clicked = clickByText(trimmed)
+            IdleWaiter.awaitSettled(maxWaitMs = 600L)
+            outcome = clickByTextVerified(trimmed)
         }
 
-        return clicked
+        return outcome
     }
 
-    private fun clickByText(target: String): Boolean {
-        val root = rootInActiveWindow ?: return false
+    private fun clickByTextVerified(target: String): UiClickOutcome {
+        val root = rootInActiveWindow ?: return UiClickOutcome.TargetNotFound(target)
         val normTarget = normalizeText(target)
-        if (normTarget.isEmpty()) return false
+        if (normTarget.isEmpty()) return UiClickOutcome.TargetNotFound(target)
 
         var targetNode: AccessibilityNodeInfo? = null
         var fallbackNode: AccessibilityNodeInfo? = null
@@ -537,18 +569,26 @@ class SilentExecAccessibilityService : AccessibilityService() {
         }
 
         findMatchingNode(root)
-        val candidate = targetNode ?: fallbackNode ?: return false
+        val candidate = targetNode ?: fallbackNode ?: return UiClickOutcome.TargetNotFound(target)
+        val wasChecked = candidate.isCheckable && candidate.isChecked
+        val wasSelected = candidate.isSelected
 
         // Try ACTION_CLICK directly on candidate
         if (candidate.isClickable && candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            return true
+            candidate.refresh()
+            val toggled = (candidate.isCheckable && candidate.isChecked != wasChecked) ||
+                (candidate.isSelected != wasSelected)
+            return UiClickOutcome.Dispatched("Clicked '$target' via ACTION_CLICK", stateToggled = toggled)
         }
 
         // Try climbing parent chain to find clickable container
         var parent = candidate.parent
         while (parent != null) {
             if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                return true
+                parent.refresh()
+                val toggled = (parent.isCheckable && parent.isChecked != wasChecked) ||
+                    (parent.isSelected != wasSelected)
+                return UiClickOutcome.Dispatched("Clicked parent of '$target' via ACTION_CLICK", stateToggled = toggled)
             }
             parent = parent.parent
         }
@@ -559,19 +599,27 @@ class SilentExecAccessibilityService : AccessibilityService() {
         if (bounds.width() > 0 && bounds.height() > 0) {
             val cx = bounds.centerX().toFloat()
             val cy = bounds.centerY().toFloat()
-            if (dispatchTapGesture(cx, cy)) return true
-            return ShizukuInputFallback.tap(applicationContext, cx, cy)
+            if (dispatchTapGesture(cx, cy)) {
+                return UiClickOutcome.Dispatched("Tapped '$target' at ($cx,$cy)")
+            }
+            if (ShizukuInputFallback.tap(applicationContext, cx, cy)) {
+                return UiClickOutcome.Dispatched("Shizuku tapped '$target' at ($cx,$cy)")
+            }
         }
 
-        return false
+        return UiClickOutcome.Failed("Click action failed on '$target'")
     }
 
     /**
      * Executes `ui_type` by locating focused or target input field and setting text via ACTION_SET_TEXT.
-     * Optionally triggers search/IME action if requested.
+     * Verifies that the node is editable/focused and that node text reflects the input.
      */
     fun performUiType(text: String, targetField: String? = null, pressEnter: Boolean = false): Boolean {
-        val root = rootInActiveWindow ?: return false
+        return performUiTypeVerified(text, targetField, pressEnter) is UiTypeOutcome.Typed
+    }
+
+    fun performUiTypeVerified(text: String, targetField: String? = null, pressEnter: Boolean = false): UiTypeOutcome {
+        val root = rootInActiveWindow ?: return UiTypeOutcome.TargetNotFound(targetField ?: "input")
 
         var targetNode: AccessibilityNodeInfo? = null
 
@@ -639,7 +687,11 @@ class SilentExecAccessibilityService : AccessibilityService() {
             findFirstEditable(root)
         }
 
-        val node = targetNode ?: return ShizukuInputFallback.inputText(applicationContext, text)
+        val node = targetNode ?: return UiTypeOutcome.TargetNotFound(targetField ?: "editable field")
+        if (!node.isEditable && !node.isFocused) {
+            return UiTypeOutcome.Failed("Target node is neither editable nor focused")
+        }
+
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
@@ -647,8 +699,20 @@ class SilentExecAccessibilityService : AccessibilityService() {
         if (!typed) {
             typed = ShizukuInputFallback.inputText(applicationContext, text)
         }
+        if (!typed) {
+            return UiTypeOutcome.Failed("ACTION_SET_TEXT returned false for '$text'")
+        }
 
-        if (typed && pressEnter) {
+        // Verify node text reflects input (allow password masking or non-empty match)
+        node.refresh()
+        val actualText = node.text?.toString().orEmpty()
+        if (!node.isPassword && text.isNotEmpty() &&
+            !actualText.contains(text, ignoreCase = true)
+        ) {
+            return UiTypeOutcome.Failed("Text verification mismatch: expected '$text', got '$actualText'")
+        }
+
+        if (pressEnter) {
             var submitted = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 submitted = runCatching {
@@ -656,7 +720,6 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 }.getOrDefault(false)
             }
             if (!submitted) {
-                // Attempt to trigger search/send button if visible
                 fun tryClickSendOrSearch(n: AccessibilityNodeInfo?) {
                     if (n == null || submitted) return
                     val desc = normalizeText(n.contentDescription?.toString() ?: "")
@@ -677,7 +740,7 @@ class SilentExecAccessibilityService : AccessibilityService() {
             }
         }
 
-        return typed
+        return UiTypeOutcome.Typed(actualText = actualText.ifEmpty { text }, detail = "Typed '$text'${if (pressEnter) " + Enter" else ""}")
     }
 
     /**
@@ -803,6 +866,7 @@ class SilentExecAccessibilityService : AccessibilityService() {
 
     companion object {
         const val VISION_FALLBACK_NODE_THRESHOLD = 3
+        val lastAccessibilityEventAtMs = AtomicLong(0L)
         private var instance: WeakReference<SilentExecAccessibilityService> = WeakReference(null)
 
         fun get(): SilentExecAccessibilityService? = instance.get()
