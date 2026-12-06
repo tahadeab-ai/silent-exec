@@ -105,7 +105,12 @@ class V570ReliabilityAndOrchestratorTest {
         val fakeRuntime = object : ModelRuntimeEngine {
             override val runtimeType = ModelRuntimeType.LLAMA_CPP
             override val engineName = "FakeRuntime"
-            override val capabilities = RuntimeCapabilities()
+            override val capabilities = RuntimeCapabilities(
+                supportsStreaming = true,
+                supportsVision = false,
+                supportsToolCalling = true,
+                supportsLocalLoad = true
+            )
             override fun isLoaded() = true
             override fun activeContextLimit() = 4096
             override fun modelMaxContext() = 4096
