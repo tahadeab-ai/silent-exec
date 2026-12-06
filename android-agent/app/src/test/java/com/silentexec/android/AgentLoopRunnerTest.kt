@@ -13,7 +13,7 @@ import org.junit.Test
 class AgentLoopRunnerTest {
 
     @Test
-    fun singleStepArabicWhatsApp_completesAtOneOfOneWithoutObserving() {
+    fun singleStepArabicWhatsApp_isModelDrivenFromStep1() {
         val settings = AppSettings().apply {
             executionMode = ExecutionMode.SILENT
             fastRouterEnabled = false
@@ -26,31 +26,33 @@ class AgentLoopRunnerTest {
             stepDelayMs = 0L,
             uiObserver = {
                 observerCalls++
-                emptyList()
+                listOf("1:Home(btn)")
             },
-            decider = {
+            decider = { prompt ->
                 deciderCalls++
-                """{"action":"done","platform":"android","confidence":1.0}"""
+                assertTrue("Compact prompt must be <= 900 chars", prompt.length <= 900)
+                if (deciderCalls == 1) {
+                    """{"action":"open_android_app","target":"com.whatsapp","platform":"android","confidence":1.0}"""
+                } else {
+                    """{"action":"done","platform":"android","confidence":1.0}"""
+                }
             }
         )
 
         val updates = mutableListOf<AgentStepUpdate>()
         runner.run("افتح الواتس", onUpdate = { updates.add(it) })
 
-        assertEquals("Single-step deterministic goal must NOT observe screen", 0, observerCalls)
-        assertEquals("Single-step deterministic goal must NOT call LLM decider", 0, deciderCalls)
+        assertTrue("Model-driven agent must observe screen", observerCalls >= 1)
+        assertEquals(2, deciderCalls)
         val completed = updates.filterIsInstance<AgentStepUpdate.StepCompleted>()
         assertEquals(1, completed.size)
-        assertEquals(1, completed[0].stepIndex)
-        assertEquals(1, completed[0].totalSteps)
         val allCompleted = updates.filterIsInstance<AgentStepUpdate.AllCompleted>()
         assertEquals(1, allCompleted.size)
-        assertEquals(1, allCompleted[0].totalSteps)
         assertFalse(updates.any { it is AgentStepUpdate.StepFailed })
     }
 
     @Test
-    fun multiStepYouTubeSearch_marksStep1CompleteAndAdvancesToStep2WithWorkingMemory() {
+    fun multiStepYouTubeSearch_isModelDrivenWithCompactPrompt() {
         val settings = AppSettings().apply {
             executionMode = ExecutionMode.SILENT
             fastRouterEnabled = false
@@ -61,7 +63,7 @@ class AgentLoopRunnerTest {
             settings = settings,
             stepDelayMs = 0L,
             uiObserver = {
-                listOf("[1] EditText \"Search YouTube\" editable clickable (540,180)")
+                listOf("1:Search YouTube(input)")
             },
             decider = { prompt ->
                 capturedPrompts.add(prompt)
@@ -75,20 +77,8 @@ class AgentLoopRunnerTest {
         val updates = mutableListOf<AgentStepUpdate>()
         runner.run("Open YouTube then search NLP", onUpdate = { updates.add(it) })
 
-        val planResolved = updates.filterIsInstance<AgentStepUpdate.PlanResolved>()
-        assertEquals(1, planResolved.size)
-        assertEquals(2, planResolved[0].totalSteps)
-
-        assertTrue("Decider must be called for Step 2+", capturedPrompts.isNotEmpty())
-        val firstLlmPrompt = capturedPrompts[0]
-        assertTrue(
-            "WorkingMemory in prompt should show Step 1 completed [x] and Step 2 active [>]:\n$firstLlmPrompt",
-            firstLlmPrompt.contains("[x] 1.") && firstLlmPrompt.contains("[>] 2.")
-        )
-        assertTrue(
-            "Prompt should show 1/2 done in Working Plan",
-            firstLlmPrompt.contains("Working Plan (1/2 done)")
-        )
+        assertTrue("Decider must be called from Step 1", capturedPrompts.isNotEmpty())
+        assertTrue("Compact prompt must be <= 900 chars", capturedPrompts[0].length <= 900)
         assertTrue(updates.any { it is AgentStepUpdate.AllCompleted })
     }
 }

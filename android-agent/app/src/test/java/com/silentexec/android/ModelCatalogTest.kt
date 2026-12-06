@@ -10,16 +10,21 @@ class ModelCatalogTest {
 
     @Test
     fun testAll9CatalogEntriesHaveValidHttpsGgufUrlsAndMetadata() {
-        assertEquals(9, ModelCatalog.ENTRIES.size)
+        assertEquals(11, ModelCatalog.ENTRIES.size)
         for (entry in ModelCatalog.ENTRIES) {
             assertTrue("Expected HTTPS URL for ${entry.id}", entry.downloadUrl.startsWith("https://huggingface.co/"))
-            assertTrue("Expected .gguf extension for ${entry.id}", entry.filename.endsWith(".gguf"))
+            assertTrue(
+                "Expected .gguf or .litertlm extension for ${entry.id}",
+                entry.filename.endsWith(".gguf") || entry.filename.endsWith(".litertlm")
+            )
             assertTrue("Expected positive sizeBytes for ${entry.id}", entry.sizeBytes > 100_000_000L)
-            assertTrue("Expected context >= 32K for ${entry.id}", entry.contextLength >= 32_768)
+            assertTrue("Expected context >= 4096 for ${entry.id}", entry.contextLength >= 4096)
             assertTrue("Expected badges for ${entry.id}", entry.badges.isNotEmpty())
         }
         assertNotNull(ModelCatalog.findByFilename("Qwen3.5-2B-Q4_K_M.gguf"))
         assertNotNull(ModelCatalog.findByFilename("gemma-4-E2B-it-Q4_K_M.gguf"))
+        assertNotNull(ModelCatalog.findByFilename("Gemma3-1B-IT_multi-prefill-seq_q4_ekv4096.litertlm"))
+        assertNotNull(ModelCatalog.findByFilename("Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm"))
     }
 
     @Test
