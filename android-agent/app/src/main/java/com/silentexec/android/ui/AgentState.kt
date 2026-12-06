@@ -105,7 +105,7 @@ data class ModelCardState(
 )
 
 class AgentUiState {
-    var activeTab by mutableStateOf(AgentTab.AGENT)
+    var activeTab by mutableStateOf(AgentTab.CHAT)
     var isArabic by mutableStateOf(true)
     var themeMode by mutableStateOf(ThemeMode.SYSTEM)
     var executionMode by mutableStateOf(ExecutionMode.SILENT)

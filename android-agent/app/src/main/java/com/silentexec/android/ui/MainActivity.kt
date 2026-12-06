@@ -55,6 +55,8 @@ import com.silentexec.android.core.TokenBatcher
 import com.silentexec.android.ui.components.EngineSwitcherSheet
 import com.silentexec.android.ui.components.PermissionsHubSheet
 import com.silentexec.android.ui.components.SkillsManagerSheet
+import com.silentexec.android.ui.components.VoiceModeOverlay
+import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.AgentTraceEvent
 import com.silentexec.android.exec.AndroidActionExecutor
@@ -117,6 +119,7 @@ class MainActivity : AppCompatActivity() {
     private val liteRtLmRuntime = LiteRtLmRuntime()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val modelLoadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var voiceController: VoiceController? = null
 
     private fun activeRuntimeEngine(): ModelRuntimeEngine {
         return when {
@@ -193,6 +196,15 @@ class MainActivity : AppCompatActivity() {
         modelDownloader = ModelDownloader(this)
         appUpdater = AppUpdater(this, releaseClient)
         overlayController = LiveOverlayController(this)
+        voiceController = VoiceController(this) { transcript ->
+            mainHandler.post {
+                if (chatState.isAgentMode) {
+                    runAgentGoal(transcript)
+                } else {
+                    sendChatMessage(transcript)
+                }
+            }
+        }
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
 
         syncStateFromSettings()
@@ -330,7 +342,9 @@ class MainActivity : AppCompatActivity() {
                         settings.bridgeToken = uiState.bridgeToken.trim()
                     },
                     onCheckForUpdate = { checkForAppUpdate() },
-                    onInstallUpdate = { downloadAndInstallAppUpdate() }
+                    onInstallUpdate = { downloadAndInstallAppUpdate() },
+                    voiceController = voiceController,
+                    onReadAloud = { text -> voiceController?.speak(text) }
                 )
             }
         }
@@ -383,6 +397,7 @@ class MainActivity : AppCompatActivity() {
         activeAgentJob = null
         activeEngine?.cancel()
         voiceInputHelper?.destroy()
+        voiceController?.destroy()
         overlayController.hide()
         llamaEngine.unload()
     }
@@ -699,16 +714,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onVoiceButtonClicked() {
-        if (uiState.isListening) {
-            voiceInputHelper?.stopListening()
-            uiState.isListening = false
-            return
-        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
-        startVoiceListening()
+        voiceController?.let { vc ->
+            vc.state.isOverlayOpen = true
+            vc.startListening(uiState.isArabic)
+        } ?: startVoiceListening()
     }
 
     private fun startVoiceListening() {
@@ -1510,6 +1523,10 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
                         persistCurrentChatSession()
+                        val vc = voiceController
+                        if (vc != null && vc.state.isOverlayOpen && vc.state.autoSpeakEnabled && finalAnswer.isNotBlank()) {
+                            vc.speak(finalAnswer)
+                        }
                     },
                     onFailure = { err ->
                         val errMsg = err.message ?: "Chat inference failed"
@@ -1588,11 +1605,14 @@ private fun SilentExecApp(
     onDismissResumableTask: () -> Unit,
     onSaveBridgeConfig: () -> Unit,
     onCheckForUpdate: () -> Unit,
-    onInstallUpdate: () -> Unit
+    onInstallUpdate: () -> Unit,
+    voiceController: VoiceController? = null,
+    onReadAloud: (String) -> Unit = {}
 ) {
     val ar = state.isArabic
     var showSkillsSheet by remember { mutableStateOf(false) }
     var skillsList by remember { mutableStateOf(SkillRegistry.listSkills()) }
+    androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         bottomBar = {
             NavigationBar(
@@ -1607,17 +1627,10 @@ private fun SilentExecApp(
                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 NavigationBarItem(
-                    selected = state.activeTab == AgentTab.CHAT,
+                    selected = state.activeTab == AgentTab.CHAT || state.activeTab == AgentTab.AGENT,
                     onClick = { state.activeTab = AgentTab.CHAT },
                     icon = { Icon(Icons.Default.ChatBubbleOutline, contentDescription = null) },
                     label = { Text(if (ar) "محادثة" else "Chat") },
-                    colors = navItemColors
-                )
-                NavigationBarItem(
-                    selected = state.activeTab == AgentTab.AGENT,
-                    onClick = { state.activeTab = AgentTab.AGENT },
-                    icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
-                    label = { Text(if (ar) "الوكيل" else "Agent") },
                     colors = navItemColors
                 )
                 NavigationBarItem(
@@ -1638,50 +1651,42 @@ private fun SilentExecApp(
         }
     ) { innerPadding ->
         when (state.activeTab) {
-            AgentTab.CHAT -> ChatScreen(
-                agentState = state,
-                chatState = chatState,
-                onOpenEngineSwitcher = { state.showEngineSwitcherSheet = true },
-                onSendMessage = onSendChatMessage,
-                onStopStreaming = onStopChatStreaming,
-                onRegenerateMessage = onRegenerateChatMessage,
-                onNewChat = onNewChat,
-                onSelectSession = onSelectChatSession,
-                onDeleteSession = onDeleteChatSession,
-                onClearSessions = onClearChatSessions,
-                onVoiceClick = onVoiceClick,
-                onCopyText = onCopyText,
-                onAttachDocument = onAttachDocument,
-                onAttachImage = onAttachImage,
-                onRemoveAttachment = onRemoveAttachment,
-                onSetThinkingMode = onSetThinkingMode,
-                onSetContextWindow = onSetContextWindow,
-                onSetMaxOutputTokens = onSetMaxOutputTokens,
-                onSetKvCacheQuant = onSetKvCacheQuant,
-                onSetTemperature = onSetTemperature,
-                onSetSystemPrompt = onSetSystemPrompt,
-                onOpenSkillsManager = {
-                    skillsList = SkillRegistry.listSkills()
-                    showSkillsSheet = true
-                },
-                modifier = Modifier.padding(innerPadding)
-            )
-            AgentTab.AGENT -> AgentScreen(
-                state = state,
-                onOpenModels = { state.showEngineSwitcherSheet = true },
-                onOpenAccessibility = onOpenAccessibility,
-                onRequestShizuku = onRequestShizuku,
-                onOpenPermissionsHub = { state.showPermissionsHub = true },
-                onResumeInterruptedTask = onResumeInterruptedTask,
-                onDismissResumableTask = onDismissResumableTask,
-                onCopyDiagnosticReport = onCopyDiagnosticReport,
-                onDismissCrashBanner = onClearCrashLog,
-                onNewSession = onNewSession,
-                onSendGoal = onSendGoal,
-                onStop = onStop,
-                onVoiceClick = onVoiceClick,
-                modifier = Modifier.padding(innerPadding)
-            )
+            AgentTab.CHAT, AgentTab.AGENT -> {
+                if (state.activeTab == AgentTab.AGENT && !chatState.isAgentMode) {
+                    chatState.isAgentMode = true
+                }
+                ChatScreen(
+                    agentState = state,
+                    chatState = chatState,
+                    onOpenEngineSwitcher = { state.showEngineSwitcherSheet = true },
+                    onSendMessage = onSendChatMessage,
+                    onStopStreaming = onStopChatStreaming,
+                    onRegenerateMessage = onRegenerateChatMessage,
+                    onNewChat = onNewChat,
+                    onSelectSession = onSelectChatSession,
+                    onDeleteSession = onDeleteChatSession,
+                    onClearSessions = onClearChatSessions,
+                    onVoiceClick = onVoiceClick,
+                    onCopyText = onCopyText,
+                    onAttachDocument = onAttachDocument,
+                    onAttachImage = onAttachImage,
+                    onRemoveAttachment = onRemoveAttachment,
+                    onSetThinkingMode = onSetThinkingMode,
+                    onSetContextWindow = onSetContextWindow,
+                    onSetMaxOutputTokens = onSetMaxOutputTokens,
+                    onSetKvCacheQuant = onSetKvCacheQuant,
+                    onSetTemperature = onSetTemperature,
+                    onSetSystemPrompt = onSetSystemPrompt,
+                    onOpenSkillsManager = {
+                        skillsList = SkillRegistry.listSkills()
+                        showSkillsSheet = true
+                    },
+                    onSendAgentGoal = onSendGoal,
+                    onStopAgent = onStop,
+                    onReadAloud = onReadAloud,
+                    modifier = Modifier.padding(innerPadding)
+                )
+            }
             AgentTab.MODELS -> ModelsProvidersScreen(
                 state = state,
                 onSelectPreset = onSelectPreset,
@@ -1782,5 +1787,13 @@ private fun SilentExecApp(
                 onDismiss = { showSkillsSheet = false }
             )
         }
+    }
+    if (voiceController != null && voiceController.state.isOverlayOpen) {
+        VoiceModeOverlay(
+            voiceController = voiceController,
+            isArabic = ar,
+            onClose = { voiceController.state.isOverlayOpen = false }
+        )
+    }
     }
 }

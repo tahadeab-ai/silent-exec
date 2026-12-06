@@ -106,10 +106,13 @@ import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.ChatUiState
 import com.silentexec.android.ui.SmartScrollLatch
+import com.silentexec.android.ui.components.AmbientRadialGlow
 import com.silentexec.android.ui.components.ChatParametersSheet
 import com.silentexec.android.ui.components.ContextUsageBar
+import com.silentexec.android.ui.components.LiveAgentMissionCard
 import com.silentexec.android.ui.components.LtrTechnicalBanner
 import com.silentexec.android.ui.components.ProChatMessageItem
+import com.silentexec.android.ui.components.springPressScale
 import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.ui.theme.SilentExecColors
 import kotlinx.coroutines.launch
@@ -140,6 +143,9 @@ fun ChatScreen(
     onSetTemperature: (Float) -> Unit = {},
     onSetSystemPrompt: (String) -> Unit = {},
     onOpenSkillsManager: () -> Unit = {},
+    onSendAgentGoal: (String) -> Unit = {},
+    onStopAgent: () -> Unit = {},
+    onReadAloud: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ar = agentState.isArabic
@@ -481,11 +487,17 @@ fun ChatScreen(
 
         // Message Stream or 4-Card Empty Starter Grid
         Box(modifier = Modifier.weight(1f)) {
-            if (chatState.messages.isEmpty()) {
+            AmbientRadialGlow(
+                isActive = chatState.isStreaming || agentState.isRunning || agentState.isListening
+            )
+            val hasAgentCard = agentState.isRunning || agentState.traceItems.isNotEmpty()
+            if (chatState.messages.isEmpty() && !hasAgentCard) {
                 EmptyChatStarterGrid(
                     isArabic = ar,
                     onPickStarter = { prompt ->
-                        if (!chatState.isStreaming) onSendMessage(prompt)
+                        if (!chatState.isStreaming && !agentState.isRunning) {
+                            if (chatState.isAgentMode) onSendAgentGoal(prompt) else onSendMessage(prompt)
+                        }
                     }
                 )
             } else {
@@ -504,8 +516,17 @@ fun ChatScreen(
                                 clipboard.setText(AnnotatedString(text))
                                 onCopyText(text)
                             },
-                            onRegenerate = { onRegenerateMessage(msg.id) }
+                            onRegenerate = { onRegenerateMessage(msg.id) },
+                            onSpeak = onReadAloud
                         )
+                    }
+                    if (hasAgentCard) {
+                        item(key = "live_agent_mission_card") {
+                            LiveAgentMissionCard(
+                                agentState = agentState,
+                                onStopAgent = onStopAgent
+                            )
+                        }
                     }
                 }
             }
@@ -630,16 +651,16 @@ fun ChatScreen(
         }
 
         // Modern Tonal Capsule Composer Bar
-        val composerBorderColor = if (composerFocused) Color(0xFF3B82F6).copy(alpha = 0.65f) else Color(0xFF243045)
+        val composerBorderColor = if (composerFocused) DesignTokens.IndigoAccent.copy(alpha = 0.70f) else DesignTokens.GlassBorder
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Surface(
-                color = Color(0xFF151D2B),
+                color = DesignTokens.GlassCard,
                 shape = RoundedCornerShape(26.dp),
-                border = BorderStroke(1.dp, composerBorderColor),
+                border = BorderStroke(DesignTokens.HairlineBorder, composerBorderColor),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
@@ -662,9 +683,14 @@ fun ChatScreen(
                             keyboardActions = KeyboardActions(
                                 onSend = {
                                     val text = chatState.composerText.trim()
-                                    if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) && !chatState.isStreaming) {
+                                    val busy = chatState.isStreaming || agentState.isRunning
+                                    if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) && !busy) {
                                         chatState.composerText = ""
-                                        onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
+                                        if (chatState.isAgentMode) {
+                                            onSendAgentGoal(text)
+                                        } else {
+                                            onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
+                                        }
                                     }
                                 }
                             ),
@@ -672,7 +698,12 @@ fun ChatScreen(
                                 Box(modifier = Modifier.fillMaxWidth()) {
                                     if (chatState.composerText.isEmpty()) {
                                         Text(
-                                            text = if (ar) "اكتب رسالتك هنا..." else "Message SilentExec...",
+                                            text = when {
+                                                chatState.isAgentMode && ar -> "أمر الوكيل للتحكم بالجهاز..."
+                                                chatState.isAgentMode -> "Command Agent to control phone..."
+                                                ar -> "اكتب رسالتك هنا..."
+                                                else -> "Message SilentExec..."
+                                            },
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                                         )
@@ -736,11 +767,12 @@ fun ChatScreen(
                             Surface(
                                 onClick = { onSetThinkingMode(!thinkActive) },
                                 shape = RoundedCornerShape(16.dp),
-                                color = if (thinkActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF1E293B),
+                                color = if (thinkActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else DesignTokens.GlassCard,
                                 border = BorderStroke(
-                                    1.dp,
-                                    if (thinkActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else Color(0xFF2D3B52)
-                                )
+                                    DesignTokens.HairlineBorder,
+                                    if (thinkActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else DesignTokens.GlassBorder
+                                ),
+                                modifier = Modifier.springPressScale()
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -757,6 +789,42 @@ fun ChatScreen(
                                         text = if (ar) "تفكير" else "Think",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (thinkActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            // Chat <-> Agent mode toggle pill
+                            val agentActive = chatState.isAgentMode
+                            Surface(
+                                onClick = { chatState.isAgentMode = !agentActive },
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (agentActive) DesignTokens.IndigoAccent.copy(alpha = 0.22f) else DesignTokens.GlassCard,
+                                border = BorderStroke(
+                                    DesignTokens.HairlineBorder,
+                                    if (agentActive) DesignTokens.VioletAccent.copy(alpha = 0.7f) else DesignTokens.GlassBorder
+                                ),
+                                modifier = Modifier.springPressScale()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = if (agentActive) DesignTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (agentActive) {
+                                            if (ar) "الوكيل" else "Agent"
+                                        } else {
+                                            if (ar) "محادثة" else "Chat"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (agentActive) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (agentActive) DesignTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -780,14 +848,19 @@ fun ChatScreen(
                             }
 
                             val canSend = chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty()
-                            if (chatState.isStreaming) {
+                            val isBusy = chatState.isStreaming || agentState.isRunning
+                            if (isBusy) {
                                 FilledIconButton(
-                                    onClick = onStopStreaming,
+                                    onClick = {
+                                        if (agentState.isRunning) onStopAgent() else onStopStreaming()
+                                    },
                                     colors = IconButtonDefaults.filledIconButtonColors(
                                         containerColor = SilentExecColors.Error
                                     ),
                                     shape = CircleShape,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .springPressScale()
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Stop,
@@ -802,12 +875,18 @@ fun ChatScreen(
                                         val text = chatState.composerText.trim()
                                         if (canSend) {
                                             chatState.composerText = ""
-                                            onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
+                                            if (chatState.isAgentMode) {
+                                                onSendAgentGoal(text)
+                                            } else {
+                                                onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
+                                            }
                                         }
                                     },
                                     enabled = canSend,
                                     shape = CircleShape,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .springPressScale()
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.Send,

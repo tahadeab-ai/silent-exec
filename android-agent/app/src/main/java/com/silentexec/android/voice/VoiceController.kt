@@ -1,0 +1,229 @@
+package com.silentexec.android.voice
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import java.util.Locale
+
+enum class VoicePhase {
+    IDLE,
+    LISTENING,
+    PAUSED_GENERATING,
+    SPEAKING
+}
+
+class VoiceUiState {
+    var isOverlayOpen by mutableStateOf(false)
+    var phase by mutableStateOf(VoicePhase.IDLE)
+    var rmsAmplitude by mutableStateOf(0f)
+    var liveTranscript by mutableStateOf("")
+    var autoSpeakEnabled by mutableStateOf(true)
+    var speechRate by mutableStateOf(1.0f)
+    var selectedVoiceName by mutableStateOf("")
+    var errorMessage by mutableStateOf<String?>(null)
+}
+
+/**
+ * Full-duplex Voice Controller handling Android SpeechRecognizer (with live RMS amplitude
+ * and partial transcripts) and bilingual Arabic/English TextToSpeech output.
+ */
+class VoiceController(
+    private val context: Context,
+    val state: VoiceUiState = VoiceUiState(),
+    private val onFinalTranscript: (String) -> Unit
+) {
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    @Volatile
+    private var ttsReady: Boolean = false
+
+    init {
+        runCatching {
+            tts = TextToSpeech(context.applicationContext) { status ->
+                ttsReady = (status == TextToSpeech.SUCCESS)
+                if (ttsReady) {
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            state.phase = VoicePhase.SPEAKING
+                        }
+
+                        override fun onDone(utteranceId: String?) {
+                            if (state.phase == VoicePhase.SPEAKING) {
+                                state.phase = VoicePhase.IDLE
+                            }
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            if (state.phase == VoicePhase.SPEAKING) {
+                                state.phase = VoicePhase.IDLE
+                            }
+                        }
+                    })
+                }
+            }
+        }
+    }
+
+    fun startListening(preferArabic: Boolean) {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            state.errorMessage = if (preferArabic) "التعرف الصوتي غير متوفر على الجهاز" else "Speech recognition not available"
+            return
+        }
+        stopSpeaking()
+        destroyRecognizer()
+        state.errorMessage = null
+        state.liveTranscript = ""
+        state.rmsAmplitude = 0f
+        state.phase = VoicePhase.LISTENING
+
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+        speechRecognizer = recognizer
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {
+                // Normalize typical SpeechRecognizer rmsdB (-2..10) into 0f..1f
+                state.rmsAmplitude = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+            }
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {
+                state.rmsAmplitude = 0f
+            }
+
+            override fun onError(error: Int) {
+                state.rmsAmplitude = 0f
+                if (state.phase == VoicePhase.LISTENING) {
+                    state.phase = VoicePhase.IDLE
+                }
+                state.errorMessage = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH -> if (preferArabic) "لم يتم التعرف على كلام" else "No speech match"
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> if (preferArabic) "انتهى وقت الاستماع" else "Speech timeout"
+                    else -> "Voice error ($error)"
+                }
+            }
+
+            override fun onResults(results: Bundle?) {
+                state.rmsAmplitude = 0f
+                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    state.liveTranscript = text
+                    state.phase = VoicePhase.PAUSED_GENERATING
+                    onFinalTranscript(text)
+                } else {
+                    state.phase = VoicePhase.IDLE
+                }
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+                if (!partial.isNullOrEmpty()) {
+                    state.liveTranscript = partial
+                }
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+
+        val targetLang = if (preferArabic) "ar-SA" else Locale.getDefault().toLanguageTag()
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, targetLang)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, targetLang)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        recognizer.startListening(intent)
+    }
+
+    fun stopListening() {
+        runCatching { speechRecognizer?.stopListening() }
+        state.rmsAmplitude = 0f
+        if (state.phase == VoicePhase.LISTENING) {
+            state.phase = VoicePhase.IDLE
+        }
+    }
+
+    fun setPausedForGeneration() {
+        stopListening()
+        state.phase = VoicePhase.PAUSED_GENERATING
+    }
+
+    fun speak(rawText: String) {
+        val clean = stripMarkdownForSpeech(rawText)
+        if (clean.isBlank() || !ttsReady) {
+            if (state.phase == VoicePhase.PAUSED_GENERATING) state.phase = VoicePhase.IDLE
+            return
+        }
+        val engine = tts ?: return
+        val locale = detectLocale(clean)
+        engine.language = locale
+        engine.setSpeechRate(state.speechRate.coerceIn(0.75f, 1.75f))
+        if (state.selectedVoiceName.isNotBlank()) {
+            engine.voices?.firstOrNull { it.name == state.selectedVoiceName }?.let { engine.voice = it }
+        }
+        state.phase = VoicePhase.SPEAKING
+        engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "silentexec_${System.currentTimeMillis()}")
+    }
+
+    fun stopSpeaking() {
+        runCatching { tts?.stop() }
+        if (state.phase == VoicePhase.SPEAKING) {
+            state.phase = VoicePhase.IDLE
+        }
+    }
+
+    fun availableVoices(): List<Voice> {
+        if (!ttsReady) return emptyList()
+        return runCatching {
+            tts?.voices?.filter { it.locale.language == "ar" || it.locale.language == "en" }?.sortedBy { it.name }
+                ?: emptyList()
+        }.getOrDefault(emptyList())
+    }
+
+    private fun destroyRecognizer() {
+        runCatching { speechRecognizer?.destroy() }
+        speechRecognizer = null
+    }
+
+    fun destroy() {
+        destroyRecognizer()
+        runCatching {
+            tts?.stop()
+            tts?.shutdown()
+        }
+        tts = null
+        ttsReady = false
+    }
+
+    companion object {
+        private val ARABIC_REGEX = Regex("[\\u0600-\\u06FF]")
+
+        fun detectLocale(text: String): Locale {
+            return if (ARABIC_REGEX.containsMatchIn(text)) Locale("ar") else Locale.US
+        }
+
+        fun stripMarkdownForSpeech(raw: String): String {
+            return raw
+                .replace(Regex("```[\\s\\S]*?```"), " code block omitted. ")
+                .replace(Regex("`([^`]+)`"), "$1")
+                .replace(Regex("!\\[[^\\]]*\\]\\([^)]*\\)"), "")
+                .replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
+                .replace(Regex("\\$\\$[\\s\\S]*?\\$\\$"), " formula ")
+                .replace(Regex("\\$([^$]+)\\$"), "$1")
+                .replace(Regex("^#{1,6}\\s*", RegexOption.MULTILINE), "")
+                .replace(Regex("[*_~>]"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+        }
+    }
+}

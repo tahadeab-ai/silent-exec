@@ -122,6 +122,7 @@ class ChatUiState {
     var composerText by mutableStateOf("")
     var isStreaming by mutableStateOf(false)
     var isModelLoading by mutableStateOf(false)
+    var isAgentMode by mutableStateOf(false)
     var showSessionSwitcher by mutableStateOf(false)
     var showParametersSheet by mutableStateOf(false)
     var contextWindowSize by mutableStateOf(AppSettings.DEFAULT_CONTEXT_WINDOW_SIZE)

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -269,7 +270,8 @@ fun ProChatMessageItem(
     isArabic: Boolean,
     isStreamingGlobal: Boolean,
     onCopy: (String) -> Unit,
-    onRegenerate: () -> Unit
+    onRegenerate: () -> Unit,
+    onSpeak: (String) -> Unit = {}
 ) {
     when (message.role) {
         ChatRole.USER -> {
@@ -452,6 +454,17 @@ fun ProChatMessageItem(
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
                                     contentDescription = if (isArabic) "إعادة توليد" else "Regenerate",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { onSpeak(message.content) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = if (isArabic) "قراءة بصوت عالٍ" else "Read Aloud",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(15.dp)
                                 )

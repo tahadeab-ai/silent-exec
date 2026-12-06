@@ -20,11 +20,12 @@ import androidx.compose.ui.unit.sp
 import com.silentexec.android.core.ThemeMode
 
 object SilentExecColors {
-    val CanvasDark = Color(0xFF090B10)
-    val ElevatedCardDark = Color(0xFF11151E)
-    val SubtleBorderDark = Color(0xFF1E2536)
-    val SurfacePillDark = Color(0xFF19202E)
-    val PrimaryAccent = Color(0xFF3B82F6)
+    val CanvasDark = Color(0xFF05070B)
+    val ElevatedCardDark = Color(0xFF10131C)
+    val SubtleBorderDark = Color(0xFF1E2433)
+    val SurfacePillDark = Color(0xFF161B28)
+    val PrimaryAccent = Color(0xFF6366F1)
+    val PrimaryAccentBright = Color(0xFF818CF8)
     val Success = Color(0xFF10B981)
     val Warning = Color(0xFFF59E0B)
     val Error = Color(0xFFEF4444)
@@ -35,12 +36,12 @@ object SilentExecColors {
 private val DarkColors = darkColorScheme(
     primary = SilentExecColors.PrimaryAccent,
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFF1E3A5F),
-    onPrimaryContainer = Color(0xFFDBEAFE),
-    secondary = SilentExecColors.PrimaryAccent,
+    primaryContainer = Color(0xFF1E1F3A),
+    onPrimaryContainer = Color(0xFFE0E7FF),
+    secondary = SilentExecColors.PrimaryAccentBright,
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFF1E293B),
-    onSecondaryContainer = Color(0xFFDBEAFE),
+    secondaryContainer = Color(0xFF161B28),
+    onSecondaryContainer = Color(0xFFE0E7FF),
     tertiary = SilentExecColors.Warning,
     onTertiary = Color(0xFF2B1900),
     background = SilentExecColors.CanvasDark,
@@ -57,14 +58,14 @@ private val DarkColors = darkColorScheme(
 )
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF0284C7),
+    primary = Color(0xFF4F46E5),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFE0F2FE),
-    onPrimaryContainer = Color(0xFF0C4A6E),
-    secondary = Color(0xFF059669),
+    primaryContainer = Color(0xFFE0E7FF),
+    onPrimaryContainer = Color(0xFF1E1B4B),
+    secondary = Color(0xFF6366F1),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFD1FAE5),
-    onSecondaryContainer = Color(0xFF064E3B),
+    secondaryContainer = Color(0xFFEEF2FF),
+    onSecondaryContainer = Color(0xFF312E81),
     tertiary = Color(0xFFD97706),
     background = Color(0xFFF8FAFC),
     onBackground = Color(0xFF0F172A),

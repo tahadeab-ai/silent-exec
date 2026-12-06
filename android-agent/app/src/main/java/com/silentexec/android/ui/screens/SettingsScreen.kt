@@ -37,11 +37,18 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.silentexec.android.BuildConfig
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.PerformanceMetrics
 import com.silentexec.android.core.SkillRegistry
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.ui.AgentUiState
@@ -93,6 +101,12 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val ar = state.isArabic
+    var selectedTier by remember { mutableStateOf(0) } // 0=Simple, 1=Advanced, 2=Developer
+    val tierLabels = if (ar) {
+        listOf("بسيط", "متقدم", "المطور")
+    } else {
+        listOf("Simple", "Advanced", "Developer")
+    }
 
     LazyColumn(
         modifier = modifier
@@ -101,6 +115,59 @@ fun SettingsScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                tierLabels.forEachIndexed { idx, label ->
+                    SegmentedButton(
+                        selected = selectedTier == idx,
+                        onClick = { selectedTier = idx },
+                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = tierLabels.size)
+                    ) {
+                        Text(label, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        if (selectedTier == 0) {
+            item {
+                Card(
+                    shape = DesignTokens.CardShape,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (ar) "النموذج ووضع التشغيل" else "Active Model & Preset",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = state.activeProviderLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = contextWindowSize <= 4096,
+                                onClick = { onSetContextWindow(4096) },
+                                label = { Text(if (ar) "السرعة (4K)" else "Speed (4K)") }
+                            )
+                            FilterChip(
+                                selected = contextWindowSize >= 8192,
+                                onClick = { onSetContextWindow(8192) },
+                                label = { Text(if (ar) "الدقة (8K+)" else "Accuracy (8K+)") }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (selectedTier == 0) {
         // 0. Permissions & System Readiness Hub Card
         item {
             val grantedCount = listOf(
@@ -189,6 +256,10 @@ fun SettingsScreen(
             }
         }
 
+        } // end Simple permissions & skills
+        }
+
+        if (selectedTier == 1) {
         // 1. Execution Engine & Thinking Mode Card
         item {
             Card(
@@ -514,6 +585,8 @@ fun SettingsScreen(
             }
         }
 
+        } // end Advanced tier
+        if (selectedTier == 0) {
         // 5. Language, Theme & Updates Card
         item {
             Card(
@@ -576,6 +649,34 @@ fun SettingsScreen(
                             onCheckedChange = onToggleDeveloperDebugOverlay
                         )
                     }
+                }
+            }
+        }
+
+        } // end Simple Language/Theme/Updates
+        if (selectedTier == 2) {
+        // 4-Metric Performance Dashboard Card
+        item {
+            Card(
+                shape = DesignTokens.CardShape,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (ar) "لوحة قياس الأداء (4 مقاييس)" else "4-Metric Performance Dashboard",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    LtrCodeBlock(
+                        text = PerformanceMetrics.formatSummary(
+                            contextSize = contextWindowSize,
+                            kvQuant = com.silentexec.android.nlp.KvCacheQuant.fromString(kvCacheQuant)
+                        )
+                    )
                 }
             }
         }
@@ -669,5 +770,6 @@ fun SettingsScreen(
                 }
             }
         }
+        } // end Developer tier
     }
 }
