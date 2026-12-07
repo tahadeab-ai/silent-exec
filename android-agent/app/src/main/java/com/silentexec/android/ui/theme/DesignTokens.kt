@@ -18,7 +18,7 @@ object DesignTokens {
     val CardShape = RoundedCornerShape(16.dp)
     val ComposerShape = RoundedCornerShape(24.dp)
     val HairlineBorder = 0.75.dp
-    val BottomNavHeight = 68.dp
+    val BottomNavHeight = 66.dp
     val ScreenHorizontalPadding = 16.dp
     val CardSpacing = 12.dp
 

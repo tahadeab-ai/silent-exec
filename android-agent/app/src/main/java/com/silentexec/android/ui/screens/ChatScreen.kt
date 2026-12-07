@@ -8,6 +8,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -171,25 +173,40 @@ fun ChatScreen(
         if (uri != null) onAttachImage(uri)
     }
 
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val bottomThresholdPx = with(density) { 80.dp.roundToPx() }
     val scrollLatch = remember { SmartScrollLatch() }
     var autoScrollEngaged by remember { mutableStateOf(true) }
+    var isProgrammaticScroll by remember { mutableStateOf(false) }
+
+    fun LazyListLayoutInfo.distanceFromBottomPx(): Int {
+        if (totalItemsCount == 0) return 0
+        val lastVisible = visibleItemsInfo.lastOrNull() ?: return Int.MAX_VALUE
+        if (lastVisible.index < totalItemsCount - 1) return Int.MAX_VALUE
+        val viewportEnd = viewportEndOffset - afterContentPadding
+        return ((lastVisible.offset + lastVisible.size) - viewportEnd).coerceAtLeast(0)
+    }
+
     val isNearBottom by remember {
         derivedStateOf {
-            val total = chatState.messages.size
-            if (total == 0) true
-            else {
-                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisible >= total - 2
-            }
+            listState.layoutInfo.distanceFromBottomPx() <= bottomThresholdPx
         }
     }
 
     LaunchedEffect(listState) {
         snapshotFlow {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            Triple(listState.isScrollInProgress, lastVisible, chatState.messages.size)
-        }.collect { (inProgress, lastVisible, total) ->
-            scrollLatch.onScrollStateChanged(inProgress, lastVisible, total)
+            Triple(
+                listState.isScrollInProgress,
+                listState.layoutInfo.distanceFromBottomPx(),
+                chatState.messages.size
+            )
+        }.collect { (inProgress, distPx, _) ->
+            scrollLatch.onScrollStateChanged(
+                isScrollInProgress = inProgress,
+                isProgrammaticScroll = isProgrammaticScroll,
+                distanceFromBottomPx = distPx,
+                thresholdPx = bottomThresholdPx
+            )
             autoScrollEngaged = scrollLatch.isAutoScrollEngaged
         }
     }
@@ -197,8 +214,23 @@ fun ChatScreen(
     val lastMsg = chatState.messages.lastOrNull()
     LaunchedEffect(chatState.messages.size, lastMsg?.content?.length, lastMsg?.reasoningContent?.length) {
         if (chatState.messages.isNotEmpty() && autoScrollEngaged) {
-            val lastIdx = chatState.messages.lastIndex
-            listState.scrollToItem(lastIdx)
+            isProgrammaticScroll = true
+            try {
+                val lastIdx = chatState.messages.lastIndex
+                val layoutInfo = listState.layoutInfo
+                val lastItemInfo = layoutInfo.visibleItemsInfo.lastOrNull { it.index == lastIdx }
+                if (lastItemInfo != null) {
+                    val delta = (lastItemInfo.offset + lastItemInfo.size) -
+                        (layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding)
+                    if (delta > 0) {
+                        listState.scrollBy(delta.toFloat())
+                    }
+                } else {
+                    listState.scrollToItem(lastIdx, Int.MAX_VALUE / 2)
+                }
+            } finally {
+                isProgrammaticScroll = false
+            }
         }
     }
 
@@ -207,7 +239,7 @@ fun ChatScreen(
         modifier = modifier.fillMaxSize(),
         drawerContent = {
             ModalDrawerSheet(
-                drawerContainerColor = Color(0xFF0E141F),
+                drawerContainerColor = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.width(304.dp)
             ) {
                 Column(
@@ -232,7 +264,7 @@ fun ChatScreen(
                                     scope.launch { drawerState.close() }
                                     onClearSessions()
                                 },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.DeleteSweep,
@@ -273,12 +305,12 @@ fun ChatScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                            unfocusedBorderColor = Color(0xFF243045)
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    HorizontalDivider(color = Color(0xFF1E293B))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
                     val filteredSessions = remember(chatState.sessions.toList(), drawerSearch) {
                         val q = drawerSearch.trim().lowercase()
@@ -318,7 +350,7 @@ fun ChatScreen(
                                     val isActive = session.id == chatState.activeSessionId
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = if (isActive) Color(0xFF1B273B) else Color.Transparent,
+                                        color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else Color.Transparent,
                                         border = if (isActive) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -350,7 +382,7 @@ fun ChatScreen(
                                             }
                                             IconButton(
                                                 onClick = { onDeleteSession(session.id) },
-                                                modifier = Modifier.size(30.dp)
+                                                modifier = Modifier.size(48.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.DeleteOutline,
@@ -616,8 +648,13 @@ fun ChatScreen(
                             scrollLatch.onJumpToLatest()
                             autoScrollEngaged = true
                             scope.launch {
-                                val lastIdx = chatState.messages.lastIndex
-                                if (lastIdx >= 0) listState.animateScrollToItem(lastIdx)
+                                isProgrammaticScroll = true
+                                try {
+                                    val lastIdx = chatState.messages.lastIndex
+                                    if (lastIdx >= 0) listState.animateScrollToItem(lastIdx, Int.MAX_VALUE / 2)
+                                } finally {
+                                    isProgrammaticScroll = false
+                                }
                             }
                         },
                         shape = CircleShape,
@@ -625,7 +662,7 @@ fun ChatScreen(
                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                         ),
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.ArrowDownward,
@@ -674,9 +711,9 @@ fun ChatScreen(
                             trailingIcon = {
                                 IconButton(
                                     onClick = { onRemoveAttachment(att.id) },
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(16.dp))
                                 }
                             }
                         )
@@ -700,14 +737,18 @@ fun ChatScreen(
         }
 
         // Modern Tonal Capsule Composer Bar
-        val composerBorderColor = if (composerFocused) DesignTokens.IndigoAccent.copy(alpha = 0.70f) else DesignTokens.GlassBorder
+        val composerBorderColor = if (composerFocused) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.70f)
+        } else {
+            MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Surface(
-                color = DesignTokens.GlassCard,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                 shape = RoundedCornerShape(26.dp),
                 border = BorderStroke(DesignTokens.HairlineBorder, composerBorderColor),
                 modifier = Modifier.fillMaxWidth()
@@ -779,7 +820,7 @@ fun ChatScreen(
                                 IconButton(
                                     onClick = { showAttachMenu = true },
                                     enabled = !chatState.isStreaming,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
@@ -816,10 +857,10 @@ fun ChatScreen(
                             Surface(
                                 onClick = { onSetThinkingMode(!thinkActive) },
                                 shape = RoundedCornerShape(16.dp),
-                                color = if (thinkActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else DesignTokens.GlassCard,
+                                color = if (thinkActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(
                                     DesignTokens.HairlineBorder,
-                                    if (thinkActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else DesignTokens.GlassBorder
+                                    if (thinkActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
                                 ),
                                 modifier = Modifier.springPressScale()
                             ) {
@@ -847,10 +888,10 @@ fun ChatScreen(
                             Surface(
                                 onClick = { chatState.isAgentMode = !agentActive },
                                 shape = RoundedCornerShape(16.dp),
-                                color = if (agentActive) DesignTokens.IndigoAccent.copy(alpha = 0.22f) else DesignTokens.GlassCard,
+                                color = if (agentActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(
                                     DesignTokens.HairlineBorder,
-                                    if (agentActive) DesignTokens.VioletAccent.copy(alpha = 0.7f) else DesignTokens.GlassBorder
+                                    if (agentActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
                                 ),
                                 modifier = Modifier.springPressScale()
                             ) {
@@ -862,7 +903,7 @@ fun ChatScreen(
                                     Icon(
                                         imageVector = Icons.Default.AutoAwesome,
                                         contentDescription = null,
-                                        tint = if (agentActive) DesignTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = if (agentActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
@@ -873,7 +914,7 @@ fun ChatScreen(
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = if (agentActive) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (agentActive) DesignTokens.VioletAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (agentActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -886,7 +927,7 @@ fun ChatScreen(
                             IconButton(
                                 onClick = onVoiceClick,
                                 enabled = !chatState.isStreaming,
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Mic,
@@ -908,7 +949,7 @@ fun ChatScreen(
                                     ),
                                     shape = CircleShape,
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(48.dp)
                                         .springPressScale()
                                 ) {
                                     Icon(
@@ -934,7 +975,7 @@ fun ChatScreen(
                                     enabled = canSend,
                                     shape = CircleShape,
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(48.dp)
                                         .springPressScale()
                                 ) {
                                     Icon(

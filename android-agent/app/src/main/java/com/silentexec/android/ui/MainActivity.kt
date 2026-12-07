@@ -184,6 +184,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        androidx.activity.enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         activeInstance = this
         settings = AppSettings(this)
@@ -537,12 +538,21 @@ class MainActivity : AppCompatActivity() {
         activeEngine = engine
         activeAgentJob?.cancel()
         activeAgentJob = lifecycleScope.launch(Dispatchers.IO) {
-            if (settings.inferenceSource == InferenceSource.OFFLINE) {
-                val future = modelLoadExecutor.submit<Boolean> { ensureLocalModelLoadedBlocking() }
-                runCatching { future.get() }
-            }
-            engine.run(clean) { event ->
-                mainHandler.post { handleAgentEvent(event) }
+            try {
+                if (settings.inferenceSource == InferenceSource.OFFLINE) {
+                    val future = modelLoadExecutor.submit<Boolean> { ensureLocalModelLoadedBlocking() }
+                    runCatching { future.get() }
+                }
+                engine.run(clean) { event ->
+                    mainHandler.post { handleAgentEvent(event) }
+                }
+            } finally {
+                if (settings.inferenceSource == InferenceSource.OFFLINE) {
+                    llamaEngine.restoreChatContextAfterAgent()
+                    mainHandler.post {
+                        chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
+                    }
+                }
             }
         }
     }
@@ -1211,8 +1221,8 @@ class MainActivity : AppCompatActivity() {
                 mainHandler.post {
                     res.fold(
                         onSuccess = { (safeCtx, warning) ->
-                            chatState.contextWindowSize = safeCtx
-                            settings.contextWindowSize = safeCtx
+                            // Never overwrite user's saved settings.contextWindowSize when RAM-clamped;
+                            // track activeEngineContextLimit as transient runtime state instead.
                             chatState.activeEngineContextLimit = safeCtx
                             chatState.activeModelMaxContext = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
                             chatState.contextWarning = warning
@@ -1241,8 +1251,8 @@ class MainActivity : AppCompatActivity() {
                 mainHandler.post {
                     res.fold(
                         onSuccess = { (safeCtx, warning) ->
-                            chatState.contextWindowSize = safeCtx
-                            settings.contextWindowSize = safeCtx
+                            // Never overwrite user's saved settings.contextWindowSize when RAM-clamped;
+                            // track activeEngineContextLimit as transient runtime state instead.
                             chatState.activeEngineContextLimit = safeCtx
                             chatState.activeModelMaxContext = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
                             chatState.contextWarning = warning
@@ -1660,7 +1670,8 @@ private fun SilentExecApp(
         bottomBar = {
             NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp
+                tonalElevation = 0.dp,
+                modifier = Modifier.height(DesignTokens.BottomNavHeight)
             ) {
                 val navItemColors = NavigationBarItemDefaults.colors(
                     selectedIconColor = MaterialTheme.colorScheme.primary,
@@ -1672,21 +1683,21 @@ private fun SilentExecApp(
                 NavigationBarItem(
                     selected = state.activeTab == AgentTab.CHAT || state.activeTab == AgentTab.AGENT,
                     onClick = { state.activeTab = AgentTab.CHAT },
-                    icon = { Icon(Icons.Default.ChatBubbleOutline, contentDescription = null) },
+                    icon = { Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(22.dp)) },
                     label = { Text(if (ar) "محادثة" else "Chat") },
                     colors = navItemColors
                 )
                 NavigationBarItem(
                     selected = state.activeTab == AgentTab.MODELS,
                     onClick = { state.activeTab = AgentTab.MODELS },
-                    icon = { Icon(Icons.Default.Hub, contentDescription = null) },
+                    icon = { Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(22.dp)) },
                     label = { Text(if (ar) "النماذج" else "Models") },
                     colors = navItemColors
                 )
                 NavigationBarItem(
                     selected = state.activeTab == AgentTab.SETTINGS,
                     onClick = { state.activeTab = AgentTab.SETTINGS },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                    icon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(22.dp)) },
                     label = { Text(if (ar) "الإعدادات" else "Settings") },
                     colors = navItemColors
                 )

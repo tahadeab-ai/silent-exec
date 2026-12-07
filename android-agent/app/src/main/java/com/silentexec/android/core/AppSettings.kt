@@ -256,14 +256,7 @@ class AppSettings(
     }
 
     fun applyTheme() {
-        runCatching {
-            val nightMode = when (themeMode) {
-                ThemeMode.DARK -> AppCompatDelegate.MODE_NIGHT_YES
-                ThemeMode.LIGHT -> AppCompatDelegate.MODE_NIGHT_NO
-                ThemeMode.SYSTEM -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
-            }
-            AppCompatDelegate.setDefaultNightMode(nightMode)
-        }
+        // Compose SilentExecTheme is the single source of truth for Light/Dark/System themeMode.
     }
 
     fun setLanguageAndApply(lang: String) {

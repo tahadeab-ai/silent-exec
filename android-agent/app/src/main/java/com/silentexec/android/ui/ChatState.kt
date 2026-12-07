@@ -95,6 +95,21 @@ class SmartScrollLatch(initialEngaged: Boolean = true) {
     var isAutoScrollEngaged: Boolean = initialEngaged
         private set
 
+    fun onScrollStateChanged(
+        isScrollInProgress: Boolean,
+        isProgrammaticScroll: Boolean,
+        distanceFromBottomPx: Int,
+        thresholdPx: Int
+    ) {
+        if (isProgrammaticScroll) return
+        val isNearBottom = distanceFromBottomPx <= thresholdPx
+        if (isScrollInProgress && !isNearBottom) {
+            isAutoScrollEngaged = false
+        } else if (isNearBottom) {
+            isAutoScrollEngaged = true
+        }
+    }
+
     fun onScrollStateChanged(isScrollInProgress: Boolean, lastVisibleIndex: Int, totalItems: Int) {
         val isNearBottom = totalItems <= 0 || lastVisibleIndex >= (totalItems - 2)
         if (isScrollInProgress && !isNearBottom) {

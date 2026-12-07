@@ -6,7 +6,12 @@ import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.CrashDiagnosticStore
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
+import java.io.BufferedInputStream
+import java.io.DataInputStream
 import java.io.File
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -55,6 +60,92 @@ class OnDeviceLlamaEngine(
             return if (maxTokens <= 0) SAFE_UNLIMITED_MOBILE_CAP else maxTokens.coerceIn(64, 8192)
         }
 
+        data class GgufKvMetadata(
+            val nLayer: Int,
+            val nHeadKv: Int,
+            val headDim: Int
+        )
+
+        /**
+         * Reads real GGUF v2/v3 header metadata (`*.block_count`, `*.attention.head_count_kv`,
+         * `*.attention.key_length`) for accurate KV-cache RAM estimation without loading the model.
+         */
+        fun readGgufKvMetadata(file: File?): GgufKvMetadata? {
+            if (file == null || !file.exists() || !file.isFile || file.length() < 24L) return null
+            return runCatching {
+                DataInputStream(BufferedInputStream(FileInputStream(file), 65536)).use { dis ->
+                    fun readUIntLE(): Int {
+                        val b = ByteArray(4)
+                        dis.readFully(b)
+                        return ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).int
+                    }
+                    fun readULongLE(): Long {
+                        val b = ByteArray(8)
+                        dis.readFully(b)
+                        return ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).long
+                    }
+                    fun readGgufString(): String {
+                        val len = readULongLE()
+                        if (len < 0 || len > 1_048_576L) throw IllegalStateException("Invalid GGUF string len $len")
+                        val bytes = ByteArray(len.toInt())
+                        dis.readFully(bytes)
+                        return String(bytes, Charsets.UTF_8)
+                    }
+                    fun readScalarValue(type: Int): Any? = when (type) {
+                        0, 1, 7 -> dis.readByte().toInt() and 0xFF
+                        2, 3 -> { val b = ByteArray(2); dis.readFully(b); ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).short.toInt() }
+                        4, 5, 6 -> readUIntLE()
+                        8 -> readGgufString()
+                        10, 11, 12 -> readULongLE()
+                        9 -> {
+                            val elemType = readUIntLE()
+                            val count = readULongLE()
+                            if (count < 0 || count > 2_000_000L) throw IllegalStateException("Invalid array count $count")
+                            for (idx in 0 until count.toInt()) readScalarValue(elemType)
+                            null
+                        }
+                        else -> throw IllegalStateException("Unknown GGUF value type $type")
+                    }
+
+                    val magic = ByteArray(4)
+                    dis.readFully(magic)
+                    if (String(magic, Charsets.US_ASCII) != "GGUF") return@use null
+                    val version = readUIntLE()
+                    if (version !in 2..3) return@use null
+                    readULongLE() // tensor_count
+                    val kvCount = readULongLE().coerceAtMost(2048L).toInt()
+
+                    var nLayer: Int? = null
+                    var nHeadKv: Int? = null
+                    var headDim: Int? = null
+                    var nHead: Int? = null
+                    var nEmbd: Int? = null
+
+                    for (i in 0 until kvCount) {
+                        val key = readGgufString()
+                        val vType = readUIntLE()
+                        val value = readScalarValue(vType)
+                        val intVal = (value as? Number)?.toInt()
+                        if (intVal != null && intVal > 0) {
+                            when {
+                                key.endsWith(".block_count") -> nLayer = intVal
+                                key.endsWith(".attention.head_count_kv") -> nHeadKv = intVal
+                                key.endsWith(".attention.key_length") -> headDim = intVal
+                                key.endsWith(".attention.head_count") -> nHead = intVal
+                                key.endsWith(".embedding_length") -> nEmbd = intVal
+                            }
+                        }
+                        if (nLayer != null && nHeadKv != null && headDim != null) break
+                    }
+
+                    val resolvedLayers = nLayer ?: return@use null
+                    val resolvedHeadsKv = nHeadKv ?: nHead ?: 8
+                    val resolvedHeadDim = headDim ?: if (nEmbd != null && nHead != null && nHead > 0) (nEmbd / nHead) else 128
+                    GgufKvMetadata(resolvedLayers, resolvedHeadsKv, resolvedHeadDim)
+                }
+            }.getOrNull()
+        }
+
         /**
          * Resolves the canonical absolute model path under filesDir/models/<fileName>.
          */
@@ -72,6 +163,15 @@ class OnDeviceLlamaEngine(
 
     @Volatile
     var configuredContextSize: Int = 4096
+
+    @Volatile
+    var activeRuntimeCtx: Int = 4096
+
+    @Volatile
+    private var savedChatContextBeforeAgent: Int? = null
+
+    @Volatile
+    private var cachedModelKvMeta: GgufKvMetadata? = null
 
     @Volatile
     var configuredKvQuant: KvCacheQuant = KvCacheQuant.Q8_0
@@ -122,6 +222,7 @@ class OnDeviceLlamaEngine(
     override fun setModelFile(modelFile: File?, threads: Int) {
         configuredModelFile = modelFile
         configuredThreads = threads
+        cachedModelKvMeta = readGgufKvMetadata(modelFile)
     }
 
     /**
@@ -175,10 +276,15 @@ class OnDeviceLlamaEngine(
     }
 
     /**
-     * Estimates KV-cache RAM in MB for a typical 1.7B-4B edge model (~28 layers, 8 KV heads * 128 dim).
+     * Estimates KV-cache RAM in MB using real GGUF metadata (`n_layer`, `n_head_kv`, `head_dim`)
+     * when available, falling back to 28 x 8 x 128 only if metadata is unavailable.
      */
     fun estimateKvCacheRamMb(nCtx: Int, kvQuant: KvCacheQuant): Long {
-        val bytesPerToken = 2.0 * 28.0 * 1024.0 * kvQuant.bytesPerElem
+        val meta = cachedModelKvMeta ?: readGgufKvMetadata(configuredModelFile)?.also { cachedModelKvMeta = it }
+        val layers = (meta?.nLayer ?: 28).toDouble()
+        val headsKv = (meta?.nHeadKv ?: 8).toDouble()
+        val headDim = (meta?.headDim ?: 128).toDouble()
+        val bytesPerToken = 2.0 * layers * headsKv * headDim * kvQuant.bytesPerElem
         return ((nCtx.toDouble() * bytesPerToken) / (1024.0 * 1024.0)).toLong().coerceAtLeast(8L)
     }
 
@@ -202,9 +308,9 @@ class OnDeviceLlamaEngine(
     }
 
     fun getActiveContextSize(): Int {
-        if (!isNativeLoaded || !isLoaded()) return configuredContextSize
-        return runCatching { nativeGetActiveCtx() }.getOrDefault(configuredContextSize).let {
-            if (it > 0) it else configuredContextSize
+        if (!isNativeLoaded || !isLoaded()) return activeRuntimeCtx
+        return runCatching { nativeGetActiveCtx() }.getOrDefault(activeRuntimeCtx).let {
+            if (it > 0) it else activeRuntimeCtx
         }
     }
 
@@ -215,12 +321,16 @@ class OnDeviceLlamaEngine(
 
     /**
      * Reloads the active GGUF model with updated context size and KV cache quantization.
+     * Preserves `configuredContextSize` (the user's requested setting) even when RAM-clamped;
+     * updates `activeRuntimeCtx` to the actual clamped runtime value.
      */
     @Synchronized
     fun reloadContextConfig(nCtx: Int, kvQuant: KvCacheQuant): Result<Pair<Int, String?>> = runCatching {
-        val (safeCtx, warning) = clampContextForAvailableRam(nCtx, kvQuant)
-        configuredContextSize = safeCtx
+        val requested = nCtx.coerceIn(512, 262144)
+        configuredContextSize = requested
         configuredKvQuant = kvQuant
+        val (safeCtx, warning) = clampContextForAvailableRam(requested, kvQuant)
+        activeRuntimeCtx = safeCtx
         val activeFile = configuredModelFile ?: return@runCatching (safeCtx to warning)
         if (isLoaded()) {
             val ok = loadModel(activeFile, configuredThreads, safeCtx, kvQuant)
@@ -233,19 +343,36 @@ class OnDeviceLlamaEngine(
     }
 
     /**
-     * Ensures Agent mode uses a fast 4096-token context on local llama.cpp instead of 16K/32K.
+     * Temporarily switches runtime `activeRuntimeCtx` to 4096 for fast Agent execution
+     * without overwriting the user's saved `configuredContextSize`.
      */
     @Synchronized
     fun ensureAgentContext4K() {
-        if (!isLoaded()) {
-            if (configuredContextSize > 4096) configuredContextSize = 4096
-            CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Active n_ctx=${configuredContextSize}")
-            return
+        if (savedChatContextBeforeAgent == null) {
+            savedChatContextBeforeAgent = configuredContextSize
         }
-        if (getActiveContextSize() > 4096) {
-            reloadContextConfig(4096, configuredKvQuant)
+        if (activeRuntimeCtx > 4096) {
+            activeRuntimeCtx = 4096
         }
-        CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Active n_ctx=${getActiveContextSize()}")
+        if (isLoaded() && getActiveContextSize() > 4096) {
+            val activeFile = configuredModelFile
+            if (activeFile != null) {
+                runCatching { loadModel(activeFile, configuredThreads, 4096, configuredKvQuant) }
+            }
+        }
+        CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Runtime n_ctx=${getActiveContextSize()} (saved=${configuredContextSize})")
+    }
+
+    /**
+     * Restores Chat's `n_ctx` automatically after an Agent run finishes.
+     */
+    @Synchronized
+    fun restoreChatContextAfterAgent() {
+        val targetChatCtx = savedChatContextBeforeAgent ?: configuredContextSize
+        savedChatContextBeforeAgent = null
+        if (activeRuntimeCtx != targetChatCtx || (isLoaded() && getActiveContextSize() != targetChatCtx)) {
+            reloadContextConfig(targetChatCtx, configuredKvQuant)
+        }
     }
 
     /**

@@ -2,8 +2,9 @@
 <resources>
     <style name="Theme.SilentExec" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="android:windowBackground">@color/bg_dark</item>
-        <item name="android:statusBarColor">@color/bg_dark</item>
-        <item name="android:navigationBarColor">@color/surface_dark</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
         <item name="colorPrimary">@color/accent_green</item>
         <item name="colorSecondary">@color/accent_blue</item>
         <item name="colorSurface">@color/surface_dark</item>

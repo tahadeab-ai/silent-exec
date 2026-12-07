@@ -405,23 +405,24 @@ fun ProChatMessageItem(
 
                 if (displayText.isNotEmpty()) {
                     if (message.isStreaming) {
-                        val splitIdx = remember(displayText.length) {
-                            displayText.lastIndexOf("\n\n")
+                        val splitIdx = remember(displayText.hashCode(), displayText.length) {
+                            MarkdownParser.findSafeStreamingSplitIndex(displayText)
                         }
                         if (splitIdx > 0) {
-                            val committedParagraphs = remember(message.id, splitIdx) {
+                            val committedParagraphs = remember(message.id, splitIdx, displayText.hashCode()) {
                                 displayText.substring(0, splitIdx)
                             }
                             val liveTailParagraph = displayText.substring(splitIdx + 2)
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 RichMarkdownContent(
                                     markdown = committedParagraphs,
-                                    cacheKey = "${message.id}_committed_${committedParagraphs.length}",
+                                    cacheKey = MarkdownParser.buildMemoKey("${message.id}_committed", committedParagraphs, isComplete = true),
                                     onCopyCode = onCopy
                                 )
                                 if (liveTailParagraph.isNotBlank()) {
                                     RichMarkdownContent(
                                         markdown = liveTailParagraph,
+                                        cacheKey = MarkdownParser.buildMemoKey("${message.id}_tail", liveTailParagraph, isComplete = false),
                                         onCopyCode = onCopy
                                     )
                                 }
@@ -429,13 +430,14 @@ fun ProChatMessageItem(
                         } else {
                             RichMarkdownContent(
                                 markdown = displayText,
+                                cacheKey = MarkdownParser.buildMemoKey(message.id, displayText, isComplete = false),
                                 onCopyCode = onCopy
                             )
                         }
                     } else {
                         RichMarkdownContent(
                             markdown = displayText,
-                            cacheKey = "${message.id}_${displayText.length}",
+                            cacheKey = MarkdownParser.buildMemoKey(message.id, displayText, isComplete = true),
                             onCopyCode = onCopy
                         )
                     }
@@ -513,6 +515,7 @@ sealed interface MdSegment {
     data class TextBlock(val text: String) : MdSegment
     data class CodeBlock(val language: String, val code: String) : MdSegment
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MdSegment
+    data class BlockquoteBlock(val text: String) : MdSegment
     data object HorizontalRule : MdSegment
 }
 
@@ -520,6 +523,47 @@ object MarkdownParser {
     private val FENCE_REGEX = Regex("```([a-zA-Z0-9_+-]*)\\n?([\\s\\S]*?)(?:```|$)")
     private val HR_REGEX = Regex("^\\s*(?:-{3,}|\\*{3,}|_{3,})\\s*$")
     private val TABLE_SEP_REGEX = Regex("^\\s*\\|?(?:\\s*:?-{2,}:?\\s*\\|)+\\s*:?-{2,}:?\\s*\\|?\\s*$")
+    private val NUMBERED_LIST_REGEX = Regex("^(\\d+\\.\\s+)(.*)$")
+
+    fun buildMemoKey(messageId: String, content: String, isComplete: Boolean): String {
+        return "${messageId}_${content.hashCode()}_${content.length}_$isComplete"
+    }
+
+    /**
+     * Finds a safe `\n\n` split boundary for streaming Markdown so active code fences
+     * and Markdown tables (including header + separator across blanks) stay intact in the live tail.
+     */
+    fun findSafeStreamingSplitIndex(input: String): Int {
+        var searchEnd = input.length
+        while (searchEnd > 0) {
+            val idx = input.lastIndexOf("\n\n", startIndex = (searchEnd - 1).coerceAtLeast(0))
+            if (idx <= 0) return -1
+
+            val prefix = input.substring(0, idx)
+            val suffix = input.substring(idx + 2)
+
+            // 1. Never split inside an unclosed ``` code fence
+            val fenceCount = Regex("```").findAll(prefix).count()
+            if (fenceCount % 2 != 0) {
+                searchEnd = idx
+                continue
+            }
+
+            // 2. Never split between a table header and its separator, or inside an active trailing table
+            val lastLineBefore = prefix.substringAfterLast('\n').trim()
+            val firstLineAfter = suffix.substringBefore('\n').trim()
+            val beforeLooksLikeTableRow = lastLineBefore.startsWith("|") && lastLineBefore.contains("|")
+            val afterIsTableSeparatorOrRow = TABLE_SEP_REGEX.matches(firstLineAfter) ||
+                (firstLineAfter.startsWith("|") && firstLineAfter.contains("|"))
+            if (beforeLooksLikeTableRow && afterIsTableSeparatorOrRow) {
+                searchEnd = idx
+                continue
+            }
+
+            return idx
+        }
+        return -1
+    }
 
     fun splitMarkdownBlocks(input: String): List<MdSegment> {
         val segments = mutableListOf<MdSegment>()
@@ -584,11 +628,26 @@ object MarkdownParser {
                 }
                 continue
             }
+            if (line.trimStart().startsWith(">")) {
+                flushBuf()
+                val quoteLines = mutableListOf<String>()
+                while (i < lines.size && lines[i].trimStart().startsWith(">")) {
+                    quoteLines.add(lines[i].trimStart().removePrefix(">").trimStart())
+                    i++
+                }
+                val joinedQuote = quoteLines.joinToString("\n").trim()
+                if (joinedQuote.isNotEmpty()) {
+                    out.add(MdSegment.BlockquoteBlock(joinedQuote))
+                }
+                continue
+            }
             buf.add(line)
             i++
         }
         flushBuf()
     }
+
+    internal fun matchNumberedList(trimmedLine: String): MatchResult? = NUMBERED_LIST_REGEX.matchEntire(trimmedLine)
 
     private fun parseTableRow(line: String): List<String> {
         return line.trim()
@@ -628,7 +687,23 @@ private fun formatRichInline(text: String, linkColor: Color): AnnotatedString {
                     append("• ")
                     appendInlineSpans(trimmed.removePrefix("* "), linkColor)
                 }
-                else -> appendInlineSpans(rawLine, linkColor)
+                trimmed.startsWith("> ") -> {
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        append("│ ")
+                        appendInlineSpans(trimmed.removePrefix("> "), linkColor)
+                    }
+                }
+                else -> {
+                    val numMatch = MarkdownParser.matchNumberedList(trimmed)
+                    if (numMatch != null) {
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                            append(numMatch.groupValues[1])
+                        }
+                        appendInlineSpans(numMatch.groupValues[2], linkColor)
+                    } else {
+                        appendInlineSpans(rawLine, linkColor)
+                    }
+                }
             }
             if (idx < lines.lastIndex) append("\n")
         }
@@ -636,7 +711,7 @@ private fun formatRichInline(text: String, linkColor: Color): AnnotatedString {
 }
 
 private fun AnnotatedString.Builder.appendInlineSpans(line: String, linkColor: Color) {
-    val tokenRegex = Regex("(\\*\\*[^*]+\\*\\*|\\[[^\\]]+]\\([^)]+\\)|`[^`]+`|\\*[^*]+\\*)")
+    val tokenRegex = Regex("(\\*\\*[^*]+\\*\\*|~~[^~]+~~|\\[[^\\]]+]\\([^)]+\\)|`[^`]+`|(?<!\\*)\\*(?!\\s)[^*\\n]+?(?<!\\s)\\*(?!\\*))")
     var pos = 0
     for (m in tokenRegex.findAll(line)) {
         if (m.range.first > pos) {
@@ -647,6 +722,12 @@ private fun AnnotatedString.Builder.appendInlineSpans(line: String, linkColor: C
             tok.startsWith("**") && tok.endsWith("**") && tok.length >= 4 -> {
                 val inner = tok.substring(2, tok.length - 2)
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    appendInlineCodeAndText(inner)
+                }
+            }
+            tok.startsWith("~~") && tok.endsWith("~~") && tok.length >= 4 -> {
+                val inner = tok.substring(2, tok.length - 2)
+                withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
                     appendInlineCodeAndText(inner)
                 }
             }
@@ -790,7 +871,9 @@ fun RichMarkdownContent(
     cacheKey: Any = markdown,
     onCopyCode: (String) -> Unit
 ) {
-    val segments = remember(cacheKey) { MarkdownParser.splitMarkdownBlocks(markdown) }
+    val segments = remember(cacheKey, markdown.hashCode(), markdown.length) {
+        MarkdownParser.splitMarkdownBlocks(markdown)
+    }
     val linkColor = MaterialTheme.colorScheme.primary
     SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -844,6 +927,24 @@ fun RichMarkdownContent(
                             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
                             modifier = Modifier.padding(vertical = 4.dp)
                         )
+                    }
+                    is MdSegment.BlockquoteBlock -> {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = formatRichInline(seg.text, linkColor),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontStyle = FontStyle.Italic,
+                                    lineHeight = 22.sp
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                     is MdSegment.TableBlock -> {
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -913,33 +1014,40 @@ fun RichMarkdownContent(
                                 copiedCode = false
                             }
                         }
-                        val highlighted = remember(seg.code, seg.language) {
+                        val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+                        val blockBg = if (isLightSurface) MaterialTheme.colorScheme.surfaceVariant else CodeBlockBg
+                        val headerBg = if (isLightSurface) MaterialTheme.colorScheme.surface else CodeBlockHeaderBg
+                        val borderColor = if (isLightSurface) MaterialTheme.colorScheme.outline.copy(alpha = 0.55f) else Color(0xFF21262D)
+                        val langChipBg = if (isLightSurface) MaterialTheme.colorScheme.primaryContainer else Color(0xFF21262D)
+                        val langTextColor = if (isLightSurface) MaterialTheme.colorScheme.onPrimaryContainer else Color(0xFF7DCFFF)
+                        val copyIdleColor = if (isLightSurface) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFFCBD5E1)
+                        val highlighted = remember(seg.code, seg.language, isLightSurface) {
                             highlightCodeSyntax(seg.code, seg.language)
                         }
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = CodeBlockBg,
-                                border = BorderStroke(1.dp, Color(0xFF21262D)),
+                                color = blockBg,
+                                border = BorderStroke(1.dp, borderColor),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .background(CodeBlockHeaderBg)
+                                            .background(headerBg)
                                             .padding(horizontal = 12.dp, vertical = 6.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
-                                            color = Color(0xFF21262D)
+                                            color = langChipBg
                                         ) {
                                             Text(
                                                 text = seg.language,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = Color(0xFF7DCFFF),
+                                                color = langTextColor,
                                                 fontFamily = FontFamily.Monospace,
                                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                             )
@@ -958,13 +1066,13 @@ fun RichMarkdownContent(
                                             Icon(
                                                 imageVector = if (copiedCode) Icons.Default.Check else Icons.Default.ContentCopy,
                                                 contentDescription = null,
-                                                tint = if (copiedCode) SilentExecColors.Success else Color(0xFFCBD5E1),
+                                                tint = if (copiedCode) SilentExecColors.Success else copyIdleColor,
                                                 modifier = Modifier.size(13.dp)
                                             )
                                             Text(
                                                 text = if (copiedCode) "Copied ✓" else "Copy",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (copiedCode) SilentExecColors.Success else Color(0xFFCBD5E1)
+                                                color = if (copiedCode) SilentExecColors.Success else copyIdleColor
                                             )
                                         }
                                     }
