@@ -24,15 +24,17 @@ import com.silentexec.android.net.ModelReleaseItem
 import com.silentexec.android.net.RemoteModelMetadata
 import com.silentexec.android.nlp.PromptFormatter
 import com.silentexec.android.nlp.ThinkStreamParser
-import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.BufferedReader
 import java.io.File
-import java.net.InetSocketAddress
+import java.io.InputStreamReader
+import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicBoolean
 
 class Phase0CriticalFixesTest {
 
@@ -140,10 +142,10 @@ class Phase0CriticalFixesTest {
     fun slice1_unimplementedActionsAndOpenFileReturnNotImplementedInsteadOfFakeSuccess() {
         val executor = AndroidActionExecutor(context = null)
         val unimplementedRes = executor.executeVerified(
-            ActionCommand(ActionType.SYSTEM_INFO, target = "cpu", platform = Platform.ANDROID, confidence = 0.9),
+            ActionCommand(ActionType.SET_BRIGHTNESS, target = "50", platform = Platform.ANDROID, confidence = 0.9),
             confirmed = true
         )
-        assertTrue("SYSTEM_INFO should return NotImplemented, got $unimplementedRes", unimplementedRes is ActionExecutionResult.NotImplemented)
+        assertTrue("SET_BRIGHTNESS should return NotImplemented, got $unimplementedRes", unimplementedRes is ActionExecutionResult.NotImplemented)
 
         val openFileRes = executor.executeVerified(
             ActionCommand(ActionType.OPEN_FILE, target = "/sdcard/Download/test.pdf", platform = Platform.ANDROID, confidence = 0.9),
@@ -163,21 +165,9 @@ class Phase0CriticalFixesTest {
 
         val dir = tempFolder.newFolder("models_catalog_mismatch")
         val payload = ByteArray(1024) { (it % 127).toByte() }
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/model.gguf") { ex ->
-            if (ex.requestMethod == "HEAD") {
-                ex.responseHeaders.add("ETag", "\"etag-v1\"")
-                ex.responseHeaders.add("Accept-Ranges", "bytes")
-                ex.sendResponseHeaders(200, payload.size.toLong())
-                ex.responseBody.close()
-            } else {
-                ex.sendResponseHeaders(200, payload.size.toLong())
-                ex.responseBody.use { it.write(payload) }
-            }
-        }
-        server.start()
+        val server = startLocalByteServer(payload, eTag = "\"etag-v1\"")
         try {
-            val url = "http://127.0.0.1:${server.address.port}/model.gguf"
+            val url = "http://127.0.0.1:${server.port}/model.gguf"
             // Catalog says 999_999L (advisory mismatch!), real HEAD Content-Length is 1024L
             val item = ModelReleaseItem(
                 tag = "curated-edge",
@@ -194,7 +184,7 @@ class Phase0CriticalFixesTest {
             assertTrue("Completed file must NOT be deleted due to catalog size mismatch", file.exists())
             assertEquals(1024L, file.length())
         } finally {
-            server.stop(0)
+            server.close()
         }
     }
 
@@ -234,40 +224,24 @@ class Phase0CriticalFixesTest {
         val resumeFile = File(dir, "resume.gguf.part").apply {
             writeBytes(fullPayload.copyOfRange(0, 500))
         }
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        var sawRangeHeader: String? = null
-        server.createContext("/resume.gguf") { ex ->
-            if (ex.requestMethod == "HEAD") {
-                ex.responseHeaders.add("ETag", "\"etag-r1\"")
-                ex.responseHeaders.add("Accept-Ranges", "bytes")
-                ex.sendResponseHeaders(200, fullPayload.size.toLong())
-                ex.responseBody.close()
-            } else {
-                sawRangeHeader = ex.requestHeaders.getFirst("Range")
-                val slice = fullPayload.copyOfRange(500, fullPayload.size)
-                ex.responseHeaders.add("Content-Range", "bytes 500-${fullPayload.size - 1}/${fullPayload.size}")
-                ex.sendResponseHeaders(206, slice.size.toLong())
-                ex.responseBody.use { it.write(slice) }
-            }
-        }
-        server.start()
+        val server = startLocalByteServer(fullPayload, eTag = "\"etag-r1\"")
         try {
             val resumeItem = item.copy(
                 filename = "resume.gguf",
-                downloadUrl = "http://127.0.0.1:${server.address.port}/resume.gguf"
+                downloadUrl = "http://127.0.0.1:${server.port}/resume.gguf"
             )
             val okDownloader = ModelDownloader(dir, freeSpaceProvider = { 10_000_000L })
             val statuses = mutableListOf<DownloadStatus>()
             val res = okDownloader.downloadModelItemWithState(resumeItem) { statuses.add(it.status) }
             assertTrue("206 resume should succeed, got $res", res.isSuccess)
-            assertEquals("bytes=500-", sawRangeHeader)
+            assertEquals("bytes=500-", server.lastRangeHeader)
             val completed = res.getOrThrow()
             assertEquals(fullPayload.size.toLong(), completed.length())
             assertTrue(completed.readBytes().contentEquals(fullPayload))
             assertFalse(resumeFile.exists())
             assertEquals(DownloadStatus.COMPLETED, statuses.last())
         } finally {
-            server.stop(0)
+            server.close()
         }
     }
 
@@ -287,13 +261,14 @@ class Phase0CriticalFixesTest {
                 index = idx,
                 className = "Button",
                 label = "ActionItem$idx",
+                centerX = 100,
+                centerY = 100 * idx,
                 isClickable = true,
                 isEditable = false,
                 isScrollable = false,
                 isCheckable = false,
-                isChecked = false,
-                centerX = 100,
-                centerY = 100 * idx
+                canScrollForward = false,
+                canScrollBackward = false
             )
         }
         val snapshot = TreeCompressor.compressElementsForAgent(elements)
@@ -441,5 +416,65 @@ class Phase0CriticalFixesTest {
         parser.feed("Let me craft a response. ")
         val midState = parser.feed("Thus I should reply in Arabic.\nمرحباً بك!")
         assertEquals("مرحباً بك!", midState.answerContent.trim())
+    }
+
+    private class LocalByteServer(
+        private val socket: ServerSocket,
+        private val payload: ByteArray,
+        private val eTag: String
+    ) : AutoCloseable {
+        val port: Int = socket.localPort
+        @Volatile var lastRangeHeader: String? = null
+        private val running = AtomicBoolean(true)
+        private val worker = Thread {
+            while (running.get()) {
+                val client = try { socket.accept() } catch (_: Exception) { break }
+                try {
+                    val reader = BufferedReader(InputStreamReader(client.getInputStream()))
+                    val requestLine = reader.readLine() ?: ""
+                    val method = requestLine.substringBefore(" ")
+                    var rangeHeader: String? = null
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Range:", ignoreCase = true)) {
+                            rangeHeader = line.substringAfter(":").trim()
+                        }
+                    }
+                    val out = client.getOutputStream()
+                    if (method == "HEAD") {
+                        val hdr = "HTTP/1.1 200 OK\r\nContent-Length: ${payload.size}\r\nETag: $eTag\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                        out.write(hdr.toByteArray(Charsets.US_ASCII))
+                        out.flush()
+                    } else if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                        lastRangeHeader = rangeHeader
+                        val offset = rangeHeader.removePrefix("bytes=").substringBefore("-").toIntOrNull() ?: 0
+                        val slice = payload.copyOfRange(offset, payload.size)
+                        val hdr = "HTTP/1.1 206 Partial Content\r\nContent-Length: ${slice.size}\r\nContent-Range: bytes $offset-${payload.size - 1}/${payload.size}\r\nETag: $eTag\r\nConnection: close\r\n\r\n"
+                        out.write(hdr.toByteArray(Charsets.US_ASCII))
+                        out.write(slice)
+                        out.flush()
+                    } else {
+                        val hdr = "HTTP/1.1 200 OK\r\nContent-Length: ${payload.size}\r\nETag: $eTag\r\nConnection: close\r\n\r\n"
+                        out.write(hdr.toByteArray(Charsets.US_ASCII))
+                        out.write(payload)
+                        out.flush()
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    runCatching { client.close() }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        override fun close() {
+            running.set(false)
+            runCatching { socket.close() }
+            runCatching { worker.join(500) }
+        }
+    }
+
+    private fun startLocalByteServer(payload: ByteArray, eTag: String): LocalByteServer {
+        return LocalByteServer(ServerSocket(0), payload, eTag)
     }
 }
