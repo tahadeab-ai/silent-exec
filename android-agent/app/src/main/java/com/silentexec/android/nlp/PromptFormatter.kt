@@ -3,6 +3,7 @@ package com.silentexec.android.nlp
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ActionJson
 import com.silentexec.android.core.ActionType
+import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.MemoryItem
 import com.silentexec.android.core.MemoryStore
 import com.silentexec.android.core.MultiStepPlan
@@ -162,16 +163,15 @@ object PromptFormatter {
         enableThinking: Boolean = false,
         contextLimitTokens: Int = 8192
     ): String {
+        val effectiveSystemPrompt = systemPrompt.ifBlank { AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT }
         val trimmedHistory = trimHistoryToBudget(
-            systemPrompt = systemPrompt,
+            systemPrompt = effectiveSystemPrompt,
             history = history,
             currentUserQuery = currentUserQuery,
             contextLimitTokens = contextLimitTokens
         )
         val sb = StringBuilder()
-        if (systemPrompt.isNotBlank()) {
-            sb.append("<|im_start|>system\n").append(systemPrompt.trim()).append("<|im_end|>\n")
-        }
+        sb.append("<|im_start|>system\n").append(effectiveSystemPrompt.trim()).append("<|im_end|>\n")
         for ((role, content) in trimmedHistory) {
             val normalizedRole = if (role.equals("assistant", ignoreCase = true)) "assistant" else "user"
             sb.append("<|im_start|>").append(normalizedRole).append('\n')
@@ -277,8 +277,8 @@ object PromptFormatter {
     }
 
     /**
-     * Builds an ultra-compact Agent prompt strictly capped to `<= 900` chars total
-     * so on-device models (e.g., Snapdragon 855) complete prefill + generation in 4-9 seconds.
+     * Builds a compact Agent prompt capped to `<= 2400` chars total
+     * so up to 40 UI elements and multi-step plans fit comfortably inside the 4096 context window.
      */
     fun buildCompactAgentPrompt(
         userGoal: String,
@@ -287,20 +287,20 @@ object PromptFormatter {
         lastHistoryLine: String? = null,
         guardNote: String? = null,
         jsonPrefill: Boolean = true,
-        maxTotalChars: Int = 900
+        maxTotalChars: Int = 2400
     ): String {
         val header = buildString {
-            append("Goal: ").append(userGoal.trim().take(120)).append('\n')
-            append("Foreground: ").append(foregroundPkg.ifBlank { "unknown" }.take(60))
+            append("Goal: ").append(userGoal.trim().take(240)).append('\n')
+            append("Foreground: ").append(foregroundPkg.ifBlank { "unknown" }.take(80))
             if (!lastHistoryLine.isNullOrBlank()) {
-                append('\n').append("Prev: ").append(lastHistoryLine.trim().take(90))
+                append('\n').append("Prev: ").append(lastHistoryLine.trim().take(160))
             }
             if (!guardNote.isNullOrBlank()) {
-                append('\n').append("Note: ").append(guardNote.trim().take(100))
+                append('\n').append("Note: ").append(guardNote.trim().take(200))
             }
         }
         val overhead = COMPACT_AGENT_SYSTEM_PROMPT.length + header.length + 75 // ChatML tags + "\nUI: "
-        val uiBudget = (maxTotalChars - overhead).coerceIn(60, 260)
+        val uiBudget = (maxTotalChars - overhead).coerceIn(120, 1400)
         val uiText = compactScreen.trim().ifBlank { "none" }.take(uiBudget)
         val userQuery = "$header\nUI: $uiText"
         return buildChatMLPrompt(

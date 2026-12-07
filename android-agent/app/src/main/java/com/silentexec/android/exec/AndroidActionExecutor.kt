@@ -30,6 +30,7 @@ sealed class ActionExecutionResult {
     data class ExecutionFailed(val reason: String) : ActionExecutionResult()
     data class VerificationFailed(val reason: String) : ActionExecutionResult()
     data class Blocked(val reason: String) : ActionExecutionResult()
+    data class NotImplemented(val reason: String) : ActionExecutionResult()
 }
 
 sealed class UiClickOutcome {
@@ -49,6 +50,9 @@ interface UiActionDriver {
     fun computeScreenSignature(): String
     fun focusedNodeSummary(): String?
     fun performUiClickVerified(target: String): UiClickOutcome
+    fun performNodeClick(target: String): UiClickOutcome? = null
+    fun performGestureTap(target: String): UiClickOutcome? = null
+    fun performShizukuTap(target: String): UiClickOutcome? = null
     fun performUiTypeVerified(text: String, targetField: String?, pressEnter: Boolean): UiTypeOutcome
     fun performUiScroll(direction: String): Boolean
     fun performUiBack(): Boolean
@@ -63,6 +67,9 @@ class AccessibilityServiceDriver(
     override fun computeScreenSignature(): String = service.computeScreenSignature()
     override fun focusedNodeSummary(): String? = service.focusedNodeSummary()
     override fun performUiClickVerified(target: String): UiClickOutcome = service.performUiClickVerified(target)
+    override fun performNodeClick(target: String): UiClickOutcome = service.performNodeClick(target)
+    override fun performGestureTap(target: String): UiClickOutcome = service.performGestureTap(target)
+    override fun performShizukuTap(target: String): UiClickOutcome = service.performShizukuTap(target)
     override fun performUiTypeVerified(text: String, targetField: String?, pressEnter: Boolean): UiTypeOutcome =
         service.performUiTypeVerified(text, targetField, pressEnter)
     override fun performUiScroll(direction: String): Boolean = service.performUiScroll(direction)
@@ -93,6 +100,11 @@ sealed class AndroidExecutionResult {
     data class Error(
         val action: String,
         val message: String
+    ) : AndroidExecutionResult()
+
+    data class NotImplemented(
+        val action: String,
+        val reason: String
     ) : AndroidExecutionResult()
 }
 
@@ -145,6 +157,7 @@ class AndroidActionExecutor(
                     is AndroidExecutionResult.Blocked -> ActionExecutionResult.Blocked(res.reason)
                     is AndroidExecutionResult.ConfirmationRequired -> ActionExecutionResult.Blocked(res.reason)
                     is AndroidExecutionResult.Error -> ActionExecutionResult.ExecutionFailed(res.message)
+                    is AndroidExecutionResult.NotImplemented -> ActionExecutionResult.NotImplemented(res.reason)
                 }
             }
         } catch (e: Exception) {
@@ -271,10 +284,9 @@ class AndroidActionExecutor(
                     )
                 }
                 else -> {
-                    AndroidExecutionResult.Success(
+                    AndroidExecutionResult.NotImplemented(
                         action = actionName,
-                        details = "Action processed by Android executor",
-                        targetResolved = cmd.target
+                        reason = "Action '$actionName' is not implemented on Android"
                     )
                 }
             }
@@ -309,6 +321,8 @@ class AndroidActionExecutor(
                     return ActionExecutionResult.VerificationFailed("Batch step ${idx + 1} (${sub.action.wireName}): ${res.reason}")
                 is ActionExecutionResult.ExecutionFailed ->
                     return ActionExecutionResult.ExecutionFailed("Batch step ${idx + 1} (${sub.action.wireName}) failed: ${res.reason}")
+                is ActionExecutionResult.NotImplemented ->
+                    return ActionExecutionResult.NotImplemented("Batch step ${idx + 1} (${sub.action.wireName}): ${res.reason}")
             }
         }
         return ActionExecutionResult.Success(
@@ -324,6 +338,7 @@ class AndroidActionExecutor(
             is ActionExecutionResult.TargetNotFound -> AndroidExecutionResult.Error("batch_actions", "Target not found: ${res.target}")
             is ActionExecutionResult.VerificationFailed -> AndroidExecutionResult.Error("batch_actions", res.reason)
             is ActionExecutionResult.ExecutionFailed -> AndroidExecutionResult.Error("batch_actions", res.reason)
+            is ActionExecutionResult.NotImplemented -> AndroidExecutionResult.NotImplemented("batch_actions", res.reason)
         }
     }
 
@@ -681,27 +696,28 @@ class AndroidActionExecutor(
     }
 
     private fun handleOpenFileOrFolder(target: String): AndroidExecutionResult {
-        val ctx = context ?: return AndroidExecutionResult.Success(
+        val ctx = context ?: return AndroidExecutionResult.NotImplemented(
             action = "open_file",
-            details = "Simulated storage view: $target",
-            targetResolved = target
+            reason = "No Android context available to open '$target'"
         )
 
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(Uri.parse("content://"), "*/*")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        try {
+        return try {
             ctx.startActivity(intent)
-        } catch (_: Exception) {
-            // Document explorer fallback
+            AndroidExecutionResult.Success(
+                action = "open_file",
+                details = "Dispatched storage view intent",
+                targetResolved = target
+            )
+        } catch (e: Exception) {
+            AndroidExecutionResult.NotImplemented(
+                action = "open_file",
+                reason = "File/folder opening unsupported for '$target': ${e.message ?: "no handler"}"
+            )
         }
-
-        return AndroidExecutionResult.Success(
-            action = "open_file",
-            details = "Dispatched storage view intent",
-            targetResolved = target
-        )
     }
 
     private fun handleCreateNote(target: String): AndroidExecutionResult {
@@ -734,6 +750,7 @@ class AndroidActionExecutor(
             is ActionExecutionResult.VerificationFailed -> AndroidExecutionResult.Error("ui_back", res.reason)
             is ActionExecutionResult.TargetNotFound -> AndroidExecutionResult.Error("ui_back", res.target)
             is ActionExecutionResult.Blocked -> AndroidExecutionResult.Blocked("ui_back", res.reason)
+            is ActionExecutionResult.NotImplemented -> AndroidExecutionResult.NotImplemented("ui_back", res.reason)
         }
     }
 
@@ -761,6 +778,7 @@ class AndroidActionExecutor(
             is ActionExecutionResult.VerificationFailed -> AndroidExecutionResult.Error("ui_scroll", res.reason)
             is ActionExecutionResult.TargetNotFound -> AndroidExecutionResult.Error("ui_scroll", res.target)
             is ActionExecutionResult.Blocked -> AndroidExecutionResult.Blocked("ui_scroll", res.reason)
+            is ActionExecutionResult.NotImplemented -> AndroidExecutionResult.NotImplemented("ui_scroll", res.reason)
         }
     }
 
@@ -771,6 +789,7 @@ class AndroidActionExecutor(
             is ActionExecutionResult.ExecutionFailed -> AndroidExecutionResult.Error("ui_click", res.reason)
             is ActionExecutionResult.VerificationFailed -> AndroidExecutionResult.Error("ui_click", res.reason)
             is ActionExecutionResult.Blocked -> AndroidExecutionResult.Blocked("ui_click", res.reason)
+            is ActionExecutionResult.NotImplemented -> AndroidExecutionResult.NotImplemented("ui_click", res.reason)
         }
     }
 
@@ -781,6 +800,7 @@ class AndroidActionExecutor(
             is ActionExecutionResult.ExecutionFailed -> AndroidExecutionResult.Error("ui_type", res.reason)
             is ActionExecutionResult.VerificationFailed -> AndroidExecutionResult.Error("ui_type", res.reason)
             is ActionExecutionResult.Blocked -> AndroidExecutionResult.Blocked("ui_type", res.reason)
+            is ActionExecutionResult.NotImplemented -> AndroidExecutionResult.NotImplemented("ui_type", res.reason)
         }
     }
 
@@ -792,6 +812,7 @@ class AndroidActionExecutor(
                 is AndroidExecutionResult.Blocked -> ActionExecutionResult.Blocked(launchRes.reason)
                 is AndroidExecutionResult.ConfirmationRequired -> ActionExecutionResult.Blocked(launchRes.reason)
                 is AndroidExecutionResult.Success -> ActionExecutionResult.Success(launchRes.details, verified = true)
+                is AndroidExecutionResult.NotImplemented -> ActionExecutionResult.NotImplemented(launchRes.reason)
             }
         }
         val driver = uiDriverProvider()
@@ -870,7 +891,30 @@ class AndroidActionExecutor(
         val beforePkg = driver.activePackageName()
         val beforeFocus = driver.focusedNodeSummary()
 
-        return when (val outcome = driver.performUiClickVerified(target)) {
+        // Ordered click strategy: ACTION_CLICK on clickable node -> dispatchGesture coordinate tap -> Shizuku
+        val nodeOutcome = driver.performNodeClick(target)
+        val outcome: UiClickOutcome = if (nodeOutcome is UiClickOutcome.Dispatched) {
+            nodeOutcome
+        } else {
+            val gestureOutcome = driver.performGestureTap(target)
+            if (gestureOutcome is UiClickOutcome.Dispatched) {
+                gestureOutcome
+            } else {
+                val shizukuOutcome = driver.performShizukuTap(target)
+                if (shizukuOutcome is UiClickOutcome.Dispatched) {
+                    shizukuOutcome
+                } else {
+                    val nonNull = listOfNotNull(nodeOutcome, gestureOutcome, shizukuOutcome)
+                    if (nonNull.isNotEmpty()) {
+                        nonNull.firstOrNull { it is UiClickOutcome.Failed } ?: nonNull.first()
+                    } else {
+                        driver.performUiClickVerified(target)
+                    }
+                }
+            }
+        }
+
+        return when (outcome) {
             is UiClickOutcome.TargetNotFound -> ActionExecutionResult.TargetNotFound(outcome.target)
             is UiClickOutcome.Failed -> ActionExecutionResult.ExecutionFailed(outcome.reason)
             is UiClickOutcome.Dispatched -> {

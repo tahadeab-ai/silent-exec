@@ -134,6 +134,7 @@ class AgentOrchestrator(
 
         val stepHistory = mutableListOf<String>()
         val actionHistory = mutableListOf<StepRecord>()
+        val pendingPlanQueue = ArrayDeque<ActionCommand>()
         val subGoals = parseSubGoals(cleanGoal)
         var completedSubGoals = 0
         var lastScreenChanged: Boolean? = null
@@ -159,7 +160,7 @@ class AgentOrchestrator(
                 )
             )
 
-            // 2. Plan / Reason (compact <= 900 chars prompt, 100% model-driven, zero hardcoded shortcuts)
+            // 2. Plan / Reason (dequeue multi-step plan or infer with <= 2400 chars prompt)
             onEvent(AgentTraceEvent.Thinking(step))
             val compactScreen = beforeObs.elements
                 .take(TreeCompressor.MAX_AGENT_ELEMENTS)
@@ -170,38 +171,81 @@ class AgentOrchestrator(
                 compactScreen = compactScreen,
                 lastHistoryLine = stepHistory.lastOrNull(),
                 guardNote = recoveryDirective,
-                jsonPrefill = true
+                jsonPrefill = true,
+                maxTotalChars = PROMPT_CHAR_CAP
             )
-            val activeCtx = llamaEngine?.getActiveContextSize() ?: 4096
-            CrashDiagnosticStore.recordEvent(
-                "AGENT_STEP",
-                "Step $step promptChars=${prompt.length} n_ctx=$activeCtx maxTok=$AGENT_MAX_TOKENS nodes=${beforeObs.elements.size}"
-            )
-            val inferStartMs = System.currentTimeMillis()
-            val rawOutput = try {
-                decideNextJsonWithTimeout(prompt)
-            } catch (t: Throwable) {
-                onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
-                return
+
+            val inferStartMs: Long
+            val rawOutput: String
+            val cmd: ActionCommand
+            if (pendingPlanQueue.isNotEmpty()) {
+                inferStartMs = System.currentTimeMillis()
+                cmd = pendingPlanQueue.removeFirst()
+                rawOutput = ActionJson.toJson(cmd)
+            } else {
+                val activeCtx = llamaEngine?.getActiveContextSize() ?: 4096
+                CrashDiagnosticStore.recordEvent(
+                    "AGENT_STEP",
+                    "Step $step promptChars=${prompt.length} n_ctx=$activeCtx maxTok=$AGENT_MAX_TOKENS nodes=${beforeObs.elements.size}"
+                )
+                inferStartMs = System.currentTimeMillis()
+                val initialRaw = try {
+                    decideNextJsonWithTimeout(prompt)
+                } catch (t: Throwable) {
+                    onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
+                    return
+                }
+                CrashDiagnosticStore.recordEvent("AGENT_RAW_JSON", "Step $step: $initialRaw")
+
+                val firstParsed = runCatching { PromptFormatter.parsePlanOrSingleAction(initialRaw) }
+                val parsed = if (firstParsed.isSuccess) {
+                    rawOutput = initialRaw
+                    firstParsed.getOrThrow()
+                } else {
+                    // 1 in-loop JSON repair retry before failing
+                    val repairPrompt = "Fix malformed JSON and reply ONLY 1 valid ActionCommand JSON. " +
+                        "Invalid output: ${initialRaw.take(240)}\n$prompt"
+                    val repairedRaw = try {
+                        decideNextJsonWithTimeout(repairPrompt)
+                    } catch (t: Throwable) {
+                        onEvent(
+                            AgentTraceEvent.Failed(
+                                message = "Invalid action JSON at Step $step: ${firstParsed.exceptionOrNull()?.message}",
+                                rawOutput = initialRaw,
+                                step = step
+                            )
+                        )
+                        return
+                    }
+                    rawOutput = repairedRaw
+                    try {
+                        PromptFormatter.parsePlanOrSingleAction(repairedRaw)
+                    } catch (t: Throwable) {
+                        onEvent(
+                            AgentTraceEvent.Failed(
+                                message = "Invalid action JSON at Step $step after repair retry: ${t.message}",
+                                rawOutput = repairedRaw,
+                                step = step
+                            )
+                        )
+                        return
+                    }
+                }
+
+                cmd = when (parsed) {
+                    is PlanOrAction.Action -> parsed.actionCommand
+                    is PlanOrAction.Plan -> {
+                        val steps = parsed.multiStepPlan.steps
+                        if (steps.isEmpty()) {
+                            onEvent(AgentTraceEvent.Failed("Empty plan at Step $step", rawOutput = rawOutput, step = step))
+                            return
+                        }
+                        steps.drop(1).forEach { pendingPlanQueue.addLast(it) }
+                        steps.first()
+                    }
+                }
             }
             val inferMs = System.currentTimeMillis() - inferStartMs
-            CrashDiagnosticStore.recordEvent("AGENT_RAW_JSON", "Step $step: $rawOutput")
-
-            val cmd = try {
-                when (val parsed = PromptFormatter.parsePlanOrSingleAction(rawOutput)) {
-                    is PlanOrAction.Action -> parsed.actionCommand
-                    is PlanOrAction.Plan -> parsed.multiStepPlan.steps.first()
-                }
-            } catch (t: Throwable) {
-                onEvent(
-                    AgentTraceEvent.Failed(
-                        message = "Invalid action JSON at Step $step: ${t.message}",
-                        rawOutput = rawOutput,
-                        step = step
-                    )
-                )
-                return
-            }
 
             val thought = cmd.thought?.takeIf { it.isNotBlank() } ?: "Step $step: ${cmd.action.wireName}"
             onEvent(AgentTraceEvent.Reasoned(step, thought, cmd, rawJson = rawOutput))
@@ -231,6 +275,7 @@ class AgentOrchestrator(
             }
 
             if (alreadyInsideTarget || sameAsPrevUnchanged || repeatedNavInSamePkg) {
+                pendingPlanQueue.clear()
                 consecutiveRecoveryTurns++
                 if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
                     val pkgLabel = beforeObs.packageName.ifBlank { "current screen" }
@@ -243,7 +288,8 @@ class AgentOrchestrator(
                     return
                 }
                 val pkgDisplay = beforeObs.packageName.ifBlank { "current app" }
-                recoveryDirective = "Already inside $pkgDisplay. Pick UI element [1..N] or done."
+                val strategy = RECOVERY_STRATEGIES[(consecutiveRecoveryTurns - 1).coerceIn(0, RECOVERY_STRATEGIES.lastIndex)]
+                recoveryDirective = "Already inside $pkgDisplay. $strategy"
                 stepHistory.add("Step $step: BLOCKED repeat ${cmd.action.wireName}(${cmd.target ?: ""}) inside $pkgDisplay")
                 lastScreenChanged = false
                 continue
@@ -269,9 +315,27 @@ class AgentOrchestrator(
                     onEvent(AgentTraceEvent.Failed(execResult.reason, step = step))
                     return
                 }
+                is ActionExecutionResult.NotImplemented -> {
+                    pendingPlanQueue.clear()
+                    PerformanceMetrics.recordAgentStep(step, observeMs, inferMs, actMs, System.currentTimeMillis() - verifyStartMs)
+                    val structuredFailure =
+                        "Previous action ${cmd.action.wireName}(${cmd.target ?: ""}) is NOT IMPLEMENTED: ${execResult.reason}. " +
+                            "Choose a supported Android action."
+                    stepHistory.add("Step $step: ${cmd.action.wireName} -> NOT_IMPLEMENTED: ${execResult.reason}")
+                    actionHistory.add(StepRecord(step, cmd.action, normTarget, beforeObs.packageName, false))
+                    lastScreenChanged = false
+                    recoveryDirective = structuredFailure
+                    consecutiveRecoveryTurns++
+                    if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
+                        onEvent(AgentTraceEvent.Failed(execResult.reason, step = step))
+                        return
+                    }
+                    continue
+                }
                 is ActionExecutionResult.TargetNotFound,
                 is ActionExecutionResult.ExecutionFailed,
                 is ActionExecutionResult.VerificationFailed -> {
+                    pendingPlanQueue.clear()
                     PerformanceMetrics.recordAgentStep(step, observeMs, inferMs, actMs, System.currentTimeMillis() - verifyStartMs)
                     val failureTag = when (execResult) {
                         is ActionExecutionResult.TargetNotFound -> "TargetNotFound"
@@ -280,14 +344,14 @@ class AgentOrchestrator(
                         else -> "Failed"
                     }
                     val targetDesc = cmd.target?.takeIf { it.isNotBlank() } ?: "target"
+                    consecutiveRecoveryTurns++
+                    val strategy = RECOVERY_STRATEGIES[(consecutiveRecoveryTurns - 1).coerceIn(0, RECOVERY_STRATEGIES.lastIndex)]
                     val structuredFailure =
-                        "Previous action ${cmd.action.wireName}($targetDesc) FAILED: $failureTag. " +
-                            "Re-observe screen and choose an alternative element, scroll, or back."
+                        "Previous action ${cmd.action.wireName}($targetDesc) FAILED: $failureTag. $strategy"
                     stepHistory.add("Step $step: ${cmd.action.wireName}($targetDesc) -> FAILED: $failureTag")
                     actionHistory.add(StepRecord(step, cmd.action, normTarget, beforeObs.packageName, false))
                     lastScreenChanged = false
                     recoveryDirective = structuredFailure
-                    consecutiveRecoveryTurns++
                     if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
                         onEvent(
                             AgentTraceEvent.Finished(
@@ -331,10 +395,11 @@ class AgentOrchestrator(
                             onEvent(AgentTraceEvent.PlanStepUpdated(completedSubGoals, subGoals.size))
                         }
                     } else {
+                        pendingPlanQueue.clear()
                         consecutiveRecoveryTurns++
+                        val strategy = RECOVERY_STRATEGIES[(consecutiveRecoveryTurns - 1).coerceIn(0, RECOVERY_STRATEGIES.lastIndex)]
                         recoveryDirective =
-                            "Previous action ${cmd.action.wireName}(${cmd.target ?: ""}) produced no screen change. " +
-                                "Re-observe screen and choose an alternative element, scroll, or back."
+                            "Previous action ${cmd.action.wireName}(${cmd.target ?: ""}) produced no screen change. $strategy"
                         if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
                             val pkgLabel = afterObs.packageName.ifBlank { "current screen" }
                             onEvent(
@@ -388,6 +453,7 @@ class AgentOrchestrator(
         is ActionExecutionResult.ExecutionFailed -> AgentActionResult(false, reason)
         is ActionExecutionResult.VerificationFailed -> AgentActionResult(false, "VerificationFailed: $reason")
         is ActionExecutionResult.Blocked -> AgentActionResult(false, "Blocked: $reason")
+        is ActionExecutionResult.NotImplemented -> AgentActionResult(false, "NotImplemented: $reason")
     }
 
     private fun confirmIfSensitive(
@@ -487,6 +553,13 @@ class AgentOrchestrator(
 
         val engine = inferenceEngine ?: llamaEngine
             ?: throw IllegalStateException("Local GGUF engine not initialized")
+        if (engine is OnDeviceLlamaEngine) {
+            return engine.inferPlanOrActionJson(
+                userQuery = prompt,
+                grammarText = "",
+                maxTokens = AGENT_MAX_TOKENS
+            ).getOrThrow()
+        }
         val cmd = engine.inferActionCommand(
             userQuery = prompt,
             grammarText = "",
@@ -504,8 +577,16 @@ class AgentOrchestrator(
     )
 
     companion object {
-        const val AGENT_MAX_TOKENS = 96
-        const val MAX_RECOVERY_RETRIES = 2
+        const val AGENT_MAX_TOKENS = 320
+        const val PROMPT_CHAR_CAP = 2400
+        const val MAX_RECOVERY_RETRIES = 4
+
+        private val RECOVERY_STRATEGIES = listOf(
+            "Recovery 1 (ACTION_CLICK): Pick an exact clickable node [id] from UI.",
+            "Recovery 2 (coordinate gesture): Tap visible element [id] by bounds or adjust target.",
+            "Recovery 3 (scroll/back): Scroll down/up to reveal target, or press back if stuck.",
+            "Recovery 4 (Shizuku/alternate): Use open_app, alternate element, or Shizuku fallback."
+        )
 
         private val UI_TRANSITION_ACTIONS = setOf(
             ActionType.UI_CLICK,

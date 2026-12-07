@@ -502,7 +502,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun runAgentGoal(goal: String) {
         val clean = goal.trim()
-        if (clean.isEmpty() || uiState.isRunning) return
+        if (clean.isEmpty()) return
+        if (uiState.isRunning) {
+            val busyMsg = if (uiState.isArabic) {
+                "الوكيل قيد التنفيذ حالياً. أوقفه أولاً أو انتظر انتهاء المهمة."
+            } else {
+                "Agent is already running. Stop it first or wait for the current task to finish."
+            }
+            uiState.traceItems.add(TraceItem.Error(busyMsg))
+            if (chatState.isAgentMode) {
+                chatState.messages.add(ChatMessage(role = ChatRole.ASSISTANT, content = busyMsg))
+            }
+            Toast.makeText(this, busyMsg, Toast.LENGTH_SHORT).show()
+            return
+        }
 
         uiState.composerText = ""
         uiState.isRunning = true
@@ -1306,7 +1319,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun sendChatMessage(userText: String) {
         val clean = userText.trim()
-        if ((clean.isEmpty() && chatState.pendingAttachments.isEmpty()) || chatState.isStreaming) return
+        if (clean.isEmpty() && chatState.pendingAttachments.isEmpty()) return
+        if (chatState.isAgentMode) {
+            if (clean.isNotEmpty()) {
+                chatState.messages.add(ChatMessage(role = ChatRole.USER, content = clean))
+                persistCurrentChatSession()
+                runAgentGoal(clean)
+            }
+            return
+        }
+        if (chatState.isStreaming) {
+            val busyMsg = if (uiState.isArabic) {
+                "انتظر اكتمال الرد الحالي أو أوقف التوليد أولاً."
+            } else {
+                "Please wait for the current reply to finish or stop generation first."
+            }
+            Toast.makeText(this, busyMsg, Toast.LENGTH_SHORT).show()
+            return
+        }
         val attachmentsSnapshot = chatState.pendingAttachments.toList()
         chatState.pendingAttachments.clear()
         val activeRuntime = activeRuntimeEngine()
@@ -1392,7 +1422,7 @@ class MainActivity : AppCompatActivity() {
             var thinkDurationSec: Double? = null
             var tokenCount = 0
             val rawBuffer = StringBuilder()
-            val thinkParser = ThinkStreamParser()
+            val thinkParser = ThinkStreamParser(stripUntaggedMonologue = !settings.thinkingModeEnabled)
 
             val activeRuntime = activeRuntimeEngine()
             val useCloud = activeRuntime.runtimeType == ModelRuntimeType.REMOTE_OPENAI

@@ -30,7 +30,7 @@ class AgentLoopRunnerTest {
             },
             decider = { prompt ->
                 deciderCalls++
-                assertTrue("Compact prompt must be <= 900 chars", prompt.length <= 900)
+                assertTrue("Compact prompt must be <= 2400 chars", prompt.length <= 2400)
                 if (deciderCalls == 1) {
                     """{"action":"open_android_app","target":"com.whatsapp","platform":"android","confidence":1.0}"""
                 } else {
@@ -78,7 +78,7 @@ class AgentLoopRunnerTest {
         runner.run("Open YouTube then search NLP", onUpdate = { updates.add(it) })
 
         assertTrue("Decider must be called from Step 1", capturedPrompts.isNotEmpty())
-        assertTrue("Compact prompt must be <= 900 chars", capturedPrompts[0].length <= 900)
+        assertTrue("Compact prompt must be <= 2400 chars", capturedPrompts[0].length <= 2400)
         assertTrue(updates.any { it is AgentStepUpdate.AllCompleted })
     }
 }

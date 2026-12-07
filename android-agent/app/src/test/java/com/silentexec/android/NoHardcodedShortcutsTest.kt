@@ -94,10 +94,10 @@ class NoHardcodedShortcutsTest {
         assertTrue("InferenceEngine must be invoked from Step 0 (zero bypasses)", mockEngine.invocationCount >= 1)
         assertEquals(2, mockEngine.invocationCount)
         assertTrue(
-            "Prompt must be <= 900 chars, got ${mockEngine.recordedPrompts[0].length}",
-            mockEngine.recordedPrompts[0].length <= 900
+            "Prompt must be <= 2400 chars, got ${mockEngine.recordedPrompts[0].length}",
+            mockEngine.recordedPrompts[0].length <= 2400
         )
-        assertTrue("maxTokens must be <= 96, got ${mockEngine.recordedMaxTokens[0]}", mockEngine.recordedMaxTokens[0] <= 96)
+        assertTrue("maxTokens must be <= 320, got ${mockEngine.recordedMaxTokens[0]}", mockEngine.recordedMaxTokens[0] <= 320)
         assertTrue(events.any { it is AgentTraceEvent.Finished })
     }
 
@@ -142,8 +142,8 @@ class NoHardcodedShortcutsTest {
         engine.run("افتح الواتساب و ابحث عن احمد") {}
 
         assertEquals(2, mockEngine.invocationCount)
-        assertTrue(mockEngine.recordedPrompts.all { it.length <= 900 })
-        assertTrue(mockEngine.recordedMaxTokens.all { it <= 96 })
+        assertTrue(mockEngine.recordedPrompts.all { it.length <= 2400 })
+        assertTrue(mockEngine.recordedMaxTokens.all { it <= 320 })
         assertTrue(
             "Second prompt should inform model it is already inside com.whatsapp",
             mockEngine.recordedPrompts[1].contains("Already inside com.whatsapp")

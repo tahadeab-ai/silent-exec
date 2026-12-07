@@ -491,123 +491,190 @@ class SilentExecAccessibilityService : AccessibilityService() {
     }
 
     fun performUiClickVerified(target: String): UiClickOutcome {
+        val nodeOutcome = performNodeClick(target)
+        if (nodeOutcome is UiClickOutcome.Dispatched) return nodeOutcome
+        val gestureOutcome = performGestureTap(target)
+        if (gestureOutcome is UiClickOutcome.Dispatched) return gestureOutcome
+        val shizukuOutcome = performShizukuTap(target)
+        if (shizukuOutcome is UiClickOutcome.Dispatched) return shizukuOutcome
+        return if (nodeOutcome is UiClickOutcome.TargetNotFound &&
+            gestureOutcome is UiClickOutcome.TargetNotFound &&
+            shizukuOutcome is UiClickOutcome.TargetNotFound
+        ) {
+            nodeOutcome
+        } else {
+            UiClickOutcome.Failed("Click action failed on '$target'")
+        }
+    }
+
+    /**
+     * Step 1 of click ordering: try AccessibilityNodeInfo.ACTION_CLICK on target node or clickable parent.
+     */
+    fun performNodeClick(target: String): UiClickOutcome {
         val trimmed = target.trim()
         if (trimmed.isEmpty()) return UiClickOutcome.TargetNotFound(target)
 
-        // 1. Direct Index Click: "#4", "[4]", "4"
         val indexMatch = Regex("""^\[?#?(\d+)]?$""").matchEntire(trimmed)
         if (indexMatch != null) {
             val targetIndex = indexMatch.groupValues[1].toInt()
-            val compressedMatch = lastCompressedElements.find { it.index == targetIndex }
-            if (compressedMatch != null) {
-                val cx = compressedMatch.centerX.toFloat()
-                val cy = compressedMatch.centerY.toFloat()
-                if (dispatchTapGesture(cx, cy)) {
-                    return UiClickOutcome.Dispatched("Tapped index #$targetIndex at ($cx,$cy)")
-                }
-                if (ShizukuInputFallback.tap(applicationContext, cx, cy)) {
-                    return UiClickOutcome.Dispatched("Shizuku tapped index #$targetIndex at ($cx,$cy)")
-                }
-                return UiClickOutcome.Failed("Tap dispatch failed for index #$targetIndex")
+            val element = findElementByIndex(targetIndex) ?: return UiClickOutcome.TargetNotFound(target)
+            val node = findNodeNearBounds(element.bounds)
+            if (node != null) {
+                tryNodeClickChain(node, "#$targetIndex")?.let { return it }
             }
-            val elements = extractPrunedUiTree()
-            val matched = elements.find { it.index == targetIndex }
-            if (matched != null) {
-                val cx = matched.bounds.centerX().toFloat()
-                val cy = matched.bounds.centerY().toFloat()
-                if (dispatchTapGesture(cx, cy)) {
-                    return UiClickOutcome.Dispatched("Tapped element #$targetIndex at ($cx,$cy)")
-                }
-                if (ShizukuInputFallback.tap(applicationContext, cx, cy)) {
-                    return UiClickOutcome.Dispatched("Shizuku tapped element #$targetIndex at ($cx,$cy)")
-                }
-                return UiClickOutcome.Failed("Tap dispatch failed for element #$targetIndex")
-            }
-            return UiClickOutcome.TargetNotFound(target)
+            return UiClickOutcome.Failed("No clickable node for index #$targetIndex")
         }
 
-        // 2. Text Search
-        var outcome = clickByTextVerified(trimmed)
-        if (outcome is UiClickOutcome.TargetNotFound) {
-            // Scroll down smoothly once and try again
+        val candidate = findTextCandidateNode(trimmed) ?: run {
             performUiScroll("down")
             IdleWaiter.awaitSettled(maxWaitMs = 600L)
-            outcome = clickByTextVerified(trimmed)
-        }
+            findTextCandidateNode(trimmed)
+        } ?: return UiClickOutcome.TargetNotFound(target)
 
-        return outcome
+        return tryNodeClickChain(candidate, trimmed)
+            ?: UiClickOutcome.Failed("ACTION_CLICK unavailable on '$target'")
     }
 
-    private fun clickByTextVerified(target: String): UiClickOutcome {
-        val root = rootInActiveWindow ?: return UiClickOutcome.TargetNotFound(target)
-        val normTarget = normalizeText(target)
-        if (normTarget.isEmpty()) return UiClickOutcome.TargetNotFound(target)
-
-        var targetNode: AccessibilityNodeInfo? = null
-        var fallbackNode: AccessibilityNodeInfo? = null
-
-        fun findMatchingNode(node: AccessibilityNodeInfo?) {
-            if (node == null || targetNode != null) return
-            if (!node.isVisibleToUser) return
-
-            val nodeText = normalizeText(node.text?.toString() ?: "")
-            val nodeDesc = normalizeText(node.contentDescription?.toString() ?: "")
-
-            if (nodeText == normTarget || nodeDesc == normTarget) {
-                targetNode = node
-                return
-            }
-
-            if (fallbackNode == null && (nodeText.contains(normTarget) || nodeDesc.contains(normTarget))) {
-                fallbackNode = node
-            }
-
-            for (i in 0 until node.childCount) {
-                findMatchingNode(node.getChild(i))
-                if (targetNode != null) return
-            }
+    /**
+     * Step 2 of click ordering: physical dispatchGesture coordinate tap at element bounds center.
+     */
+    fun performGestureTap(target: String): UiClickOutcome {
+        val (cx, cy) = resolveTapCoordinates(target) ?: return UiClickOutcome.TargetNotFound(target)
+        return if (dispatchTapGesture(cx, cy)) {
+            UiClickOutcome.Dispatched("Tapped '$target' via dispatchGesture at ($cx,$cy)")
+        } else {
+            UiClickOutcome.Failed("dispatchGesture failed on '$target' at ($cx,$cy)")
         }
+    }
 
-        findMatchingNode(root)
-        val candidate = targetNode ?: fallbackNode ?: return UiClickOutcome.TargetNotFound(target)
+    /**
+     * Step 3 of click ordering: Shizuku shell input tap fallback at element bounds center.
+     */
+    fun performShizukuTap(target: String): UiClickOutcome {
+        val (cx, cy) = resolveTapCoordinates(target) ?: return UiClickOutcome.TargetNotFound(target)
+        return if (ShizukuInputFallback.tap(applicationContext, cx, cy)) {
+            UiClickOutcome.Dispatched("Shizuku tapped '$target' at ($cx,$cy)")
+        } else {
+            UiClickOutcome.Failed("Shizuku tap failed on '$target' at ($cx,$cy)")
+        }
+    }
+
+    private fun tryNodeClickChain(candidate: AccessibilityNodeInfo, label: String): UiClickOutcome? {
         val wasChecked = candidate.isCheckable && candidate.isChecked
         val wasSelected = candidate.isSelected
-
-        // Try ACTION_CLICK directly on candidate
         if (candidate.isClickable && candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
             candidate.refresh()
             val toggled = (candidate.isCheckable && candidate.isChecked != wasChecked) ||
                 (candidate.isSelected != wasSelected)
-            return UiClickOutcome.Dispatched("Clicked '$target' via ACTION_CLICK", stateToggled = toggled)
+            return UiClickOutcome.Dispatched("Clicked '$label' via ACTION_CLICK", stateToggled = toggled)
         }
-
-        // Try climbing parent chain to find clickable container
         var parent = candidate.parent
         while (parent != null) {
             if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 parent.refresh()
                 val toggled = (parent.isCheckable && parent.isChecked != wasChecked) ||
                     (parent.isSelected != wasSelected)
-                return UiClickOutcome.Dispatched("Clicked parent of '$target' via ACTION_CLICK", stateToggled = toggled)
+                return UiClickOutcome.Dispatched("Clicked parent of '$label' via ACTION_CLICK", stateToggled = toggled)
             }
             parent = parent.parent
         }
+        return null
+    }
 
-        // Fallback to physical gesture tap at center of bounds, then Shizuku input tap
-        val bounds = Rect()
-        candidate.getBoundsInScreen(bounds)
-        if (bounds.width() > 0 && bounds.height() > 0) {
-            val cx = bounds.centerX().toFloat()
-            val cy = bounds.centerY().toFloat()
-            if (dispatchTapGesture(cx, cy)) {
-                return UiClickOutcome.Dispatched("Tapped '$target' at ($cx,$cy)")
+    private fun findElementByIndex(targetIndex: Int): PrunedUiElement? {
+        val compressed = lastCompressedElements.find { it.index == targetIndex }
+        if (compressed != null) {
+            return PrunedUiElement(
+                index = compressed.index,
+                className = compressed.className,
+                text = compressed.label,
+                contentDesc = "",
+                bounds = Rect(
+                    compressed.centerX - 10,
+                    compressed.centerY - 10,
+                    compressed.centerX + 10,
+                    compressed.centerY + 10
+                ),
+                isClickable = compressed.isClickable,
+                isEditable = compressed.isEditable,
+                isScrollable = compressed.isScrollable
+            )
+        }
+        return extractPrunedUiTree().find { it.index == targetIndex }
+    }
+
+    private fun findNodeNearBounds(targetBounds: Rect): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        val cx = targetBounds.centerX()
+        val cy = targetBounds.centerY()
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = Int.MAX_VALUE
+        fun visit(node: AccessibilityNodeInfo?) {
+            if (node == null || !node.isVisibleToUser) return
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.contains(cx, cy)) {
+                val area = rect.width() * rect.height()
+                if (area in 1 until bestArea) {
+                    best = node
+                    bestArea = area
+                }
             }
-            if (ShizukuInputFallback.tap(applicationContext, cx, cy)) {
-                return UiClickOutcome.Dispatched("Shizuku tapped '$target' at ($cx,$cy)")
+            for (i in 0 until node.childCount) {
+                visit(node.getChild(i))
             }
         }
+        visit(root)
+        return best
+    }
 
-        return UiClickOutcome.Failed("Click action failed on '$target'")
+    private fun resolveTapCoordinates(target: String): Pair<Float, Float>? {
+        val trimmed = target.trim()
+        if (trimmed.isEmpty()) return null
+        val indexMatch = Regex("""^\[?#?(\d+)]?$""").matchEntire(trimmed)
+        if (indexMatch != null) {
+            val targetIndex = indexMatch.groupValues[1].toInt()
+            val compressed = lastCompressedElements.find { it.index == targetIndex }
+            if (compressed != null) return compressed.centerX.toFloat() to compressed.centerY.toFloat()
+            val matched = extractPrunedUiTree().find { it.index == targetIndex }
+            if (matched != null) return matched.bounds.centerX().toFloat() to matched.bounds.centerY().toFloat()
+            return null
+        }
+        val candidate = findTextCandidateNode(trimmed) ?: return null
+        val bounds = Rect()
+        candidate.getBoundsInScreen(bounds)
+        return if (bounds.width() > 0 && bounds.height() > 0) {
+            bounds.centerX().toFloat() to bounds.centerY().toFloat()
+        } else {
+            null
+        }
+    }
+
+    private fun findTextCandidateNode(target: String): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        val normTarget = normalizeText(target)
+        if (normTarget.isEmpty()) return null
+        var targetNode: AccessibilityNodeInfo? = null
+        var fallbackNode: AccessibilityNodeInfo? = null
+        fun findMatchingNode(node: AccessibilityNodeInfo?) {
+            if (node == null || targetNode != null) return
+            if (!node.isVisibleToUser) return
+            val nodeText = normalizeText(node.text?.toString() ?: "")
+            val nodeDesc = normalizeText(node.contentDescription?.toString() ?: "")
+            if (nodeText == normTarget || nodeDesc == normTarget) {
+                targetNode = node
+                return
+            }
+            if (fallbackNode == null && (nodeText.contains(normTarget) || nodeDesc.contains(normTarget))) {
+                fallbackNode = node
+            }
+            for (i in 0 until node.childCount) {
+                findMatchingNode(node.getChild(i))
+                if (targetNode != null) return
+            }
+        }
+        findMatchingNode(root)
+        return targetNode ?: fallbackNode
     }
 
     /**

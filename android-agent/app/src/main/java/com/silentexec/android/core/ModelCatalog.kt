@@ -24,6 +24,7 @@ data class CatalogModelEntry(
     val repoId: String,
     val filename: String,
     val downloadUrl: String,
+    /** Advisory catalog estimate; authoritative byte length comes from HTTP HEAD Content-Length. */
     val sizeBytes: Long,
     val contextLength: Int,
     val ramTier: RamTier,
@@ -59,7 +60,7 @@ object ModelCatalog {
             repoId = "unsloth/Qwen3.5-2B-GGUF",
             filename = "Qwen3.5-2B-Q4_K_M.gguf",
             downloadUrl = "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
-            sizeBytes = 1_374_389_534L, // 1.28 GB
+            sizeBytes = 1_280_835_840L, // ~1.19 GiB / 1.28 GB (advisory)
             contextLength = 262_144,
             ramTier = RamTier.RECOMMENDED,
             badges = listOf("Arabic ✓", "Agent/JSON ★", "256K Context", "Non-Thinking"),
@@ -84,7 +85,7 @@ object ModelCatalog {
             repoId = "LiquidAI/LFM3-1.7B-GGUF",
             filename = "LFM3-1.7B-Q4_K_M.gguf",
             downloadUrl = "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf",
-            sizeBytes = 1_181_116_006L, // 1.10 GB
+            sizeBytes = 1_181_116_006L, // ~1.10 GiB (advisory)
             contextLength = 262_144,
             ramTier = RamTier.RECOMMENDED,
             badges = listOf("Arabic ✓", "256K Context", "Thinking"),

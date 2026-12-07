@@ -1,6 +1,7 @@
 package com.silentexec.android.net
 
 import android.content.Context
+import android.os.StatFs
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -28,20 +29,42 @@ data class DownloadState(
     val status: DownloadStatus
 )
 
+data class RemoteModelMetadata(
+    val contentLength: Long,
+    val eTag: String? = null,
+    val acceptsRanges: Boolean = true
+)
+
 /**
  * In-App Model Downloader for SilentExec Android.
- * Streams GGUF weights and SHA256 checksums from GitHub Releases outside the APK into filesDir/models/.
- * Supports real HTTP byte-range continuation (Range: bytes=X-) with Pause/Resume/Cancel.
+ * Streams GGUF weights and SHA256 checksums from GitHub Releases/HuggingFace into external filesDir/models/.
+ * Supports HTTP HEAD preflight, StatFs free-space checks, and HTTP 206 byte-range continuation.
  */
-class ModelDownloader(val modelsDir: File) {
+class ModelDownloader(
+    val modelsDir: File,
+    private val freeSpaceProvider: (File) -> Long = { dir -> defaultAvailableBytes(dir) },
+    private val headMetadataProvider: ((String) -> RemoteModelMetadata?)? = null
+) {
 
-    constructor(context: Context) : this(File(context.filesDir, "models"))
+    constructor(context: Context) : this(
+        File(context.getExternalFilesDir(null) ?: context.filesDir, "models")
+    )
 
     companion object {
         const val DEFAULT_REPO = "tahadeab-ai/silent-exec"
         const val DEFAULT_TAG = "v0.1.0-model"
         const val DEFAULT_MODEL_FILENAME = "Qwen3.5-2B-Q4_K_M.gguf"
         const val BASE_RELEASE_URL = "https://github.com/tahadeab-ai/silent-exec/releases/download"
+        const val STALE_PART_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
+
+        private fun defaultAvailableBytes(dir: File): Long {
+            val target = if (dir.exists()) dir else (dir.parentFile ?: dir)
+            return runCatching {
+                StatFs(target.absolutePath).availableBytes
+            }.getOrElse {
+                target.usableSpace
+            }
+        }
     }
 
     private val pauseFlags = ConcurrentHashMap<String, AtomicBoolean>()
@@ -217,12 +240,68 @@ class ModelDownloader(val modelsDir: File) {
         }
     }
 
+    fun cleanupStalePartFiles(
+        maxAgeMs: Long = STALE_PART_MAX_AGE_MS,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int {
+        var removed = 0
+        modelsDir.listFiles { file ->
+            file.isFile && file.name.endsWith(".part", ignoreCase = true)
+        }?.forEach { part ->
+            if (nowMs - part.lastModified() > maxAgeMs) {
+                if (part.delete()) {
+                    File(modelsDir, "${part.name.removeSuffix(".part")}.etag").delete()
+                    removed++
+                }
+            }
+        }
+        return removed
+    }
+
+    fun fetchHeadMetadata(fileUrl: String): RemoteModelMetadata? {
+        return runCatching {
+            var currentUrl = fileUrl
+            var hops = 0
+            while (hops < 5) {
+                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "HEAD"
+                    connectTimeout = 15000
+                    readTimeout = 15000
+                    instanceFollowRedirects = false
+                }
+                val code = conn.responseCode
+                if (code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    code == HttpURLConnection.HTTP_MOVED_PERM ||
+                    code == 307 || code == 308
+                ) {
+                    val loc = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (loc.isNullOrBlank()) return null
+                    currentUrl = loc
+                    hops++
+                    continue
+                }
+                val length = conn.contentLengthLong
+                val eTag = conn.getHeaderField("ETag")?.trim()?.takeIf { it.isNotEmpty() }
+                val acceptRanges = conn.getHeaderField("Accept-Ranges")?.contains("bytes", ignoreCase = true) ?: true
+                conn.disconnect()
+                return if (code in 200..299) {
+                    RemoteModelMetadata(contentLength = length, eTag = eTag, acceptsRanges = acceptRanges)
+                } else {
+                    null
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
     fun downloadModelItemWithState(
         item: ModelReleaseItem,
         onStateUpdate: (DownloadState) -> Unit = {}
     ): Result<File> {
         val targetFile = getModelFile(item.filename)
         val partFile = File(modelsDir, "${item.filename}.part")
+        val etagFile = File(modelsDir, "${item.filename}.etag")
         val downloadId = item.filename
 
         val pauseFlag = pauseFlags.computeIfAbsent(downloadId) { AtomicBoolean(false) }
@@ -231,6 +310,8 @@ class ModelDownloader(val modelsDir: File) {
         cancelFlag.set(false)
 
         return runCatching {
+            cleanupStalePartFiles()
+
             val expectedHash: String? = item.checksumsUrl?.let { cUrl ->
                 runCatching {
                     val content = fetchString(cUrl)
@@ -238,18 +319,58 @@ class ModelDownloader(val modelsDir: File) {
                 }.getOrNull()
             }
 
+            val remoteMeta = headMetadataProvider?.invoke(item.downloadUrl) ?: fetchHeadMetadata(item.downloadUrl)
+            val authoritativeSize = remoteMeta?.contentLength?.takeIf { it > 0L } ?: 0L
+
             if (expectedHash != null && targetFile.exists() && verifySha256(targetFile, expectedHash)) {
                 val size = targetFile.length()
                 onStateUpdate(DownloadState(size, size, 0.0, 0, DownloadStatus.COMPLETED))
                 return@runCatching targetFile
             }
-            if (expectedHash == null && item.sizeBytes > 0 && targetFile.exists() && targetFile.length() == item.sizeBytes) {
-                val size = targetFile.length()
-                onStateUpdate(DownloadState(size, size, 0.0, 0, DownloadStatus.COMPLETED))
-                return@runCatching targetFile
+            if (expectedHash == null && targetFile.exists() && targetFile.length() > 0L) {
+                val matchesHead = authoritativeSize <= 0L || targetFile.length() == authoritativeSize
+                if (matchesHead) {
+                    val size = targetFile.length()
+                    onStateUpdate(DownloadState(size, size, 0.0, 0, DownloadStatus.COMPLETED))
+                    return@runCatching targetFile
+                }
             }
 
-            downloadResumableFile(item.downloadUrl, partFile, expectedHash, downloadId, pauseFlag, cancelFlag, onStateUpdate)
+            // If remote ETag changed since the partial file was started, reset .part cleanly
+            val remoteETag = remoteMeta?.eTag
+            if (remoteETag != null && partFile.exists()) {
+                val savedETag = if (etagFile.exists()) etagFile.readText().trim() else null
+                if (savedETag != null && savedETag != remoteETag) {
+                    partFile.delete()
+                }
+            }
+            if (remoteETag != null) {
+                runCatching { etagFile.writeText(remoteETag) }
+            }
+
+            // StatFs free-space check (+10% safety margin)
+            val plannedSize = if (authoritativeSize > 0L) authoritativeSize else item.sizeBytes.coerceAtLeast(0L)
+            val existingPartBytes = if (partFile.exists()) partFile.length() else 0L
+            val remainingBytes = (plannedSize - existingPartBytes).coerceAtLeast(0L)
+            if (remainingBytes > 0L) {
+                val requiredWithMargin = (remainingBytes * 1.10).toLong()
+                val availableBytes = freeSpaceProvider(modelsDir)
+                if (availableBytes in 0 until requiredWithMargin) {
+                    throw IllegalStateException(
+                        "Insufficient storage space for ${item.filename}: need ${requiredWithMargin / (1024 * 1024)} MB free (+10% margin), available ${availableBytes / (1024 * 1024)} MB"
+                    )
+                }
+            }
+
+            downloadResumableFile(
+                fileUrl = item.downloadUrl,
+                partFile = partFile,
+                expectedLength = authoritativeSize,
+                downloadId = downloadId,
+                pauseFlag = pauseFlag,
+                cancelFlag = cancelFlag,
+                onStateUpdate = onStateUpdate
+            )
 
             if (expectedHash != null) {
                 onStateUpdate(DownloadState(partFile.length(), partFile.length(), 0.0, 0, DownloadStatus.VERIFYING))
@@ -258,12 +379,12 @@ class ModelDownloader(val modelsDir: File) {
                     partFile.delete()
                     throw IllegalStateException("SHA256 mismatch for ${item.filename}: expected $expectedHash, got $computed")
                 }
-            } else if (item.sizeBytes > 0) {
-                onStateUpdate(DownloadState(partFile.length(), item.sizeBytes, 0.0, 0, DownloadStatus.VERIFYING))
-                if (partFile.length() != item.sizeBytes) {
+            } else if (authoritativeSize > 0L) {
+                onStateUpdate(DownloadState(partFile.length(), authoritativeSize, 0.0, 0, DownloadStatus.VERIFYING))
+                if (partFile.length() != authoritativeSize) {
                     val actualSize = partFile.length()
                     partFile.delete()
-                    throw IllegalStateException("File size mismatch for ${item.filename}: expected ${item.sizeBytes} bytes, got $actualSize bytes")
+                    throw IllegalStateException("File size mismatch for ${item.filename}: expected $authoritativeSize bytes, got $actualSize bytes")
                 }
             }
 
@@ -273,6 +394,7 @@ class ModelDownloader(val modelsDir: File) {
             if (!partFile.renameTo(targetFile)) {
                 throw IllegalStateException("Failed to rename ${partFile.name} to ${targetFile.name}")
             }
+            etagFile.delete()
 
             val finalSize = targetFile.length()
             onStateUpdate(DownloadState(finalSize, finalSize, 0.0, 0, DownloadStatus.COMPLETED))
@@ -283,41 +405,46 @@ class ModelDownloader(val modelsDir: File) {
     private fun downloadResumableFile(
         fileUrl: String,
         partFile: File,
-        expectedHash: String?,
+        expectedLength: Long,
         downloadId: String,
         pauseFlag: AtomicBoolean,
         cancelFlag: AtomicBoolean,
         onStateUpdate: (DownloadState) -> Unit
     ) {
         val existingBytes = if (partFile.exists()) partFile.length() else 0L
+        if (expectedLength > 0L && existingBytes == expectedLength) {
+            return
+        }
 
-        val url = URL(fileUrl)
-        var connection = url.openConnection() as HttpURLConnection
-        connection.requestMethod = "GET"
-        connection.connectTimeout = 15000
-        connection.readTimeout = 30000
-        connection.instanceFollowRedirects = true
-
-        if (existingBytes > 0) {
-            connection.setRequestProperty("Range", "bytes=$existingBytes-")
+        var currentUrl = fileUrl
+        var connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15000
+            readTimeout = 30000
+            instanceFollowRedirects = false
+            if (existingBytes > 0) {
+                setRequestProperty("Range", "bytes=$existingBytes-")
+            }
         }
 
         var responseCode = connection.responseCode
-        // If server redirects with Range, some servers lose Range on redirect; handle redirect explicitly
-        if (responseCode == HttpURLConnection.HTTP_MOVED_TEMP || responseCode == HttpURLConnection.HTTP_MOVED_PERM || responseCode == 307 || responseCode == 308) {
+        var hops = 0
+        while (hops < 5 && (responseCode == HttpURLConnection.HTTP_MOVED_TEMP || responseCode == HttpURLConnection.HTTP_MOVED_PERM || responseCode == 307 || responseCode == 308)) {
             val redirectUrl = connection.getHeaderField("Location")
             connection.disconnect()
-            if (!redirectUrl.isNullOrEmpty()) {
-                connection = URL(redirectUrl).openConnection() as HttpURLConnection
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 15000
-                connection.readTimeout = 30000
-                connection.instanceFollowRedirects = true
+            if (redirectUrl.isNullOrEmpty()) break
+            currentUrl = redirectUrl
+            connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15000
+                readTimeout = 30000
+                instanceFollowRedirects = false
                 if (existingBytes > 0) {
-                    connection.setRequestProperty("Range", "bytes=$existingBytes-")
+                    setRequestProperty("Range", "bytes=$existingBytes-")
                 }
-                responseCode = connection.responseCode
             }
+            responseCode = connection.responseCode
+            hops++
         }
 
         val isPartial = (responseCode == HttpURLConnection.HTTP_PARTIAL) // 206
@@ -329,8 +456,9 @@ class ModelDownloader(val modelsDir: File) {
 
         val contentLength = connection.contentLengthLong
         val totalBytes = when {
-            isPartial -> existingBytes + contentLength
+            isPartial && contentLength > 0 -> existingBytes + contentLength
             contentLength > 0 -> contentLength
+            expectedLength > 0 -> expectedLength
             else -> existingBytes
         }
 

@@ -252,7 +252,7 @@ class AgentAcceptanceSuiteTest {
         orchestrator.run("Step 1, Step 2, Step 3, Step 4, Step 5") { events.add(it) }
 
         assertEquals(6, promptLengths.size)
-        assertTrue("All 6 prompts must stay <= 900 chars", promptLengths.all { it <= 900 })
+        assertTrue("All 6 prompts must stay <= 2400 chars", promptLengths.all { it <= 2400 })
         assertTrue(events.any { it is AgentTraceEvent.Finished })
     }
 

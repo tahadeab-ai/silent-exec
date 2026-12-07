@@ -159,8 +159,8 @@ class V570ReliabilityAndOrchestratorTest {
         orchestrator.run("Open Settings") { events.add(it) }
 
         assertEquals(1, capturedPrompts.size)
-        assertTrue("Prompt must be <= 900 chars, was ${capturedPrompts[0].length}", capturedPrompts[0].length <= 900)
-        assertTrue("maxTokens must be <= 96, was ${capturedMaxTokens[0]}", capturedMaxTokens[0] <= 96)
+        assertTrue("Prompt must be <= 2400 chars, was ${capturedPrompts[0].length}", capturedPrompts[0].length <= 2400)
+        assertTrue("maxTokens must be <= 320, was ${capturedMaxTokens[0]}", capturedMaxTokens[0] <= 320)
         assertTrue(events.any { it is AgentTraceEvent.Finished })
     }
 

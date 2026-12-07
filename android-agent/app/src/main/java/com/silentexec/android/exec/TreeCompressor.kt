@@ -76,7 +76,7 @@ data class CompressedUiElement(
         val cleanLabel = label
             .replace(Regex("\\s+"), " ")
             .trim()
-            .take(20)
+            .take(32)
             .ifBlank {
                 resourceId.substringAfterLast('/').take(16).ifBlank { "item" }
             }
@@ -96,7 +96,7 @@ data class CompactScreenSnapshot(
 object TreeCompressor {
 
     const val MAX_ELEMENTS = 22
-    const val MAX_AGENT_ELEMENTS = 14
+    const val MAX_AGENT_ELEMENTS = 40
 
     fun compressForAgent(
         nodes: List<UiNodeSnapshot>,

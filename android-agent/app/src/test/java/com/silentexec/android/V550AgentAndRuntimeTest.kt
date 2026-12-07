@@ -21,8 +21,8 @@ import org.junit.Test
 class V550AgentAndRuntimeTest {
 
     @Test
-    fun compressForAgent_capsAt14ElementsOmitsCoordinatesAndFits900CharBudget() {
-        val nodes = (1..25).map { idx ->
+    fun compressForAgent_capsAt40ElementsOmitsCoordinatesAndFits2400CharBudget() {
+        val nodes = (1..50).map { idx ->
             UiNodeSnapshot(
                 id = idx,
                 parentId = -1,
@@ -37,7 +37,7 @@ class V550AgentAndRuntimeTest {
             )
         }
         val snapshot = TreeCompressor.compressForAgent(nodes, goal = "Tap Element 1")
-        assertEquals(14, snapshot.nodeMap.size)
+        assertEquals(40, snapshot.nodeMap.size)
         assertFalse("Prompt text must not contain (x,y) coords", snapshot.promptText.contains("(255,"))
 
         val prompt = PromptFormatter.buildCompactAgentPrompt(
@@ -46,7 +46,7 @@ class V550AgentAndRuntimeTest {
             compactScreen = snapshot.promptText,
             lastHistoryLine = "Step 1: open_app(ChatGPT) -> OK"
         )
-        assertTrue("Agent prompt must be <= 900 chars, was ${prompt.length}", prompt.length <= 900)
+        assertTrue("Agent prompt must be <= 2400 chars, was ${prompt.length}", prompt.length <= 2400)
         assertTrue(prompt.contains("Foreground: com.openai.chatgpt"))
     }
 

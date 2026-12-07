@@ -241,9 +241,12 @@ class AppSettings(
     var chatSystemPrompt: String
         get() {
             val saved = prefs.getString(KEY_CHAT_SYSTEM_PROMPT, DEFAULT_CHAT_SYSTEM_PROMPT) ?: DEFAULT_CHAT_SYSTEM_PROMPT
-            return if (saved == LEGACY_CHAT_SYSTEM_PROMPT) DEFAULT_CHAT_SYSTEM_PROMPT else saved
+            return if (saved.isBlank() || saved == LEGACY_CHAT_SYSTEM_PROMPT) DEFAULT_CHAT_SYSTEM_PROMPT else saved
         }
-        set(value) = prefs.edit().putString(KEY_CHAT_SYSTEM_PROMPT, value).apply()
+        set(value) {
+            val sanitized = if (value.isBlank()) DEFAULT_CHAT_SYSTEM_PROMPT else value.trim()
+            prefs.edit().putString(KEY_CHAT_SYSTEM_PROMPT, sanitized).apply()
+        }
 
     fun applyLocale() {
         runCatching {
@@ -305,8 +308,8 @@ class AppSettings(
         const val DEFAULT_CHAT_TEMPERATURE = 0.7f
         private const val LEGACY_CHAT_SYSTEM_PROMPT = "You are SilentExec, a helpful bilingual (Arabic & English) AI assistant."
         const val DEFAULT_CHAT_SYSTEM_PROMPT =
-            "You are SilentExec, an expert AI assistant. Always respond in the EXACT language used by the user " +
-            "(reply in clear, natural Arabic if the user writes in Arabic; reply in English if the user writes in English). " +
+            "You are SilentExec, an expert AI assistant. " +
+            "Reply in Arabic for Arabic prompts, English for English prompts; never echo the user's question. " +
             "Keep code and technical identifiers in English."
 
         val CONTEXT_PRESETS = listOf(2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144)

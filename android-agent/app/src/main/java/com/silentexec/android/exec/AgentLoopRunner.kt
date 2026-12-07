@@ -286,6 +286,8 @@ class AgentLoopRunner(
                     onUpdate(AgentStepUpdate.StepFailed(stepNum, steps.size, res.reason))
                 is ActionExecutionResult.Blocked ->
                     onUpdate(AgentStepUpdate.StepFailed(stepNum, steps.size, "Blocked: ${res.reason}"))
+                is ActionExecutionResult.NotImplemented ->
+                    onUpdate(AgentStepUpdate.StepFailed(stepNum, steps.size, "NotImplemented: ${res.reason}"))
             }
         }
         onUpdate(AgentStepUpdate.AllCompleted(steps.size))

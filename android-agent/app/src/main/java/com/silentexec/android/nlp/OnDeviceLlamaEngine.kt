@@ -458,6 +458,48 @@ class OnDeviceLlamaEngine(
     }
 
     /**
+     * Generates raw JSON for either a single ActionCommand or a MultiStepPlan without collapsing steps.
+     */
+    fun inferPlanOrActionJson(
+        userQuery: String,
+        grammarText: String = PromptFormatter.ACTION_COMMAND_GBNF,
+        maxTokens: Int = 320
+    ): Result<String> {
+        return runCatching {
+            ensureLoadedBlocking()
+            checkAvailableRamOrThrow()
+
+            val effectiveMaxTokens = maxTokens.coerceIn(64, 512)
+            val prompt = if (userQuery.contains("<|im_start|>")) {
+                userQuery
+            } else {
+                PromptFormatter.buildChatMLPrompt(
+                    systemPrompt = PromptFormatter.DEFAULT_SYSTEM_PROMPT,
+                    userQuery = userQuery,
+                    enableThinking = false,
+                    jsonPrefill = true
+                )
+            }
+            val effectiveGrammar = if (appSettings?.strictGbnfGrammar == true) grammarText else ""
+            val rawOutput = try {
+                prependPrefilledBraceIfNeeded(
+                    prompt,
+                    String(nativeGenerateJson(prompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
+                )
+            } catch (t: Throwable) {
+                throw IllegalStateException("فشل تشغيل النموذج المحلي: ${t.message ?: "Unknown error"}", t)
+            }
+            if (rawOutput.contains("\"Generation cancelled\"")) {
+                throw IllegalStateException("تم إيقاف التوليد المحلي")
+            }
+            if (rawOutput.startsWith("{\"error\":")) {
+                throw IllegalStateException(rawOutput)
+            }
+            rawOutput
+        }
+    }
+
+    /**
      * Streams chat tokens in real time from native `llama.cpp` via `nativeGenerateStreamWithTemp`.
      * `maxTokens <= 0` means unlimited (bounded by active context window).
      */
@@ -471,7 +513,7 @@ class OnDeviceLlamaEngine(
             ensureLoadedBlocking()
             checkAvailableRamOrThrow()
 
-            val effectiveMaxTokens = if (maxTokens <= 0) 262144 else maxTokens.coerceIn(64, 262144)
+            val effectiveMaxTokens = resolveChatMaxTokens(maxTokens)
             val effectiveTemp = temperature.coerceIn(0.0f, 1.5f)
             val startMs = System.currentTimeMillis()
             CrashDiagnosticStore.recordEvent(
@@ -502,6 +544,14 @@ class OnDeviceLlamaEngine(
                 throw IllegalStateException(raw)
             }
             raw
+        }
+    }
+
+    companion object {
+        const val SAFE_UNLIMITED_MOBILE_CAP = 2048
+
+        fun resolveChatMaxTokens(maxTokens: Int): Int {
+            return if (maxTokens <= 0) SAFE_UNLIMITED_MOBILE_CAP else maxTokens.coerceIn(64, 8192)
         }
     }
 }
