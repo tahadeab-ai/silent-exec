@@ -40,8 +40,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.silentexec.android.R
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.theme.SilentExecColors
 
@@ -57,7 +59,6 @@ fun PermissionsHubSheet(
     onRequestMicrophone: () -> Unit,
     onShizukuAction: () -> Unit
 ) {
-    val ar = state.isArabic
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -85,16 +86,12 @@ fun PermissionsHubSheet(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (ar) "مركز الصلاحيات والجاهزية" else "Permissions & System Readiness",
+                        text = stringResource(R.string.perm_hub_title),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = if (ar) {
-                            "فعّل الصلاحيات الأساسية لضمان عمل الوكيل بسلاسة دون إغلاق من النظام"
-                        } else {
-                            "Grant required permissions so the agent runs reliably without OS throttling"
-                        },
+                        text = stringResource(R.string.perm_hub_subtitle),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -106,106 +103,93 @@ fun PermissionsHubSheet(
             // 1. Accessibility Service
             PermissionRowCard(
                 icon = Icons.Default.AccessibilityNew,
-                title = if (ar) "خدمة إمكانية الوصول (A11y)" else "Accessibility Service (A11y)",
-                subtitle = if (ar) {
-                    "مطلوبة لقراءة الشاشة والنقر التلقائي. لأندرويد 13-15: معلومات التطبيق ⋮ ← السماح بالإعدادات المقيدة"
-                } else {
-                    "Required for screen reading & taps. Android 13–15 sideloads: App Info ⋮ → Allow restricted settings"
-                },
+                title = stringResource(R.string.perm_hub_a11y_title),
+                subtitle = stringResource(R.string.perm_hub_a11y_subtitle),
                 granted = state.accessibilityEnabled,
                 required = true,
-                actionLabel = if (state.accessibilityEnabled) (if (ar) "مفعّلة" else "Granted ✓") else (if (ar) "تفعيل" else "Enable"),
-                isArabic = ar,
+                actionLabel = stringResource(if (state.accessibilityEnabled) R.string.perm_hub_action_granted else R.string.perm_hub_action_enable),
                 onAction = onOpenAccessibility
             )
 
             // 2. Display Over Other Apps
             PermissionRowCard(
                 icon = Icons.Default.Layers,
-                title = if (ar) "الظهور فوق التطبيقات (Overlay)" else "Display Over Other Apps (Overlay)",
-                subtitle = if (ar) {
-                    "لعرض كبسولة الحالة العائمة وزر الإيقاف الفوري أثناء المهام"
-                } else {
-                    "Shows the floating Dynamic-Island status pill and instant Stop button"
-                },
+                title = stringResource(R.string.perm_hub_overlay_title),
+                subtitle = stringResource(R.string.perm_hub_overlay_subtitle),
                 granted = state.overlayEnabled,
                 required = true,
-                actionLabel = if (state.overlayEnabled) (if (ar) "مفعّل" else "Granted ✓") else (if (ar) "تفعيل" else "Enable"),
-                isArabic = ar,
+                actionLabel = stringResource(if (state.overlayEnabled) R.string.perm_hub_action_granted else R.string.perm_hub_action_enable),
                 onAction = onOpenOverlay
             )
 
             // 3. Battery Optimization Unrestricted + Samsung One UI Tip
             PermissionRowCard(
                 icon = Icons.Default.BatteryChargingFull,
-                title = if (ar) "إلغاء قيود البطارية" else "Battery Optimization Unrestricted",
-                subtitle = if (ar) {
-                    "نصيحة Samsung One UI: العناية بالجهاز ← البطارية ← تطبيقات لا تنام أبداً ← أضف SilentExec"
-                } else {
-                    "Samsung One UI Tip: Device Care → Battery → Never sleeping apps → add SilentExec"
-                },
+                title = stringResource(R.string.perm_hub_battery_title),
+                subtitle = stringResource(R.string.perm_hub_battery_subtitle),
                 granted = state.batteryUnrestricted,
                 required = true,
-                actionLabel = if (state.batteryUnrestricted) (if (ar) "غير مقيد" else "Granted ✓") else (if (ar) "استثناء" else "Unrestrict"),
-                isArabic = ar,
+                actionLabel = stringResource(if (state.batteryUnrestricted) R.string.perm_hub_action_granted else R.string.perm_hub_action_unrestrict),
                 onAction = onRequestBatteryUnrestricted
             )
 
             // 4. Notifications
             PermissionRowCard(
                 icon = Icons.Default.Notifications,
-                title = if (ar) "الإشعارات (POST_NOTIFICATIONS)" else "Notifications (POST_NOTIFICATIONS)",
-                subtitle = if (ar) {
-                    "تُبقي إشعار الخدمة الأمامية مرئياً حتى لا يوقف النظام الوكيل في الخلفية"
-                } else {
-                    "Keeps the Foreground Service notification visible so Android won't demote the agent"
-                },
+                title = stringResource(R.string.perm_hub_notif_title),
+                subtitle = stringResource(R.string.perm_hub_notif_subtitle),
                 granted = state.notificationsEnabled,
                 required = false,
-                actionLabel = if (state.notificationsEnabled) (if (ar) "مفعّلة" else "Granted ✓") else (if (ar) "السماح" else "Allow"),
-                isArabic = ar,
+                actionLabel = stringResource(if (state.notificationsEnabled) R.string.perm_hub_action_granted else R.string.perm_hub_action_allow),
                 onAction = onRequestNotifications
             )
 
             // 5. Microphone
             PermissionRowCard(
                 icon = Icons.Default.Mic,
-                title = if (ar) "الميكروفون (RECORD_AUDIO)" else "Microphone (RECORD_AUDIO)",
-                subtitle = if (ar) {
-                    "مطلوب للأوامر الصوتية بالعربية والإنجليزية"
-                } else {
-                    "Required for Arabic and English voice commands"
-                },
+                title = stringResource(R.string.perm_hub_mic_title),
+                subtitle = stringResource(R.string.perm_hub_mic_subtitle),
                 granted = state.microphoneEnabled,
                 required = false,
-                actionLabel = if (state.microphoneEnabled) (if (ar) "مفعّل" else "Granted ✓") else (if (ar) "السماح" else "Allow"),
-                isArabic = ar,
+                actionLabel = stringResource(if (state.microphoneEnabled) R.string.perm_hub_action_granted else R.string.perm_hub_action_allow),
                 onAction = onRequestMicrophone
             )
 
             // 6. Shizuku Smart 3-State Card
             val shizukuActionText = when {
-                state.shizukuAuthorized -> if (ar) "متصل ✓" else "Shizuku Connected ✓"
-                !state.shizukuInstalled -> if (ar) "تثبيت Shizuku" else "Install Shizuku"
-                !state.shizukuRunning -> if (ar) "فتح Shizuku" else "Open Shizuku"
-                else -> if (ar) "تصريح" else "Authorize"
+                state.shizukuAuthorized -> stringResource(R.string.perm_hub_shizuku_connected)
+                !state.shizukuInstalled -> stringResource(R.string.perm_hub_shizuku_install)
+                !state.shizukuRunning -> stringResource(R.string.perm_hub_shizuku_open)
+                else -> stringResource(R.string.perm_hub_shizuku_authorize)
             }
             val shizukuSubtitle = when {
-                state.shizukuAuthorized -> if (ar) "صلاحية Shizuku نشطة كمساعد احتياطي للأوامر" else "Enhanced shell/input fallback is active"
-                !state.shizukuInstalled -> if (ar) "غير مثبت — اضغط لتحميل تطبيق Shizuku الرسمي" else "Not installed — tap to download official Shizuku APK"
-                !state.shizukuRunning -> if (ar) "مثبّت لكنه لا يعمل — افتحه وشغّله عبر تصحيح الأخطاء اللاسلكي ثم عد هنا" else "Installed but not running — start via Wireless Debugging, then return here"
-                else -> if (ar) "Shizuku يعمل — اضغط لمنح الإذن لـ SilentExec" else "Shizuku is running — tap to authorize SilentExec"
+                state.shizukuAuthorized -> stringResource(R.string.perm_hub_shizuku_sub_connected)
+                !state.shizukuInstalled -> stringResource(R.string.perm_hub_shizuku_sub_install)
+                !state.shizukuRunning -> stringResource(R.string.perm_hub_shizuku_sub_open)
+                else -> stringResource(R.string.perm_hub_shizuku_sub_authorize)
             }
             PermissionRowCard(
                 icon = Icons.Default.Terminal,
-                title = if (ar) "Shizuku (مساعد الأوامر المتقدم)" else "Shizuku (Enhanced Shell/Input Fallback)",
+                title = stringResource(R.string.perm_hub_shizuku_title),
                 subtitle = shizukuSubtitle,
                 granted = state.shizukuAuthorized,
                 required = false,
                 actionLabel = shizukuActionText,
-                isArabic = ar,
                 onAction = onShizukuAction
             )
+
+            Spacer(Modifier.height(4.dp))
+
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.perm_hub_dismiss),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
     }
 }
@@ -218,7 +202,6 @@ private fun PermissionRowCard(
     granted: Boolean,
     required: Boolean,
     actionLabel: String,
-    isArabic: Boolean,
     onAction: () -> Unit
 ) {
     val badgeColor = when {
@@ -227,9 +210,9 @@ private fun PermissionRowCard(
         else -> SilentExecColors.Warning
     }
     val badgeText = when {
-        granted -> if (isArabic) "مفعّل ✓" else "Granted ✓"
-        required -> if (isArabic) "مطلوب" else "Required"
-        else -> if (isArabic) "اختياري" else "Optional"
+        granted -> stringResource(R.string.perm_hub_action_granted)
+        required -> stringResource(R.string.perm_hub_badge_required)
+        else -> stringResource(R.string.perm_hub_badge_optional)
     }
 
     Card(

@@ -1,6 +1,7 @@
 package com.silentexec.android.ui
 
 import android.content.Context
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -200,6 +201,10 @@ class ChatUiState {
     var chatTemperature by mutableStateOf(AppSettings.DEFAULT_CHAT_TEMPERATURE)
     var chatSystemPrompt by mutableStateOf(AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT)
     var contextWarning by mutableStateOf<String?>(null)
+
+    val cachedEstimatedUsedTokens: Int by derivedStateOf {
+        estimatedUsedTokens()
+    }
 
     fun estimatedUsedTokens(): Int {
         val sysTok = PromptFormatter.estimateTokens(chatSystemPrompt)

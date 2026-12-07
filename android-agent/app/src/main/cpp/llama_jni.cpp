@@ -238,6 +238,18 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGetLastError(
     return env->NewStringUTF(g_last_error.c_str());
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGetChatTemplate(
+    JNIEnv* env,
+    jobject /* this */
+) {
+    if (env == nullptr) return nullptr;
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
+    if (g_model == nullptr) return env->NewStringUTF("");
+    const char* tmpl = llama_model_chat_template(g_model, nullptr);
+    return env->NewStringUTF(tmpl != nullptr ? tmpl : "");
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeIsLoaded(
     JNIEnv* /* env */,

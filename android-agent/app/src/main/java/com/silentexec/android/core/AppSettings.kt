@@ -248,6 +248,13 @@ class AppSettings(
             prefs.edit().putString(KEY_CHAT_SYSTEM_PROMPT, sanitized).apply()
         }
 
+    var onboardingReadinessShown: Boolean
+        get() = prefs.getBoolean(KEY_ONBOARDING_READINESS_SHOWN, false)
+        set(value) = prefs.edit().putBoolean(KEY_ONBOARDING_READINESS_SHOWN, value).apply()
+
+    fun shouldShowFirstLaunchReadiness(accessibilityEnabled: Boolean, overlayEnabled: Boolean): Boolean =
+        !onboardingReadinessShown && (!accessibilityEnabled || !overlayEnabled)
+
     fun applyLocale() {
         runCatching {
             val appLocale: LocaleListCompat = LocaleListCompat.forLanguageTags(language)
@@ -291,6 +298,7 @@ class AppSettings(
         const val KEY_KV_CACHE_QUANT = "setting_kv_cache_quant"
         const val KEY_CHAT_TEMPERATURE = "setting_chat_temperature"
         const val KEY_CHAT_SYSTEM_PROMPT = "setting_chat_system_prompt"
+        const val KEY_ONBOARDING_READINESS_SHOWN = "setting_onboarding_readiness_shown"
 
         const val DEFAULT_LANGUAGE = "ar"
         const val DEFAULT_OPENAI_API_BASE = "https://api.openai.com/v1"

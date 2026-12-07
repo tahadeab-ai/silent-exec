@@ -42,6 +42,8 @@
             "ui_scroll",
             "ui_back",
             "ui_home",
+            "wait",
+            "web_fetch",
             "done",
             "reply",
             "read_file",

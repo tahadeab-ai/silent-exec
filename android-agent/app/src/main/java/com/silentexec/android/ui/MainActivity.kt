@@ -121,9 +121,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var appUpdater: AppUpdater
     private lateinit var overlayController: LiveOverlayController
     private val releaseClient = GitHubReleaseClient()
-    private val llamaEngine = OnDeviceLlamaEngine()
+    private val sessionVm: SilentExecSessionViewModel by lazy {
+        androidx.lifecycle.ViewModelProvider(this)[SilentExecSessionViewModel::class.java]
+    }
+    private val llamaEngine: OnDeviceLlamaEngine get() = sessionVm.llamaEngine
     private val llamaRuntime by lazy { LlamaCppRuntime(llamaEngine) }
-    private val liteRtLmRuntime = LiteRtLmRuntime()
+    private val liteRtLmRuntime: LiteRtLmRuntime get() = sessionVm.liteRtLmRuntime
     private val mainHandler = Handler(Looper.getMainLooper())
     private val modelLoadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var voiceController: VoiceController? = null
@@ -141,11 +144,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val uiState = AgentUiState()
-    private val chatState = ChatUiState()
-    private var activeEngine: AgentOrchestrator? = null
-    private var activeAgentJob: Job? = null
-    private var activeChatJob: Job? = null
+    private val uiState: AgentUiState get() = sessionVm.uiState
+    private val chatState: ChatUiState get() = sessionVm.chatState
+    private var activeEngine: AgentOrchestrator?
+        get() = sessionVm.activeEngine
+        set(value) { sessionVm.activeEngine = value }
+    private var activeAgentJob: Job?
+        get() = sessionVm.activeAgentJob
+        set(value) { sessionVm.activeAgentJob = value }
+    private var activeChatJob: Job?
+        get() = sessionVm.activeChatJob
+        set(value) { sessionVm.activeChatJob = value }
     private var thinkingTickerJob: Job? = null
     private val chatCancelled = AtomicBoolean(false)
     private val sessionSaver by lazy {
@@ -413,6 +422,10 @@ class MainActivity : AppCompatActivity() {
         uiState.shizukuInstalled = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api") != null
         uiState.shizukuRunning = runCatching { rikka.shizuku.Shizuku.pingBinder() }.getOrDefault(false)
         uiState.shizukuAuthorized = ShizukuInputFallback.isAvailable()
+        if (settings.shouldShowFirstLaunchReadiness(uiState.accessibilityEnabled, uiState.overlayEnabled)) {
+            settings.onboardingReadinessShown = true
+            uiState.showPermissionsHub = true
+        }
     }
 
     override fun onPause() {
@@ -437,13 +450,12 @@ class MainActivity : AppCompatActivity() {
             activeInstance = null
         }
         runCatching { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
-        activeAgentJob?.cancel()
-        activeAgentJob = null
-        activeEngine?.cancel()
         voiceInputHelper?.destroy()
         voiceController?.destroy()
-        overlayController.hide()
-        llamaEngine.unload()
+        if (!isChangingConfigurations) {
+            overlayController.hide()
+            sessionVm.handleActivityDestroy(isChangingConfigurations = false)
+        }
     }
 
     private fun syncStateFromSettings() {
@@ -1591,7 +1603,12 @@ class MainActivity : AppCompatActivity() {
                     chatState.activeEngineContextLimit = activeCtx
                     chatState.activeModelMaxContext = modelMaxCtx
                 }
-                val prompt = PromptFormatter.buildMultiTurnChatMLPrompt(
+                val promptFamily = PromptFormatter.detectFamily(
+                    embeddedTemplate = llamaEngine.getEmbeddedChatTemplate(),
+                    modelNameOrPath = llamaEngine.getConfiguredModelName()
+                )
+                val prompt = PromptFormatter.buildMultiTurnPromptForFamily(
+                    family = promptFamily,
                     systemPrompt = systemPrompt,
                     history = priorHistoryPairs,
                     currentUserQuery = userText,
@@ -1731,6 +1748,15 @@ private fun SilentExecApp(
     val ar = state.isArabic
     var showSkillsSheet by remember { mutableStateOf(false) }
     var skillsList by remember { mutableStateOf(SkillRegistry.listSkills()) }
+    var savedTabName by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(state.activeTab.name) }
+    androidx.compose.runtime.LaunchedEffect(state.activeTab) {
+        savedTabName = state.activeTab.name
+    }
+    androidx.compose.runtime.LaunchedEffect(savedTabName) {
+        runCatching { AgentTab.valueOf(savedTabName) }.getOrNull()?.let { restored ->
+            if (state.activeTab != restored) state.activeTab = restored
+        }
+    }
     androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         bottomBar = {

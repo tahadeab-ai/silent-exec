@@ -191,6 +191,7 @@ class OnDeviceLlamaEngine(
     external fun nativeLoadModelWithConfig(modelPath: String, threads: Int, nCtx: Int, kvQuantMode: Int): Boolean
     external fun nativeGetModelTrainCtx(): Int
     external fun nativeGetActiveCtx(): Int
+    external fun nativeGetChatTemplate(): String
     external fun nativeGetLastError(): String
     external fun nativeIsLoaded(): Boolean
     external fun nativeCancelGeneration()
@@ -223,6 +224,13 @@ class OnDeviceLlamaEngine(
         configuredModelFile = modelFile
         configuredThreads = threads
         cachedModelKvMeta = readGgufKvMetadata(modelFile)
+    }
+
+    fun getConfiguredModelName(): String = configuredModelFile?.name.orEmpty()
+
+    fun getEmbeddedChatTemplate(): String {
+        if (!isNativeLoaded) return ""
+        return runCatching { nativeGetChatTemplate() }.getOrDefault("")
     }
 
     /**

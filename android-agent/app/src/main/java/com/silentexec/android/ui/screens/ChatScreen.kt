@@ -158,7 +158,16 @@ fun ChatScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var showAttachMenu by remember { mutableStateOf(false) }
-    var drawerSearch by remember { mutableStateOf("") }
+    var drawerSearch by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var savedDraft by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(chatState.composerText) }
+    LaunchedEffect(chatState.composerText) {
+        if (savedDraft != chatState.composerText) savedDraft = chatState.composerText
+    }
+    LaunchedEffect(savedDraft) {
+        if (chatState.composerText.isEmpty() && savedDraft.isNotEmpty()) {
+            chatState.composerText = savedDraft
+        }
+    }
     var composerFocused by remember { mutableStateOf(false) }
 
     val docPickerLauncher = rememberLauncherForActivityResult(
@@ -507,7 +516,7 @@ fun ChatScreen(
                     // Honest Live Context Usage Bar (hidden on empty chats)
                     if (chatState.messages.isNotEmpty()) {
                         ContextUsageBar(
-                            usedTokens = chatState.estimatedUsedTokens(),
+                            usedTokens = chatState.cachedEstimatedUsedTokens,
                             limitTokens = chatState.contextWindowSize,
                             warning = chatState.contextWarning,
                             isArabic = ar,

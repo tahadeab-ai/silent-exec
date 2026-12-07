@@ -23,6 +23,13 @@ data class ParsedRawOutput(
     val reasoningTrace: String?
 )
 
+enum class ModelPromptFamily {
+    CHATML,
+    GEMMA,
+    LLAMA3,
+    LFM
+}
+
 /**
  * Result wrapper for parsed LLM outputs: either a MultiStepPlan or a single ActionCommand.
  */
@@ -184,6 +191,116 @@ object PromptFormatter {
             sb.append("<|im_start|>assistant\n<think></think>\n")
         }
         return sb.toString()
+    }
+
+    /**
+     * Detects the prompt family from an embedded GGUF `tokenizer.chat_template` string,
+     * falling back to model filename heuristics when no embedded template is present.
+     */
+    fun detectFamily(embeddedTemplate: String?, modelNameOrPath: String?): ModelPromptFamily {
+        val tmpl = embeddedTemplate.orEmpty()
+        if (tmpl.isNotBlank()) {
+            return when {
+                tmpl.contains("<start_of_turn>") -> ModelPromptFamily.GEMMA
+                tmpl.contains("<|start_header_id|>") -> ModelPromptFamily.LLAMA3
+                tmpl.contains("<|startoftext|>") -> ModelPromptFamily.LFM
+                tmpl.contains("<|im_start|>") -> ModelPromptFamily.CHATML
+                else -> detectFamilyFromName(modelNameOrPath)
+            }
+        }
+        return detectFamilyFromName(modelNameOrPath)
+    }
+
+    private fun detectFamilyFromName(modelNameOrPath: String?): ModelPromptFamily {
+        val name = modelNameOrPath.orEmpty().lowercase()
+        return when {
+            name.contains("gemma") -> ModelPromptFamily.GEMMA
+            name.contains("llama-3") || name.contains("llama3") -> ModelPromptFamily.LLAMA3
+            name.contains("lfm") -> ModelPromptFamily.LFM
+            else -> ModelPromptFamily.CHATML
+        }
+    }
+
+    /**
+     * Formats a multi-turn chat prompt using the detected [ModelPromptFamily] tokens
+     * while preserving context-budget trimming.
+     */
+    fun buildMultiTurnPromptForFamily(
+        family: ModelPromptFamily,
+        systemPrompt: String,
+        history: List<Pair<String, String>>,
+        currentUserQuery: String,
+        enableThinking: Boolean = false,
+        contextLimitTokens: Int = 8192
+    ): String {
+        val effectiveSystemPrompt = systemPrompt.ifBlank { AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT }
+        val trimmedHistory = trimHistoryToBudget(
+            systemPrompt = effectiveSystemPrompt,
+            history = history,
+            currentUserQuery = currentUserQuery,
+            contextLimitTokens = contextLimitTokens
+        )
+        return when (family) {
+            ModelPromptFamily.CHATML -> buildMultiTurnChatMLPrompt(
+                systemPrompt = effectiveSystemPrompt,
+                history = trimmedHistory,
+                currentUserQuery = currentUserQuery,
+                enableThinking = enableThinking,
+                contextLimitTokens = contextLimitTokens
+            )
+            ModelPromptFamily.LFM -> {
+                val sb = StringBuilder("<|startoftext|>")
+                sb.append("<|im_start|>system\n").append(effectiveSystemPrompt.trim()).append("<|im_end|>\n")
+                for ((role, content) in trimmedHistory) {
+                    val normalizedRole = if (role.equals("assistant", ignoreCase = true)) "assistant" else "user"
+                    sb.append("<|im_start|>").append(normalizedRole).append('\n')
+                        .append(content.trim()).append("<|im_end|>\n")
+                }
+                sb.append("<|im_start|>user\n").append(currentUserQuery.trim()).append("<|im_end|>\n")
+                if (enableThinking) {
+                    sb.append("<|im_start|>assistant\n")
+                } else {
+                    sb.append("<|im_start|>assistant\n<think></think>\n")
+                }
+                sb.toString()
+            }
+            ModelPromptFamily.GEMMA -> {
+                val sb = StringBuilder()
+                val firstUserPrefix = effectiveSystemPrompt.trim()
+                if (trimmedHistory.isEmpty()) {
+                    sb.append("<start_of_turn>user\n")
+                        .append(firstUserPrefix).append("\n\n")
+                        .append(currentUserQuery.trim())
+                        .append("<end_of_turn>\n")
+                } else {
+                    trimmedHistory.forEachIndexed { idx, (role, content) ->
+                        val gemmaRole = if (role.equals("assistant", ignoreCase = true)) "model" else "user"
+                        sb.append("<start_of_turn>").append(gemmaRole).append('\n')
+                        if (idx == 0 && gemmaRole == "user") {
+                            sb.append(firstUserPrefix).append("\n\n")
+                        }
+                        sb.append(content.trim()).append("<end_of_turn>\n")
+                    }
+                    sb.append("<start_of_turn>user\n").append(currentUserQuery.trim()).append("<end_of_turn>\n")
+                }
+                sb.append("<start_of_turn>model\n")
+                sb.toString()
+            }
+            ModelPromptFamily.LLAMA3 -> {
+                val sb = StringBuilder("<|begin_of_text|>")
+                sb.append("<|start_header_id|>system<|end_header_id|>\n\n")
+                    .append(effectiveSystemPrompt.trim()).append("<|eot_id|>")
+                for ((role, content) in trimmedHistory) {
+                    val normalizedRole = if (role.equals("assistant", ignoreCase = true)) "assistant" else "user"
+                    sb.append("<|start_header_id|>").append(normalizedRole).append("<|end_header_id|>\n\n")
+                        .append(content.trim()).append("<|eot_id|>")
+                }
+                sb.append("<|start_header_id|>user<|end_header_id|>\n\n")
+                    .append(currentUserQuery.trim()).append("<|eot_id|>")
+                sb.append("<|start_header_id|>assistant<|end_header_id|>\n\n")
+                sb.toString()
+            }
+        }
     }
 
     /**
