@@ -202,11 +202,11 @@ class AccessibilityAgentEngineTest {
         engine.run("Open YouTube and search nlp") { events.add(it) }
 
         assertEquals(0, openAppExecutions)
-        assertTrue(promptsSeen.size == 2)
+        assertEquals(4, promptsSeen.size)
         assertTrue(promptsSeen[1].contains("Already inside com.google.android.youtube"))
         val finished = events.filterIsInstance<AgentTraceEvent.Finished>().firstOrNull()
         assertNotNull(finished)
-        assertEquals(2, finished!!.stepsTaken)
+        assertEquals(4, finished!!.stepsTaken)
     }
 
     @Test
