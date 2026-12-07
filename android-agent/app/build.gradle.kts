@@ -14,8 +14,8 @@ android {
         applicationId = "com.silentexec.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "6.2.0"
+        versionCode = 28
+        versionName = "6.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CACTUS_TELEMETRY", "\"0\"")
@@ -44,7 +44,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

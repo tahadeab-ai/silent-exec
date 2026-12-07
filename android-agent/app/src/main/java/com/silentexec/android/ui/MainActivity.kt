@@ -146,6 +146,11 @@ class MainActivity : AppCompatActivity() {
     private var activeChatJob: Job? = null
     private var thinkingTickerJob: Job? = null
     private val chatCancelled = AtomicBoolean(false)
+    private val sessionSaver by lazy {
+        DebouncedSessionSaver<List<ChatSession>>(debounceMs = 450L) { snapshot ->
+            ChatHistoryStore.saveSessions(applicationContext, snapshot)
+        }
+    }
     private var voiceInputHelper: VoiceInputHelper? = null
 
     private val shizukuPermissionListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -214,14 +219,12 @@ class MainActivity : AppCompatActivity() {
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
 
         syncStateFromSettings()
-        loadPersistedChatSessions()
-        refreshDiagnostics()
-        refreshModelsList()
-        // Lazy on-demand model loading: do NOT load local models during onCreate()
-
+        // Lazy on-demand model loading & background pre-first-frame I/O:
+        // Do NOT block main thread with disk I/O or SkillRegistry asset copy before first frame.
         setContent {
             androidx.compose.runtime.LaunchedEffect(Unit) {
                 PerformanceMetrics.markFirstFrameDrawn()
+                runCatching { reportFullyDrawn() }
             }
             SilentExecTheme(
                 themeMode = uiState.themeMode,
@@ -393,6 +396,40 @@ class MainActivity : AppCompatActivity() {
         handleIncomingIntent(intent)
     }
 
+        // Defer disk/asset initialization off the pre-first-frame path onto Dispatchers.IO
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { SkillRegistry.init(applicationContext) }
+            val loaded = ChatHistoryStore.loadSessions(applicationContext)
+            val hasCrash = CrashDiagnosticStore.hasCrashLog(applicationContext)
+            val diagPreview = CrashDiagnosticStore.buildDiagnosticReport(
+                context = applicationContext,
+                appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                activeModel = settings.activeModelFile,
+                inferenceSource = settings.inferenceSource.name
+            )
+            val localFiles = modelDownloader.listDownloadedModels().map { it.name }.toSet()
+            mainHandler.post {
+                if (chatState.sessions.isEmpty() && loaded.isNotEmpty()) {
+                    chatState.sessions.clear()
+                    chatState.sessions.addAll(loaded)
+                    if (chatState.messages.isEmpty()) {
+                        val first = loaded.first()
+                        chatState.activeSessionId = first.id
+                        chatState.messages.addAll(first.messages)
+                    }
+                }
+                uiState.hasCrashLogBanner = hasCrash
+                uiState.diagnosticReportPreview = diagPreview
+                applyModelsList(localFiles)
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        sessionSaver.flushNow()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         if (activeInstance === this) {
@@ -535,9 +572,19 @@ class MainActivity : AppCompatActivity() {
         val currentRuntime = activeRuntimeEngine()
         val engine = AgentOrchestrator(
             settings = settings,
-            verifiedPerformer = { cmd, _ -> executor.executeVerified(cmd, confirmed = true) },
+            verifiedPerformer = { cmd, mode ->
+                if (mode == ExecutionMode.DRY_RUN) {
+                    ActionExecutionResult.Success(
+                        detail = "DRY_RUN simulated: ${cmd.action.wireName}(${cmd.target ?: ""})",
+                        verified = true
+                    )
+                } else {
+                    executor.executeVerified(cmd, confirmed = (mode == ExecutionMode.SILENT))
+                }
+            },
             llamaEngine = llamaEngine,
-            runtimeEngine = currentRuntime
+            runtimeEngine = currentRuntime,
+            context = this
         )
         activeEngine = engine
         activeAgentJob?.cancel()
@@ -827,6 +874,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshModelsList() {
         val localFiles = modelDownloader.listDownloadedModels().map { it.name }.toSet()
+        applyModelsList(localFiles)
+    }
+
+    private fun applyModelsList(localFiles: Set<String>) {
         val curated = GitHubReleaseClient.CURATED_EDGE_MODELS
         uiState.models.clear()
         for (item in curated) {
@@ -1167,7 +1218,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             chatState.sessions.add(0, updated)
         }
-        ChatHistoryStore.saveSessions(this, chatState.sessions.toList())
+        sessionSaver.schedule(chatState.sessions.toList())
     }
 
     private fun newChatSession() {
@@ -1191,7 +1242,7 @@ class MainActivity : AppCompatActivity() {
             chatState.activeSessionId = UUID.randomUUID().toString()
         }
         chatState.sessions.removeAll { it.id == sessionId }
-        ChatHistoryStore.saveSessions(this, chatState.sessions.toList())
+        sessionSaver.schedule(chatState.sessions.toList())
     }
 
     private fun clearChatSessions() {
@@ -1427,8 +1478,18 @@ class MainActivity : AppCompatActivity() {
         activeChatJob?.cancel()
         activeChatJob = lifecycleScope.launch(Dispatchers.IO) {
             if (settings.inferenceSource == InferenceSource.OFFLINE) {
-                val future = modelLoadExecutor.submit<Boolean> { ensureLocalModelLoadedBlocking() }
-                runCatching { future.get() }
+                mainHandler.post { chatState.isModelLoading = true }
+                try {
+                    if (!chatCancelled.get()) {
+                        ensureLocalModelLoadedBlocking()
+                    }
+                } finally {
+                    mainHandler.post { chatState.isModelLoading = false }
+                }
+                if (chatCancelled.get()) {
+                    mainHandler.post { chatState.isStreaming = false }
+                    return@launch
+                }
             }
             val startNs = System.nanoTime()
             var firstTokenNs = 0L

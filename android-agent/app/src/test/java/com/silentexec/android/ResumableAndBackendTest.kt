@@ -36,45 +36,56 @@ class ResumableAndBackendTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun test01_rangeHeaderConstruction_startsAtExistingBytes() {
-        val existingBytes = 1048576L // 1 MB existing
-        val rangeHeader = if (existingBytes > 0) "bytes=$existingBytes-" else null
-        assertNotNull(rangeHeader)
-        assertEquals("bytes=1048576-", rangeHeader)
+    fun test01_modelDownloaderDetectsCompletedAndDeletedModelsOnDisk() {
+        val dir = tempFolder.newFolder("models_disk_check")
+        val downloader = ModelDownloader(dir)
+        val filename = "test-model.gguf"
+        assertFalse(downloader.isModelDownloaded(filename))
 
-        val zeroBytes = 0L
-        val zeroRangeHeader = if (zeroBytes > 0) "bytes=$zeroBytes-" else null
-        assertEquals(null, zeroRangeHeader)
+        val file = downloader.getModelFile(filename)
+        file.writeBytes(ByteArray(128) { 1 })
+        assertTrue(downloader.isModelDownloaded(filename))
+        assertEquals(1, downloader.listDownloadedModels().size)
+
+        assertTrue(downloader.deleteModel(filename))
+        assertFalse(downloader.isModelDownloaded(filename))
     }
 
     @Test
-    fun test02_http206PartialContent_byteOffsetCalculation() {
-        val existingBytes = 500000L
-        val responseCode = HttpURLConnection.HTTP_PARTIAL
-        val contentLength = 1500000L // remaining bytes
+    fun test02_modelDownloaderCleansOnlyStalePartFilesOlderThan7Days() {
+        val dir = tempFolder.newFolder("models_part_cleanup")
+        val downloader = ModelDownloader(dir)
+        val now = 1_700_000_000_000L
+        val stale = File(dir, "stale.gguf.part").apply {
+            writeBytes(byteArrayOf(1, 2))
+            setLastModified(now - 8L * 24L * 60L * 60L * 1000L)
+        }
+        val recent = File(dir, "recent.gguf.part").apply {
+            writeBytes(byteArrayOf(3, 4))
+            setLastModified(now - 2L * 24L * 60L * 60L * 1000L)
+        }
 
-        val isPartial = (responseCode == HttpURLConnection.HTTP_PARTIAL)
-        val appendMode = isPartial && existingBytes > 0
-        assertTrue(isPartial)
-        assertTrue(appendMode)
-
-        val totalBytes = if (isPartial) existingBytes + contentLength else contentLength
-        assertEquals(2000000L, totalBytes)
+        val removed = downloader.cleanupStalePartFiles(nowMs = now)
+        assertEquals(1, removed)
+        assertFalse(stale.exists())
+        assertTrue(recent.exists())
     }
 
     @Test
-    fun test03_http200Ok_resetsByteOffset() {
-        val existingBytes = 500000L
-        val responseCode = HttpURLConnection.HTTP_OK
-        val contentLength = 2000000L
+    fun test03_modelDownloaderParsesSha256SumsAndDetectsCancelFlag() {
+        val dir = tempFolder.newFolder("models_sha_parse")
+        val downloader = ModelDownloader(dir)
+        val checksums = """
+            abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890  Qwen3.5-2B-Q4_K_M.gguf
+            1111111111111111111111111111111111111111111111111111111111111111  other.gguf
+        """.trimIndent()
+        val parsed = downloader.parseExpectedSha256(checksums, "Qwen3.5-2B-Q4_K_M.gguf")
+        assertEquals("abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890", parsed)
 
-        val isPartial = (responseCode == HttpURLConnection.HTTP_PARTIAL)
-        val appendMode = isPartial && existingBytes > 0
-        assertFalse(isPartial)
-        assertFalse(appendMode)
-
-        val totalBytes = if (isPartial) existingBytes + contentLength else contentLength
-        assertEquals(2000000L, totalBytes)
+        downloader.cancel("Qwen3.5-2B-Q4_K_M.gguf")
+        assertTrue(downloader.isCancelled("Qwen3.5-2B-Q4_K_M.gguf"))
+        downloader.resume("Qwen3.5-2B-Q4_K_M.gguf")
+        assertFalse(downloader.isCancelled("Qwen3.5-2B-Q4_K_M.gguf"))
     }
 
     @Test

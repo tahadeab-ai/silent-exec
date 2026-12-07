@@ -15,10 +15,11 @@ set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "Disable examples" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "Disable server" FORCE)
 
 include(FetchContent)
+# Pinned to upstream ggml-org/llama.cpp tag v1.1.1 (commit 1579b02545274244eb159d204218d8dfab37baf0)
 FetchContent_Declare(
     llama_cpp
     GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
-    GIT_TAG        v1.1.0
+    GIT_TAG        v1.1.1
     GIT_SHALLOW    TRUE
 )
 FetchContent_MakeAvailable(llama_cpp)

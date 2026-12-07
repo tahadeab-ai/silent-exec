@@ -92,8 +92,7 @@ class VoiceController(
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {
-                // Normalize typical SpeechRecognizer rmsdB (-2..10) into 0f..1f
-                state.rmsAmplitude = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                state.rmsAmplitude = normalizeRmsAmplitude(rmsdB)
             }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {
@@ -159,6 +158,7 @@ class VoiceController(
     }
 
     fun speak(rawText: String) {
+        stopListening()
         val clean = stripMarkdownForSpeech(rawText)
         if (clean.isBlank() || !ttsReady) {
             if (state.phase == VoicePhase.PAUSED_GENERATING) state.phase = VoicePhase.IDLE
@@ -168,9 +168,10 @@ class VoiceController(
         val locale = detectLocale(clean)
         engine.language = locale
         engine.setSpeechRate(state.speechRate.coerceIn(0.75f, 1.75f))
-        if (state.selectedVoiceName.isNotBlank()) {
-            engine.voices?.firstOrNull { it.name == state.selectedVoiceName }?.let { engine.voice = it }
-        }
+        val matchingVoice = engine.voices?.firstOrNull {
+            state.selectedVoiceName.isNotBlank() && it.name == state.selectedVoiceName && it.locale.language == locale.language
+        } ?: engine.voices?.firstOrNull { it.locale.language == locale.language }
+        matchingVoice?.let { engine.voice = it }
         state.phase = VoicePhase.SPEAKING
         engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "silentexec_${System.currentTimeMillis()}")
     }
@@ -208,18 +209,27 @@ class VoiceController(
     companion object {
         private val ARABIC_REGEX = Regex("[\\u0600-\\u06FF]")
 
+        fun normalizeRmsAmplitude(rmsdB: Float): Float {
+            return ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+        }
+
         fun detectLocale(text: String): Locale {
             return if (ARABIC_REGEX.containsMatchIn(text)) Locale("ar") else Locale.US
         }
 
         fun stripMarkdownForSpeech(raw: String): String {
             return raw
+                .replace(Regex("(?is)<think>[\\s\\S]*?</think>"), " ")
                 .replace(Regex("```[\\s\\S]*?```"), " code block omitted. ")
                 .replace(Regex("`([^`]+)`"), "$1")
                 .replace(Regex("!\\[[^\\]]*\\]\\([^)]*\\)"), "")
                 .replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
                 .replace(Regex("\\$\\$[\\s\\S]*?\\$\\$"), " formula ")
                 .replace(Regex("\\$([^$]+)\\$"), "$1")
+                .replace(Regex("\\\\\\[[\\s\\S]*?\\\\\\]"), " formula ")
+                .replace(Regex("\\\\\\(([\\s\\S]*?)\\\\\\)"), "$1")
+                .replace(Regex("^\\s*\\|?(?:\\s*:?-{2,}:?\\s*\\|)+\\s*:?-{2,}:?\\s*\\|?\\s*$", RegexOption.MULTILINE), " ")
+                .replace(Regex("\\|"), " ")
                 .replace(Regex("^#{1,6}\\s*", RegexOption.MULTILINE), "")
                 .replace(Regex("[*_~>]"), "")
                 .replace(Regex("\\s+"), " ")

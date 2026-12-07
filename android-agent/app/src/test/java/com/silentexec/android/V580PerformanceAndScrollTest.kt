@@ -59,22 +59,24 @@ class V580PerformanceAndScrollTest {
     @Test
     fun testB_smartScrollLatchDisengagesOnUpwardScrollAndReengagesOnJump() {
         val latch = SmartScrollLatch(initialEngaged = true)
+        val thresholdPx = 240
         assertTrue(latch.isAutoScrollEngaged)
 
-        // Near bottom while streaming -> stays engaged, jump button hidden
-        latch.onScrollStateChanged(isScrollInProgress = false, lastVisibleIndex = 9, totalItems = 10)
+        // Near bottom (within 80dp) while streaming -> stays engaged
+        latch.onScrollStateChanged(isScrollInProgress = false, isProgrammaticScroll = false, distanceFromBottomPx = 100, thresholdPx = thresholdPx)
         assertTrue(latch.isAutoScrollEngaged)
-        assertFalse(latch.shouldShowJumpButton(lastVisibleIndex = 9, totalItems = 10, isStreaming = true))
 
-        // User scrolls upward away from bottom -> immediately disengages
-        latch.onScrollStateChanged(isScrollInProgress = true, lastVisibleIndex = 4, totalItems = 10)
+        // Programmatic token-flush scroll does not disengage latch
+        latch.onScrollStateChanged(isScrollInProgress = true, isProgrammaticScroll = true, distanceFromBottomPx = 600, thresholdPx = thresholdPx)
+        assertTrue(latch.isAutoScrollEngaged)
+
+        // User drags upward beyond 80dp -> immediately disengages
+        latch.onScrollStateChanged(isScrollInProgress = true, isProgrammaticScroll = false, distanceFromBottomPx = 450, thresholdPx = thresholdPx)
         assertFalse(latch.isAutoScrollEngaged)
-        assertTrue(latch.shouldShowJumpButton(lastVisibleIndex = 4, totalItems = 10, isStreaming = true))
 
         // Streaming continues while user stopped dragging -> stays disengaged!
-        latch.onScrollStateChanged(isScrollInProgress = false, lastVisibleIndex = 4, totalItems = 12)
+        latch.onScrollStateChanged(isScrollInProgress = false, isProgrammaticScroll = false, distanceFromBottomPx = 550, thresholdPx = thresholdPx)
         assertFalse(latch.isAutoScrollEngaged)
-        assertTrue(latch.shouldShowJumpButton(lastVisibleIndex = 4, totalItems = 12, isStreaming = true))
 
         // User taps Jump to latest -> re-engages
         latch.onJumpToLatest()

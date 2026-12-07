@@ -1,8 +1,10 @@
 package com.silentexec.android.exec
 
+import android.content.Context
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ActionJson
 import com.silentexec.android.core.ActionType
+import com.silentexec.android.core.AgentWorkingMemory
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.ExecutionMode
@@ -11,6 +13,8 @@ import com.silentexec.android.core.PerformanceMetrics
 import com.silentexec.android.core.Platform
 import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
+import com.silentexec.android.core.ScreenJournal
+import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.InferenceEngine
@@ -107,7 +111,8 @@ class AgentOrchestrator(
     private val maxSteps: Int = 12,
     private val settleDelayMs: Long = IdleWaiter.DEFAULT_MAX_WAIT_MS,
     private val inferenceEngine: InferenceEngine? = null,
-    private val runtimeEngine: ModelRuntimeEngine? = null
+    private val runtimeEngine: ModelRuntimeEngine? = null,
+    private val context: Context? = null
 ) {
     @Volatile
     private var isCancelled: Boolean = false
@@ -135,6 +140,8 @@ class AgentOrchestrator(
         val stepHistory = mutableListOf<String>()
         val actionHistory = mutableListOf<StepRecord>()
         val pendingPlanQueue = ArrayDeque<ActionCommand>()
+        val journal = ScreenJournal()
+        val workingMemory = AgentWorkingMemory(goal = cleanGoal, maxSteps = maxSteps)
         val subGoals = parseSubGoals(cleanGoal)
         var completedSubGoals = 0
         var lastScreenChanged: Boolean? = null
@@ -151,6 +158,10 @@ class AgentOrchestrator(
             val obsStartMs = System.currentTimeMillis()
             val beforeObs = observer.observe()
             val observeMs = System.currentTimeMillis() - obsStartMs
+            journal.recordCurrentScreen(beforeObs.packageName, beforeObs.elements)
+            if (recoveryDirective == null && journal.stuckWarning() != null) {
+                recoveryDirective = journal.stuckWarning()
+            }
             onEvent(
                 AgentTraceEvent.Observed(
                     step = step,
@@ -253,6 +264,7 @@ class AgentOrchestrator(
             // Done or Reply terminates loop cleanly
             if (cmd.action == ActionType.DONE) {
                 val summary = cmd.target?.takeIf { it.isNotBlank() } ?: thought
+                context?.let { TaskStateStore.clear(it) }
                 onEvent(AgentTraceEvent.Finished(summary, step))
                 return
             }
@@ -260,8 +272,28 @@ class AgentOrchestrator(
                 val res = executeCommand(cmd)
                 val legacyRes = res.toAgentActionResult()
                 onEvent(AgentTraceEvent.Acted(step, cmd, legacyRes))
+                context?.let { TaskStateStore.clear(it) }
                 onEvent(AgentTraceEvent.Finished(cmd.target ?: legacyRes.message, step))
                 return
+            }
+
+            // Sensitive screen / password / payment take-over guard
+            val takeOverReq = SensitiveScreenGuard.evaluate(
+                stepIndex = step,
+                cmd = cmd,
+                phoneState = null,
+                uiStrings = beforeObs.elements
+            )
+            if (takeOverReq != null) {
+                pendingPlanQueue.clear()
+                journal.appendDigest(step, beforeObs.packageName, cmd.action.wireName, "TAKEOVER: ${takeOverReq.reason}")
+                onEvent(AgentTraceEvent.Failed("Take-over required: ${takeOverReq.reason}", step = step))
+                return
+            }
+
+            context?.let { ctx ->
+                workingMemory.completedSteps.add("Step $step: ${cmd.action.wireName}(${cmd.target ?: ""})")
+                TaskStateStore.save(ctx, workingMemory, journal)
             }
 
             // Anti-repeat foreground package guard

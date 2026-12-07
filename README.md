@@ -1,19 +1,19 @@
-# SilentExec v6.0.0 (Android-First Edition)
+# SilentExec v6.3.0 (Android-First Edition)
 
 [![CI](https://github.com/tahadeab-ai/silent-exec/actions/workflows/ci.yml/badge.svg)](https://github.com/tahadeab-ai/silent-exec/actions/workflows/ci.yml)
 [![Android CI](https://github.com/tahadeab-ai/silent-exec/actions/workflows/android-ci.yml/badge.svg)](https://github.com/tahadeab-ai/silent-exec/actions/workflows/android-ci.yml)
-[![Android Release](https://img.shields.io/badge/Android_Release-v6.0.0--android-indigo.svg)](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.0.0-android)
+[![Android Release](https://img.shields.io/badge/Android_Release-v6.3.0--android-indigo.svg)](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.3.0-android)
 [![PC Release (Frozen)](https://img.shields.io/badge/PC_Release_(Frozen)-v5.0.0-slate.svg)](https://github.com/tahadeab-ai/silent-exec/releases/tag/v5.0.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**SilentExec v6.0.0** is an **Android-First**, bilingual (Arabic RTL & English LTR) on-device AI assistant and autonomous GUI execution agent (`arm64-v8a`), combining a unified **Chat-First** interface, **Verified Device Automation**, **Full-Duplex Voice Mode**, and **Multi-Runtime Local + Cloud Inference**.
+**SilentExec v6.3.0** is an **Android-First**, bilingual (Arabic RTL & English LTR) on-device AI assistant and autonomous GUI execution agent (`arm64-v8a`), combining a unified **Chat-First** interface, **Verified Device Automation**, **Full-Duplex Voice Mode**, and **Multi-Runtime Local + Cloud Inference**.
 
 > [!NOTE]
-> The Windows/Linux Desktop client (`v5.0.0`) is frozen; all active development and releases (`v5.7.0` → `v6.0.0`) target `android-agent/`.
+> The Windows/Linux Desktop client (`v5.0.0`) is frozen; all active development and releases (`v5.7.0` → `v6.3.0`) target `android-agent/`.
 
 ---
 
-## ✨ Key Capabilities in v6.0.0
+## ✨ Key Capabilities in v6.3.0
 
 - **Unified Chat-First + Autonomous Agent UI (`ChatScreen`)**:
   - 3-tab OLED Obsidian (`#05070B`) + Electric Indigo (`#6366F1`) interface: **`Chat`** (with inline `Chat ↔ Agent` mode toggle), **`Models`**, and **`Settings`**.
@@ -21,7 +21,7 @@
   - Dismissible **Resume Interrupted Task** banner backed by `TaskStateStore`.
 - **Verified Agent Execution (`AgentOrchestrator` + `AndroidActionExecutor`)**:
   - Closed-loop **`Observe → Plan → Act → Verify → Recover → Continue`** architecture with typed `ActionExecutionResult` (`Success`, `TargetNotFound`, `ExecutionFailed`, `VerificationFailed`, `Blocked`) — zero false-success reporting.
-  - Enforces `ensureAgentContext4K()` (`n_ctx = 4096`), `TreeCompressor.compressForAgent()` (`<= 14` nodes), `PromptFormatter.buildCompactAgentPrompt()` (`<= 900` chars), `maxTokens = 96`, anti-repeat foreground guard, and event-driven `IdleWaiter` (`250ms` quiet settle, `1500ms` ceiling).
+  - Enforces `ensureAgentContext4K()` (`n_ctx = 4096`) with automatic Chat `n_ctx` restoration, `TreeCompressor.compressForAgent()` (`<= 40` nodes), `PromptFormatter.buildCompactAgentPrompt()` (`<= 2400` chars), `maxTokens = 320`, `MAX_RECOVERY_RETRIES = 4` with rotating strategies + in-loop JSON repair, `SensitiveScreenGuard`, `ScreenJournal`, and event-driven `IdleWaiter` (`250ms` quiet settle, `1500ms` ceiling).
 - **Multi-Runtime Inference**:
   - **Local GGUF (`llama.cpp` JNI)** with lazy on-demand loading (`"Loading model..."` pill) so cold startup stays instant.
   - **Google `LiteRT-LM`** (`.litertlm` / `.task`) for local text and multimodal vision.
@@ -40,7 +40,7 @@
 
 ## ⚡ Quick Start (Android `arm64-v8a`)
 
-1. Download the APK from [**`v6.0.0-android`**](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.0.0-android).
+1. Download the APK from [**`v6.3.0-android`**](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.3.0-android).
 2. In the **Models** tab, download a local GGUF/LiteRT-LM model (e.g., `Qwen3.5-2B-Q4_K_M.gguf`) or configure a Cloud/LAN endpoint.
 3. Grant **Accessibility Service** (and optionally **Shizuku** / **Microphone**) in **Settings → Simple → Permissions**.
 

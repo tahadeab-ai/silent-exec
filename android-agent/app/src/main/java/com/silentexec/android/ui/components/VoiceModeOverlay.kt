@@ -132,7 +132,10 @@ fun VoiceModeOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { showVoiceSettings = true }) {
+                IconButton(
+                    onClick = { showVoiceSettings = true },
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(
                         imageVector = Icons.Default.Tune,
                         contentDescription = if (isArabic) "إعدادات الصوت" else "Voice Settings",
@@ -144,11 +147,14 @@ fun VoiceModeOverlay(
                     style = MaterialTheme.typography.titleMedium,
                     color = SilentExecColors.TextPrimaryDark
                 )
-                IconButton(onClick = {
-                    voiceController.stopListening()
-                    voiceController.stopSpeaking()
-                    onClose()
-                }) {
+                IconButton(
+                    onClick = {
+                        voiceController.stopListening()
+                        voiceController.stopSpeaking()
+                        onClose()
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = if (isArabic) "إغلاق" else "Close",
@@ -303,6 +309,7 @@ fun VoiceModeOverlay(
                 } else {
                     FilledIconButton(
                         onClick = { voiceController.startListening(isArabic) },
+                        enabled = state.phase == VoicePhase.IDLE,
                         shape = CircleShape,
                         colors = IconButtonDefaults.filledIconButtonColors(containerColor = DesignTokens.IndigoAccent),
                         modifier = Modifier

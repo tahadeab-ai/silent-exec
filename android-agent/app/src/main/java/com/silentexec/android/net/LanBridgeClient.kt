@@ -39,7 +39,8 @@ class LanBridgeClient {
         prompt: String? = null,
         jsonCommand: ActionCommand? = null,
         confirm: Boolean = false,
-        dryRun: Boolean = false
+        dryRun: Boolean = false,
+        piiRedactionEnabled: Boolean = true
     ): Result<String> {
         return runCatching {
             val url = URL("http://$host:$port/v1/execute")
@@ -52,9 +53,14 @@ class LanBridgeClient {
                 setRequestProperty("Authorization", "Bearer $token")
             }
 
+            val redactedPrompt = prompt?.let { PiiRedactor.redact(it, piiRedactionEnabled) }
+            val redactedCmd = jsonCommand?.let { cmd ->
+                cmd.copy(target = cmd.target?.let { t -> PiiRedactor.redact(t, piiRedactionEnabled) })
+            }
+
             val requestJson = buildJsonObject {
-                prompt?.let { put("prompt", it) }
-                jsonCommand?.let { put("json_command", ActionJson.strict.parseToJsonElement(ActionJson.toJson(it))) }
+                redactedPrompt?.let { put("prompt", it) }
+                redactedCmd?.let { put("json_command", ActionJson.strict.parseToJsonElement(ActionJson.toJson(it))) }
                 put("confirm", confirm)
                 put("dry_run", dryRun)
             }.toString()

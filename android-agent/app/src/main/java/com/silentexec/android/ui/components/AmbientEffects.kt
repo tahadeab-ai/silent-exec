@@ -37,21 +37,58 @@ fun AmbientRadialGlow(
     accentColor: Color = DesignTokens.IndigoAccent,
     secondaryColor: Color = DesignTokens.VioletAccent
 ) {
+    if (!isActive) {
+        // Static low-cost glow when idle; pause 60fps infinite animation until generating/listening/running
+        Canvas(modifier = modifier.fillMaxSize()) {
+            val topCenter = Offset(size.width * 0.5f, size.height * 0.06f)
+            val topRadius = (size.width * 0.62f).coerceAtLeast(120f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        accentColor.copy(alpha = 0.08f),
+                        secondaryColor.copy(alpha = 0.036f),
+                        Color.Transparent
+                    ),
+                    center = topCenter,
+                    radius = topRadius
+                ),
+                radius = topRadius,
+                center = topCenter
+            )
+            val bottomCenter = Offset(size.width * 0.5f, size.height * 0.94f)
+            val bottomRadius = (size.width * 0.55f).coerceAtLeast(100f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        secondaryColor.copy(alpha = 0.07f),
+                        accentColor.copy(alpha = 0.028f),
+                        Color.Transparent
+                    ),
+                    center = bottomCenter,
+                    radius = bottomRadius
+                ),
+                radius = bottomRadius,
+                center = bottomCenter
+            )
+        }
+        return
+    }
+
     val infiniteTransition = rememberInfiniteTransition(label = "ambient_glow")
     val pulse by infiniteTransition.animateFloat(
-        initialValue = 0.08f,
-        targetValue = if (isActive) 0.24f else 0.11f,
+        initialValue = 0.10f,
+        targetValue = 0.24f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isActive) 1500 else 3600, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "ambient_alpha"
     )
     val radiusScale by infiniteTransition.animateFloat(
         initialValue = 0.92f,
-        targetValue = if (isActive) 1.15f else 1.0f,
+        targetValue = 1.15f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isActive) 1800 else 4000, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "ambient_radius"

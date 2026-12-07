@@ -130,6 +130,57 @@ class SmartScrollLatch(initialEngaged: Boolean = true) {
     }
 }
 
+/**
+ * Debounces chat session serialization onto a single background scheduler
+ * so rapid token/message updates never block the main thread.
+ */
+class DebouncedSessionSaver<T>(
+    private val debounceMs: Long = 400L,
+    private val writer: (T) -> Unit
+) {
+    private val executor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "chat-session-saver").apply { isDaemon = true }
+    }
+    private val lock = Any()
+    private var pendingTask: java.util.concurrent.ScheduledFuture<*>? = null
+    @Volatile
+    private var latestSnapshot: T? = null
+
+    fun schedule(snapshot: T) {
+        synchronized(lock) {
+            latestSnapshot = snapshot
+            pendingTask?.cancel(false)
+            pendingTask = executor.schedule({
+                val toWrite = synchronized(lock) {
+                    val s = latestSnapshot
+                    latestSnapshot = null
+                    pendingTask = null
+                    s
+                }
+                if (toWrite != null) writer(toWrite)
+            }, debounceMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+    }
+
+    fun flushNow() {
+        val toWrite = synchronized(lock) {
+            pendingTask?.cancel(false)
+            pendingTask = null
+            val s = latestSnapshot
+            latestSnapshot = null
+            s
+        }
+        if (toWrite != null) {
+            writer(toWrite)
+        }
+    }
+
+    fun shutdown() {
+        flushNow()
+        executor.shutdown()
+    }
+}
+
 class ChatUiState {
     var activeSessionId by mutableStateOf(UUID.randomUUID().toString())
     val sessions = mutableStateListOf<ChatSession>()
