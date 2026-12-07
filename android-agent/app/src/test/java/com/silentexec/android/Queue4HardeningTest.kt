@@ -246,7 +246,9 @@ class Queue4HardeningTest {
         ).firstOrNull { it.exists() } ?: error("Could not locate schemas/safety_policy.json")
 
         val actionJson = Json.parseToJsonElement(actionSchemaFile.readText()).jsonObject
-        val schemaEnums = actionJson["properties"]!!
+        val schemaEnums = actionJson["\$defs"]!!
+            .jsonObject["ActionCommand"]!!
+            .jsonObject["properties"]!!
             .jsonObject["action"]!!
             .jsonObject["enum"]!!
             .jsonArray
@@ -275,5 +277,14 @@ class Queue4HardeningTest {
             "Actions missing from schemas/safety_policy.json: $missingFromSafetyPolicy",
             missingFromSafetyPolicy.isEmpty()
         )
+
+        val gradleFile = listOf(
+            File("build.gradle.kts"),
+            File("app/build.gradle.kts"),
+            File("android-agent/app/build.gradle.kts")
+        ).firstOrNull { it.exists() } ?: error("Could not locate app/build.gradle.kts")
+        val gradleText = gradleFile.readText()
+        assertTrue("versionCode must be 29", gradleText.contains("versionCode = 29"))
+        assertTrue("versionName must be 6.4.0", gradleText.contains("versionName = \"6.4.0\""))
     }
 }
