@@ -258,8 +258,7 @@ class Queue4HardeningTest {
         val safetyJson = Json.parseToJsonElement(safetyPolicyFile.readText()).jsonObject
         val tier1 = safetyJson["tier_1_silent"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet()
         val tier2 = safetyJson["tier_2_confirm"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet()
-        val tier3 = safetyJson["tier_3_hard_block"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet()
-        val allPolicyActions = tier1 + tier2 + tier3
+        val allPolicyActions = tier1 + tier2
 
         assertTrue("action_schema.json must include wait", "wait" in schemaEnums)
         assertTrue("action_schema.json must include web_fetch", "web_fetch" in schemaEnums)
