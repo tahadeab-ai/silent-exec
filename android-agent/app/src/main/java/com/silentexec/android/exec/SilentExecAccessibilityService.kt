@@ -581,23 +581,23 @@ class SilentExecAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun findElementByIndex(targetIndex: Int): PrunedUiElement? {
+    private fun findElementByIndex(targetIndex: Int): UiElementInfo? {
         val compressed = lastCompressedElements.find { it.index == targetIndex }
         if (compressed != null) {
-            return PrunedUiElement(
+            return UiElementInfo(
                 index = compressed.index,
-                className = compressed.className,
                 text = compressed.label,
-                contentDesc = "",
+                contentDescription = "",
+                className = compressed.className,
+                isClickable = compressed.isClickable,
+                isEditable = compressed.isEditable,
+                isScrollable = compressed.isScrollable,
                 bounds = Rect(
                     compressed.centerX - 10,
                     compressed.centerY - 10,
                     compressed.centerX + 10,
                     compressed.centerY + 10
-                ),
-                isClickable = compressed.isClickable,
-                isEditable = compressed.isEditable,
-                isScrollable = compressed.isScrollable
+                )
             )
         }
         return extractPrunedUiTree().find { it.index == targetIndex }

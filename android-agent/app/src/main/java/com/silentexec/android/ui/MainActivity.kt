@@ -509,7 +509,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 "Agent is already running. Stop it first or wait for the current task to finish."
             }
-            uiState.traceItems.add(TraceItem.Error(busyMsg))
+            uiState.traceItems.add(TraceItem.Error(message = busyMsg))
             if (chatState.isAgentMode) {
                 chatState.messages.add(ChatMessage(role = ChatRole.ASSISTANT, content = busyMsg))
             }

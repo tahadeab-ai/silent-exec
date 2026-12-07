@@ -206,7 +206,8 @@ class ModelDownloader(
 
             // 3. Resumable range continuation
             val fileUrl = "$releaseUrl/$filename"
-            downloadResumableFile(fileUrl, partFile, expectedHash, downloadId, pauseFlag, cancelFlag, onStateUpdate)
+            val headLen = fetchHeadMetadata(fileUrl)?.contentLength ?: 0L
+            downloadResumableFile(fileUrl, partFile, headLen, downloadId, pauseFlag, cancelFlag, onStateUpdate)
 
             // 4. Verify SHA-256 of downloaded .part file
             onStateUpdate(DownloadState(partFile.length(), partFile.length(), 0.0, 0, DownloadStatus.VERIFYING))

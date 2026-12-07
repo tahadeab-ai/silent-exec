@@ -49,6 +49,11 @@ class OnDeviceLlamaEngine(
         }
         const val MIN_MODEL_SIZE_BYTES = 5_000_000L // 5 MB
         const val MIN_FREE_RAM_MB = 350L
+        const val SAFE_UNLIMITED_MOBILE_CAP = 2048
+
+        fun resolveChatMaxTokens(maxTokens: Int): Int {
+            return if (maxTokens <= 0) SAFE_UNLIMITED_MOBILE_CAP else maxTokens.coerceIn(64, 8192)
+        }
 
         /**
          * Resolves the canonical absolute model path under filesDir/models/<fileName>.
@@ -480,7 +485,7 @@ class OnDeviceLlamaEngine(
                     jsonPrefill = true
                 )
             }
-            val effectiveGrammar = if (appSettings?.strictGbnfGrammar == true) grammarText else ""
+            val effectiveGrammar = grammarText
             val rawOutput = try {
                 prependPrefilledBraceIfNeeded(
                     prompt,
@@ -544,14 +549,6 @@ class OnDeviceLlamaEngine(
                 throw IllegalStateException(raw)
             }
             raw
-        }
-    }
-
-    companion object {
-        const val SAFE_UNLIMITED_MOBILE_CAP = 2048
-
-        fun resolveChatMaxTokens(maxTokens: Int): Int {
-            return if (maxTokens <= 0) SAFE_UNLIMITED_MOBILE_CAP else maxTokens.coerceIn(64, 8192)
         }
     }
 }
