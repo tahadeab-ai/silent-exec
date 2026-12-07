@@ -11,7 +11,7 @@ import com.silentexec.android.nlp.ModelPromptFamily
 import com.silentexec.android.nlp.PromptFormatter
 import com.silentexec.android.ui.ChatMessage
 import com.silentexec.android.ui.ChatRole
-import com.silentexec.android.ui.ChatState
+import com.silentexec.android.ui.ChatUiState
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -153,7 +153,7 @@ class Queue4HardeningTest {
 
     @Test
     fun slice2_chatStateCachesEstimatedUsedTokensViaDerivedState() {
-        val state = ChatState()
+        val state = ChatUiState()
         val initial = state.cachedEstimatedUsedTokens
         state.messages.add(ChatMessage(role = ChatRole.USER, content = "Hello world from test"))
         val afterUser = state.cachedEstimatedUsedTokens
@@ -179,7 +179,7 @@ class Queue4HardeningTest {
 
     @Test
     fun slice3_firstLaunchOnboardingGateAndLocalizedStrings() {
-        val settings = AppSettings(InMemorySharedPreferences())
+        val settings = AppSettings(injectedPrefs = InMemorySharedPreferences())
         assertFalse(settings.onboardingReadinessShown)
         assertTrue(
             "First launch with missing Accessibility must trigger readiness sheet",
