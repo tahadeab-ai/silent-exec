@@ -43,7 +43,7 @@ class Queue3HardeningTest {
     fun slice1_debouncedSessionSaverCoalescesRapidWritesAndFlushesOnStop() {
         val writeCount = AtomicInteger(0)
         var lastWrittenCount = 0
-        val saver = DebouncedSessionSaver(debounceMs = 150L) { count ->
+        val saver = DebouncedSessionSaver<Int>(debounceMs = 150L) { count ->
             writeCount.incrementAndGet()
             lastWrittenCount = count
         }
