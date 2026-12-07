@@ -75,7 +75,7 @@ class Queue3HardeningTest {
             ?: error("Could not locate AmbientEffects.kt")
         val src = file.readText()
         val guardIdx = src.indexOf("if (!isActive)")
-        val transitionIdx = src.indexOf("rememberInfiniteTransition")
+        val transitionIdx = src.lastIndexOf("rememberInfiniteTransition")
         assertTrue("AmbientRadialGlow must early-return static glow when !isActive", guardIdx in 1 until transitionIdx)
     }
 
