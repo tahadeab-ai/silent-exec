@@ -10,6 +10,7 @@ import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.PerformanceMetrics
+import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.Platform
 import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
@@ -292,8 +293,15 @@ class AgentOrchestrator(
             }
 
             context?.let { ctx ->
-                workingMemory.completedSteps.add("Step $step: ${cmd.action.wireName}(${cmd.target ?: ""})")
-                TaskStateStore.save(ctx, workingMemory, journal)
+                workingMemory.scratchpad["last_step"] = "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""})"
+                TaskStateStore.save(
+                    ctx,
+                    PersistedTaskState(
+                        goal = cleanGoal,
+                        workingMemory = workingMemory,
+                        stepHistory = stepHistory.toList()
+                    )
+                )
             }
 
             // Anti-repeat foreground package guard

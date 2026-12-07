@@ -359,6 +359,34 @@ class MainActivity : AppCompatActivity() {
         }
 
         handleIncomingIntent(intent)
+
+        // Defer disk/asset initialization off the pre-first-frame path onto Dispatchers.IO
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { SkillRegistry.init(applicationContext) }
+            val loaded = ChatHistoryStore.loadSessions(applicationContext)
+            val hasCrash = CrashDiagnosticStore.hasCrashLog(applicationContext)
+            val diagPreview = CrashDiagnosticStore.buildDiagnosticReport(
+                context = applicationContext,
+                appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                activeModel = settings.activeModelFile,
+                inferenceSource = settings.inferenceSource.name
+            )
+            val localFiles = modelDownloader.listDownloadedModels().map { it.name }.toSet()
+            mainHandler.post {
+                if (chatState.sessions.isEmpty() && loaded.isNotEmpty()) {
+                    chatState.sessions.clear()
+                    chatState.sessions.addAll(loaded)
+                    if (chatState.messages.isEmpty()) {
+                        val first = loaded.first()
+                        chatState.activeSessionId = first.id
+                        chatState.messages.addAll(first.messages)
+                    }
+                }
+                uiState.hasCrashLogBanner = hasCrash
+                uiState.diagnosticReportPreview = diagPreview
+                applyModelsList(localFiles)
+            }
+        }
     }
 
     override fun onResume() {
@@ -394,35 +422,6 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingIntent(intent)
-    }
-
-        // Defer disk/asset initialization off the pre-first-frame path onto Dispatchers.IO
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching { SkillRegistry.init(applicationContext) }
-            val loaded = ChatHistoryStore.loadSessions(applicationContext)
-            val hasCrash = CrashDiagnosticStore.hasCrashLog(applicationContext)
-            val diagPreview = CrashDiagnosticStore.buildDiagnosticReport(
-                context = applicationContext,
-                appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                activeModel = settings.activeModelFile,
-                inferenceSource = settings.inferenceSource.name
-            )
-            val localFiles = modelDownloader.listDownloadedModels().map { it.name }.toSet()
-            mainHandler.post {
-                if (chatState.sessions.isEmpty() && loaded.isNotEmpty()) {
-                    chatState.sessions.clear()
-                    chatState.sessions.addAll(loaded)
-                    if (chatState.messages.isEmpty()) {
-                        val first = loaded.first()
-                        chatState.activeSessionId = first.id
-                        chatState.messages.addAll(first.messages)
-                    }
-                }
-                uiState.hasCrashLogBanner = hasCrash
-                uiState.diagnosticReportPreview = diagPreview
-                applyModelsList(localFiles)
-            }
-        }
     }
 
     override fun onStop() {
