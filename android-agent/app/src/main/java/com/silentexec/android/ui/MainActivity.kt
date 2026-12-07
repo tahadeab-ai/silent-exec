@@ -50,7 +50,9 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.AttachmentExtractor
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.CrashDiagnosticStore
+import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.exec.ActionExecutionResult
 import com.silentexec.android.core.PerformanceMetrics
 import com.silentexec.android.core.SkillManifest
 import com.silentexec.android.core.SkillRegistry
