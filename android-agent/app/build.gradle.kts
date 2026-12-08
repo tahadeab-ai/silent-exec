@@ -14,8 +14,8 @@ android {
         applicationId = "com.silentexec.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 29
-        versionName = "6.4.0"
+        versionCode = 30
+        versionName = "6.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CACTUS_TELEMETRY", "\"0\"")

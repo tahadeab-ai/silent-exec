@@ -148,6 +148,19 @@ class AgentOrchestrator(
         var lastScreenChanged: Boolean? = null
         var recoveryDirective: String? = null
         var consecutiveRecoveryTurns = 0
+        var recoveryStage = 0
+        var lastRecoveryHash: String? = null
+        var totalInferMs = 0L
+        var inferCount = 0
+
+        fun buildHonestStopSummary(reason: String): String {
+            val succeeded = stepHistory.filter { it.contains("-> ok") }
+            return if (succeeded.isEmpty()) {
+                "$reason No steps completed before stopping."
+            } else {
+                "$reason Completed before stop: ${succeeded.takeLast(3).joinToString("; ")}"
+            }
+        }
 
         for (step in 1..maxSteps) {
             if (isCancelled) {
@@ -172,6 +185,72 @@ class AgentOrchestrator(
                 )
             )
 
+            // Programmatic loop-breaker recovery (do NOT re-ask the LLM while screen hash is unchanged)
+            if (recoveryStage > 0) {
+                if (lastRecoveryHash != null && beforeObs.signatureHash != lastRecoveryHash) {
+                    recoveryStage = 0
+                    consecutiveRecoveryTurns = 0
+                    recoveryDirective = null
+                    lastScreenChanged = true
+                } else {
+                    recoveryStage++
+                    when (recoveryStage) {
+                        2 -> {
+                            val scrollCmd = ActionCommand(ActionType.UI_SCROLL, target = "down", platform = Platform.ANDROID)
+                            val scrollRes = executeCommand(scrollCmd)
+                            onEvent(AgentTraceEvent.Acted(step, scrollCmd, scrollRes.toAgentActionResult()))
+                            if (settleDelayMs > 0L) {
+                                IdleWaiter.awaitSettled(
+                                    maxWaitMs = settleDelayMs.coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS),
+                                    isCancelled = { isCancelled }
+                                )
+                            }
+                            val afterObs = observer.observe()
+                            val changed = afterObs.signatureHash != beforeObs.signatureHash
+                            lastScreenChanged = changed
+                            lastRecoveryHash = beforeObs.signatureHash
+                            stepHistory.add("Step $step: recovery_scroll(down) -> ok (screenChanged=$changed)")
+                            if (changed) {
+                                recoveryStage = 0
+                                consecutiveRecoveryTurns = 0
+                                recoveryDirective = null
+                            }
+                            continue
+                        }
+                        3 -> {
+                            val backCmd = ActionCommand(ActionType.UI_BACK, platform = Platform.ANDROID)
+                            val backRes = executeCommand(backCmd)
+                            onEvent(AgentTraceEvent.Acted(step, backCmd, backRes.toAgentActionResult()))
+                            if (settleDelayMs > 0L) {
+                                IdleWaiter.awaitSettled(
+                                    maxWaitMs = settleDelayMs.coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS),
+                                    isCancelled = { isCancelled }
+                                )
+                            }
+                            val afterObs = observer.observe()
+                            val changed = afterObs.signatureHash != beforeObs.signatureHash
+                            lastScreenChanged = changed
+                            lastRecoveryHash = beforeObs.signatureHash
+                            stepHistory.add("Step $step: recovery_back() -> ok (screenChanged=$changed)")
+                            if (changed) {
+                                recoveryStage = 0
+                                consecutiveRecoveryTurns = 0
+                                recoveryDirective = null
+                            }
+                            continue
+                        }
+                        else -> {
+                            val pkgLabel = beforeObs.packageName.ifBlank { "current screen" }
+                            val summary = buildHonestStopSummary(
+                                "Stopped cleanly: screen remained unchanged after programmatic recovery in $pkgLabel."
+                            )
+                            onEvent(AgentTraceEvent.Finished(summary, step))
+                            return
+                        }
+                    }
+                }
+            }
+
             // 2. Plan / Reason (dequeue multi-step plan or infer with <= 2400 chars prompt)
             onEvent(AgentTraceEvent.Thinking(step))
             val compactScreen = beforeObs.elements
@@ -181,12 +260,13 @@ class AgentOrchestrator(
                 userGoal = cleanGoal,
                 foregroundPkg = beforeObs.packageName,
                 compactScreen = compactScreen,
-                lastHistoryLine = stepHistory.lastOrNull(),
+                recentHistory = stepHistory.takeLast(3),
                 guardNote = recoveryDirective,
                 jsonPrefill = true,
                 maxTotalChars = PROMPT_CHAR_CAP
             )
 
+            val stepTimeoutMs = computeAdaptiveStepTimeoutMs(if (inferCount > 0) totalInferMs / inferCount else 0L)
             val inferStartMs: Long
             val rawOutput: String
             val cmd: ActionCommand
@@ -198,11 +278,11 @@ class AgentOrchestrator(
                 val activeCtx = llamaEngine?.getActiveContextSize() ?: 4096
                 CrashDiagnosticStore.recordEvent(
                     "AGENT_STEP",
-                    "Step $step promptChars=${prompt.length} n_ctx=$activeCtx maxTok=$AGENT_MAX_TOKENS nodes=${beforeObs.elements.size}"
+                    "Step $step promptChars=${prompt.length} n_ctx=$activeCtx maxTok=$AGENT_MAX_TOKENS nodes=${beforeObs.elements.size} timeoutMs=$stepTimeoutMs"
                 )
                 inferStartMs = System.currentTimeMillis()
                 val initialRaw = try {
-                    decideNextJsonWithTimeout(prompt)
+                    decideNextJsonWithTimeout(prompt, stepTimeoutMs)
                 } catch (t: Throwable) {
                     onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
                     return
@@ -218,7 +298,7 @@ class AgentOrchestrator(
                     val repairPrompt = "Fix malformed JSON and reply ONLY 1 valid ActionCommand JSON. " +
                         "Invalid output: ${initialRaw.take(240)}\n$prompt"
                     val repairedRaw = try {
-                        decideNextJsonWithTimeout(repairPrompt)
+                        decideNextJsonWithTimeout(repairPrompt, stepTimeoutMs)
                     } catch (t: Throwable) {
                         onEvent(
                             AgentTraceEvent.Failed(
@@ -258,6 +338,10 @@ class AgentOrchestrator(
                 }
             }
             val inferMs = System.currentTimeMillis() - inferStartMs
+            if (pendingPlanQueue.isEmpty()) {
+                totalInferMs += inferMs
+                inferCount++
+            }
 
             val thought = cmd.thought?.takeIf { it.isNotBlank() } ?: "Step $step: ${cmd.action.wireName}"
             onEvent(AgentTraceEvent.Reasoned(step, thought, cmd, rawJson = rawOutput))
@@ -304,34 +388,38 @@ class AgentOrchestrator(
                 )
             }
 
-            // Anti-repeat foreground package guard
+            // Universal Action Fingerprint Loop-Breaker (last 3 steps across ALL actions)
             val normTarget = normalizeTarget(cmd.target)
             val isNavAction = cmd.action in NAV_REPEAT_GUARD_ACTIONS
             val alreadyInsideTarget = isNavAction && packageMatchesTarget(beforeObs.packageName, cmd)
-            val sameAsPrevUnchanged = lastScreenChanged == false &&
-                actionHistory.lastOrNull()?.let { it.action == cmd.action && it.normalizedTarget == normTarget } == true
-            val repeatedNavInSamePkg = isNavAction && actionHistory.any {
-                it.action == cmd.action && it.normalizedTarget == normTarget && it.currentPackage == beforeObs.packageName
-            }
+            val sameFingerprintInLast3 = lastScreenChanged == false &&
+                actionHistory.takeLast(3).any {
+                    it.action == cmd.action &&
+                        it.normalizedTarget == normTarget &&
+                        it.currentPackage == beforeObs.packageName
+                }
 
-            if (alreadyInsideTarget || sameAsPrevUnchanged || repeatedNavInSamePkg) {
+            if (alreadyInsideTarget || sameFingerprintInLast3) {
                 pendingPlanQueue.clear()
                 consecutiveRecoveryTurns++
-                if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
-                    val pkgLabel = beforeObs.packageName.ifBlank { "current screen" }
-                    onEvent(
-                        AgentTraceEvent.Finished(
-                            "Stopped cleanly: screen remained unchanged after repeated recovery attempts in $pkgLabel.",
-                            step
-                        )
+                recoveryStage = 1
+                // Recovery 1: deeper re-observe without re-asking the LLM
+                if (settleDelayMs > 0L) {
+                    IdleWaiter.awaitSettled(
+                        maxWaitMs = maxOf(settleDelayMs, 300L).coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS),
+                        isCancelled = { isCancelled }
                     )
-                    return
                 }
-                val pkgDisplay = beforeObs.packageName.ifBlank { "current app" }
-                val strategy = RECOVERY_STRATEGIES[(consecutiveRecoveryTurns - 1).coerceIn(0, RECOVERY_STRATEGIES.lastIndex)]
-                recoveryDirective = "Already inside $pkgDisplay. $strategy"
-                stepHistory.add("Step $step: BLOCKED repeat ${cmd.action.wireName}(${cmd.target ?: ""}) inside $pkgDisplay")
-                lastScreenChanged = false
+                val deeperObs = observer.observe()
+                val changed = deeperObs.signatureHash != beforeObs.signatureHash
+                lastScreenChanged = changed
+                lastRecoveryHash = beforeObs.signatureHash
+                stepHistory.add("Step $step: BLOCKED repeat ${cmd.action.wireName}(${cmd.target ?: ""}) -> recovery_reobserve (screenChanged=$changed)")
+                if (changed) {
+                    recoveryStage = 0
+                    consecutiveRecoveryTurns = 0
+                    recoveryDirective = null
+                }
                 continue
             }
 
@@ -533,13 +621,14 @@ class AgentOrchestrator(
         return approved.get() && !isCancelled
     }
 
-    private fun decideNextJsonWithTimeout(prompt: String, timeoutMs: Long = 45_000L): String {
+    private fun decideNextJsonWithTimeout(prompt: String, timeoutMs: Long = DEFAULT_STEP_TIMEOUT_MS): String {
         customDecider?.let { return it(prompt) }
         val pool = Executors.newSingleThreadExecutor()
         val future = pool.submit<String> { decideNextJson(prompt) }
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
+            llamaEngine?.cancel()
             future.cancel(true)
             throw IllegalStateException("Step timed out after ${timeoutMs / 1000}s")
         } finally {
@@ -620,6 +709,13 @@ class AgentOrchestrator(
         const val AGENT_MAX_TOKENS = 320
         const val PROMPT_CHAR_CAP = 2400
         const val MAX_RECOVERY_RETRIES = 4
+        const val DEFAULT_STEP_TIMEOUT_MS = 90_000L
+        const val MAX_STEP_TIMEOUT_MS = 120_000L
+
+        fun computeAdaptiveStepTimeoutMs(measuredAvgInferMs: Long): Long {
+            val doubled = (measuredAvgInferMs.coerceAtLeast(0L)) * 2L
+            return maxOf(DEFAULT_STEP_TIMEOUT_MS, doubled).coerceAtMost(MAX_STEP_TIMEOUT_MS)
+        }
 
         private val RECOVERY_STRATEGIES = listOf(
             "Recovery 1 (ACTION_CLICK): Pick an exact clickable node [id] from UI.",

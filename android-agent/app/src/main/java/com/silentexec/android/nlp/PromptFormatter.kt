@@ -66,15 +66,15 @@ object PromptFormatter {
      * Ultra-compact Agent system prompt (<= 340 chars) for fast on-device prefill (<10s on SD855).
      */
     const val COMPACT_AGENT_SYSTEM_PROMPT: String =
-        "Android UI agent. Reply ONLY 1 flat JSON:\n" +
-        "{\"action\":\"tap\",\"id\":1}\n" +
-        "{\"action\":\"type\",\"id\":1,\"text\":\"hi\",\"enter\":true}\n" +
+        "Android UI agent. Reply ONLY 1 flat JSON with thought & confidence (0.0-1.0):\n" +
+        "{\"thought\":\"Tap search icon\",\"confidence\":0.92,\"action\":\"tap\",\"id\":1}\n" +
+        "{\"thought\":\"Enter query\",\"confidence\":0.90,\"action\":\"type\",\"id\":1,\"text\":\"hi\",\"enter\":true}\n" +
         "{\"action\":\"scroll\",\"dir\":\"down\"}\n" +
         "{\"action\":\"open_app\",\"target\":\"App\"}\n" +
         "{\"action\":\"back\"}\n" +
         "{\"action\":\"home\"}\n" +
         "{\"action\":\"wait\"}\n" +
-        "{\"action\":\"done\",\"msg\":\"ok\"}\n" +
+        "{\"thought\":\"Goal complete\",\"confidence\":0.98,\"action\":\"done\",\"msg\":\"ok\"}\n" +
         "Use element id [1..N]. Never repeat open_app if already in Foreground."
 
     /**
@@ -402,15 +402,21 @@ object PromptFormatter {
         foregroundPkg: String,
         compactScreen: String,
         lastHistoryLine: String? = null,
+        recentHistory: List<String> = emptyList(),
         guardNote: String? = null,
         jsonPrefill: Boolean = true,
         maxTotalChars: Int = 2400
     ): String {
+        val historyLines = when {
+            recentHistory.isNotEmpty() -> recentHistory.takeLast(3).map { it.trim().take(160) }.filter { it.isNotEmpty() }
+            !lastHistoryLine.isNullOrBlank() -> listOf(lastHistoryLine.trim().take(160))
+            else -> emptyList()
+        }
         val header = buildString {
             append("Goal: ").append(userGoal.trim().take(240)).append('\n')
             append("Foreground: ").append(foregroundPkg.ifBlank { "unknown" }.take(80))
-            if (!lastHistoryLine.isNullOrBlank()) {
-                append('\n').append("Prev: ").append(lastHistoryLine.trim().take(160))
+            if (historyLines.isNotEmpty()) {
+                append('\n').append("Prev:\n").append(historyLines.joinToString("\n"))
             }
             if (!guardNote.isNullOrBlank()) {
                 append('\n').append("Note: ").append(guardNote.trim().take(200))

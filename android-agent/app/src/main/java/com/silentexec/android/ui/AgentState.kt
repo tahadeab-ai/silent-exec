@@ -146,12 +146,49 @@ class AgentUiState {
 
     var composerText by mutableStateOf("")
     var isRunning by mutableStateOf(false)
+    var runningSessionId by mutableStateOf<String?>(null)
     var isListening by mutableStateOf(false)
     var activeTakeOverPrompt by mutableStateOf<TakeOverPromptState?>(null)
+
+    var activeSessionId by mutableStateOf<String?>(null)
+    private val sessionTraces = mutableMapOf<String, List<TraceItem>>()
+    private val sessionPlanSteps = mutableMapOf<String, List<PlanStep>>()
 
     val planSteps = mutableStateListOf<PlanStep>()
     val traceItems = mutableStateListOf<TraceItem>()
     val models = mutableStateListOf<ModelCardState>()
+
+    fun bindSession(sessionId: String) {
+        activeSessionId = sessionId
+    }
+
+    fun switchSession(newSessionId: String) {
+        activeSessionId?.let { currentId ->
+            sessionTraces[currentId] = traceItems.toList()
+            sessionPlanSteps[currentId] = planSteps.toList()
+        }
+        activeSessionId = newSessionId
+        traceItems.clear()
+        planSteps.clear()
+        sessionTraces[newSessionId]?.let { traceItems.addAll(it) }
+        sessionPlanSteps[newSessionId]?.let { planSteps.addAll(it) }
+    }
+
+    fun clearSession(sessionId: String) {
+        sessionTraces.remove(sessionId)
+        sessionPlanSteps.remove(sessionId)
+        if (activeSessionId == sessionId) {
+            traceItems.clear()
+            planSteps.clear()
+        }
+    }
+
+    fun clearAllSessions() {
+        sessionTraces.clear()
+        sessionPlanSteps.clear()
+        traceItems.clear()
+        planSteps.clear()
+    }
 
     var isCheckingUpdate by mutableStateOf(false)
     var updateMessage by mutableStateOf<String?>(null)

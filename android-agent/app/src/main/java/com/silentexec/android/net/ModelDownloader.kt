@@ -46,9 +46,7 @@ class ModelDownloader(
     private val headMetadataProvider: ((String) -> RemoteModelMetadata?)? = null
 ) {
 
-    constructor(context: Context) : this(
-        File(context.getExternalFilesDir(null) ?: context.filesDir, "models")
-    )
+    constructor(context: Context) : this(resolveModelsDir(context))
 
     companion object {
         const val DEFAULT_REPO = "tahadeab-ai/silent-exec"
@@ -56,6 +54,52 @@ class ModelDownloader(
         const val DEFAULT_MODEL_FILENAME = "Qwen3.5-2B-Q4_K_M.gguf"
         const val BASE_RELEASE_URL = "https://github.com/tahadeab-ai/silent-exec/releases/download"
         const val STALE_PART_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
+
+        fun resolveModelsDir(context: Context): File =
+            resolveModelsDir(context.getExternalFilesDir(null), context.filesDir)
+
+        fun resolveModelsDir(externalFilesDir: File?, filesDir: File): File =
+            File(externalFilesDir ?: filesDir, "models").apply {
+                if (!exists()) mkdirs()
+            }
+
+        fun migrateLegacyModels(legacyDir: File, targetDir: File): List<File> {
+            if (!legacyDir.exists() || legacyDir.absolutePath == targetDir.absolutePath) {
+                return emptyList()
+            }
+            if (!targetDir.exists()) {
+                targetDir.mkdirs()
+            }
+            val migrated = mutableListOf<File>()
+            val candidates = legacyDir.listFiles { file ->
+                file.isFile && (
+                    file.extension.equals("gguf", ignoreCase = true) ||
+                        file.extension.equals("litertlm", ignoreCase = true)
+                    )
+            } ?: return emptyList()
+
+            for (src in candidates) {
+                val dest = File(targetDir, src.name)
+                if (dest.exists() && dest.length() > 0L) continue
+                val moved = src.renameTo(dest) || runCatching {
+                    src.inputStream().use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    src.delete()
+                    true
+                }.getOrDefault(false)
+                if (moved && dest.exists()) {
+                    migrated.add(dest)
+                    runCatching {
+                        com.silentexec.android.core.CrashDiagnosticStore.recordEvent(
+                            "MODEL_MIGRATION",
+                            "Migrated ${src.name} from ${legacyDir.absolutePath} to ${targetDir.absolutePath}"
+                        )
+                    }
+                }
+            }
+            return migrated
+        }
 
         private fun defaultAvailableBytes(dir: File): Long {
             val target = if (dir.exists()) dir else (dir.parentFile ?: dir)
@@ -109,7 +153,10 @@ class ModelDownloader(
 
     fun listDownloadedModels(): List<File> {
         return modelsDir.listFiles { file ->
-            file.isFile && file.extension.equals("gguf", ignoreCase = true) && file.length() > 0
+            file.isFile &&
+                (file.extension.equals("gguf", ignoreCase = true) ||
+                    file.extension.equals("litertlm", ignoreCase = true)) &&
+                file.length() > 0
         }?.toList() ?: emptyList()
     }
 

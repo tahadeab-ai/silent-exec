@@ -449,6 +449,10 @@ static std::string run_generation_locked(
                 return "{\"error\":\"Prompt decode failed\"}";
             }
             llama_batch_free(batch);
+            if (g_cancel_requested.load()) {
+                clear_kv_cache_locked();
+                return "{\"error\":\"Generation cancelled\"}";
+            }
         }
 
         auto sparams = llama_sampler_chain_default_params();

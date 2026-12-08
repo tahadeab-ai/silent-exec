@@ -580,7 +580,9 @@ fun ChatScreen(
             AmbientRadialGlow(
                 isActive = chatState.isStreaming || agentState.isRunning || agentState.isListening
             )
-            val hasAgentCard = agentState.isRunning || agentState.traceItems.isNotEmpty()
+            val isRunningForThisSession = agentState.isRunning &&
+                (agentState.runningSessionId == null || agentState.runningSessionId == chatState.activeSessionId)
+            val hasAgentCard = isRunningForThisSession || agentState.traceItems.isNotEmpty()
             if (chatState.messages.isEmpty() && !hasAgentCard) {
                 EmptyChatStarterGrid(
                     isArabic = ar,

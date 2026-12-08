@@ -147,11 +147,21 @@ class OnDeviceLlamaEngine(
         }
 
         /**
-         * Resolves the canonical absolute model path under filesDir/models/<fileName>.
+         * Resolves the canonical absolute model path under the unified models directory.
          */
-        fun resolveCanonicalModelFile(filesDir: File, fileName: String): File {
+        fun resolveCanonicalModelFile(context: Context, fileName: String): File {
             val baseName = File(fileName.trim()).name
-            return File(File(filesDir, "models"), baseName).absoluteFile
+            return File(com.silentexec.android.net.ModelDownloader.resolveModelsDir(context), baseName).absoluteFile
+        }
+
+        fun resolveCanonicalModelFile(filesOrModelsDir: File, fileName: String): File {
+            val baseName = File(fileName.trim()).name
+            val modelsDir = if (filesOrModelsDir.name == "models") {
+                filesOrModelsDir
+            } else {
+                File(filesOrModelsDir, "models")
+            }
+            return File(modelsDir, baseName).absoluteFile
         }
     }
 

@@ -230,6 +230,16 @@ class MainActivity : AppCompatActivity() {
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
 
         syncStateFromSettings()
+        uiState.bindSession(chatState.activeSessionId)
+        lifecycleScope.launch(Dispatchers.IO) {
+            val migrated = ModelDownloader.migrateLegacyModels(
+                legacyDir = File(filesDir, "models"),
+                targetDir = ModelDownloader.resolveModelsDir(this@MainActivity)
+            )
+            if (migrated.isNotEmpty()) {
+                mainHandler.post { refreshModelsList() }
+            }
+        }
         // Lazy on-demand model loading & background pre-first-frame I/O:
         // Do NOT block main thread with disk I/O or SkillRegistry asset copy before first frame.
         setContent {
@@ -574,6 +584,7 @@ class MainActivity : AppCompatActivity() {
 
         uiState.composerText = ""
         uiState.isRunning = true
+        uiState.runningSessionId = chatState.activeSessionId
         uiState.planSteps.clear()
         uiState.traceItems.add(TraceItem.UserGoal(text = clean))
 
@@ -740,6 +751,7 @@ class MainActivity : AppCompatActivity() {
                 activeAgentJob = null
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
+                uiState.runningSessionId = null
                 for (i in uiState.planSteps.indices) {
                     if (uiState.planSteps[i].status != com.silentexec.android.exec.PlanStepStatus.DONE) {
                         uiState.planSteps[i] = uiState.planSteps[i].copy(status = com.silentexec.android.exec.PlanStepStatus.DONE)
@@ -754,6 +766,7 @@ class MainActivity : AppCompatActivity() {
                 activeAgentJob = null
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
+                uiState.runningSessionId = null
                 CrashDiagnosticStore.recordEvent("AGENT_ERR", event.message)
                 overlayController.updateStatus(if (uiState.isArabic) "خطأ: ${event.message}" else "Error: ${event.message}")
                 overlayController.hide()
@@ -775,6 +788,7 @@ class MainActivity : AppCompatActivity() {
                 activeAgentJob = null
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
+                uiState.runningSessionId = null
                 overlayController.hide()
                 uiState.traceItems.add(
                     TraceItem.Error(message = if (uiState.isArabic) "تم إيقاف المهمة" else "Task cancelled")
@@ -798,6 +812,7 @@ class MainActivity : AppCompatActivity() {
         llamaEngine.cancel()
         uiState.activeTakeOverPrompt = null
         uiState.isRunning = false
+        uiState.runningSessionId = null
         overlayController.hide()
     }
 
@@ -977,7 +992,7 @@ class MainActivity : AppCompatActivity() {
         if (settings.inferenceSource != InferenceSource.OFFLINE || settings.activeModelFile.isBlank()) {
             return true
         }
-        val file = OnDeviceLlamaEngine.resolveCanonicalModelFile(filesDir, settings.activeModelFile)
+        val file = OnDeviceLlamaEngine.resolveCanonicalModelFile(this, settings.activeModelFile)
         val runtimeType = ModelRuntimeType.fromFilename(settings.activeModelFile)
         if (runtimeType == ModelRuntimeType.LITERT_LM) {
             if (liteRtLmRuntime.isLoaded()) return true
@@ -1044,7 +1059,7 @@ class MainActivity : AppCompatActivity() {
                 require(lower.endsWith(".gguf") || lower.endsWith(".litertlm") || lower.endsWith(".task")) {
                     "Unsupported model file: $displayName. Select a .gguf or .litertlm file."
                 }
-                val modelsDir = File(filesDir, "models").apply { mkdirs() }
+                val modelsDir = ModelDownloader.resolveModelsDir(this@MainActivity)
                 val dest = File(modelsDir, File(displayName).name)
                 resolver.openInputStream(uri)?.use { input ->
                     dest.outputStream().use { output -> input.copyTo(output) }
@@ -1180,6 +1195,43 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun runAgentJsonDiagnosticTest() {
+        uiState.diagnosticReportPreview = if (uiState.isArabic) {
+            "جارٍ تشغيل اختبار JSON للوكيل..."
+        } else {
+            "Running Agent JSON Test..."
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val startMs = System.currentTimeMillis()
+            val runtime = activeRuntimeEngine()
+            val outcome = runCatching {
+                if (settings.inferenceSource == InferenceSource.OFFLINE) {
+                    ensureLocalModelLoadedBlocking()
+                }
+                val testPrompt = PromptFormatter.buildCompactAgentPrompt(
+                    userGoal = "Open YouTube",
+                    foregroundPkg = "com.android.launcher",
+                    compactScreen = "[1] b:YouTube"
+                )
+                val raw = runtime.generateActionJson(
+                    systemPrompt = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT,
+                    userPrompt = testPrompt,
+                    grammarText = "",
+                    maxTokens = AgentOrchestrator.AGENT_MAX_TOKENS
+                ).getOrThrow()
+                val parsed = PromptFormatter.parsePlanOrSingleAction(raw)
+                val elapsed = System.currentTimeMillis() - startMs
+                "[Agent JSON Test PASS | ${elapsed}ms]\nParsed: $parsed\nRaw: $raw"
+            }.getOrElse { err ->
+                val elapsed = System.currentTimeMillis() - startMs
+                "[Agent JSON Test FAIL | ${elapsed}ms]\nError: ${err.message}"
+            }
+            mainHandler.post {
+                uiState.diagnosticReportPreview = outcome
+            }
+        }
+    }
+
     private fun copyDiagnosticReport() {
         refreshDiagnostics()
         val report = uiState.diagnosticReportPreview
@@ -1236,8 +1288,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun newChatSession() {
         stopChatStreaming()
-        chatState.activeSessionId = UUID.randomUUID().toString()
+        val newId = UUID.randomUUID().toString()
+        chatState.activeSessionId = newId
         chatState.messages.clear()
+        uiState.switchSession(newId)
     }
 
     private fun selectChatSession(sessionId: String) {
@@ -1246,13 +1300,17 @@ class MainActivity : AppCompatActivity() {
         chatState.activeSessionId = target.id
         chatState.messages.clear()
         chatState.messages.addAll(target.messages)
+        uiState.switchSession(target.id)
     }
 
     private fun deleteChatSession(sessionId: String) {
+        uiState.clearSession(sessionId)
         if (chatState.activeSessionId == sessionId) {
             stopChatStreaming()
             chatState.messages.clear()
-            chatState.activeSessionId = UUID.randomUUID().toString()
+            val newId = UUID.randomUUID().toString()
+            chatState.activeSessionId = newId
+            uiState.switchSession(newId)
         }
         chatState.sessions.removeAll { it.id == sessionId }
         sessionSaver.schedule(chatState.sessions.toList())
@@ -1262,7 +1320,10 @@ class MainActivity : AppCompatActivity() {
         stopChatStreaming()
         chatState.sessions.clear()
         chatState.messages.clear()
-        chatState.activeSessionId = UUID.randomUUID().toString()
+        uiState.clearAllSessions()
+        val newId = UUID.randomUUID().toString()
+        chatState.activeSessionId = newId
+        uiState.bindSession(newId)
         ChatHistoryStore.saveSessions(this, emptyList())
     }
 
@@ -1883,8 +1944,7 @@ private fun SilentExecApp(
                     onSendChatMessage("Reply with OK and 2+2=?")
                 },
                 onRunAgentJsonTest = {
-                    state.activeTab = AgentTab.CHAT
-                    onSendChatMessage("Respond ONLY with valid JSON: {\"action\":\"open_app\",\"target\":\"YouTube\"}")
+                    runAgentJsonDiagnosticTest()
                 },
                 onToggleDeveloperDebugOverlay = onToggleDeveloperDebugOverlay,
                 onCheckForUpdate = onCheckForUpdate,

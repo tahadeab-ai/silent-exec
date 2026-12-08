@@ -889,7 +889,7 @@ class AndroidActionExecutor(
             ?: return ActionExecutionResult.ExecutionFailed("Accessibility service not connected for ui_click('$target')")
         val beforeHash = driver.computeScreenSignature()
         val beforePkg = driver.activePackageName()
-        val beforeFocus = driver.focusedNodeSummary()
+        val clickStartMs = System.currentTimeMillis()
 
         // Ordered click strategy: ACTION_CLICK on clickable node -> dispatchGesture coordinate tap -> Shizuku
         val nodeOutcome = driver.performNodeClick(target)
@@ -919,18 +919,20 @@ class AndroidActionExecutor(
             is UiClickOutcome.Failed -> ActionExecutionResult.ExecutionFailed(outcome.reason)
             is UiClickOutcome.Dispatched -> {
                 driver.awaitSettled(maxWaitMs = 1500L)
+                val elapsedMs = System.currentTimeMillis() - clickStartMs
+                if (elapsedMs < 300L) {
+                    runCatching { Thread.sleep(300L - elapsedMs) }
+                }
                 val afterHash = driver.computeScreenSignature()
                 val afterPkg = driver.activePackageName()
-                val afterFocus = driver.focusedNodeSummary()
                 val changed = outcome.stateToggled ||
                     afterHash != beforeHash ||
-                    afterPkg != beforePkg ||
-                    afterFocus != beforeFocus
+                    afterPkg != beforePkg
                 if (changed) {
                     ActionExecutionResult.Success(outcome.detail, verified = true)
                 } else {
                     ActionExecutionResult.VerificationFailed(
-                        "Click on '$target' dispatched but screen hash, package, focus, and state remained unchanged"
+                        "Click on '$target' dispatched but screen hash, package, and state remained unchanged"
                     )
                 }
             }
