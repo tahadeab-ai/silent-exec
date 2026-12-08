@@ -18,9 +18,9 @@ import com.silentexec.android.exec.UiTypeOutcome
 import com.silentexec.android.net.ModelDownloader
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PromptFormatter
+import com.silentexec.android.exec.PlanStep
+import com.silentexec.android.exec.PlanStepStatus
 import com.silentexec.android.ui.AgentUiState
-import com.silentexec.android.ui.PlanStep
-import com.silentexec.android.ui.PlanStepStatus
 import com.silentexec.android.ui.TraceItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
