@@ -115,7 +115,7 @@ class V660Queue2FixesTest {
     @Test
     fun cloudApiKey_isNotStoredInPlaintextInSharedPreferences() {
         val prefs = InMemorySharedPreferences()
-        val settings = AppSettings(prefs)
+        val settings = AppSettings(injectedPrefs = prefs)
         val secretKey = "sk-test-secret-1234567890"
         settings.openAiApiKey = secretKey
 
