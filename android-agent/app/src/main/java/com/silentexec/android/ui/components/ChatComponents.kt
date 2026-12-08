@@ -684,12 +684,78 @@ object MarkdownParser {
 
     internal fun matchNumberedList(trimmedLine: String): MatchResult? = NUMBERED_LIST_REGEX.matchEntire(trimmedLine)
 
-    private fun parseTableRow(line: String): List<String> {
-        return line.trim()
-            .removePrefix("|")
-            .removeSuffix("|")
-            .split("|")
-            .map { it.trim() }
+    data class ParsedListLine(
+        val indentLevel: Int,
+        val isChecked: Boolean?,
+        val content: String
+    )
+
+    private val TASK_CHECKBOX_REGEX = Regex("^[-*]\\s+\\[([ xX])]\\s+(.*)$")
+    private val ARABIC_CHAR_REGEX = Regex("[\\u0600-\\u06FF]")
+    private val LATIN_RUN_REGEX = Regex("[A-Za-z0-9][A-Za-z0-9_./:+\\-*()\\[\\] ]*[A-Za-z0-9)]|[A-Za-z0-9]+")
+
+    fun isolateBidiRuns(text: String): String {
+        if (!ARABIC_CHAR_REGEX.containsMatchIn(text)) return text
+        if (text.contains('\u2066')) return text
+        return LATIN_RUN_REGEX.replace(text) { m ->
+            val raw = m.value
+            val trimmed = raw.trimEnd()
+            val trailingSpaces = raw.substring(trimmed.length)
+            "\u2066$trimmed\u2069$trailingSpaces"
+        }
+    }
+
+    fun parseListLine(rawLine: String): ParsedListLine? {
+        val leadingSpaces = rawLine.takeWhile { it == ' ' || it == '\t' }
+        val indentLevel = (leadingSpaces.length / 2).coerceIn(0, 1)
+        val trimmed = rawLine.trimStart()
+        val taskMatch = TASK_CHECKBOX_REGEX.matchEntire(trimmed)
+        if (taskMatch != null) {
+            val checked = taskMatch.groupValues[1].equals("x", ignoreCase = true)
+            return ParsedListLine(indentLevel, checked, taskMatch.groupValues[2])
+        }
+        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+            return ParsedListLine(indentLevel, null, trimmed.drop(2))
+        }
+        return null
+    }
+
+    fun computeTableColumnWidthsDp(headers: List<String>, rows: List<List<String>>): List<Int> {
+        return headers.indices.map { colIdx ->
+            val maxChars = maxOf(
+                headers[colIdx].length,
+                rows.maxOfOrNull { it.getOrElse(colIdx) { "" }.length } ?: 0
+            )
+            (maxChars * 8 + 24).coerceIn(88, 220)
+        }
+    }
+
+    fun parseTableRow(line: String): List<String> {
+        val inner = line.trim().removePrefix("|").removeSuffix("|")
+        val cells = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inCode = false
+        var i = 0
+        while (i < inner.length) {
+            val ch = inner[i]
+            if (ch == '\\' && i + 1 < inner.length && inner[i + 1] == '|') {
+                cur.append('|')
+                i += 2
+                continue
+            }
+            if (ch == '`') {
+                inCode = !inCode
+                cur.append(ch)
+            } else if (ch == '|' && !inCode) {
+                cells.add(cur.toString().trim())
+                cur.clear()
+            } else {
+                cur.append(ch)
+            }
+            i++
+        }
+        cells.add(cur.toString().trim())
+        return cells
     }
 }
 
@@ -714,29 +780,28 @@ private fun formatRichInline(text: String, linkColor: Color): AnnotatedString {
                         appendInlineSpans(trimmed.removePrefix("# "), linkColor)
                     }
                 }
-                trimmed.startsWith("- ") -> {
-                    append("• ")
-                    appendInlineSpans(trimmed.removePrefix("- "), linkColor)
-                }
-                trimmed.startsWith("* ") -> {
-                    append("• ")
-                    appendInlineSpans(trimmed.removePrefix("* "), linkColor)
-                }
-                trimmed.startsWith("> ") -> {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        append("│ ")
-                        appendInlineSpans(trimmed.removePrefix("> "), linkColor)
-                    }
-                }
                 else -> {
-                    val numMatch = MarkdownParser.matchNumberedList(trimmed)
-                    if (numMatch != null) {
-                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                            append(numMatch.groupValues[1])
+                    val listItem = MarkdownParser.parseListLine(rawLine)
+                    if (listItem != null) {
+                        val indent = if (listItem.indentLevel > 0) "    " else ""
+                        val bullet = when (listItem.isChecked) {
+                            true -> "☑ "
+                            false -> "☐ "
+                            null -> if (listItem.indentLevel > 0) "◦ " else "• "
                         }
-                        appendInlineSpans(numMatch.groupValues[2], linkColor)
+                        append(indent)
+                        append(bullet)
+                        appendInlineSpans(listItem.content, linkColor)
                     } else {
-                        appendInlineSpans(rawLine, linkColor)
+                        val numMatch = MarkdownParser.matchNumberedList(trimmed)
+                        if (numMatch != null) {
+                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                                append(numMatch.groupValues[1])
+                            }
+                            appendInlineSpans(numMatch.groupValues[2], linkColor)
+                        } else {
+                            appendInlineSpans(rawLine, linkColor)
+                        }
                     }
                 }
             }
@@ -750,7 +815,7 @@ private fun AnnotatedString.Builder.appendInlineSpans(line: String, linkColor: C
     var pos = 0
     for (m in tokenRegex.findAll(line)) {
         if (m.range.first > pos) {
-            append(line.substring(pos, m.range.first))
+            append(MarkdownParser.isolateBidiRuns(line.substring(pos, m.range.first)))
         }
         val tok = m.value
         when {
@@ -982,60 +1047,63 @@ fun RichMarkdownContent(
                         }
                     }
                     is MdSegment.TableBlock -> {
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
-                                modifier = Modifier.fillMaxWidth()
+                        val colWidths = remember(seg.headers, seg.rows) {
+                            MarkdownParser.computeTableColumnWidthsDp(seg.headers, seg.rows)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
                             ) {
-                                Column(
+                                Row(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                                        .padding(vertical = 8.dp, horizontal = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
+                                    seg.headers.forEachIndexed { cIdx, header ->
+                                        Text(
+                                            text = formatRichInline(header, linkColor),
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                textDirection = TextDirection.ContentOrRtl
+                                            ),
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.width(colWidths.getOrElse(cIdx) { 120 }.dp)
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                                seg.rows.forEachIndexed { rIdx, row ->
                                     Row(
                                         modifier = Modifier
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                                            .padding(vertical = 8.dp, horizontal = 10.dp),
+                                            .background(
+                                                if (rIdx % 2 == 1) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                                                else Color.Transparent
+                                            )
+                                            .padding(vertical = 7.dp, horizontal = 10.dp),
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        seg.headers.forEach { header ->
+                                        for (cIdx in seg.headers.indices) {
+                                            val cell = row.getOrElse(cIdx) { "" }
                                             Text(
-                                                text = header,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
+                                                text = formatRichInline(cell, linkColor),
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    textDirection = TextDirection.ContentOrRtl
+                                                ),
                                                 color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.widthIn(min = 84.dp, max = 180.dp)
+                                                modifier = Modifier.width(colWidths.getOrElse(cIdx) { 120 }.dp)
                                             )
                                         }
                                     }
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                                    seg.rows.forEachIndexed { rIdx, row ->
-                                        Row(
-                                            modifier = Modifier
-                                                .background(
-                                                    if (rIdx % 2 == 1) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
-                                                    else Color.Transparent
-                                                )
-                                                .padding(vertical = 7.dp, horizontal = 10.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                        ) {
-                                            for (cIdx in seg.headers.indices) {
-                                                val cell = row.getOrElse(cIdx) { "" }
-                                                Text(
-                                                    text = formatRichInline(cell, linkColor),
-                                                    style = MaterialTheme.typography.bodySmall.copy(
-                                                        textDirection = TextDirection.Content
-                                                    ),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.widthIn(min = 84.dp, max = 180.dp)
-                                                )
-                                            }
-                                        }
-                                        if (rIdx < seg.rows.lastIndex) {
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-                                        }
+                                    if (rIdx < seg.rows.lastIndex) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                                     }
                                 }
                             }

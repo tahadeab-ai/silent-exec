@@ -704,9 +704,14 @@ fun ChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     chatState.pendingAttachments.forEach { att ->
+                        val supportsVision = !isLocalTextOnly
                         InputChip(
                             selected = true,
-                            onClick = {},
+                            onClick = {
+                                if (att.needsVisionModelFallback(supportsVision)) {
+                                    onOpenEngineSwitcher()
+                                }
+                            },
                             leadingIcon = {
                                 Icon(
                                     imageVector = if (att.kind == AttachmentKind.IMAGE) Icons.Default.Image else Icons.Default.Description,
@@ -716,7 +721,7 @@ fun ChatScreen(
                             },
                             label = {
                                 Text(
-                                    text = att.formattedSummary(),
+                                    text = att.formattedSummary(supportsVision),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

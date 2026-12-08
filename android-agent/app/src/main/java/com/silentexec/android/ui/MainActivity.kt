@@ -1497,7 +1497,10 @@ class MainActivity : AppCompatActivity() {
 
         val hasDoc = attachmentsSnapshot.any { it.kind == AttachmentKind.DOCUMENT }
         val hasImg = attachmentsSnapshot.any { it.kind == AttachmentKind.IMAGE }
-        val skillMatch = SkillRegistry.detectAndRunChatSkill(clean, hasDoc, hasImg)
+        val docChars = attachmentsSnapshot
+            .filter { it.kind == AttachmentKind.DOCUMENT }
+            .sumOf { it.extractedText?.length ?: 0 }
+        val skillMatch = SkillRegistry.detectAndRunChatSkill(clean, hasDoc, hasImg, docChars)
         val usedSkills = if (skillMatch != null) listOf(skillMatch.first) else emptyList()
         val skillContextNote = if (skillMatch != null && !hasDoc && !hasImg) {
             "\n[Skill ${skillMatch.first} output: ${skillMatch.second}]"

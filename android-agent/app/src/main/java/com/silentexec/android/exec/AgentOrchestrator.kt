@@ -93,9 +93,9 @@ typealias AccessibilityAgentEngine = AgentOrchestrator
  *
  * Enforces:
  * - ensureAgentContext4K() (n_ctx = 4096 for local llama.cpp)
- * - TreeCompressor.compressForAgent() (<= 14 nodes)
- * - PromptFormatter.buildCompactAgentPrompt() (<= 900 chars total)
- * - maxTokens = 96
+ * - TreeCompressor.compressForAgent() (<= 40 nodes)
+ * - PromptFormatter.buildCompactAgentPrompt() (<= 2400 chars total)
+ * - maxTokens = 320
  * - Anti-repeat foreground package guard
  * - Event-driven IdleWaiter screen settling
  * - Structured failure recovery (max 2 retries per sub-step without advancing plan step)
@@ -117,6 +117,10 @@ class AgentOrchestrator(
 ) {
     @Volatile
     private var isCancelled: Boolean = false
+
+    private val inferExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "agent-infer").apply { isDaemon = true }
+    }
 
     fun cancel() {
         isCancelled = true
@@ -654,16 +658,13 @@ class AgentOrchestrator(
 
     private fun decideNextJsonWithTimeout(prompt: String, timeoutMs: Long = DEFAULT_STEP_TIMEOUT_MS): String {
         customDecider?.let { return it(prompt) }
-        val pool = Executors.newSingleThreadExecutor()
-        val future = pool.submit<String> { decideNextJson(prompt) }
+        val future = inferExecutor.submit<String> { decideNextJson(prompt) }
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
             llamaEngine?.cancel()
             future.cancel(true)
             throw IllegalStateException("Step timed out after ${timeoutMs / 1000}s")
-        } finally {
-            pool.shutdownNow()
         }
     }
 

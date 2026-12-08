@@ -311,7 +311,9 @@ class AppSettings(
         const val DEFAULT_CHAT_SYSTEM_PROMPT =
             "You are SilentExec, an expert AI assistant. " +
             "Reply in Arabic for Arabic prompts, English for English prompts; never echo the user's question. " +
-            "Keep code and technical identifiers in English."
+            "Keep code and technical identifiers in English. " +
+            "User messages may include attached file or image text inside <attached_document> or <attached_image> tags. " +
+            "Always read and use that content directly—never claim you cannot access uploaded files."
 
         val CONTEXT_PRESETS = listOf(2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144)
         val MAX_OUTPUT_PRESETS = listOf(512, 1024, 2048, 4096, 8192, 0) // 0 = Unlimited

@@ -187,7 +187,16 @@ object SkillRegistry {
         }
     }
 
-    fun detectAndRunChatSkill(userText: String, hasDocAttachment: Boolean = false, hasImageAttachment: Boolean = false): Pair<String, String>? {
+    fun formatDocAnalystBadge(extractedChars: Int): String? {
+        return if (extractedChars > 0) "doc_analyst · Read $extractedChars chars ✓" else null
+    }
+
+    fun detectAndRunChatSkill(
+        userText: String,
+        hasDocAttachment: Boolean = false,
+        hasImageAttachment: Boolean = false,
+        docExtractedChars: Int = 0
+    ): Pair<String, String>? {
         val trimmed = userText.trim()
         val slashMatch = Regex("""^/skill\s+(\S+)\s*(.*)$""", RegexOption.IGNORE_CASE).matchEntire(trimmed)
         if (slashMatch != null) {
@@ -201,7 +210,10 @@ object SkillRegistry {
             val res = executeSkillTool("math_evaluator", mathCandidate).getOrNull()
             if (res != null) return "math_evaluator" to res
         }
-        if (hasDocAttachment) return "doc_analyst" to "Document context attached"
+        if (hasDocAttachment) {
+            val badge = formatDocAnalystBadge(docExtractedChars) ?: return null
+            return badge to "Document context attached ($docExtractedChars chars)"
+        }
         if (hasImageAttachment) return "vision_ocr" to "Image OCR attached"
         return null
     }

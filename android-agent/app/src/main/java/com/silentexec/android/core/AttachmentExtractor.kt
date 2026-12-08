@@ -37,9 +37,19 @@ data class ChatAttachment(
     val extractionError: String? = null,
     val uriString: String? = null
 ) {
-    fun formattedSummary(): String {
+    fun needsVisionModelFallback(supportsNativeVision: Boolean = false): Boolean {
+        if (supportsNativeVision) return false
+        val ocrLen = extractedText?.trim()?.length ?: 0
+        if (ocrLen >= 20) return false
+        return kind == AttachmentKind.IMAGE || mimeType.equals("application/pdf", ignoreCase = true)
+    }
+
+    fun formattedSummary(supportsNativeVision: Boolean = false): String {
         if (!extractionError.isNullOrBlank()) {
             return "❌ $displayName · $extractionError"
+        }
+        if (needsVisionModelFallback(supportsNativeVision)) {
+            return "🖼️ $displayName · Image/scanned content — switch to Cloud Vision or LiteRT-LM Vision"
         }
         return when (kind) {
             AttachmentKind.DOCUMENT -> {
@@ -80,6 +90,64 @@ object AttachmentExtractor {
         }
     }
 
+    fun shouldFallbackToPdfOcr(pdfBoxText: String): Boolean = pdfBoxText.trim().length < 200
+
+    fun extractPdfWithOcrFallback(
+        pdfBoxText: String,
+        pageCount: Int,
+        maxPages: Int = 8,
+        renderPageOcr: (Int) -> String?
+    ): String {
+        val cleaned = pdfBoxText.trim()
+        if (!shouldFallbackToPdfOcr(cleaned)) return cleaned
+        val limit = minOf(pageCount.coerceAtLeast(0), maxPages.coerceAtLeast(0))
+        if (limit == 0) return cleaned
+        val ocrPages = mutableListOf<String>()
+        for (i in 0 until limit) {
+            val pageText = renderPageOcr(i)?.trim()
+            if (!pageText.isNullOrBlank()) {
+                ocrPages.add("[Page ${i + 1}]\n$pageText")
+            }
+        }
+        return if (ocrPages.isNotEmpty()) ocrPages.joinToString("\n\n") else cleaned
+    }
+
+    private fun runMlKitOcr(bitmap: Bitmap): String? {
+        return runCatching {
+            val inputImage = InputImage.fromBitmap(bitmap, 0)
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            try {
+                Tasks.await(recognizer.process(inputImage), 8, TimeUnit.SECONDS)?.text?.trim()
+            } finally {
+                runCatching { recognizer.close() }
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun extractScannedPdfOcr(context: Context, uri: Uri, pdfBoxText: String): String {
+        if (!shouldFallbackToPdfOcr(pdfBoxText)) return pdfBoxText
+        return runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                android.graphics.pdf.PdfRenderer(pfd).use { renderer ->
+                    extractPdfWithOcrFallback(pdfBoxText, renderer.pageCount, maxPages = 8) { pageIdx ->
+                        renderer.openPage(pageIdx).use { page ->
+                            val w = (page.width * 2).coerceIn(400, 2048)
+                            val h = (page.height * 2).coerceIn(400, 2800)
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            try {
+                                bmp.eraseColor(android.graphics.Color.WHITE)
+                                page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                runMlKitOcr(bmp)
+                            } finally {
+                                bmp.recycle()
+                            }
+                        }
+                    }
+                }
+            } ?: pdfBoxText
+        }.getOrElse { pdfBoxText }
+    }
+
     fun extractDocument(context: Context, uri: Uri, maxChars: Int = 120_000): Result<ChatAttachment> = runCatching {
         val resolver = context.contentResolver
         val (name, size) = queryDisplayNameAndSize(context, uri)
@@ -89,11 +157,12 @@ object AttachmentExtractor {
 
         val rawText = if (isPdf) {
             ensurePdfBox(context)
-            resolver.openInputStream(uri)?.use { stream ->
+            val pdfText = resolver.openInputStream(uri)?.use { stream ->
                 PDDocument.load(stream).use { doc ->
                     PDFTextStripper().getText(doc)
                 }
             } ?: throw IllegalStateException("Unable to open PDF stream")
+            extractScannedPdfOcr(context, uri, pdfText)
         } else {
             resolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
                 reader.readText()
@@ -131,15 +200,7 @@ object AttachmentExtractor {
         val scaledH = scaled.height
 
         // On-device ML Kit OCR so text-only local GGUF models can also read image text
-        val ocrText = runCatching {
-            val inputImage = InputImage.fromBitmap(scaled, 0)
-            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            try {
-                Tasks.await(recognizer.process(inputImage), 8, TimeUnit.SECONDS)?.text?.trim()
-            } finally {
-                runCatching { recognizer.close() }
-            }
-        }.getOrNull()?.takeIf { it.isNotBlank() }
+        val ocrText = runMlKitOcr(scaled)
 
         val out = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
