@@ -198,7 +198,7 @@ class V650Queue1FixesTest {
         val uiState = AgentUiState()
         uiState.bindSession("session_a")
         uiState.traceItems.add(TraceItem.UserGoal(text = "Open YouTube"))
-        uiState.planSteps.add(PlanStep(1, "Open YouTube", PlanStepStatus.DONE))
+        uiState.planSteps.add(PlanStep("1", "Open YouTube", PlanStepStatus.DONE))
 
         // Switch to session_b: session_a's card must NOT leak into session_b
         uiState.switchSession("session_b")
