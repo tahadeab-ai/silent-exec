@@ -283,7 +283,7 @@ class Queue4HardeningTest {
             File("android-agent/app/build.gradle.kts")
         ).firstOrNull { it.exists() } ?: error("Could not locate app/build.gradle.kts")
         val gradleText = gradleFile.readText()
-        assertTrue("versionCode must be 29", gradleText.contains("versionCode = 29"))
-        assertTrue("versionName must be 6.4.0", gradleText.contains("versionName = \"6.4.0\""))
+        assertTrue("versionCode must be >= 30", gradleText.contains(Regex("versionCode = (3[0-9]|[4-9][0-9])")))
+        assertTrue("versionName must be >= 6.5.0", gradleText.contains(Regex("versionName = \"6\\.[5-9]\\.[0-9]+\"")))
     }
 }

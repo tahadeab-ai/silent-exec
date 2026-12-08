@@ -394,12 +394,34 @@ class AgentOrchestrator(
             val alreadyInsideTarget = isNavAction && packageMatchesTarget(beforeObs.packageName, cmd)
             val sameFingerprintInLast3 = lastScreenChanged == false &&
                 actionHistory.takeLast(3).any {
-                    it.action == cmd.action &&
+                    !it.wasExecutionFailure &&
+                        it.action == cmd.action &&
                         it.normalizedTarget == normTarget &&
                         it.currentPackage == beforeObs.packageName
                 }
 
-            if (alreadyInsideTarget || sameFingerprintInLast3) {
+            if (alreadyInsideTarget) {
+                pendingPlanQueue.clear()
+                consecutiveRecoveryTurns++
+                if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
+                    val pkgLabel = beforeObs.packageName.ifBlank { "current screen" }
+                    onEvent(
+                        AgentTraceEvent.Finished(
+                            "Stopped cleanly: already inside $pkgLabel after $MAX_RECOVERY_RETRIES attempts.",
+                            step
+                        )
+                    )
+                    return
+                }
+                val pkgDisplay = beforeObs.packageName.ifBlank { "current app" }
+                val strategy = RECOVERY_STRATEGIES[(consecutiveRecoveryTurns - 1).coerceIn(0, RECOVERY_STRATEGIES.lastIndex)]
+                recoveryDirective = "Already inside $pkgDisplay. $strategy"
+                stepHistory.add("Step $step: BLOCKED repeat ${cmd.action.wireName}(${cmd.target ?: ""}) inside $pkgDisplay")
+                lastScreenChanged = false
+                continue
+            }
+
+            if (sameFingerprintInLast3) {
                 pendingPlanQueue.clear()
                 consecutiveRecoveryTurns++
                 recoveryStage = 1
@@ -450,7 +472,7 @@ class AgentOrchestrator(
                         "Previous action ${cmd.action.wireName}(${cmd.target ?: ""}) is NOT IMPLEMENTED: ${execResult.reason}. " +
                             "Choose a supported Android action."
                     stepHistory.add("Step $step: ${cmd.action.wireName} -> NOT_IMPLEMENTED: ${execResult.reason}")
-                    actionHistory.add(StepRecord(step, cmd.action, normTarget, beforeObs.packageName, false))
+                    actionHistory.add(StepRecord(step, cmd.action, normTarget, beforeObs.packageName, false, wasExecutionFailure = true))
                     lastScreenChanged = false
                     recoveryDirective = structuredFailure
                     consecutiveRecoveryTurns++
@@ -477,7 +499,16 @@ class AgentOrchestrator(
                     val structuredFailure =
                         "Previous action ${cmd.action.wireName}($targetDesc) FAILED: $failureTag. $strategy"
                     stepHistory.add("Step $step: ${cmd.action.wireName}($targetDesc) -> FAILED: $failureTag")
-                    actionHistory.add(StepRecord(step, cmd.action, normTarget, beforeObs.packageName, false))
+                    actionHistory.add(
+                        StepRecord(
+                            step,
+                            cmd.action,
+                            normTarget,
+                            beforeObs.packageName,
+                            false,
+                            wasExecutionFailure = execResult !is ActionExecutionResult.VerificationFailed
+                        )
+                    )
                     lastScreenChanged = false
                     recoveryDirective = structuredFailure
                     if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
@@ -702,7 +733,8 @@ class AgentOrchestrator(
         val action: ActionType,
         val normalizedTarget: String,
         val currentPackage: String,
-        val screenChanged: Boolean?
+        val screenChanged: Boolean?,
+        val wasExecutionFailure: Boolean = false
     )
 
     companion object {
