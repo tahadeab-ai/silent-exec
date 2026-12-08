@@ -308,6 +308,7 @@ class MainActivity : AppCompatActivity() {
                         llamaEngine.strictGbnfGrammar = enabled
                     },
                     onRefreshDiagnostics = { refreshDiagnostics() },
+                    onRunAgentJsonTest = { runAgentJsonDiagnosticTest() },
                     onCopyDiagnosticReport = { copyDiagnosticReport() },
                     onClearCrashLog = { clearCrashLog() },
                     onSendChatMessage = { text -> sendChatMessage(text) },
@@ -1772,6 +1773,7 @@ private fun SilentExecApp(
     onSetSafeMode: (Boolean) -> Unit,
     onSetStrictGbnfGrammar: (Boolean) -> Unit,
     onRefreshDiagnostics: () -> Unit,
+    onRunAgentJsonTest: () -> Unit = {},
     onCopyDiagnosticReport: () -> Unit,
     onClearCrashLog: () -> Unit,
     onSendChatMessage: (String) -> Unit,
@@ -1943,9 +1945,7 @@ private fun SilentExecApp(
                     state.activeTab = AgentTab.CHAT
                     onSendChatMessage("Reply with OK and 2+2=?")
                 },
-                onRunAgentJsonTest = {
-                    runAgentJsonDiagnosticTest()
-                },
+                onRunAgentJsonTest = onRunAgentJsonTest,
                 onToggleDeveloperDebugOverlay = onToggleDeveloperDebugOverlay,
                 onCheckForUpdate = onCheckForUpdate,
                 onInstallUpdate = onInstallUpdate,
