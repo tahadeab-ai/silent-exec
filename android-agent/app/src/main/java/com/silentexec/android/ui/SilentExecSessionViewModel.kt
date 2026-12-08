@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.Executors
 
 /**
  * Lifecycle-aware session ViewModel that survives screen rotations (`isChangingConfigurations`)
@@ -21,6 +22,27 @@ class SilentExecSessionViewModel : ViewModel() {
 
     private val _agentStateFlow = MutableStateFlow(uiState)
     val agentStateFlow: StateFlow<AgentUiState> = _agentStateFlow.asStateFlow()
+
+    private val _filteredDrawerSessions = MutableStateFlow<List<ChatSession>>(emptyList())
+    val filteredDrawerSessions: StateFlow<List<ChatSession>> = _filteredDrawerSessions.asStateFlow()
+    private val drawerFilterExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "drawer-filter").apply { isDaemon = true }
+    }
+
+    fun updateDrawerSessions(sessions: List<ChatSession>, query: String) {
+        val snapshot = sessions.toList()
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) {
+            _filteredDrawerSessions.value = snapshot
+            return
+        }
+        drawerFilterExecutor.execute {
+            _filteredDrawerSessions.value = snapshot.filter {
+                it.title.lowercase().contains(q) ||
+                    it.messages.any { m -> m.content.lowercase().contains(q) }
+            }
+        }
+    }
 
     var activeEngine: AgentOrchestrator? = null
     var activeAgentJob: Job? = null

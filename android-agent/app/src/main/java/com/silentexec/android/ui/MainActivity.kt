@@ -1289,6 +1289,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun newChatSession() {
         stopChatStreaming()
+        persistCurrentChatSession()
         val newId = UUID.randomUUID().toString()
         chatState.activeSessionId = newId
         chatState.messages.clear()
@@ -1297,6 +1298,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectChatSession(sessionId: String) {
         stopChatStreaming()
+        persistCurrentChatSession()
         val target = chatState.sessions.firstOrNull { it.id == sessionId } ?: return
         chatState.activeSessionId = target.id
         chatState.messages.clear()
@@ -1923,7 +1925,7 @@ private fun SilentExecApp(
                 onSetThinkingMode = onSetThinkingMode,
                 onSetSafeMode = onSetSafeMode,
                 onSetStrictGbnfGrammar = onSetStrictGbnfGrammar,
-                contextWindowSize = chatState.contextWindowSize,
+                contextWindowSize = chatState.activeEngineContextLimit.takeIf { it > 0 } ?: chatState.contextWindowSize,
                 maxOutputTokens = chatState.maxOutputTokens,
                 kvCacheQuant = chatState.kvCacheQuant,
                 onSetContextWindow = onSetContextWindow,

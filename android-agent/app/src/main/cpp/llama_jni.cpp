@@ -19,6 +19,8 @@
 
 static std::mutex g_llama_mutex;
 static std::atomic<bool> g_cancel_requested{false};
+static std::atomic<bool> g_is_loaded{false};
+static std::atomic<int> g_active_ctx{0};
 static llama_model* g_model = nullptr;
 static llama_context* g_ctx = nullptr;
 static const llama_vocab* g_vocab = nullptr;
@@ -36,6 +38,8 @@ static void clear_kv_cache_locked() {
 }
 
 static void release_llama_state_locked() {
+    g_is_loaded.store(false);
+    g_active_ctx.store(0);
     if (g_ctx != nullptr) {
         clear_kv_cache_locked();
         llama_free(g_ctx);
@@ -83,14 +87,14 @@ static bool init_context_with_config_locked(
 
     // Safe fallback to FP16 if quantized KV + Flash Attention fails on this model/architecture
     if (g_ctx == nullptr && kv_quant_mode != 0) {
-        LOGI("KV quant mode %d failed for n_ctx=%u, falling back to FP16", kv_quant_mode, safe_ctx);
+        LOGE("[LLAMA_FALLBACK] KV quant mode %d failed for n_ctx=%u, falling back to FP16", kv_quant_mode, safe_ctx);
         ctx_params = build_params(safe_ctx, 0);
         g_ctx = llama_init_from_model(g_model, ctx_params);
     }
 
     // Safe fallback to 2048 FP16 if high n_ctx fails due to mobile RAM limits
     if (g_ctx == nullptr && safe_ctx > 2048) {
-        LOGI("n_ctx=%u failed, falling back to n_ctx=2048 FP16", safe_ctx);
+        LOGE("[LLAMA_FALLBACK] n_ctx=%u failed, falling back to n_ctx=2048 FP16", safe_ctx);
         ctx_params = build_params(2048, 0);
         g_ctx = llama_init_from_model(g_model, ctx_params);
     }
@@ -166,11 +170,9 @@ static jboolean load_model_internal(
     if (hw_threads <= 0) {
         hw_threads = 4;
     }
-    int req_threads = threads > 0 ? threads : 4;
-    int safe_threads = std::min(req_threads, std::min(4, hw_threads));
-    if (safe_threads < 1) {
-        safe_threads = 1;
-    }
+    int max_threads = std::max(1, std::min(6, hw_threads - 2));
+    int req_threads = threads > 0 ? threads : max_threads;
+    int safe_threads = std::clamp(req_threads, 1, max_threads);
 
     if (!init_context_with_config_locked(safe_threads, n_ctx, kv_quant_mode)) {
         g_last_error = "llama_init_from_model failed (n_ctx=" + std::to_string(n_ctx) + ", n_batch=256, n_threads=" + std::to_string(safe_threads) + ", insufficient RAM)";
@@ -179,8 +181,11 @@ static jboolean load_model_internal(
         return JNI_FALSE;
     }
 
+    const uint32_t loaded_ctx = llama_n_ctx(g_ctx);
+    g_active_ctx.store(static_cast<int>(loaded_ctx));
+    g_is_loaded.store(true);
     LOGI("Model loaded successfully (n_ctx=%u, n_batch=256, n_threads=%d, kv_mode=%d)",
-         llama_n_ctx(g_ctx), safe_threads, kv_quant_mode);
+         loaded_ctx, safe_threads, kv_quant_mode);
     return JNI_TRUE;
 }
 
@@ -223,9 +228,7 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGetActiveCtx(
     JNIEnv* /* env */,
     jobject /* this */
 ) {
-    std::lock_guard<std::mutex> lock(g_llama_mutex);
-    if (g_ctx == nullptr) return 0;
-    return static_cast<jint>(llama_n_ctx(g_ctx));
+    return static_cast<jint>(g_active_ctx.load());
 }
 
 JNIEXPORT jstring JNICALL
@@ -255,8 +258,7 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeIsLoaded(
     JNIEnv* /* env */,
     jobject /* this */
 ) {
-    std::lock_guard<std::mutex> lock(g_llama_mutex);
-    return (g_model != nullptr && g_ctx != nullptr && g_vocab != nullptr) ? JNI_TRUE : JNI_FALSE;
+    return g_is_loaded.load() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -362,9 +364,6 @@ static std::string run_generation_locked(
             return "{\"error\":\"Empty prompt\"}";
         }
 
-        // Clear KV cache/memory before every generation call for mobile stability
-        clear_kv_cache_locked();
-
         const uint32_t n_ctx = llama_n_ctx(g_ctx);
         if (n_ctx < 128) {
             return "{\"error\":\"Invalid context window size\"}";
@@ -410,14 +409,37 @@ static std::string run_generation_locked(
             n_tokens = static_cast<int>(prompt_tokens.size());
         }
 
+        // Prompt prefix / KV cache reuse: preserve longest common token prefix across turns
+        size_t common_prefix = 0;
+        const size_t max_match = std::min(g_cached_tokens.size(), prompt_tokens.size());
+        while (common_prefix < max_match && g_cached_tokens[common_prefix] == prompt_tokens[common_prefix]) {
+            ++common_prefix;
+        }
+        // Keep at least 1 token to decode so logits are computed for the final prompt position
+        if (common_prefix == prompt_tokens.size() && common_prefix > 0) {
+            --common_prefix;
+        }
+        if (common_prefix == 0) {
+            clear_kv_cache_locked();
+        } else if (common_prefix < g_cached_tokens.size()) {
+            llama_memory_t mem = llama_get_memory(g_ctx);
+            if (mem == nullptr || !llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common_prefix), -1)) {
+                clear_kv_cache_locked();
+                common_prefix = 0;
+            }
+        }
+        if (common_prefix > 0) {
+            LOGI("KV prefix reuse: %zu/%d tokens cached", common_prefix, n_tokens);
+        }
+
         const int requested_limit = max_tokens > 0 ? max_tokens : 384;
         const int remaining_ctx = static_cast<int>(n_ctx) - n_tokens;
         const int limit = std::min(requested_limit, std::max(1, remaining_ctx));
 
-        // Prefill in chunks <= n_batch (never exceed n_batch in a single llama_decode call)
+        // Prefill only the uncached suffix in chunks <= n_batch
         const uint32_t ctx_batch = llama_n_batch(g_ctx);
         const int chunk_size = static_cast<int>(std::min<uint32_t>(ctx_batch > 0 ? ctx_batch : 256, 256));
-        for (int offset = 0; offset < n_tokens; offset += chunk_size) {
+        for (int offset = static_cast<int>(common_prefix); offset < n_tokens; offset += chunk_size) {
             if (g_cancel_requested.load()) {
                 clear_kv_cache_locked();
                 return "{\"error\":\"Generation cancelled\"}";
@@ -455,6 +477,7 @@ static std::string run_generation_locked(
             }
         }
 
+        g_cached_tokens = prompt_tokens;
         auto sparams = llama_sampler_chain_default_params();
         llama_sampler* smpl = llama_sampler_chain_init(sparams);
         if (smpl == nullptr) {
@@ -674,8 +697,10 @@ static std::string run_generation_locked(
             llama_batch_free(gen_batch);
             if (decode_res != 0) {
                 LOGE("llama_decode failed during token generation (code=%d)", decode_res);
+                clear_kv_cache_locked();
                 break;
             }
+            g_cached_tokens.push_back(new_token);
         }
 
         if (!utf8_pending.empty()) {

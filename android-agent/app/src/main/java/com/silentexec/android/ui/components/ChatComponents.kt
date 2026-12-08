@@ -170,15 +170,48 @@ fun ContextUsageBar(
                 .height(3.dp)
                 .clip(RoundedCornerShape(2.dp))
         )
-        if (!warning.isNullOrBlank()) {
+        var dismissedWarning by remember { mutableStateOf<String?>(null) }
+        var visibleWarning by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(warning) {
+            if (!warning.isNullOrBlank() && warning != dismissedWarning) {
+                visibleWarning = warning
+                kotlinx.coroutines.delay(5_000L)
+                visibleWarning = null
+            } else if (warning.isNullOrBlank()) {
+                visibleWarning = null
+            }
+        }
+        val shownWarning = visibleWarning
+        if (!shownWarning.isNullOrBlank()) {
             Spacer(Modifier.height(3.dp))
-            Text(
-                text = warning,
-                style = MaterialTheme.typography.labelSmall,
-                color = SilentExecColors.Warning,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = shownWarning,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SilentExecColors.Warning,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = {
+                        dismissedWarning = warning
+                        visibleWarning = null
+                    },
+                    modifier = Modifier.size(20.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = if (isArabic) "إغلاق" else "Dismiss",
+                        tint = SilentExecColors.Warning,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
         }
     }
 }

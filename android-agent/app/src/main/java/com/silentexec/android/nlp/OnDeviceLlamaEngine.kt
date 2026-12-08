@@ -146,6 +146,21 @@ class OnDeviceLlamaEngine(
             }.getOrNull()
         }
 
+        fun shouldSkipReload(
+            isCurrentlyLoaded: Boolean,
+            currentModelFile: File?,
+            targetModelFile: File,
+            currentActiveCtx: Int,
+            targetCtx: Int,
+            currentKvQuant: KvCacheQuant,
+            targetKvQuant: KvCacheQuant
+        ): Boolean {
+            if (!isCurrentlyLoaded || currentModelFile == null) return false
+            return currentModelFile.absolutePath == targetModelFile.absolutePath &&
+                currentActiveCtx == targetCtx &&
+                currentKvQuant == targetKvQuant
+        }
+
         /**
          * Resolves the canonical absolute model path under the unified models directory.
          */
@@ -164,6 +179,9 @@ class OnDeviceLlamaEngine(
             return File(modelsDir, baseName).absoluteFile
         }
     }
+
+    @Volatile
+    private var cachedLoaded: Boolean = false
 
     @Volatile
     private var configuredModelFile: File? = null
@@ -348,14 +366,24 @@ class OnDeviceLlamaEngine(
         configuredContextSize = requested
         configuredKvQuant = kvQuant
         val (safeCtx, warning) = clampContextForAvailableRam(requested, kvQuant)
-        activeRuntimeCtx = safeCtx
-        val activeFile = configuredModelFile ?: return@runCatching (safeCtx to warning)
+        val activeFile = configuredModelFile
+        if (activeFile == null) {
+            activeRuntimeCtx = safeCtx
+            return@runCatching (safeCtx to warning)
+        }
         if (isLoaded()) {
+            if (shouldSkipReload(true, configuredModelFile, activeFile, getActiveContextSize(), safeCtx, configuredKvQuant, kvQuant)) {
+                activeRuntimeCtx = safeCtx
+                return@runCatching (safeCtx to warning)
+            }
+            activeRuntimeCtx = safeCtx
             val ok = loadModel(activeFile, configuredThreads, safeCtx, kvQuant)
             if (!ok) {
                 val err = runCatching { nativeGetLastError() }.getOrDefault("Failed to reload context")
                 throw IllegalStateException(err)
             }
+        } else {
+            activeRuntimeCtx = safeCtx
         }
         safeCtx to warning
     }
@@ -415,16 +443,22 @@ class OnDeviceLlamaEngine(
         if (warn != null) {
             CrashDiagnosticStore.recordEvent("LLAMA_CTX_CLAMP", warn)
         }
+        if (shouldSkipReload(isLoaded(), configuredModelFile, modelFile, getActiveContextSize(), safeCtx, configuredKvQuant, kvQuant)) {
+            return true
+        }
         configuredModelFile = modelFile
         configuredThreads = threads
         configuredContextSize = safeCtx
+        activeRuntimeCtx = safeCtx
         configuredKvQuant = kvQuant
         CrashDiagnosticStore.updateRuntimeSnapshot(activeModel = modelFile.name)
         CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loading ${modelFile.name} (threads=$threads, n_ctx=$safeCtx, kv=${kvQuant.label})")
         return try {
             val ok = nativeLoadModelWithConfig(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId)
+            cachedLoaded = ok
             if (ok) {
                 val actualCtx = runCatching { nativeGetActiveCtx() }.getOrDefault(safeCtx)
+                if (actualCtx > 0) activeRuntimeCtx = actualCtx
                 CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loaded ${modelFile.name} OK (n_ctx=$actualCtx, kv=${kvQuant.label})")
             } else {
                 val err = runCatching { nativeGetLastError() }.getOrDefault("unknown")
@@ -465,22 +499,16 @@ class OnDeviceLlamaEngine(
     }
 
     /**
-     * Checks if the model is currently loaded in memory.
+     * Checks if the model is currently loaded in memory without blocking on g_llama_mutex.
      */
-    override fun isLoaded(): Boolean {
-        if (!isNativeLoaded) return false
-        return try {
-            nativeIsLoaded()
-        } catch (_: Throwable) {
-            false
-        }
-    }
+    override fun isLoaded(): Boolean = isNativeLoaded && cachedLoaded
 
     /**
      * Releases model and context memory safely.
      */
     @Synchronized
     override fun unload() {
+        cachedLoaded = false
         if (isNativeLoaded) {
             try {
                 nativeUnload()

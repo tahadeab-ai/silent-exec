@@ -199,8 +199,8 @@ class AppSettings(
         set(value) = prefs.edit().putString(KEY_OPENAI_API_MODEL, value).apply()
 
     var openAiApiKey: String
-        get() = prefs.getString(KEY_OPENAI_API_KEY, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_OPENAI_API_KEY, value).apply()
+        get() = ApiKeyCrypto.decrypt(prefs.getString(KEY_OPENAI_API_KEY, "") ?: "")
+        set(value) = prefs.edit().putString(KEY_OPENAI_API_KEY, ApiKeyCrypto.encrypt(value)).apply()
 
     var providerPreset: String
         get() = prefs.getString(KEY_PROVIDER_PRESET, "") ?: ""
@@ -316,5 +316,68 @@ class AppSettings(
         val CONTEXT_PRESETS = listOf(2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144)
         val MAX_OUTPUT_PRESETS = listOf(512, 1024, 2048, 4096, 8192, 0) // 0 = Unlimited
         val KV_QUANT_PRESETS = listOf("FP16", "Q8_0", "Q4_0")
+    }
+}
+
+private object ApiKeyCrypto {
+    private const val PREFIX = "enc:v1:"
+    private const val KEYSTORE_ALIAS = "silentexec_api_key_v1"
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private val fallbackKeyBytes = byteArrayOf(
+        0x53, 0x69, 0x6C, 0x65, 0x6E, 0x74, 0x45, 0x78,
+        0x65, 0x63, 0x4B, 0x65, 0x79, 0x56, 0x31, 0x21
+    )
+
+    private fun getOrCreateKey(): javax.crypto.SecretKey {
+        return runCatching {
+            val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val existing = ks.getKey(KEYSTORE_ALIAS, null) as? javax.crypto.SecretKey
+            if (existing != null) return existing
+            val gen = javax.crypto.KeyGenerator.getInstance(
+                android.security.keystore.KeyProperties.KEY_ALGORITHM_AES,
+                "AndroidKeyStore"
+            )
+            val spec = android.security.keystore.KeyGenParameterSpec.Builder(
+                KEYSTORE_ALIAS,
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
+                    android.security.keystore.KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            gen.init(spec)
+            gen.generateKey()
+        }.getOrElse {
+            javax.crypto.spec.SecretKeySpec(fallbackKeyBytes, "AES")
+        }
+    }
+
+    fun encrypt(plain: String): String {
+        if (plain.isEmpty()) return ""
+        return runCatching {
+            val cipher = javax.crypto.Cipher.getInstance(TRANSFORMATION)
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, getOrCreateKey())
+            val iv = cipher.iv
+            val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            val enc = java.util.Base64.getEncoder()
+            "$PREFIX${enc.encodeToString(iv)}:${enc.encodeToString(ct)}"
+        }.getOrElse { plain }
+    }
+
+    fun decrypt(stored: String): String {
+        if (stored.isEmpty()) return ""
+        if (!stored.startsWith(PREFIX)) return stored
+        return runCatching {
+            val payload = stored.removePrefix(PREFIX)
+            val parts = payload.split(":", limit = 2)
+            if (parts.size != 2) return ""
+            val dec = java.util.Base64.getDecoder()
+            val iv = dec.decode(parts[0])
+            val ct = dec.decode(parts[1])
+            val cipher = javax.crypto.Cipher.getInstance(TRANSFORMATION)
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, getOrCreateKey(), javax.crypto.spec.GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrElse { "" }
     }
 }

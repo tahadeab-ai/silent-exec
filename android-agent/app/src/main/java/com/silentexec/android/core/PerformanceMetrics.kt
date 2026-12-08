@@ -144,6 +144,7 @@ object PerformanceMetrics {
         contextSize: Int = 4096,
         kvQuant: KvCacheQuant = KvCacheQuant.Q8_0
     ): String {
+        val effectiveCtx = contextSize.coerceIn(512, 262144)
         val lastStep = lastAgentStep()
         val stepStr = if (lastStep != null) {
             "${lastStep.totalMs}ms (obs=${lastStep.observeMs}ms, inf=${lastStep.inferMs}ms, act=${lastStep.actMs}ms, ver=${lastStep.verifyMs}ms)"
@@ -151,13 +152,13 @@ object PerformanceMetrics {
             "none"
         }
         val nativeMb = String.format(Locale.US, "%.1f", nativeHeapAllocatedMb())
-        val kvMb = String.format(Locale.US, "%.1f", estimateKvCacheMb(contextSize, kvQuant))
+        val kvMb = String.format(Locale.US, "%.1f", estimateKvCacheMb(effectiveCtx, kvQuant))
         return buildString {
             appendLine("appStartupMs: ${appStartupMs}ms")
             appendLine("modelLoadMs: ${modelLoadMs}ms${if (lastLoadedModelName.isNotBlank()) " ($lastLoadedModelName)" else ""}")
             appendLine("firstTokenMs: last=${lastFirstTokenMs}ms avg=${avgFirstTokenMs()}ms")
             appendLine("agentStepMs: last=$stepStr avg=${avgAgentStepMs()}ms")
-            appendLine("nativeHeapMb: ${nativeMb}MB | kvCacheEstMb: ${kvMb}MB (${kvQuant.name} @ ${contextSize})")
+            appendLine("nativeHeapMb: ${nativeMb}MB | kvCacheEstMb: ${kvMb}MB (${kvQuant.name} @ ${effectiveCtx})")
         }.trimEnd()
     }
 

@@ -321,7 +321,8 @@ fun ChatScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
-                    val filteredSessions = remember(chatState.sessions.toList(), drawerSearch) {
+                    val sessionMetaKeys = chatState.sessions.map { Triple(it.id, it.updatedAtMs, it.title) }
+                    val filteredSessions = remember(sessionMetaKeys, drawerSearch) {
                         val q = drawerSearch.trim().lowercase()
                         if (q.isEmpty()) chatState.sessions.toList()
                         else chatState.sessions.filter {
@@ -577,8 +578,9 @@ fun ChatScreen(
 
         // Message Stream or 4-Card Empty Starter Grid
         Box(modifier = Modifier.weight(1f)) {
+            // Keep static subtle glow during streaming/agent runs so 60fps animation does not steal CPU/GPU from llama.cpp
             AmbientRadialGlow(
-                isActive = chatState.isStreaming || agentState.isRunning || agentState.isListening
+                isActive = false
             )
             val isRunningForThisSession = agentState.isRunning &&
                 (agentState.runningSessionId == null || agentState.runningSessionId == chatState.activeSessionId)

@@ -171,8 +171,8 @@ class DebouncedSessionSaver<T>(
             latestSnapshot = null
             s
         }
-        if (toWrite != null) {
-            writer(toWrite)
+        if (toWrite != null && !executor.isShutdown) {
+            executor.execute { writer(toWrite) }
         }
     }
 
