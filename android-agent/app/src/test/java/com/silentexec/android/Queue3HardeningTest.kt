@@ -56,9 +56,10 @@ class Queue3HardeningTest {
         assertEquals(1, writeCount.get())
         assertEquals(3, lastWrittenCount)
 
-        // Immediate flush (e.g., onStop) writes pending state without waiting for debounce
+        // Immediate async flush (e.g., onStop) writes pending state without waiting for debounce
         saver.schedule(4)
         saver.flushNow()
+        Thread.sleep(100L)
         assertEquals(2, writeCount.get())
         assertEquals(4, lastWrittenCount)
         saver.shutdown()
