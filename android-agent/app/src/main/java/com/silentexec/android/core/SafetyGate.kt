@@ -75,25 +75,33 @@ object SafetyGate {
             }
         }
 
-        // 4.5. Validate nested actions for batch_actions
-        cmd.actions?.let { subActions ->
-            if (subActions.size > 4) {
-                return SafetyDecision.Block(
-                    "batch_actions exceeds maximum of 4 sub-actions (found ${subActions.size})"
-                )
+        // Validate the entire batch before deciding whether to ask for approval.
+        var batchConfirmation: SafetyDecision.RequireConfirm? = null
+        if (cmd.action == ActionType.BATCH_ACTIONS) {
+            val subActions = cmd.actions.orEmpty()
+            if (subActions.size !in 1..4) {
+                return SafetyDecision.Block("batch_actions requires 1..4 sub-actions")
             }
             for ((idx, sub) in subActions.withIndex()) {
-                when (val subDecision = evaluate(sub)) {
+                if (sub.action == ActionType.BATCH_ACTIONS || sub.actions != null) {
+                    return SafetyDecision.Block("Batch sub-action ${idx + 1}: nested actions are not allowed")
+                }
+                when (val decision = evaluate(sub)) {
                     is SafetyDecision.Block -> return SafetyDecision.Block(
-                        "Batch sub-action ${idx + 1} blocked: ${subDecision.reason}"
+                        "Batch sub-action ${idx + 1} blocked: ${decision.reason}"
                     )
-                    is SafetyDecision.RequireConfirm -> return SafetyDecision.RequireConfirm(
-                        "Batch sub-action ${idx + 1} requires confirmation: ${subDecision.reason}"
-                    )
-                    is SafetyDecision.AllowSilent -> {}
+                    is SafetyDecision.RequireConfirm -> if (batchConfirmation == null) {
+                        batchConfirmation = SafetyDecision.RequireConfirm(
+                            "Batch sub-action ${idx + 1} requires confirmation: ${decision.reason}"
+                        )
+                    }
+                    SafetyDecision.AllowSilent -> Unit
                 }
             }
+        } else if (cmd.actions != null) {
+            return SafetyDecision.Block("Only batch_actions may contain sub-actions")
         }
+        if (batchConfirmation != null) return batchConfirmation
 
         // 5. Evaluate Safety Tier and Confidence
         return when (cmd.action.tier) {
