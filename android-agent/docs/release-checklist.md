@@ -1,0 +1,23 @@
+# SilentExec Android release checklist
+
+This checklist governs the Android APK only. Do not use a shared desktop release tag. The application ID is `com.silentexec.android`; the current source baseline specifies version `6.7.0`, version code `32`, minimum API 26 and an ARM64 release build. The x86_64 debug APK is an isolated emulator fixture, not an upgrade.
+
+## Evidence and upgrade compatibility
+
+- [ARM64 build and JVM tests](https://github.com/tahadeab-ai/silent-exec/actions/runs/48627981780) ran at `6e9d429772456928c20c8fce4740ff4e1b69c7b2`.
+- [Offline emulator launch](https://github.com/tahadeab-ai/silent-exec/actions/runs/48630868888) verified install, foreground activity and a labelled control at `d0071794f81b837649f2a149c7d12db3c1011b43`. That successor changes the emulator test only. Neither workflow verifies a signed candidate or real task acceptance.
+- Use the previous public `v6.7.0-android` APK as the upgrade baseline. The read-only baseline job checks its pinned SHA-256, package ID, native library and non-debuggable manifest and records its public signing-certificate fingerprint. It installs nothing and accesses no signing secrets.
+- Require a reviewed candidate SHA, a higher version code, a non-debuggable ARM64 APK and the same package ID. Require successful [signature verification](https://developer.android.com/tools/apksigner) and a matching signer set from the verified baseline. A mismatch blocks distribution as an update. Compare release bytes and checksums before any publication.
+- Separate verification from publication. The current build-and-publish workflow is not a preflight: it does not compare signer continuity and it may proceed if no `apksigner` binary is found. Do not invoke it merely to check signing, and do not publish if a gate is missing.
+- Verify onboarding, approval and Stop flows, Android restricted-settings behavior, Arabic RTL, TalkBack and recovery on appropriate isolated fixtures before describing these behaviors as validated. Report startup/inference performance only if measured with a reproducible comparison.
+
+## Android package and rights inventory
+
+| Item | Source or scope | Before redistribution |
+| --- | --- | --- |
+| SilentExec-owned code and resources | Repository MIT license; review adaptive launcher assets and bundled `assets/skills/builtin_skills.json` | Preserve the repository notice and confirm provenance of shipped assets. |
+| Native llama.cpp and ggml | The Android CMake build links the libraries from [llama.cpp v1.1.1](https://github.com/ggml-org/llama.cpp/tree/v1.1.1) into the Android build. | Record the resolved upstream commit and include the corresponding notices in the distribution. |
+| Android libraries and native dependencies | Gradle pulls Compose, Material, Shizuku, PDFBox Android, LiteRT-LM, ML Kit and transitives. | Resolve the exact release classpath and final package inventory; check upstream redistribution terms and required notices for each shipped component. |
+| Model weights | The source tree does not establish rights to any separately downloaded model. Gradle dependencies can contribute packaged assets independently of this tree. | Inspect the final APK and sidecars. Do not redistribute model files without documented rights for the exact version. |
+
+The inventory is preliminary, not redistribution clearance. See [verification guide](recovery-verification.md) for test requirements and known limits.

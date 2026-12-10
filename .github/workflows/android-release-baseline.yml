@@ -1,0 +1,46 @@
+name: Android Public Release Baseline
+
+on:
+  push:
+    branches: [fix/android-product-recovery]
+    paths: [.github/workflows/android-release-baseline.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Inspect the previously published arm64 APK without installing it
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          apksigner="$(find "$sdk_root/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
+          test -x "$apksigner"
+          aapt="$(dirname "$apksigner")/aapt"
+          test -x "$aapt"
+          apk="$RUNNER_TEMP/silentexec-public-v6.7.0-android.apk"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 --max-filesize 60000000 \
+            --output "$apk" \
+            'https://github.com/tahadeab-ai/silent-exec/releases/download/v6.7.0-android/silent-exec-android-arm64.apk'
+          printf '%s  %s\n' 'fed55aef369e14d510812c4ccf357a73f3d18644b4f88b31a9f089744662fb1a' "$apk" | sha256sum --check -
+          "$apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/silentexec-baseline-cert.txt"
+          "$aapt" dump badging "$apk" > "$RUNNER_TEMP/silentexec-baseline-apk.txt"
+          grep -E "^package: name='com[.]silentexec[.]android' .*versionName='6[.]7[.]0'" "$RUNNER_TEMP/silentexec-baseline-apk.txt"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/silentexec-baseline-apk.txt"; then
+            echo "Previously published baseline is debuggable"
+            exit 1
+          fi
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-baseline-files.txt"
+          grep -Fx 'lib/arm64-v8a/libllama_jni.so' "$RUNNER_TEMP/silentexec-baseline-files.txt"
+          grep -E '^Signer #[0-9]+ certificate SHA-256 digest: [0-9a-fA-F]{64}$' "$RUNNER_TEMP/silentexec-baseline-cert.txt"
+          {
+            echo '### SilentExec Android public upgrade baseline (v6.7.0-android)'
+            grep -oE "versionCode='[0-9]+'" "$RUNNER_TEMP/silentexec-baseline-apk.txt" | head -n 1
+            grep -E '^Signer #[0-9]+ certificate SHA-256 digest: [0-9a-fA-F]{64}$' "$RUNNER_TEMP/silentexec-baseline-cert.txt"
+            echo 'Only public APK metadata was inspected. No candidate was signed or published.'
+          } >> "$GITHUB_STEP_SUMMARY"
