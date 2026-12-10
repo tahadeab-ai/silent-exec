@@ -5,6 +5,7 @@ on:
     branches: [fix/android-product-recovery]
     paths:
       - .github/workflows/android-emulator-smoke.yml
+      - 'android-agent/app/src/main/**'
       - android-agent/app/build.gradle.kts
   workflow_dispatch:
 

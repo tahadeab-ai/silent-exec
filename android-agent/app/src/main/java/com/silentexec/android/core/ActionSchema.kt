@@ -13,6 +13,7 @@ import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -271,7 +272,7 @@ object ActionJson {
         return MultiStepPlan(steps)
     }
 
-    private fun decodeLenientCommand(obj: JsonObject): ActionCommand {
+    private fun decodeLenientCommand(obj: JsonObject, inBatch: Boolean = false): ActionCommand {
         val rawAction = (obj["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
             ?: throw IllegalArgumentException("Missing 'action' field")
 
@@ -328,11 +329,23 @@ object ActionJson {
         val thought = (obj["thought"] as? JsonPrimitive)?.contentOrNull
         val folder = (obj["folder"] as? JsonPrimitive)?.contentOrNull
 
-        val actionsList = (obj["actions"] as? JsonArray)?.mapNotNull {
-            (it as? JsonObject)?.let { sub -> runCatching { decodeLenientCommand(sub) }.getOrNull() }
+        val actionsField = obj["actions"]?.takeUnless { it is JsonNull }
+        val batchField = obj["batch"]?.takeUnless { it is JsonNull }
+        require(actionsField == null || batchField == null) { "Use either actions or batch, not both" }
+        require(!inBatch || (actionType != ActionType.BATCH_ACTIONS && actionsField == null && batchField == null)) {
+            "Batch sub-actions may not be nested"
         }
-        val batchList = (obj["batch"] as? JsonArray)?.mapNotNull {
-            (it as? JsonObject)?.let { sub -> runCatching { decodeLenientCommand(sub) }.getOrNull() }
+        val childrenField = actionsField ?: batchField
+        val children = if (actionType == ActionType.BATCH_ACTIONS) {
+            val array = childrenField as? JsonArray ?: throw IllegalArgumentException("Batch requires an array of actions")
+            require(array.size in 1..4) { "Batch requires 1..4 sub-actions" }
+            array.map { child ->
+                val childObj = child as? JsonObject ?: throw IllegalArgumentException("Batch child must be an object")
+                decodeLenientCommand(childObj, inBatch = true)
+            }
+        } else {
+            require(childrenField == null) { "Only batch_actions may contain sub-actions" }
+            null
         }
 
         return ActionCommand(
@@ -340,8 +353,7 @@ object ActionJson {
             target = resolvedTarget,
             folder = folder,
             args = resolvedArgs,
-            actions = actionsList,
-            batch = batchList,
+            actions = children,
             platform = platform,
             confidence = confidence,
             thought = thought

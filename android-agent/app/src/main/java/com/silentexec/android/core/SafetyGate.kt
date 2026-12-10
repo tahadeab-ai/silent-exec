@@ -21,11 +21,9 @@ object SafetyGate {
         ActionType.UI_SCROLL,
         ActionType.UI_BACK,
         ActionType.UI_HOME,
-        ActionType.WAIT,
         ActionType.REPLY,
         ActionType.DONE,
         ActionType.READ_FILE,
-        ActionType.WEB_FETCH,
         ActionType.MEMORY_SAVE,
         ActionType.COPY_TO_CLIPBOARD,
         ActionType.BATCH_ACTIONS
@@ -47,6 +45,9 @@ object SafetyGate {
     )
 
     fun evaluate(cmd: ActionCommand): SafetyDecision {
+        if (cmd.action == ActionType.WAIT || cmd.action == ActionType.WEB_FETCH) {
+            return SafetyDecision.Block("Action '${cmd.action.wireName}' is disabled on Android")
+        }
         // 1. Validate confidence bounds
         if (cmd.confidence !in 0.0..1.0) {
             return SafetyDecision.Block(
@@ -78,12 +79,15 @@ object SafetyGate {
         // Validate the entire batch before deciding whether to ask for approval.
         var batchConfirmation: SafetyDecision.RequireConfirm? = null
         if (cmd.action == ActionType.BATCH_ACTIONS) {
-            val subActions = cmd.actions.orEmpty()
+            if (cmd.actions != null && cmd.batch != null) {
+                return SafetyDecision.Block("Use either actions or batch, not both")
+            }
+            val subActions = cmd.effectiveBatchActions().orEmpty()
             if (subActions.size !in 1..4) {
                 return SafetyDecision.Block("batch_actions requires 1..4 sub-actions")
             }
             for ((idx, sub) in subActions.withIndex()) {
-                if (sub.action == ActionType.BATCH_ACTIONS || sub.actions != null) {
+                if (sub.action == ActionType.BATCH_ACTIONS || sub.actions != null || sub.batch != null) {
                     return SafetyDecision.Block("Batch sub-action ${idx + 1}: nested actions are not allowed")
                 }
                 when (val decision = evaluate(sub)) {
@@ -98,7 +102,7 @@ object SafetyGate {
                     SafetyDecision.AllowSilent -> Unit
                 }
             }
-        } else if (cmd.actions != null) {
+        } else if (cmd.actions != null || cmd.batch != null) {
             return SafetyDecision.Block("Only batch_actions may contain sub-actions")
         }
         if (batchConfirmation != null) return batchConfirmation

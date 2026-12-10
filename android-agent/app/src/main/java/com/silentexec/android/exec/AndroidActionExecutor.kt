@@ -151,7 +151,7 @@ class AndroidActionExecutor(
                 ActionType.UI_BACK -> handleUiBackVerified()
                 ActionType.OPEN_ANDROID_APP, ActionType.LAUNCH_APP ->
                     handleOpenAppVerified(cmd.target ?: "", cmd.args)
-                ActionType.BATCH_ACTIONS -> handleBatchActionsVerified(cmd.actions.orEmpty(), confirmed)
+                ActionType.BATCH_ACTIONS -> handleBatchActionsVerified(cmd.effectiveBatchActions().orEmpty(), confirmed)
                 else -> when (val res = execute(cmd, confirmed)) {
                     is AndroidExecutionResult.Success -> ActionExecutionResult.Success(res.details, verified = true)
                     is AndroidExecutionResult.Blocked -> ActionExecutionResult.Blocked(res.reason)
@@ -196,7 +196,7 @@ class AndroidActionExecutor(
             NativeIntentExecutors.executeNative(context, cmd)?.let { return it }
             when (cmd.action) {
                 ActionType.BATCH_ACTIONS -> {
-                    handleBatchActions(cmd.actions.orEmpty(), confirmed)
+                    handleBatchActions(cmd.effectiveBatchActions().orEmpty(), confirmed)
                 }
                 ActionType.OPEN_ANDROID_APP, ActionType.LAUNCH_APP -> {
                     handleOpenApp(cmd.target ?: "", cmd.args)
@@ -237,14 +237,8 @@ class AndroidActionExecutor(
                 ActionType.UI_TYPE -> {
                     handleUiType(cmd)
                 }
-                ActionType.WAIT -> {
-                    try { Thread.sleep(1200L) } catch (_: InterruptedException) {}
-                    AndroidExecutionResult.Success(
-                        action = "wait",
-                        details = "Waited for UI to settle",
-                        targetResolved = null
-                    )
-                }
+                ActionType.WAIT, ActionType.WEB_FETCH ->
+                    AndroidExecutionResult.Blocked(actionName, "Action is disabled on Android")
                 ActionType.REPLY -> {
                     val replyText = when {
                         cmd.args is JsonObject && (cmd.args as JsonObject)["text"] != null -> {
@@ -272,9 +266,6 @@ class AndroidActionExecutor(
                 }
                 ActionType.MEMORY_SAVE -> {
                     handleMemorySave(cmd.target, cmd.args)
-                }
-                ActionType.WEB_FETCH -> {
-                    handleWebFetch(cmd.target ?: "")
                 }
                 ActionType.DONE -> {
                     AndroidExecutionResult.Success(
@@ -549,54 +540,6 @@ class AndroidActionExecutor(
             )
         } catch (e: Exception) {
             AndroidExecutionResult.Error("write_file", "Failed to write file: ${e.message}")
-        }
-    }
-
-    private fun handleWebFetch(target: String): AndroidExecutionResult {
-        val trimmed = target.trim()
-        if (trimmed.isEmpty()) {
-            return AndroidExecutionResult.Error("web_fetch", "Target URL or query is empty")
-        }
-        val urlStr = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-            trimmed
-        } else {
-            "https://duckduckgo.com/html/?q=${Uri.encode(trimmed)}"
-        }
-        if (context == null) {
-            return AndroidExecutionResult.Success(
-                action = "web_fetch",
-                details = "Simulated web fetch: $urlStr",
-                targetResolved = urlStr
-            )
-        }
-        return try {
-            val conn = (java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10000
-                readTimeout = 10000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "SilentExec/3.1 (Android)")
-            }
-            val code = conn.responseCode
-            val raw = if (code in 200..299) {
-                conn.inputStream.bufferedReader().use { it.readText() }
-            } else {
-                conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "HTTP $code"
-            }
-            val plain = raw
-                .replace(Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<[^>]+>"), " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
-                .take(4096)
-            AndroidExecutionResult.Success(
-                action = "web_fetch",
-                details = plain.ifBlank { "Fetched $urlStr (HTTP $code)" },
-                targetResolved = urlStr
-            )
-        } catch (e: Exception) {
-            AndroidExecutionResult.Error("web_fetch", "Web fetch failed: ${e.message}")
         }
     }
 

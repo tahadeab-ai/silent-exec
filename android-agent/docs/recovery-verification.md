@@ -23,3 +23,8 @@ This effort is Android-only. Desktop development, builds and releases are out of
 ## Cloud provider connectivity
 
 Enter the final HTTPS base URL for OpenAI-compatible providers. Redirects are not followed; use the final address supplied by the provider. Plain HTTP is limited to unauthenticated loopback on the device. This requirement does not secure the separate legacy LAN bridge; avoid sending sensitive material or using that bridge over an untrusted network.
+
+## Android action contract
+- The Android runtime declines `wait` and `web_fetch` both individually and in batches, even if confirmation was given. Their enum values remain for decoding and compatibility with shared contracts; they are not supported Android capabilities in this milestone.
+- A batch accepts one to four actions in either `actions` or the legacy `batch` field, not both. Unknown, malformed and nested children invalidate the full batch before it runs. The Android executor checks the same list that it executes.
+- These are runtime and JVM contract checks. They do not establish correct behavior for every action-specific argument, every filesystem path, every Android UI surface, or the desktop client.
