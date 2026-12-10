@@ -6,7 +6,13 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
+import com.silentexec.android.exec.ActionPerformer
+import com.silentexec.android.exec.AgentActionResult
 import com.silentexec.android.exec.AgentLoopRunner
+import com.silentexec.android.exec.AgentOrchestrator
+import com.silentexec.android.exec.AgentTraceEvent
+import com.silentexec.android.exec.ScreenObservation
+import com.silentexec.android.exec.ScreenObserver
 import com.silentexec.android.exec.AgentStepUpdate
 import com.silentexec.android.exec.AndroidActionExecutor
 import com.silentexec.android.exec.StepDecision
@@ -95,4 +101,35 @@ class AndroidDirectApprovalTest {
         assertTrue(SafetyGate.evaluate(batch.copy(actions = emptyList())) is SafetyDecision.Block)
         assertTrue(SafetyGate.evaluate(batch.copy(actions = List(5) { child })) is SafetyDecision.Block)
     }
+    @Test
+    fun orchestratorRejectsApprovalAfterAnExplicitDenial() {
+        var performed = 0
+        var confirmations = 0
+        val agent = AgentOrchestrator(
+            settings = AppSettings().apply {
+                executionMode = ExecutionMode.SILENT
+                fastRouterEnabled = false
+            },
+            observer = ScreenObserver { ScreenObservation("com.example.fixture", emptyList()) },
+            performer = ActionPerformer { _, _ ->
+                performed++
+                AgentActionResult(true, "fixture")
+            },
+            customDecider = {
+                """{"action":"toggle_setting","target":"wifi","platform":"android","confidence":1.0}"""
+            },
+            maxSteps = 1,
+            settleDelayMs = 0
+        )
+        agent.run("Fixture scenario") { event ->
+            if (event is AgentTraceEvent.ConfirmRequired) {
+                confirmations++
+                event.respond(false)
+                event.respond(true)
+            }
+        }
+        assertEquals(1, confirmations)
+        assertEquals(0, performed)
+    }
+
 }

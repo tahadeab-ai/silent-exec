@@ -27,7 +27,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 data class ScreenObservation(
     val packageName: String,
@@ -640,22 +640,29 @@ class AgentOrchestrator(
         }
 
         val latch = CountDownLatch(1)
-        val approved = AtomicBoolean(false)
+        val decision = AtomicReference<Boolean?>(null)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120)
         onEvent(
             AgentTraceEvent.ConfirmRequired(
                 step = step,
                 command = cmd,
                 reason = sensitiveReason,
-                respond = { decision ->
-                    approved.set(decision)
-                    latch.countDown()
+                respond = { approved ->
+                    if (decision.compareAndSet(null, approved)) latch.countDown()
                 }
             )
         )
-        latch.await(120, TimeUnit.SECONDS)
-        return approved.get() && !isCancelled
-    }
+        return try {
+            while (!isCancelled && decision.get() == null && System.nanoTime() < deadline) {
+                latch.await(100, TimeUnit.MILLISECONDS)
+            }
+            !isCancelled && System.nanoTime() < deadline && decision.get() == true
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
 
+    }
     private fun decideNextJsonWithTimeout(prompt: String, timeoutMs: Long = DEFAULT_STEP_TIMEOUT_MS): String {
         customDecider?.let { return it(prompt) }
         val future = inferExecutor.submit<String> { decideNextJson(prompt) }

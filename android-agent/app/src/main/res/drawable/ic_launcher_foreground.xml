@@ -1,35 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-
-    <!-- Outer luminous aperture ring within 66dp adaptive safe zone -->
     <path
-        android:pathData="M54,24 A30,30 0 1,1 53.99,24 Z"
-        android:strokeWidth="2.2"
-        android:strokeColor="#6366F1"
-        android:fillColor="#1A6366F1" />
-
-    <!-- Inner geometric 4-point AI spark-orb -->
-    <path android:pathData="M54,28 C55.8,43 65,52.2 80,54 C65,55.8 55.8,65 54,80 C52.2,65 43,55.8 28,54 C43,52.2 52.2,43 54,28 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="linear"
-                android:startX="32"
-                android:startY="28"
-                android:endX="76"
-                android:endY="80"
-                android:startColor="#C7D2FE"
-                android:centerColor="#818CF8"
-                android:endColor="#6366F1" />
-        </aapt:attr>
-    </path>
-
-    <!-- Crisp central lightning-aperture monogram -->
-    <path
-        android:pathData="M56.5,41 L47.5,54.5 L53.5,54.5 L51.5,67 L60.5,53.5 L54.5,53.5 Z"
-        android:fillColor="#05070B" />
+        android:pathData="M71,38 H48 L39,46.5 L47,54 H61 L69,61.5 L60,70 H38"
+        android:fillColor="#00000000"
+        android:strokeColor="#DDE2FF"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path android:pathData="M75,63 a3.5,3.5 0,1 1,0 7 a3.5,3.5 0,1 1,0 -7 Z"
+        android:fillColor="#7DDEDA" />
 </vector>
