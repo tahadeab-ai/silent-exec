@@ -49,8 +49,18 @@ jobs:
           test -c /dev/kvm
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-          sdkmanager --install emulator 'system-images;android-35;google_apis;x86_64'
-          echo no | avdmanager create avd --force --name silentexec_smoke --package 'system-images;android-35;google_apis;x86_64'
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-35;google_apis;x86_64'
+          "$manager" --sdk_root="$sdk_root" --install emulator "$image"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" <<< no
       - name: Verify initial activity on a fresh offline emulator
         shell: bash
         run: |
