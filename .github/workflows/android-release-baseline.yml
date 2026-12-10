@@ -37,10 +37,10 @@ jobs:
           fi
           unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-baseline-files.txt"
           grep -Fx 'lib/arm64-v8a/libllama_jni.so' "$RUNNER_TEMP/silentexec-baseline-files.txt"
-          grep -E '^Signer #[0-9]+ certificate SHA-256 digest: [0-9a-fA-F]{64}$' "$RUNNER_TEMP/silentexec-baseline-cert.txt"
+          grep -E '^Signer (#[0-9]+|[(]minSdkVersion=[0-9]+( [(]dev release=true[)])?, maxSdkVersion=[0-9]+[)]) certificate SHA-256 digest: [0-9a-fA-F]{64}$' "$RUNNER_TEMP/silentexec-baseline-cert.txt"
           {
             echo '### SilentExec Android public upgrade baseline (v6.7.0-android)'
             grep -oE "versionCode='[0-9]+'" "$RUNNER_TEMP/silentexec-baseline-apk.txt" | head -n 1
-            grep -E '^Signer #[0-9]+ certificate SHA-256 digest: [0-9a-fA-F]{64}$' "$RUNNER_TEMP/silentexec-baseline-cert.txt"
+            grep -E '^Signer (#[0-9]+|[(]minSdkVersion=[0-9]+( [(]dev release=true[)])?, maxSdkVersion=[0-9]+[)]) certificate SHA-256 digest: [0-9a-fA-F]{64}$' "$RUNNER_TEMP/silentexec-baseline-cert.txt"
             echo 'Only public APK metadata was inspected. No candidate was signed or published.'
           } >> "$GITHUB_STEP_SUMMARY"
