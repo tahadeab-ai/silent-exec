@@ -89,6 +89,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
@@ -576,6 +578,15 @@ fun ChatScreen(
             }
         }
 
+        if (chatState.isAgentMode && !agentState.accessibilityEnabled) {
+            Text(
+                text = if (ar) "التحكم بالشاشة غير مفعّل" else "Screen control is off",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        }
+
         // Message Stream or 4-Card Empty Starter Grid
         Box(modifier = Modifier.weight(1f)) {
             // Keep static subtle glow during streaming/agent runs so 60fps animation does not steal CPU/GPU from llama.cpp
@@ -901,8 +912,14 @@ fun ChatScreen(
                                 }
                             }
 
-                            // Chat <-> Agent mode toggle pill
+                            // Give the mode switch a different accessible label from the Chat tab.
                             val agentActive = chatState.isAgentMode
+                            val switchLabel = when {
+                                agentActive && ar -> "التبديل إلى وضع المحادثة"
+                                agentActive -> "Switch to Chat mode"
+                                ar -> "التبديل إلى وضع الوكيل"
+                                else -> "Switch to Agent mode"
+                            }
                             Surface(
                                 onClick = { chatState.isAgentMode = !agentActive },
                                 shape = RoundedCornerShape(16.dp),
@@ -911,7 +928,9 @@ fun ChatScreen(
                                     DesignTokens.HairlineBorder,
                                     if (agentActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
                                 ),
-                                modifier = Modifier.springPressScale()
+                                modifier = Modifier
+                                    .semantics { contentDescription = switchLabel }
+                                    .springPressScale()
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),

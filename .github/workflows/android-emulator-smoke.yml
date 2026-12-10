@@ -147,3 +147,69 @@ jobs:
           fi
           adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F 'com.silentexec.android.debug'
           echo 'Initial app view and labelled control verified on an Android emulator; no permissions granted'
+          assert_screen_control_off() {
+            local enabled
+            enabled="$(adb shell settings get secure enabled_accessibility_services)"
+            if [[ "$enabled" == *com.silentexec.android.debug* ]]; then
+              echo 'Unexpected fixture permission state'
+              return 1
+            fi
+          }
+
+          # Interact only with the fresh application's mode switch. No task or provider is used.
+          wait_control() {
+            local english="$1" arabic="$2" coords label_try
+            for label_try in $(seq 1 8); do
+              local remote="/sdcard/silentexec-mode-${RANDOM}-${label_try}.xml"
+              if timeout 15 "$adb_bin" -s emulator-5554 shell uiautomator dump "$remote" >/dev/null &&
+                 timeout 5 "$adb_bin" -s emulator-5554 exec-out cat "$remote" > "$RUNNER_TEMP/silentexec-mode.xml" &&
+                 coords="$(python3 - "$RUNNER_TEMP/silentexec-mode.xml" "$english" "$arabic" <<'PY'
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+          try:
+              root = ET.parse(sys.argv[1])
+          except (ET.ParseError, OSError):
+              sys.exit(1)
+          labels = set(sys.argv[2:])
+          for node in root.iter("node"):
+              if node.get("package") != "com.silentexec.android.debug":
+                  continue
+              if node.get("text") not in labels and node.get("content-desc") not in labels:
+                  continue
+              points = re.findall(r"\d+", node.get("bounds", ""))
+              if len(points) == 4:
+                  left, top, right, bottom = map(int, points)
+                  if right > left and bottom > top:
+                      print((left + right) // 2, (top + bottom) // 2)
+                      sys.exit(0)
+          sys.exit(1)
+          PY
+                 )"; then
+                printf '%s\n' "$coords"
+                return 0
+              fi
+              sleep 2
+            done
+            return 1
+          }
+          assert_screen_control_off
+          if python3 - "$local_xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          labels = {"Permissions & System Readiness", "مركز الصلاحيات والجاهزية"}
+          sys.exit(0 if any(n.get("text") in labels for n in ET.parse(sys.argv[1]).iter("node")) else 1)
+          PY
+          then
+            adb shell input keyevent KEYCODE_BACK
+          fi
+          coords="$(wait_control 'Switch to Agent mode' 'التبديل إلى وضع الوكيل')" || { echo 'Chat mode switch not visible'; exit 1; }
+          read -r x y <<< "$coords"
+          adb shell input tap "$x" "$y"
+          wait_control 'Screen control is off' 'التحكم بالشاشة غير مفعّل' >/dev/null || { echo 'Missing screen-control readiness label'; exit 1; }
+          coords="$(wait_control 'Switch to Chat mode' 'التبديل إلى وضع المحادثة')" || { echo 'Agent mode switch not visible'; exit 1; }
+          read -r x y <<< "$coords"
+          adb shell input tap "$x" "$y"
+          wait_control 'Switch to Agent mode' 'التبديل إلى وضع الوكيل' >/dev/null || { echo 'Did not return to Chat mode'; exit 1; }
+          assert_screen_control_off
+          echo 'Verified Chat-to-Agent-to-Chat navigation with screen control disabled'
