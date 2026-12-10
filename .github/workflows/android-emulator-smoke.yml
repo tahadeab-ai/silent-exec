@@ -159,7 +159,7 @@ jobs:
           # Interact only with the fresh application's mode switch. No task or provider is used.
           wait_control() {
             local english="$1" arabic="$2" coords label_try
-            for label_try in $(seq 1 8); do
+            for label_try in $(seq 1 "${LABEL_ATTEMPTS:-8}"); do
               local remote="/sdcard/silentexec-mode-${RANDOM}-${label_try}.xml"
               if timeout 15 "$adb_bin" -s emulator-5554 shell uiautomator dump "$remote" >/dev/null &&
                  timeout 5 "$adb_bin" -s emulator-5554 exec-out cat "$remote" > "$RUNNER_TEMP/silentexec-mode.xml" &&
@@ -203,13 +203,60 @@ jobs:
           then
             adb shell input keyevent KEYCODE_BACK
           fi
-          coords="$(wait_control 'Switch to Agent mode' 'التبديل إلى وضع الوكيل')" || { echo 'Chat mode switch not visible'; exit 1; }
-          read -r x y <<< "$coords"
+          tap_control() {
+            local label="$1" coords x y
+            coords="$(wait_control "$label" "$label")" || { echo "Missing app control: $label"; return 1; }
+            read -r x y <<< "$coords"
+            adb shell input tap "$x" "$y"
+          }
+          verify_modes() {
+            local lang="$1" to_agent="$2" unavailable="$3" to_chat="$4"
+            tap_control "$to_agent"
+            wait_control "$unavailable" "$unavailable" >/dev/null || { echo "$lang: missing screen control status"; return 1; }
+            tap_control "$to_chat"
+            wait_control "$to_agent" "$to_agent" >/dev/null || { echo "$lang: did not return to Chat"; return 1; }
+            assert_screen_control_off
+            echo "$lang: verified Chat-to-Agent-to-Chat without screen control"
+          }
+          verify_navigation_direction() {
+            local direction="$1" first="$2" second="$3" coords first_x second_x y
+            coords="$(wait_control "$first" "$first")"
+            read -r first_x y <<< "$coords"
+            coords="$(wait_control "$second" "$second")"
+            read -r second_x y <<< "$coords"
+            if [[ "$direction" == RTL ]]; then
+              test "$first_x" -gt "$second_x"
+            else
+              test "$first_x" -lt "$second_x"
+            fi
+            echo "$direction: verified horizontal order of Models and Settings tabs"
+          }
+
+          # A fresh install starts with the app's Arabic preference.
+          verify_modes Arabic 'التبديل إلى وضع الوكيل' 'التحكم بالشاشة غير مفعّل' 'التبديل إلى وضع المحادثة'
+          verify_navigation_direction RTL 'النماذج' 'الإعدادات'
+
+          tap_control 'الإعدادات'
+          # The language picker is in the app's Simple settings list, which may need scrolling.
+          size="$(adb shell wm size | tr -d '\r' | tail -n 1)"
+          if [[ "$size" =~ ([0-9]+)x([0-9]+) ]]; then
+            width="${BASH_REMATCH[1]}"
+            height="${BASH_REMATCH[2]}"
+          else
+            echo 'Unable to determine emulator screen bounds'
+            exit 1
+          fi
+          language_coords=""
+          for scroll in $(seq 1 8); do
+            if language_coords="$(LABEL_ATTEMPTS=1 wait_control 'English (LTR)' 'English (LTR)')"; then
+              break
+            fi
+            adb shell input swipe "$((width / 2))" "$((height * 3 / 4))" "$((width / 2))" "$((height / 3))" 400
+          done
+          test -n "$language_coords" || { echo 'English choice not found in app settings'; exit 1; }
+          read -r x y <<< "$language_coords"
           adb shell input tap "$x" "$y"
-          wait_control 'Screen control is off' 'التحكم بالشاشة غير مفعّل' >/dev/null || { echo 'Missing screen-control readiness label'; exit 1; }
-          coords="$(wait_control 'Switch to Chat mode' 'التبديل إلى وضع المحادثة')" || { echo 'Agent mode switch not visible'; exit 1; }
-          read -r x y <<< "$coords"
-          adb shell input tap "$x" "$y"
-          wait_control 'Switch to Agent mode' 'التبديل إلى وضع الوكيل' >/dev/null || { echo 'Did not return to Chat mode'; exit 1; }
-          assert_screen_control_off
-          echo 'Verified Chat-to-Agent-to-Chat navigation with screen control disabled'
+          wait_control 'Settings' 'Settings' >/dev/null || { echo 'App did not switch to English'; exit 1; }
+          tap_control 'Chat'
+          verify_modes English 'Switch to Agent mode' 'Screen control is off' 'Switch to Chat mode'
+          verify_navigation_direction LTR 'Models' 'Settings'
