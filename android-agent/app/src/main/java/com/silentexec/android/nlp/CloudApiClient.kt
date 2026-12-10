@@ -2,6 +2,7 @@ package com.silentexec.android.nlp
 
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -34,12 +35,11 @@ class CloudApiClient(
         useToolCalling: Boolean = true
     ): Result<String> = runCatching {
         val endpoint = buildChatCompletionsUrl(baseUrl)
-        val url = URL(endpoint)
-        val conn = url.openConnection() as HttpURLConnection
+        val conn = openProviderConnection(endpoint)
         conn.requestMethod = "POST"
         conn.connectTimeout = connectTimeoutMs
         conn.readTimeout = readTimeoutMs
-        conn.instanceFollowRedirects = true
+
         conn.setRequestProperty("Content-Type", "application/json")
 
         if (apiKey.isNotBlank()) {
@@ -86,12 +86,11 @@ class CloudApiClient(
         isCancelled: () -> Boolean = { false }
     ): Result<String> = runCatching {
         val endpoint = buildChatCompletionsUrl(baseUrl)
-        val url = URL(endpoint)
-        val conn = url.openConnection() as HttpURLConnection
+        val conn = openProviderConnection(endpoint)
         conn.requestMethod = "POST"
         conn.connectTimeout = connectTimeoutMs
         conn.readTimeout = 60_000
-        conn.instanceFollowRedirects = true
+
         conn.setRequestProperty("Content-Type", "application/json")
         conn.setRequestProperty("Accept", "text/event-stream")
 
@@ -196,11 +195,10 @@ class CloudApiClient(
     fun fetchModels(): Result<List<String>> = runCatching {
         val trimmed = baseUrl.trim().trimEnd('/')
         val endpoint = if (trimmed.endsWith("/models")) trimmed else "$trimmed/models"
-        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+        val conn = openProviderConnection(endpoint).apply {
             requestMethod = "GET"
             connectTimeout = connectTimeoutMs
             readTimeout = 10_000
-            instanceFollowRedirects = true
             setRequestProperty("Accept", "application/json")
             if (apiKey.isNotBlank()) {
                 setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
@@ -219,7 +217,28 @@ class CloudApiClient(
         }.distinct()
     }
 
+    private fun openProviderConnection(endpoint: String): HttpURLConnection =
+        (validateProviderEndpoint(endpoint, hasApiKey = apiKey.isNotBlank()).openConnection() as HttpURLConnection).apply {
+            // Resolve redirects in configuration, never by resending secrets or prompts to another URL.
+            instanceFollowRedirects = false
+        }
+
     companion object {
+        internal fun validateProviderEndpoint(endpoint: String, hasApiKey: Boolean): URL {
+            val parsed = runCatching { URI(endpoint) }.getOrNull()
+            require(parsed != null && parsed.host != null && parsed.userInfo == null && parsed.fragment == null) {
+                "Enter a valid provider URL without embedded credentials or a fragment"
+            }
+            val host = parsed.host.lowercase().removeSurrounding("[", "]")
+            val loopback = host in setOf("localhost", "127.0.0.1", "::1")
+            val secure = parsed.scheme.equals("https", ignoreCase = true)
+            val local = parsed.scheme.equals("http", ignoreCase = true) && loopback && !hasApiKey
+            require(secure || local) {
+                "Provider requests require HTTPS, except unauthenticated local loopback servers"
+            }
+            return parsed.toURL()
+        }
+
         private val json = Json { ignoreUnknownKeys = true }
 
         fun buildChatCompletionsUrl(baseUrl: String): String {

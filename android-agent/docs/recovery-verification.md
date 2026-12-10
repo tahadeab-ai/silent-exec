@@ -19,3 +19,7 @@ This effort is Android-only. Desktop development, builds and releases are out of
 - [Tasker](https://tasker.joaoapps.com/userguide/en/tasks.html), [MacroDroid](https://play.google.com/store/apps/details?id=com.arlosoft.macrodroid), [Automate](https://llamalab.com/automate/doc/flow.html): use typed actions, explicit constraints, and visible stop or failure states.
 - [Gemini Live](https://support.google.com/gemini/answer/15274899?hl=en) and [ChatGPT Voice](https://help.openai.com/en/articles/20001274-chatgpt-voice): use visible input and sharing status. No competitor asset is copied.
 - [Material 3 Compose](https://developer.android.com/develop/ui/compose/designsystems/material3), [RTL pseudolocales](https://developer.android.com/guide/topics/resources/pseudolocales) and [Macrobenchmark](https://developer.android.com/topic/performance/benchmarking/macrobenchmark-overview): validate semantics, directional layout and reproducible performance.
+
+## Cloud provider connectivity
+
+Enter the final HTTPS base URL for OpenAI-compatible providers. Redirects are not followed; use the final address supplied by the provider. Plain HTTP is limited to unauthenticated loopback on the device. This requirement does not secure the separate legacy LAN bridge; avoid sending sensitive material or using that bridge over an untrusted network.
