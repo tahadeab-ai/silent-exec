@@ -17,12 +17,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -153,47 +155,43 @@ fun AgentScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         LtrTechnicalBanner(
-                            text = state.activeProviderLabel.ifBlank { "Qwen3.5-2B" },
+                            text = state.activeProviderLabel.ifBlank { if (ar) "اختر نموذجًا" else "Choose a model" },
                             containerColor = Color.Transparent,
                             contentColor = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
 
-                // Readiness Badge -> opens PermissionsHubSheet
-                val coreReadyCount = listOf(
-                    state.accessibilityEnabled,
-                    state.overlayEnabled,
-                    state.batteryUnrestricted
-                ).count { it }
-                val allCoreReady = coreReadyCount == 3
+                // Accessibility readiness is not the same as overlay or battery permission.
+                val screenControlsReady = state.accessibilityEnabled
                 val permInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = onOpenPermissionsHub,
                     interactionSource = permInteraction,
                     shape = RoundedCornerShape(12.dp),
-                    color = if (allCoreReady) {
-                        SilentExecColors.Success.copy(alpha = 0.14f)
-                    } else {
-                        SilentExecColors.Warning.copy(alpha = 0.14f)
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (allCoreReady) SilentExecColors.Success.copy(alpha = 0.45f) else SilentExecColors.Warning.copy(alpha = 0.45f)
-                    ),
-                    modifier = Modifier.tactilePressScale(permInteraction)
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .widthIn(max = 120.dp)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .tactilePressScale(permInteraction)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        StatusDot(active = allCoreReady)
+                        StatusDot(active = screenControlsReady)
                         Text(
-                            text = if (allCoreReady) (if (ar) "جاهز ✓" else "Ready ✓") else "$coreReadyCount/3",
+                            text = if (screenControlsReady) {
+                                if (ar) "تحكم الشاشة متاح" else "Screen controls on"
+                            } else {
+                                if (ar) "تحكم الشاشة متوقف" else "Screen controls off"
+                            },
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (allCoreReady) SilentExecColors.Success else SilentExecColors.Warning
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -227,6 +225,24 @@ fun AgentScreen(
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
+            }
+        }
+
+        if (state.isRunning) {
+            Button(
+                onClick = onStop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .defaultMinSize(minHeight = 48.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                )
+            ) {
+                Icon(Icons.Default.Stop, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (ar) "إيقاف المهمة" else "Stop task")
             }
         }
 
