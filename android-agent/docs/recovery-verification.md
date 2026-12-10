@@ -28,3 +28,20 @@ Enter the final HTTPS base URL for OpenAI-compatible providers. Redirects are no
 - The Android runtime declines `wait` and `web_fetch` both individually and in batches, even if confirmation was given. Their enum values remain for decoding and compatibility with shared contracts; they are not supported Android capabilities in this milestone.
 - A batch accepts one to four actions in either `actions` or the legacy `batch` field, not both. Unknown, malformed and nested children invalidate the full batch before it runs. The Android executor checks the same list that it executes.
 - These are runtime and JVM contract checks. They do not establish correct behavior for every action-specific argument, every filesystem path, every Android UI surface, or the desktop client.
+
+## Permissions and privacy
+
+| Android access | Why it exists | If you decline |
+| --- | --- | --- |
+| Accessibility Service | Lets Agent mode inspect the visible accessibility tree and perform supported UI interactions. Screen content can be sensitive. Enable it only for a task you intend to run, and turn it off in Android Settings when you no longer need it. | Screen interaction is unavailable. Chat does not require enabling the service. |
+| Microphone | Supports voice input. | Use typed input. |
+| Overlay and notifications | Support the optional floating control and its foreground status. | Use the app in the foreground. |
+| Battery optimization exemption | Optional background reliability setting. | Android can suspend background work; do not assume tasks will continue. |
+| Package visibility | Lets the app discover and target installed applications. | App discovery depends on Android policy and device configuration. |
+| Install unknown apps | Applies when using the built-in APK update flow. Android controls installation consent. | Install a verified APK manually or skip the update. |
+
+A compatible model must already be available on the device to use local inference offline. Downloading a model, cloud inference, and remote services require connectivity. Cloud inference sends request content to the provider you configure; review its data handling before using sensitive text or screens. This permission guide is based on the Android manifest and application code, not a platform compliance certification.
+
+## Known limits
+- Stopping a task prevents further dispatch at checked boundaries; it does not roll back an action already handed to Android.
+- Fixture tests use a fake performer and never change device settings. UI, accessibility and physical-device acceptance must be reported separately.

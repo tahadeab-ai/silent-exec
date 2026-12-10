@@ -349,6 +349,10 @@ class AgentOrchestrator(
 
             val thought = cmd.thought?.takeIf { it.isNotBlank() } ?: "Step $step: ${cmd.action.wireName}"
             onEvent(AgentTraceEvent.Reasoned(step, thought, cmd, rawJson = rawOutput))
+            if (isCancelled) {
+                onEvent(AgentTraceEvent.Cancelled)
+                return
+            }
 
             // Done or Reply terminates loop cleanly
             if (cmd.action == ActionType.DONE) {
@@ -450,7 +454,7 @@ class AgentOrchestrator(
             }
 
             // 3. Safety Confirmation
-            if (!confirmIfSensitive(step, cmd, onEvent)) {
+            if (isCancelled || !confirmIfSensitive(step, cmd, onEvent) || isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
                 return
             }

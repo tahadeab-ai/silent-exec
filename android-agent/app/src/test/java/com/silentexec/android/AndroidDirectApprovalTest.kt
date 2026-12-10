@@ -132,4 +132,63 @@ class AndroidDirectApprovalTest {
         assertEquals(0, performed)
     }
 
+    @Test
+    fun stoppingWhileReviewingAnInferredActionPreventsDispatch() {
+        var performed = 0
+        var cancelled = false
+        val agent = AgentOrchestrator(
+            settings = AppSettings().apply { fastRouterEnabled = false },
+            observer = ScreenObserver { ScreenObservation("com.example.fixture", emptyList()) },
+            performer = ActionPerformer { _, _ ->
+                performed++
+                AgentActionResult(true, "fixture")
+            },
+            customDecider = {
+                """{"action":"reply","target":"fixture","platform":"android","confidence":1.0}"""
+            },
+            maxSteps = 1,
+            settleDelayMs = 0
+        )
+        agent.run("Fixture scenario") { event ->
+            if (event is AgentTraceEvent.Reasoned) agent.cancel()
+            if (event is AgentTraceEvent.Cancelled) cancelled = true
+        }
+        assertTrue(cancelled)
+        assertEquals(0, performed)
+    }
+
+    @Test
+    fun stoppingAtSensitiveConfirmationPreventsAnApprovalFromDispatching() {
+        var performed = 0
+        var confirmationSeen = false
+        var cancelled = false
+        val agent = AgentOrchestrator(
+            settings = AppSettings().apply {
+                executionMode = ExecutionMode.SILENT
+                fastRouterEnabled = false
+            },
+            observer = ScreenObserver { ScreenObservation("com.example.fixture", emptyList()) },
+            performer = ActionPerformer { _, _ ->
+                performed++
+                AgentActionResult(true, "fixture")
+            },
+            customDecider = {
+                """{"action":"toggle_setting","target":"wifi","platform":"android","confidence":1.0}"""
+            },
+            maxSteps = 1,
+            settleDelayMs = 0
+        )
+        agent.run("Fixture scenario") { event ->
+            if (event is AgentTraceEvent.ConfirmRequired) {
+                confirmationSeen = true
+                assertEquals(0, performed)
+                agent.cancel()
+                event.respond(true)
+            }
+            if (event is AgentTraceEvent.Cancelled) cancelled = true
+        }
+        assertTrue(confirmationSeen)
+        assertTrue(cancelled)
+        assertEquals(0, performed)
+    }
 }
