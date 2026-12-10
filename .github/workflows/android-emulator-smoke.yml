@@ -1,0 +1,90 @@
+name: Android Emulator Smoke
+
+on:
+  push:
+    branches: [fix/android-product-recovery]
+    paths:
+      - .github/workflows/android-emulator-smoke.yml
+      - android-agent/app/build.gradle.kts
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-emulator-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug -PsilentexecEmulatorSmoke=true --no-daemon
+          apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/silentexec-apk-files.txt"; then
+            echo 'Unexpected release ABI in isolated emulator fixture'
+            exit 1
+          fi
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdkmanager --install emulator 'system-images;android-35;google_apis;x86_64'
+          echo no | avdmanager create avd --force --name silentexec_smoke --package 'system-images;android-35;google_apis;x86_64'
+      - name: Verify initial activity on a fresh offline emulator
+        shell: bash
+        run: |
+          emulator="$ANDROID_HOME/emulator/emulator"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$RUNNER_TEMP/silentexec-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          adb() { "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 "$@"; }
+          timeout 180 "$adb" -s emulator-5554 wait-for-device
+          for attempt in $(seq 1 90); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == '1' ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb install --no-streaming "$SMOKE_APK"
+          adb shell am start -W -n com.silentexec.android.debug/com.silentexec.android.ui.MainActivity
+          for attempt in $(seq 1 20); do
+            if adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -Fq 'com.silentexec.android.debug'; then break; fi
+            sleep 2
+          done
+          adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F 'com.silentexec.android.debug'
+          adb shell pidof com.silentexec.android.debug
+          adb shell uiautomator dump /sdcard/silentexec-hierarchy.xml >/dev/null
+          adb exec-out cat /sdcard/silentexec-hierarchy.xml > "$RUNNER_TEMP/silentexec-hierarchy.xml"
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          tree = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "silentexec-hierarchy.xml")
+          app = "com.silentexec.android.debug"
+          assert any(n.get("package") == app and (n.get("text") or n.get("content-desc")) for n in tree.iter("node")), "No labelled SilentExec control was exposed"
+          print("Initial app view and labelled control verified on an Android emulator; no permissions granted")
+          PY

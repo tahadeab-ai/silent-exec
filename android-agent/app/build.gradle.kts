@@ -5,6 +5,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val emulatorSmoke = providers.gradleProperty("silentexecEmulatorSmoke").orNull == "true"
+if (emulatorSmoke) {
+    require(gradle.startParameter.taskNames == listOf(":app:assembleDebug")) {
+        "The emulator ABI is restricted to the explicit debug assembly task"
+    }
+}
+
 android {
     namespace = "com.silentexec.android"
     compileSdk = 35
@@ -21,7 +28,7 @@ android {
         buildConfigField("String", "CACTUS_TELEMETRY", "\"0\"")
 
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters += if (emulatorSmoke) "x86_64" else "arm64-v8a"
         }
         externalNativeBuild {
             cmake {
