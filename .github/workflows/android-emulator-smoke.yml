@@ -117,14 +117,33 @@ jobs:
           done
           adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F 'com.silentexec.android.debug'
           adb shell pidof com.silentexec.android.debug
-          adb shell uiautomator dump /sdcard/silentexec-hierarchy.xml >/dev/null
-          adb exec-out cat /sdcard/silentexec-hierarchy.xml > "$RUNNER_TEMP/silentexec-hierarchy.xml"
-          python3 - <<'PY'
-          import os
+          hierarchy_ready=0
+          for attempt in $(seq 1 8); do
+            remote="/sdcard/silentexec-hierarchy-${attempt}.xml"
+            local_xml="$RUNNER_TEMP/silentexec-hierarchy-${attempt}.xml"
+            if timeout 15 "$adb_bin" -s emulator-5554 shell uiautomator dump "$remote" >/dev/null &&
+               timeout 5 "$adb_bin" -s emulator-5554 exec-out cat "$remote" > "$local_xml" &&
+               python3 - "$local_xml" <<'PY'
+          import sys
           import xml.etree.ElementTree as ET
-          from pathlib import Path
-          tree = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "silentexec-hierarchy.xml")
+          try:
+              tree = ET.parse(sys.argv[1])
+          except (ET.ParseError, OSError):
+              sys.exit(1)
           app = "com.silentexec.android.debug"
-          assert any(n.get("package") == app and (n.get("text") or n.get("content-desc")) for n in tree.iter("node")), "No labelled SilentExec control was exposed"
-          print("Initial app view and labelled control verified on an Android emulator; no permissions granted")
+          sys.exit(0 if any(n.get("package") == app and (n.get("text") or n.get("content-desc"))
+                            for n in tree.iter("node")) else 1)
           PY
+            then
+              hierarchy_ready=1
+              break
+            fi
+            echo "Waiting for a labelled SilentExec control (attempt $attempt of 8)"
+            sleep 2
+          done
+          if [[ "$hierarchy_ready" != 1 ]]; then
+            echo 'No labelled SilentExec control was exposed'
+            exit 1
+          fi
+          adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F 'com.silentexec.android.debug'
+          echo 'Initial app view and labelled control verified on an Android emulator; no permissions granted'
