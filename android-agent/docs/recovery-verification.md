@@ -45,3 +45,11 @@ A compatible model must already be available on the device to use local inferenc
 ## Known limits
 - Stopping a task prevents further dispatch at checked boundaries; it does not roll back an action already handed to Android.
 - Fixture tests use a fake performer and never change device settings. UI, accessibility and physical-device acceptance must be reported separately.
+
+## Mode-switch evidence
+
+At `ef3bba7f16ee5713b76466ac2e6a1cd98ab9eb81`, [Android CI](https://github.com/tahadeab-ai/silent-exec/actions/runs/48641730968) passed the JVM suite and ARM64 debug build. The [isolated offline emulator](https://github.com/tahadeab-ai/silent-exec/actions/runs/48641730952) verified Chat → Agent → Chat and that screen control remained off. It did not run an agent task, press Stop during a real action, test both languages, or measure accessibility or performance.
+
+## On-device OCR privacy
+
+The Android app includes Google ML Kit text recognition. According to [Google's ML Kit terms and privacy documentation](https://developers.google.com/ml-kit/terms), recognition inputs and outputs are processed on-device by ML Kit; its APIs may make network requests for updates and send performance and usage metrics. This is separate from any cloud inference provider configured in SilentExec. Do not infer from an offline startup check that the app never uses the network.

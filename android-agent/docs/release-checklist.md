@@ -23,3 +23,7 @@ This checklist governs the Android APK only. Do not use a shared desktop release
 The inventory is preliminary, not redistribution clearance. See [verification guide](recovery-verification.md) for test requirements and known limits.
 
 Reference package inventory: the hash-pinned public APK contains four ML Kit OCR `.tflite` files and eight ARM64 shared libraries. No `.gguf`, `.onnx`, or `.litertlm` entry was observed. The previous package is not evidence of rights for, or contents of, the candidate. Review the exact candidate and confirm the governing terms and notices for the OCR assets and native dependencies.
+
+### Google ML Kit OCR
+
+The Android app declares `com.google.mlkit:text-recognition:16.0.1`. Google's [Android integration guide](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) describes bundling this library with the application. That integration is distinct from licensing the extracted OCR model files as independent downloads. The [ML Kit terms](https://developers.google.com/ml-kit/terms) cover the models as related software; do not distribute them separately or label them MIT. Verify the exact release dependency graph and notices; record the applicable terms for the shipped artifact before publication.
