@@ -3,6 +3,7 @@ package com.silentexec.android
 import android.app.Instrumentation
 import android.content.Intent
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.ui.AgentTab
@@ -33,7 +34,7 @@ class ChatMarkdownUiTest {
                     vm.chatState.messages.add(ChatMessage(role = ChatRole.ASSISTANT, content = markdown))
                 }
             }
-            show("| Item | State |\n| --- | --- |\n| Sample | READY-37 |", arabic = false)
+            show("| State | Item |\n| --- | --- |\n| READY-37 | Sample |", arabic = false)
             awaitText(inst, context.packageName, "READY-37")
             val fence = "~~~".replace('~', 96.toChar())
             val code = fence + "kotlin\nval marker = 742\n" + fence
@@ -50,18 +51,34 @@ class ChatMarkdownUiTest {
     private fun awaitText(inst: Instrumentation, packageName: String, expected: String) {
         val ui = inst.uiAutomation
         val until = SystemClock.uptimeMillis() + 12_000L
+        var activePackage = "<no active window>"
+        var matchingNode = false
+        var inAppNodes = 0
+        inst.waitForIdleSync()
         while (SystemClock.uptimeMillis() < until) {
             val root = ui.rootInActiveWindow
             if (root != null) {
-                val matches = root.findAccessibilityNodeInfosByText(expected)
-                if (matches.any {
-                    it.packageName?.toString() == packageName && it.isVisibleToUser &&
-                        (it.text?.toString()?.contains(expected) == true ||
-                            it.contentDescription?.toString()?.contains(expected) == true)
-                }) return
+                activePackage = root.packageName?.toString() ?: "<unknown>"
+                val nodes = ArrayDeque<AccessibilityNodeInfo>()
+                nodes.add(root)
+                var observed = 0
+                while (nodes.isNotEmpty()) {
+                    val node = nodes.removeFirst()
+                    if (node.packageName?.toString() == packageName) {
+                        observed++
+                        val matches = node.text?.toString()?.contains(expected) == true ||
+                            node.contentDescription?.toString()?.contains(expected) == true
+                        if (matches) {
+                            matchingNode = true
+                            if (node.isVisibleToUser) return
+                        }
+                    }
+                    for (index in 0 until node.childCount) node.getChild(index)?.let(nodes::add)
+                }
+                inAppNodes = maxOf(inAppNodes, observed)
             }
             SystemClock.sleep(180)
         }
-        throw AssertionError("Rendered fixture text not found: $expected")
+        throw AssertionError("Fixture not visible: $expected (package=$activePackage, nodes=$inAppNodes, match=$matchingNode)")
     }
 }
