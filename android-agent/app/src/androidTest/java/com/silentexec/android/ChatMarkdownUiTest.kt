@@ -117,12 +117,7 @@ class ChatMarkdownUiTest {
                 vm.uiState.showPermissionsHub = true
             }
             awaitText(inst, context.packageName, "For screen control")
-            tap(inst, awaitText(inst, context.packageName, "Not now"))
-            inst.waitForIdleSync()
-            inst.runOnMainSync {
-                assertTrue("Skip should leave the permission hub", !vm.uiState.showPermissionsHub)
-                assertTrue("Skip must not enable screen control", !vm.uiState.accessibilityEnabled)
-            }
+            tapPermissionSkip(inst, context.packageName, "Not now", vm)
         } finally {
             inst.runOnMainSync { activity.finish() }
         }
@@ -152,12 +147,7 @@ class ChatPermissionScaledUiTest {
                 vm.uiState.showPermissionsHub = true
             }
             awaitText(inst, context.packageName, "مطلوب للتحكم بالشاشة")
-            tap(inst, awaitText(inst, context.packageName, "ليس الآن"))
-            inst.waitForIdleSync()
-            inst.runOnMainSync {
-                assertTrue("Skip should leave the permission hub", !vm.uiState.showPermissionsHub)
-                assertTrue("Skip must not enable screen control", !vm.uiState.accessibilityEnabled)
-            }
+            tapPermissionSkip(inst, context.packageName, "ليس الآن", vm)
         } finally {
             inst.runOnMainSync { activity?.finish() }
             if (savedLanguage == null) {
@@ -167,6 +157,37 @@ class ChatPermissionScaledUiTest {
             }
             inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(savedLocale) }
         }
+    }
+}
+
+private fun tapPermissionSkip(
+    inst: Instrumentation,
+    packageName: String,
+    label: String,
+    vm: SilentExecSessionViewModel
+) {
+    fun isStillOpen(): Boolean {
+        var open = true
+        inst.runOnMainSync { open = vm.uiState.showPermissionsHub }
+        return open
+    }
+
+    // The bottom-sheet position can change while the accessibility tree first appears.
+    repeat(3) {
+        if (!isStillOpen()) return@repeat
+        val textNode = awaitText(inst, packageName, label)
+        val target = generateSequence(textNode) { it.parent }.firstOrNull {
+            it.packageName?.toString() == packageName && it.isClickable && it.isVisibleToUser
+        } ?: textNode
+        tap(inst, target)
+        val deadline = SystemClock.uptimeMillis() + 900
+        while (isStillOpen() && SystemClock.uptimeMillis() < deadline) {
+            SystemClock.sleep(50)
+        }
+    }
+    inst.runOnMainSync {
+        assertTrue("Skip should leave the permission hub", !vm.uiState.showPermissionsHub)
+        assertTrue("Skip must not enable screen control", !vm.uiState.accessibilityEnabled)
     }
 }
 
