@@ -628,20 +628,37 @@ class MainActivity : AppCompatActivity() {
             onCancel = { if (activeEngine === engine) stopAgent() }
         )
         activeAgentJob?.cancel()
+        val usesLocalModel = settings.inferenceSource == InferenceSource.OFFLINE
         activeAgentJob = lifecycleScope.launch(Dispatchers.IO) {
+            var agentStarted = false
+            val reportUnavailable = {
+                mainHandler.post {
+                    val message = if (uiState.isArabic) {
+                        "تعذّر تحميل النموذج المحلي. اختر نموذجًا متوافقًا من تبويب النماذج."
+                    } else {
+                        "The local model could not be loaded. Choose a compatible model in Models."
+                    }
+                    handleAgentEvent(engine, AgentTraceEvent.Failed(message))
+                }
+            }
             try {
-                if (settings.inferenceSource == InferenceSource.OFFLINE) {
-                    val future = modelLoadExecutor.submit<Boolean> { ensureLocalModelLoadedBlocking() }
-                    runCatching { future.get() }
-                }
-                engine.run(clean) { event ->
-                    mainHandler.post { handleAgentEvent(engine, event) }
-                }
+                val ran = runAgentWhenModelIsReady(
+                    prepare = { !usesLocalModel || awaitAgentModelLoad(modelLoadExecutor, ::ensureLocalModelLoadedBlocking) },
+                    run = {
+                        agentStarted = true
+                        engine.run(clean) { event ->
+                            mainHandler.post { handleAgentEvent(engine, event) }
+                        }
+                    }
+                )
+                if (!ran) reportUnavailable()
             } finally {
-                if (settings.inferenceSource == InferenceSource.OFFLINE) {
+                if (usesLocalModel && agentStarted) {
                     llamaEngine.restoreChatContextAfterAgent()
                     mainHandler.post {
-                        chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
+                        if (activeEngine == null || activeEngine === engine) {
+                            chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
+                        }
                     }
                 }
             }
