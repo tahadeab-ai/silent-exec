@@ -149,6 +149,7 @@ object AttachmentExtractor {
     }
 
     fun extractDocument(context: Context, uri: Uri, maxChars: Int = 120_000): Result<ChatAttachment> = runCatching {
+        val limit = maxChars.coerceIn(1, 120_000)
         val resolver = context.contentResolver
         val (name, size) = queryDisplayNameAndSize(context, uri)
         val mime = resolver.getType(uri) ?: guessMimeFromName(name)
@@ -165,13 +166,22 @@ object AttachmentExtractor {
             extractScannedPdfOcr(context, uri, pdfText)
         } else {
             resolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
-                reader.readText()
+                val buffer = CharArray(minOf(8192, limit + 1))
+                val prefix = StringBuilder(buffer.size)
+                while (prefix.length <= limit) {
+                    val count = reader.read(buffer, 0, minOf(buffer.size, limit + 1 - prefix.length))
+                    if (count <= 0) break
+                    prefix.append(buffer, 0, count)
+                }
+                prefix.toString()
             } ?: throw IllegalStateException("Unable to open document stream")
         }
 
-        val cleaned = rawText.trim()
-        val finalText = if (cleaned.length > maxChars) {
-            cleaned.take(maxChars) + "\n\n[Truncated to ${maxChars} chars to fit context window]"
+        // For streams the sentinel character records overflow even if it is whitespace.
+        val truncated = if (isPdf) rawText.trim().length > limit else rawText.length > limit
+        val cleaned = if (isPdf) rawText.trim().take(limit) else rawText.take(limit).trim()
+        val finalText = if (truncated) {
+            cleaned + "\n\n[Truncated to ${limit} chars to fit context window]"
         } else {
             cleaned
         }

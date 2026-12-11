@@ -34,6 +34,24 @@ class ChatAttachmentPayloadTest {
     }
 
     @Test
+    fun oversizedTextAttachmentKeepsOnlyTheBoundedPrefix() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("silentexec-text-limit-", ".txt", context.cacheDir)
+        try {
+            val marker = "PREFIX-542"
+            file.writeText(marker + " ".repeat(8192) + "OMITTED-TAIL")
+            val text = AttachmentExtractor.extractDocument(context, Uri.fromFile(file), maxChars = 64)
+                .getOrThrow().extractedText.orEmpty()
+            assertTrue(text.startsWith(marker))
+            assertTrue(text.contains("Truncated to 64 chars"))
+            assertFalse(text.contains("OMITTED-TAIL"))
+            assertTrue(text.length < 128)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun textOnlyImageHandlingDistinguishesOcrFromNativeVision() {
         val marker = "Synthetic OCR marker V-2041"
         val image = ChatAttachment(
