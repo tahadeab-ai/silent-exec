@@ -112,8 +112,9 @@ class V650Queue1FixesTest {
         assertTrue("Programmatic recovery should scroll down", scrollCalls >= 1)
         assertTrue("Programmatic recovery should press back", backCalls >= 1)
         assertTrue("Programmatic recovery should do deeper re-observe", observeCalls >= 3)
-        val finished = events.filterIsInstance<AgentTraceEvent.Finished>().lastOrNull()
-        assertTrue("Loop breaker must finish cleanly with honest summary", finished != null)
+        assertTrue(events.none { it is AgentTraceEvent.Finished })
+        val failure = events.filterIsInstance<AgentTraceEvent.Failed>().single()
+        assertTrue(failure.message.contains("screen remained unchanged after programmatic recovery"))
     }
 
     @Test

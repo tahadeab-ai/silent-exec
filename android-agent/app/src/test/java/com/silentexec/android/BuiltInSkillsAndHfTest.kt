@@ -151,7 +151,9 @@ class BuiltInSkillsAndHfTest {
         )
         val updates2 = mutableListOf<AgentStepUpdate>()
         runner2.run("كرر فتح اليوتيوب", onUpdate = { updates2.add(it) })
-        assertTrue(updates2.any { it is AgentStepUpdate.AllCompleted })
+        assertTrue(updates2.none { it is AgentStepUpdate.AllCompleted })
+        val aborted = updates2.filterIsInstance<AgentStepUpdate.Aborted>().single()
+        assertTrue(aborted.reason.isNotBlank())
     }
 
     @Test
