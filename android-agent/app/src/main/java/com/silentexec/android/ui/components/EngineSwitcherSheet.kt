@@ -7,10 +7,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
@@ -23,7 +26,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -46,11 +48,13 @@ fun EngineSwitcherSheet(
     val ar = state.isArabic
     val isLocal = state.inferenceSource == InferenceSource.OFFLINE
     val isCloud = state.inferenceSource == InferenceSource.OPENAI_COMPAT
+    val cloudSetupMissing = state.apiBaseUrl.isBlank() || state.apiModel.isBlank()
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -61,15 +65,28 @@ fun EngineSwitcherSheet(
             )
             Text(
                 text = if (ar) {
-                    "اختر بين التشغيل المحلي للخصوصية أو السحابي للمهام الطويلة متعددة الخطوات"
+                    "اختر أين تتم معالجة طلبك على الجهاز أو لدى مزوّد سحابي."
                 } else {
-                    "Choose Local for offline privacy or Cloud for long multi-step background tasks"
+                    "Choose where requests are processed: on this device or by a cloud provider."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Cloud Option (Recommended for multi-step background tasks)
+            OutlinedButton(
+                onClick = {
+                    onDismiss()
+                    onOpenModelsTab()
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (ar) "إدارة النماذج ومفاتيح API" else "Manage Models & API Keys")
+            }
+
+            // Cloud selection does not prove that the provider can be reached.
             Card(
                 onClick = {
                     onSelectCloud()
@@ -101,39 +118,29 @@ fun EngineSwitcherSheet(
                         modifier = Modifier.size(28.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = if (ar) "السحابي (Cloud API)" else "Cloud Provider",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = SilentExecColors.Success.copy(alpha = 0.16f)
-                            ) {
-                                Text(
-                                    text = if (ar) "موصى به للمهام الطويلة" else "Recommended for Agent",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SilentExecColors.Success,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        LtrTechnicalBanner(
-                            text = "${state.selectedPresetId} · ${state.apiModel.ifBlank { "gemini-2.5-flash" }}"
+                        Text(
+                            text = if (ar) "المزوّد السحابي" else "Cloud provider",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
                         )
-                        if (state.apiKey.isBlank()) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = if (ar) "ملاحظة: يلزم إدخال مفتاح API من تبويب النماذج" else "Note: Configure API key in Models tab",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SilentExecColors.Warning
-                            )
+                        Text(
+                            text = if (cloudSetupMissing) {
+                                if (ar) "لم يكتمل إعداد المزوّد" else "Cloud setup incomplete"
+                            } else {
+                                if (ar) "تم اختيار الإعداد؛ الاتصال غير متحقق" else "Configured, connection not verified"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (state.apiModel.isNotBlank()) {
+                            LtrTechnicalBanner(text = state.apiModel)
                         }
+                        Text(
+                            text = if (ar) "تُرسل بيانات الطلب اللازمة إلى المزوّد الذي تختاره."
+                                else "Request data is sent to the provider you choose.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     if (isCloud) {
                         Icon(
@@ -145,7 +152,7 @@ fun EngineSwitcherSheet(
                 }
             }
 
-            // Local Option (llama.cpp)
+            // Local selection does not prove that the selected model can load.
             Card(
                 onClick = {
                     onSelectLocal()
@@ -177,32 +184,25 @@ fun EngineSwitcherSheet(
                         modifier = Modifier.size(28.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Text(
+                            text = if (ar) "نموذج على الجهاز" else "On-device model",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (state.activeModelFile.isBlank()) {
                             Text(
-                                text = if (ar) "محلي (llama.cpp)" else "Local Model (llama.cpp)",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
+                                text = if (ar) "لم تختر نموذجًا محليًا" else "No local model selected",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant
-                            ) {
-                                Text(
-                                    text = if (ar) "خصوصية بدون إنترنت" else "Offline Privacy",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
+                        } else {
+                            LtrTechnicalBanner(text = state.activeModelFile)
                         }
-                        Spacer(Modifier.height(2.dp))
-                        LtrTechnicalBanner(
-                            text = state.activeModelFile.ifBlank {
-                                if (ar) "لا يوجد نموذج GGUF محدد" else "No GGUF model selected"
-                            }
+                        Text(
+                            text = if (ar) "يعمل دون إنترنت بعد تثبيت نموذج متوافق."
+                                else "Works offline after a compatible model is installed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (isLocal) {
@@ -213,19 +213,6 @@ fun EngineSwitcherSheet(
                         )
                     }
                 }
-            }
-
-            OutlinedButton(
-                onClick = {
-                    onDismiss()
-                    onOpenModelsTab()
-                },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(if (ar) "إدارة النماذج ومفاتيح API" else "Manage Models & API Keys")
             }
 
             Spacer(Modifier.height(16.dp))

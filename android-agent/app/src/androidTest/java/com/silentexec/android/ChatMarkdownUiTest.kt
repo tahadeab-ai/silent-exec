@@ -144,6 +144,40 @@ class ChatMarkdownUiTest {
     }
 
     @Test
+    fun engineSetupShowsMissingModelsWithoutSelectingAProvider() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            lateinit var vm: SilentExecSessionViewModel
+            inst.runOnMainSync {
+                vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                vm.uiState.isArabic = false
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.uiState.activeModelFile = ""
+                vm.uiState.apiModel = ""
+                vm.uiState.apiBaseUrl = ""
+                vm.uiState.showEngineSwitcherSheet = true
+            }
+            awaitText(inst, context.packageName, "Cloud setup incomplete")
+            awaitText(inst, context.packageName, "No local model selected")
+            val label = awaitText(inst, context.packageName, "Manage Models & API Keys")
+            val button = generateSequence(label) { it.parent }.firstOrNull { it.isClickable && it.isVisibleToUser }
+                ?: error("Model management has no accessible click target")
+            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                assertEquals(AgentTab.MODELS, vm.uiState.activeTab)
+                assertTrue(!vm.uiState.showEngineSwitcherSheet && !vm.uiState.isRunning && vm.activeEngine == null)
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
     fun permissionsExplainScreenControlAndCanBeSkipped() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
