@@ -644,7 +644,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             is AgentTraceEvent.Observed -> {
-                CrashDiagnosticStore.updateRuntimeSnapshot(lastStep = "Step ${event.step}: Observed ${event.packageName} (${event.elementCount} nodes)")
+                CrashDiagnosticStore.updateRuntimeSnapshot(lastStep = "Step ${event.step}: Observation complete (${event.elementCount} nodes)")
                 uiState.traceItems.add(
                     TraceItem.Observation(
                         step = event.step,
@@ -771,14 +771,10 @@ class MainActivity : AppCompatActivity() {
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
-                CrashDiagnosticStore.recordEvent("AGENT_ERR", event.message)
-                overlayController.updateStatus(if (uiState.isArabic) "خطأ: ${event.message}" else "Error: ${event.message}")
+                CrashDiagnosticStore.recordEvent("AGENT_ERR", "Agent task failed")
+                overlayController.updateStatus(if (uiState.isArabic) "تعذّر إكمال المهمة" else "Agent task failed")
                 overlayController.hide()
-                val rawSnippet = event.rawOutput?.takeIf { it.isNotBlank() }?.let { raw ->
-                    "Raw LLM Output:\n${raw.take(600)}"
-                }
-                val diagTail = CrashDiagnosticStore.getEvents().takeLast(5).joinToString("\n") { it.formatLine() }
-                val details = listOfNotNull(rawSnippet, diagTail.takeIf { it.isNotBlank() }).joinToString("\n\n")
+                val details = CrashDiagnosticStore.getEvents().takeLast(5).joinToString("\n") { it.formatLine() }
                 uiState.traceItems.add(
                     TraceItem.Error(
                         message = event.message,
@@ -1736,7 +1732,7 @@ class MainActivity : AppCompatActivity() {
                     },
                     onFailure = { err ->
                         val errMsg = err.message ?: "Chat inference failed"
-                        CrashDiagnosticStore.recordEvent("CHAT_ERR", errMsg)
+                        CrashDiagnosticStore.recordEvent("CHAT_ERR", "Chat inference failed")
                         if (idx >= 0) {
                             chatState.messages[idx] = ChatMessage(
                                 id = assistantMsgId,

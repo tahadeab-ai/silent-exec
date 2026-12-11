@@ -291,7 +291,7 @@ class AgentOrchestrator(
                     onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
                     return
                 }
-                CrashDiagnosticStore.recordEvent("AGENT_RAW_JSON", "Step $step: $initialRaw")
+                CrashDiagnosticStore.recordEvent("AGENT_OUTPUT", "Step $step output received")
 
                 val firstParsed = runCatching { PromptFormatter.parsePlanOrSingleAction(initialRaw) }
                 val parsed = if (firstParsed.isSuccess) {
