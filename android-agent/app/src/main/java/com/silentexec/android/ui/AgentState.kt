@@ -9,6 +9,7 @@ import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.ThemeMode
+import com.silentexec.android.exec.AgentCompletionSource
 import com.silentexec.android.exec.PlanStep
 import com.silentexec.android.net.AppReleaseItem
 import com.silentexec.android.net.DownloadStatus
@@ -20,6 +21,15 @@ enum class AgentTab {
     AGENT,
     MODELS,
     SETTINGS
+}
+
+internal fun AgentCompletionSource.displayLabel(isArabic: Boolean): String = when (this) {
+    AgentCompletionSource.MODEL_REPORTED ->
+        if (isArabic) "أعلن النموذج الانتهاء؛ النتيجة غير مؤكدة" else "Model reported completion; result unverified"
+    AgentCompletionSource.VERIFIED_REPLY ->
+        if (isArabic) "الرد المحلي جاهز" else "Local reply ready"
+    AgentCompletionSource.SIMULATED_REPLY ->
+        if (isArabic) "رد تجريبي، لم يُنفّذ إجراء حقيقي" else "Simulated reply; no real action taken"
 }
 
 sealed interface TraceItem {
@@ -73,7 +83,8 @@ sealed interface TraceItem {
     data class Summary(
         override val id: String = UUID.randomUUID().toString(),
         val text: String,
-        val stepsTaken: Int
+        val stepsTaken: Int,
+        val source: AgentCompletionSource = AgentCompletionSource.MODEL_REPORTED
     ) : TraceItem
 
     data class Error(

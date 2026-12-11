@@ -48,6 +48,8 @@ fun interface ActionPerformer {
     fun perform(command: ActionCommand, mode: ExecutionMode): AgentActionResult
 }
 
+enum class AgentCompletionSource { MODEL_REPORTED, VERIFIED_REPLY, SIMULATED_REPLY }
+
 sealed interface AgentTraceEvent {
     data class Started(val goal: String) : AgentTraceEvent
     data class Observed(
@@ -79,7 +81,11 @@ sealed interface AgentTraceEvent {
         val result: AgentActionResult
     ) : AgentTraceEvent
 
-    data class Finished(val summary: String, val stepsTaken: Int) : AgentTraceEvent
+    data class Finished(
+        val summary: String,
+        val stepsTaken: Int,
+        val source: AgentCompletionSource = AgentCompletionSource.MODEL_REPORTED
+    ) : AgentTraceEvent
     data class Failed(val message: String, val rawOutput: String? = null, val step: Int = 0) : AgentTraceEvent
     data class PlanStepUpdated(val completedCount: Int, val totalSteps: Int) : AgentTraceEvent
     data object Cancelled : AgentTraceEvent
@@ -361,7 +367,7 @@ class AgentOrchestrator(
             if (cmd.action == ActionType.DONE) {
                 val summary = cmd.target?.takeIf { it.isNotBlank() } ?: thought
                 context?.let { TaskStateStore.clear(it) }
-                onEvent(AgentTraceEvent.Finished(summary, step))
+                onEvent(AgentTraceEvent.Finished(summary, step, AgentCompletionSource.MODEL_REPORTED))
                 return
             }
             if (cmd.action == ActionType.REPLY) {
@@ -372,7 +378,12 @@ class AgentOrchestrator(
                     isCancelled -> onEvent(AgentTraceEvent.Cancelled)
                     res is ActionExecutionResult.Success && res.verified -> {
                         context?.let { TaskStateStore.clear(it) }
-                        onEvent(AgentTraceEvent.Finished(cmd.target ?: res.detail, step))
+                        val source = if (settings.executionMode == ExecutionMode.DRY_RUN) {
+                            AgentCompletionSource.SIMULATED_REPLY
+                        } else {
+                            AgentCompletionSource.VERIFIED_REPLY
+                        }
+                        onEvent(AgentTraceEvent.Finished(cmd.target ?: res.detail, step, source))
                     }
                     res is ActionExecutionResult.Success ->
                         onEvent(AgentTraceEvent.Failed("Reply could not be verified.", step = step))

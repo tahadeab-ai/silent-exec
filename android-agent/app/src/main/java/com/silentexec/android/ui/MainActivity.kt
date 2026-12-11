@@ -761,14 +761,11 @@ class MainActivity : AppCompatActivity() {
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
-                for (i in uiState.planSteps.indices) {
-                    if (uiState.planSteps[i].status != com.silentexec.android.exec.PlanStepStatus.DONE) {
-                        uiState.planSteps[i] = uiState.planSteps[i].copy(status = com.silentexec.android.exec.PlanStepStatus.DONE)
-                    }
-                }
-                overlayController.updateStatus(if (uiState.isArabic) "تم" else "Done")
+                overlayController.updateStatus(event.source.displayLabel(uiState.isArabic))
                 overlayController.hide()
-                uiState.traceItems.add(TraceItem.Summary(text = event.summary, stepsTaken = event.stepsTaken))
+                uiState.traceItems.add(
+                    TraceItem.Summary(text = event.summary, stepsTaken = event.stepsTaken, source = event.source)
+                )
             }
             is AgentTraceEvent.Failed -> {
                 activeEngine = null

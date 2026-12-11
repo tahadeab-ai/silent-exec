@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.TraceItem
+import com.silentexec.android.ui.displayLabel
 import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.ui.theme.SilentExecColors
 
@@ -58,18 +59,15 @@ fun LiveAgentMissionCard(
     val goalText = agentState.traceItems.filterIsInstance<TraceItem.UserGoal>().lastOrNull()?.text ?: ""
     if (goalText.isBlank() && !agentState.isRunning && agentState.traceItems.isEmpty()) return
 
-    val reasons = agentState.traceItems.filterIsInstance<TraceItem.Reasoning>()
-    val results = agentState.traceItems.filterIsInstance<TraceItem.ActionResult>()
-    val summary = agentState.traceItems.filterIsInstance<TraceItem.Summary>().lastOrNull()
-    val errorItem = agentState.traceItems.filterIsInstance<TraceItem.Error>().lastOrNull()
+    val currentRun = agentState.traceItems.drop(agentState.traceItems.indexOfLast { it is TraceItem.UserGoal } + 1)
+    val reasons = currentRun.filterIsInstance<TraceItem.Reasoning>()
+    val results = currentRun.filterIsInstance<TraceItem.ActionResult>()
+    val summary = currentRun.filterIsInstance<TraceItem.Summary>().lastOrNull()
+    val errorItem = currentRun.filterIsInstance<TraceItem.Error>().lastOrNull()
 
     val totalSteps = maxOf(reasons.size, agentState.planSteps.size, 1)
     val doneSteps = results.count { it.success }
-    val rawProgress = when {
-        summary != null -> 1f
-        !agentState.isRunning && results.isNotEmpty() -> (doneSteps.toFloat() / totalSteps).coerceIn(0f, 1f)
-        else -> (doneSteps.toFloat() / totalSteps).coerceIn(0.08f, 0.95f)
-    }
+    val rawProgress = (doneSteps.toFloat() / totalSteps).coerceIn(0.08f, 0.95f)
     val animatedProgress by animateFloatAsState(targetValue = rawProgress, label = "mission_progress")
 
     var expandedDetails by remember { mutableStateOf(false) }
@@ -150,16 +148,18 @@ fun LiveAgentMissionCard(
                 }
             }
 
-            // Live progress bar
-            LinearProgressIndicator(
-                progress = { animatedProgress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(4.dp)),
-                color = if (errorItem != null) SilentExecColors.Error else MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+            if (agentState.isRunning) {
+                // Live progress bar
+                LinearProgressIndicator(
+                    progress = { animatedProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = if (errorItem != null) SilentExecColors.Error else MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            }
 
             // Live step-by-step table
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -230,9 +230,9 @@ fun LiveAgentMissionCard(
 
             if (summary != null) {
                 Text(
-                    text = summary.text,
+                    text = summary.source.displayLabel(ar) + "\n" + summary.text,
                     style = MaterialTheme.typography.bodySmall,
-                    color = SilentExecColors.Success,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Medium
                 )
             } else if (errorItem != null) {

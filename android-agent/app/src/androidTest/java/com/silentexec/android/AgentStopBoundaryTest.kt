@@ -4,6 +4,7 @@ import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.exec.ActionExecutionResult
+import com.silentexec.android.exec.AgentCompletionSource
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.AgentTraceEvent
 import com.silentexec.android.exec.ScreenObservation
@@ -17,7 +18,7 @@ class AgentStopBoundaryTest {
     fun controlRunReachesTheNextFakeActionAndFinishes() {
         val (actions, terminal) = runFixture(stopAfterFirst = false)
         assertEquals(listOf(ActionType.UI_BACK, ActionType.REPLY), actions)
-        assertTrue(terminal is AgentTraceEvent.Finished)
+        assertTrue(terminal is AgentTraceEvent.Finished && terminal.source == AgentCompletionSource.SIMULATED_REPLY)
     }
 
     @Test

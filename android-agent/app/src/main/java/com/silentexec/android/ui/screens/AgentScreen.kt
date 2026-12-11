@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.TraceItem
+import com.silentexec.android.ui.displayLabel
 import com.silentexec.android.ui.components.ApprovalBanner
 import com.silentexec.android.ui.components.LtrCodeBlock
 import com.silentexec.android.ui.components.LtrTechnicalBanner
@@ -400,7 +401,7 @@ fun AgentScreen(
                                     )
                                 }
                             }
-                            is TraceItem.Summary -> SummaryCard(item.text, item.stepsTaken, ar)
+                            is TraceItem.Summary -> SummaryCard(item, ar)
                             is TraceItem.Error -> ErrorAccordionCard(item.step, item.message, item.technicalDetails, ar)
                         }
                     }
@@ -718,11 +719,11 @@ private fun ObservationPill(item: TraceItem.Observation, isArabic: Boolean) {
 }
 
 @Composable
-private fun SummaryCard(text: String, stepsTaken: Int, isArabic: Boolean) {
+private fun SummaryCard(item: TraceItem.Summary, isArabic: Boolean) {
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-        border = BorderStroke(1.dp, SilentExecColors.Success.copy(alpha = 0.5f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -731,19 +732,19 @@ private fun SummaryCard(text: String, stepsTaken: Int, isArabic: Boolean) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.CheckCircle,
+                    imageVector = Icons.Default.Visibility,
                     contentDescription = null,
-                    tint = SilentExecColors.Success
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer
                 )
                 Text(
-                    text = if (isArabic) "اكتملت المهمة ($stepsTaken خطوات)" else "Task Completed ($stepsTaken steps)",
+                    text = item.source.displayLabel(isArabic),
                     style = MaterialTheme.typography.titleMedium,
-                    color = SilentExecColors.Success
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = text,
+                text = item.text,
                 style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
                 color = MaterialTheme.colorScheme.onSecondaryContainer
             )
