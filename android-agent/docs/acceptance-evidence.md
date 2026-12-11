@@ -4,6 +4,9 @@ This is an Android-only engineering recovery. An Android debug build, a simulato
 
 ## Latest verified checkpoints
 
+- [API 35: 22 scenario tests plus the separate Arabic test](https://github.com/tahadeab-ai/silent-exec/actions/runs/48894302727) and [JVM + ARM64 build CI](https://github.com/tahadeab-ai/silent-exec/actions/runs/48894302756) at `0a7306f`. The real Activity was recreated while a synthetic agent step was held. The retained session reported interruption, and the next fake step was not replayed. This is not a process-death test or proof that a live Android action was rolled back.
+- [API 35 PDF fixture](https://github.com/tahadeab-ai/silent-exec/actions/runs/48890997035) at `c54c7a7` verified the text/24-page limits and rejection of input beyond 16 MiB. The test used generated files; scanned-page OCR quality and large-file memory performance were not measured.
+
 | Checkpoint | Evidence | Limit |
 | --- | --- | --- |
 | Onboarding, Agent Stop and Chat | [Offline API 35: 14 normal tests plus one Arabic large-text test](https://github.com/tahadeab-ai/silent-exec/actions/runs/48854246320) at `1a9a13a`. | Verified only within the isolated emulator fixtures, without permission grant, a real model, or a physical device. |
@@ -60,4 +63,10 @@ The test harness also includes a permission-free parser-to-executor fixture for 
 
 Not tested here: physical hardware, full permission onboarding or TalkBack, model and task latency, before/after visual evidence, performance on a handset, or source-to-release signer continuity. Use [release checklist](release-checklist.md) for package identity, signer, component notices, checksum and publication gates.
 
-Next acceptance gates: validate one harmless model-driven flow end to end, verify real-task interruption and process-death handling, assess microphone/TTS quality and TalkBack on authorized fixtures, measure comparable performance, and validate an exact signed ARM64 candidate and its redistribution notices. An isolated screenshot, passing test suite, or debug build does not authorize a release.
+Next acceptance gates:
+
+1. Run a harmless task with an actual compatible model and verify the result against an authorized Android fixture. Current emulator tests inject synthetic model or tool behavior where noted.
+2. Verify process death and device-specific interruption, Arabic/English speech quality, TalkBack, and controlled before/after performance. Do not report emulator-only smoke evidence as a handset benchmark.
+3. Verify a signed ARM64 candidate against the previous release certificate and account for all redistributed libraries/assets. No signed candidate has been verified. The current recovery commits are not a release.
+
+An isolated screenshot, passing test suite, or debug build does not authorize a release.
