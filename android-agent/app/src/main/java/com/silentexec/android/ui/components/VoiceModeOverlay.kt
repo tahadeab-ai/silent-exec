@@ -149,7 +149,7 @@ fun VoiceModeOverlay(
                 )
                 IconButton(
                     onClick = {
-                        voiceController.stopListening()
+                        voiceController.cancelListening()
                         voiceController.stopSpeaking()
                         onClose()
                     },

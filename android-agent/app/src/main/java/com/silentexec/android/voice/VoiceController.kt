@@ -42,6 +42,7 @@ class VoiceController(
     private val onFinalTranscript: (String) -> Unit
 ) {
     private var speechRecognizer: SpeechRecognizer? = null
+    private val capture = VoiceCaptureFence()
     private var tts: TextToSpeech? = null
     @Volatile
     private var ttsReady: Boolean = false
@@ -88,18 +89,22 @@ class VoiceController(
 
         val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
         speechRecognizer = recognizer
+        val captureToken = capture.start()
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {
+                if (!capture.isCurrent(captureToken)) return
                 state.rmsAmplitude = normalizeRmsAmplitude(rmsdB)
             }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {
+                if (!capture.isCurrent(captureToken)) return
                 state.rmsAmplitude = 0f
             }
 
             override fun onError(error: Int) {
+                if (!capture.finish(captureToken)) return
                 state.rmsAmplitude = 0f
                 if (state.phase == VoicePhase.LISTENING) {
                     state.phase = VoicePhase.IDLE
@@ -112,11 +117,12 @@ class VoiceController(
             }
 
             override fun onResults(results: Bundle?) {
+                if (!capture.finish(captureToken)) return
                 state.rmsAmplitude = 0f
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
                 if (text.isNotEmpty()) {
                     state.liveTranscript = text
-                    state.phase = VoicePhase.PAUSED_GENERATING
+                    state.phase = VoicePhase.IDLE
                     onFinalTranscript(text)
                 } else {
                     state.phase = VoicePhase.IDLE
@@ -124,6 +130,7 @@ class VoiceController(
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (!capture.isCurrent(captureToken)) return
                 val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
                 if (!partial.isNullOrEmpty()) {
                     state.liveTranscript = partial
@@ -133,7 +140,7 @@ class VoiceController(
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
 
-        val targetLang = if (preferArabic) "ar-SA" else Locale.getDefault().toLanguageTag()
+        val targetLang = if (preferArabic) "ar-SA" else "en-US"
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, targetLang)
@@ -150,6 +157,15 @@ class VoiceController(
         if (state.phase == VoicePhase.LISTENING) {
             state.phase = VoicePhase.IDLE
         }
+    }
+
+    fun cancelListening() {
+        capture.cancel()
+        runCatching { speechRecognizer?.cancel() }
+        destroyRecognizer()
+        state.liveTranscript = ""
+        state.rmsAmplitude = 0f
+        if (state.phase == VoicePhase.LISTENING) state.phase = VoicePhase.IDLE
     }
 
     fun setPausedForGeneration() {
@@ -192,8 +208,10 @@ class VoiceController(
     }
 
     private fun destroyRecognizer() {
-        runCatching { speechRecognizer?.destroy() }
+        capture.cancel()
+        val recognizer = speechRecognizer
         speechRecognizer = null
+        runCatching { recognizer?.destroy() }
     }
 
     fun destroy() {

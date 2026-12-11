@@ -165,7 +165,6 @@ class MainActivity : AppCompatActivity() {
             ChatHistoryStore.saveSessions(applicationContext, snapshot)
         }
     }
-    private var voiceInputHelper: VoiceInputHelper? = null
 
     private val shizukuPermissionListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == 1002) {
@@ -190,7 +189,7 @@ class MainActivity : AppCompatActivity() {
     ) { granted ->
         uiState.microphoneEnabled = granted
         if (granted) {
-            startVoiceListening()
+            onVoiceButtonClicked()
         } else {
             uiState.traceItems.add(
                 TraceItem.Error(
@@ -222,13 +221,9 @@ class MainActivity : AppCompatActivity() {
         appUpdater = AppUpdater(this, releaseClient)
         overlayController = LiveOverlayController(this)
         voiceController = VoiceController(this) { transcript ->
-            mainHandler.post {
-                if (chatState.isAgentMode) {
-                    runAgentGoal(transcript)
-                } else {
-                    sendChatMessage(transcript)
-                }
-            }
+            chatState.composerText = com.silentexec.android.voice.appendVoiceDraft(chatState.composerText, transcript)
+            uiState.activeTab = AgentTab.CHAT
+            voiceController?.state?.isOverlayOpen = false
         }
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
 
@@ -444,6 +439,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        voiceController?.let { controller ->
+            if (controller.state.isOverlayOpen) {
+                controller.cancelListening()
+                controller.stopSpeaking()
+                controller.state.isOverlayOpen = false
+            }
+        }
         overlayController.setAppForeground(false)
         FloatingBubbleService.setAppForeground(false)
     }
@@ -464,7 +466,6 @@ class MainActivity : AppCompatActivity() {
             activeInstance = null
         }
         runCatching { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
-        voiceInputHelper?.destroy()
         voiceController?.destroy()
         if (!isChangingConfigurations) {
             overlayController.hide()
@@ -844,38 +845,7 @@ class MainActivity : AppCompatActivity() {
         voiceController?.let { vc ->
             vc.state.isOverlayOpen = true
             vc.startListening(uiState.isArabic)
-        } ?: startVoiceListening()
-    }
-
-    private fun startVoiceListening() {
-        if (voiceInputHelper == null) {
-            voiceInputHelper = VoiceInputHelper(
-                context = this,
-                onResult = { text ->
-                    mainHandler.post {
-                        uiState.isListening = false
-                        if (uiState.activeTab == AgentTab.CHAT) {
-                            chatState.composerText = if (chatState.composerText.isBlank()) {
-                                text
-                            } else {
-                                "${chatState.composerText.trimEnd()} $text"
-                            }
-                        } else {
-                            uiState.composerText = text
-                            runAgentGoal(text)
-                        }
-                    }
-                },
-                onError = { err ->
-                    mainHandler.post {
-                        uiState.isListening = false
-                        uiState.traceItems.add(TraceItem.Error(message = err))
-                    }
-                }
-            )
         }
-        uiState.isListening = true
-        voiceInputHelper?.startListening(preferArabic = uiState.isArabic)
     }
 
     private fun selectPreset(preset: ProviderPreset) {
