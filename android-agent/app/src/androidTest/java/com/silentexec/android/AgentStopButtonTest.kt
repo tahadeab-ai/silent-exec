@@ -2,6 +2,8 @@ package com.silentexec.android
 
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.Rect
+import android.view.MotionEvent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.ViewModelProvider
@@ -99,25 +101,44 @@ class AgentStopButtonTest {
         val ui = instrumentation.uiAutomation
         val targets = setOf("Stop agent task", "إيقاف مهمة الوكيل")
         val end = SystemClock.uptimeMillis() + 15_000L
+        var lastPackage = "<no active window>"
+        var matchedLabel = false
+        instrumentation.waitForIdleSync()
         while (SystemClock.uptimeMillis() < end) {
             val root = ui.rootInActiveWindow
-            if (root != null && root.packageName?.toString() == packageName) {
-                for (text in targets) {
-                    val hits = root.findAccessibilityNodeInfosByText(text)
-                    for (hit in hits) {
-                        if (hit.text?.toString() != text && hit.contentDescription?.toString() != text) continue
-                        var node: AccessibilityNodeInfo? = hit
-                        repeat(6) {
-                            val current = node ?: return@repeat
-                            if (current.isEnabled && current.isVisibleToUser && current.isClickable &&
-                                current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
-                            node = current.parent
+            if (root != null) {
+                lastPackage = root.packageName?.toString() ?: "<unknown>"
+                val nodes = ArrayDeque<AccessibilityNodeInfo>()
+                nodes.add(root)
+                while (nodes.isNotEmpty()) {
+                    val node = nodes.removeFirst()
+                    val labelMatches = node.text?.toString() in targets ||
+                        node.contentDescription?.toString() in targets
+                    if (labelMatches && node.packageName?.toString() == packageName) {
+                        matchedLabel = true
+                        val bounds = Rect()
+                        node.getBoundsInScreen(bounds)
+                        if (node.isVisibleToUser && !bounds.isEmpty) {
+                            // Tap the rendered control even when Compose exposes the label as a non-clickable child.
+                            val now = SystemClock.uptimeMillis()
+                            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                                val event = MotionEvent.obtain(now, SystemClock.uptimeMillis(), action,
+                                    bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                                try {
+                                    ui.injectInputEvent(event, true)
+                                } finally {
+                                    event.recycle()
+                                }
+                            }
+                            instrumentation.waitForIdleSync()
+                            return
                         }
                     }
+                    for (index in 0 until node.childCount) node.getChild(index)?.let(nodes::add)
                 }
             }
             SystemClock.sleep(150)
         }
-        throw AssertionError("The global Stop button could not be clicked in SilentExec")
+        throw AssertionError("Stop was not visible in SilentExec (active package=$lastPackage, label matched=$matchedLabel)")
     }
 }
