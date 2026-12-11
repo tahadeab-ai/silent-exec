@@ -328,7 +328,7 @@ jobs:
           adb install --no-streaming "$SMOKE_TEST_APK"
           instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
           adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
-          timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+          timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
             -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
           grep -Fx 'OK (14 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
@@ -345,7 +345,7 @@ jobs:
           adb shell settings put system font_scale 1.30
           scaled_output="$RUNNER_TEMP/silentexec-scaled-permissions.txt"
           scaled_exit=0
-          timeout 60 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+          timeout 60 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
             -e class 'com.silentexec.android.ChatPermissionScaledUiTest#arabicPermissionSetupCanBeSkippedWithLargerText' "$instrumentation" \
             | tr -d '\r' | tee "$scaled_output" || scaled_exit=$?
           if [[ "$original_scale" == null ]]; then
@@ -360,6 +360,26 @@ jobs:
             exit 1
           fi
           assert_screen_control_off
+          evidence_dir="$RUNNER_TEMP/silentexec-ui-evidence"
+          mkdir -p "$evidence_dir"
+          for name in permissions-english.png permissions-arabic-130.png; do
+            timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$evidence_dir/$name"
+          done
+          python3 - "$evidence_dir" <<'PY'
+          from pathlib import Path
+          import struct
+          import sys
+
+          directory = Path(sys.argv[1])
+          for name in ("permissions-english.png", "permissions-arabic-130.png"):
+              image = (directory / name).read_bytes()
+              if len(image) < 33 or image[:8] != b"\x89PNG\r\n\x1a\n" or image[12:16] != b"IHDR":
+                  raise SystemExit(f"Missing or invalid emulator screenshot: {name}")
+              width, height = struct.unpack(">II", image[16:24])
+              if width < 240 or height < 400:
+                  raise SystemExit(f"Unexpected dimensions for {name}: {width}x{height}")
+              print(f"Captured {name}: {width}x{height}")
+          PY
           # Diagnostic current-build sample only: stop the process, preserve its local data.
           # This is not a regression threshold and does not measure fully drawn or first token.
           adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '35'
@@ -391,3 +411,11 @@ jobs:
           print(f"am start -S -W TotalTime (ms): samples={values}, median={median(values)}, range={min(values)}–{max(values)}")
           print("No before/after, production, time-to-full-display, or model latency claim.")
           PY
+
+      - name: Attach synthetic permission UI screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-permission-ui-evidence
+          path: ${{ runner.temp }}/silentexec-ui-evidence/*.png
+          if-no-files-found: error
+          retention-days: 7

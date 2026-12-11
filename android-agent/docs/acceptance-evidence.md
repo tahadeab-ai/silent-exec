@@ -35,6 +35,9 @@ The test harness also includes a permission-free parser-to-executor fixture for 
 
 - [API 35 onboarding](https://github.com/tahadeab-ai/silent-exec/actions/runs/48836953252): the English screen-control explanation was visible, and tapping Not now closed the sheet with Accessibility Service disabled. This did not test granting permissions, TalkBack, or physical devices.
 
+- [API 35 Arabic at 130%](https://github.com/tahadeab-ai/silent-exec/actions/runs/48845038854/attempts/2): the Arabic explanation and dismissal control were visible with larger system text; tapping the actual button left screen control off. The normal 14-test suite passed separately.
+- The emulator workflow collects opt-in English and Arabic onboarding screenshots from the synthetic offline fixture when both test suites pass. These images show the current UI, not a before/after comparison. They do not establish TalkBack behavior.
+
 ## Chat intake and rendered Markdown evidence
 
 - [Android attachment fixture](https://github.com/tahadeab-ai/silent-exec/actions/runs/48810237292): read a synthetic text file into the prompt and separated synthetic OCR text from the native-vision prompt path. No real model, file picker, PDF, or image pixels were validated by that run.

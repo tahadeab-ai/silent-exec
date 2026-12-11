@@ -22,6 +22,7 @@ import com.silentexec.android.ui.ChatRole
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import java.io.ByteArrayOutputStream
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -117,6 +118,8 @@ class ChatMarkdownUiTest {
                 vm.uiState.showPermissionsHub = true
             }
             awaitText(inst, context.packageName, "For screen control")
+            awaitText(inst, context.packageName, "Not now")
+            capturePermissionEvidence(inst, "permissions-english.png")
             tapPermissionSkip(inst, context.packageName, "Not now", vm)
         } finally {
             inst.runOnMainSync { activity.finish() }
@@ -147,6 +150,8 @@ class ChatPermissionScaledUiTest {
                 vm.uiState.showPermissionsHub = true
             }
             awaitText(inst, context.packageName, "مطلوب للتحكم بالشاشة")
+            awaitText(inst, context.packageName, "ليس الآن")
+            capturePermissionEvidence(inst, "permissions-arabic-130.png")
             tapPermissionSkip(inst, context.packageName, "ليس الآن", vm)
         } finally {
             inst.runOnMainSync { activity?.finish() }
@@ -157,6 +162,22 @@ class ChatPermissionScaledUiTest {
             }
             inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(savedLocale) }
         }
+    }
+}
+
+private fun capturePermissionEvidence(inst: Instrumentation, fileName: String) {
+    // Opt in only on the isolated GitHub emulator. No recording on user devices.
+    if (InstrumentationRegistry.getArguments().getString("captureUiEvidence") != "true") return
+    inst.waitForIdleSync()
+    SystemClock.sleep(400) // The bottom sheet entrance animation may still be settling.
+    val screenshot = checkNotNull(inst.uiAutomation.takeScreenshot()) { "No emulator screenshot" }
+    try {
+        val file = File(inst.targetContext.filesDir, fileName)
+        file.outputStream().use { output ->
+            check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, output)) { "PNG write failed" }
+        }
+    } finally {
+        screenshot.recycle()
     }
 }
 
