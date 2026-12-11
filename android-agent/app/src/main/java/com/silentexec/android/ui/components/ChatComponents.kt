@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -452,12 +454,14 @@ fun ProChatMessageItem(
                                 RichMarkdownContent(
                                     markdown = committedParagraphs,
                                     cacheKey = MarkdownParser.buildMemoKey("${message.id}_committed", committedParagraphs, isComplete = true),
+                                    isArabic = isArabic,
                                     onCopyCode = onCopy
                                 )
                                 if (liveTailParagraph.isNotBlank()) {
                                     RichMarkdownContent(
                                         markdown = liveTailParagraph,
                                         cacheKey = MarkdownParser.buildMemoKey("${message.id}_tail", liveTailParagraph, isComplete = false),
+                                        isArabic = isArabic,
                                         onCopyCode = onCopy
                                     )
                                 }
@@ -466,6 +470,7 @@ fun ProChatMessageItem(
                             RichMarkdownContent(
                                 markdown = displayText,
                                 cacheKey = MarkdownParser.buildMemoKey(message.id, displayText, isComplete = false),
+                                isArabic = isArabic,
                                 onCopyCode = onCopy
                             )
                         }
@@ -473,6 +478,7 @@ fun ProChatMessageItem(
                         RichMarkdownContent(
                             markdown = displayText,
                             cacheKey = MarkdownParser.buildMemoKey(message.id, displayText, isComplete = true),
+                            isArabic = isArabic,
                             onCopyCode = onCopy
                         )
                     }
@@ -969,6 +975,7 @@ private fun highlightCodeSyntax(code: String, language: String): AnnotatedString
 fun RichMarkdownContent(
     markdown: String,
     cacheKey: Any = markdown,
+    isArabic: Boolean = false,
     onCopyCode: (String) -> Unit
 ) {
     val segments = remember(cacheKey, markdown.hashCode(), markdown.length) {
@@ -1157,8 +1164,9 @@ fun RichMarkdownContent(
                                         }
                                         Row(
                                             modifier = Modifier
+                                                .heightIn(min = 48.dp)
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .clickable {
+                                                .clickable(role = Role.Button) {
                                                     onCopyCode(seg.code)
                                                     copiedCode = true
                                                 }
@@ -1173,7 +1181,11 @@ fun RichMarkdownContent(
                                                 modifier = Modifier.size(13.dp)
                                             )
                                             Text(
-                                                text = if (copiedCode) "Copied ✓" else "Copy",
+                                                text = if (isArabic) {
+                                                    if (copiedCode) "تم النسخ" else "نسخ الكود"
+                                                } else {
+                                                    if (copiedCode) "Copied" else "Copy code"
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = if (copiedCode) SilentExecColors.Success else copyIdleColor
                                             )
