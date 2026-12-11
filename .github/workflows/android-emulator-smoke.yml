@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   launch:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -29,21 +29,6 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Assemble emulator-only debug APK
-        working-directory: android-agent
-        shell: bash
-        run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleDebug -PsilentexecEmulatorSmoke=true --no-daemon
-          apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
-          test -n "$apk"
-          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
-          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
-          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/silentexec-apk-files.txt"; then
-            echo 'Unexpected release ABI in isolated emulator fixture'
-            exit 1
-          fi
-          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
       - name: Prepare Android SDK emulator image
         shell: bash
         run: |
@@ -60,7 +45,15 @@ jobs:
           avd_manager="$(dirname "$manager")/avdmanager"
           test -x "$avd_manager"
           image='system-images;android-35;google_apis;x86_64'
-          "$manager" --sdk_root="$sdk_root" --install emulator "$image"
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
           export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
           export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
@@ -72,6 +65,21 @@ jobs:
           test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
           test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
           "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug -PsilentexecEmulatorSmoke=true --no-daemon
+          apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/silentexec-apk-files.txt"; then
+            echo 'Unexpected release ABI in isolated emulator fixture'
+            exit 1
+          fi
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
         shell: bash
         run: |
