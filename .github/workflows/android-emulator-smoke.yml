@@ -282,6 +282,41 @@ jobs:
           tap_control 'Chat'
           verify_modes English 'Switch to Agent mode' 'Screen control is off' 'Switch to Chat mode'
           verify_navigation_direction LTR 'Models' 'Settings'
+          # Move this app to the background, then resume the existing process and mode.
+          # Do not submit a task, configure a provider, or grant Accessibility.
+          tap_control 'Switch to Agent mode'
+          wait_control 'Screen control is off' 'Screen control is off' >/dev/null
+          pid_before="$(adb shell pidof com.silentexec.android.debug | tr -d '\r')"
+          [[ "$pid_before" =~ ^[0-9]+$ ]]
+          resumed_package_matches() {
+            local activities
+            activities="$(adb shell dumpsys activity activities)" || return 2
+            grep -E 'topResumedActivity|mResumedActivity' <<< "$activities" |
+              grep -F 'com.silentexec.android.debug/' >/dev/null
+          }
+          resumed_package_matches
+          adb shell input keyevent KEYCODE_HOME
+          left_foreground=false
+          for attempt in $(seq 1 10); do
+            state="$(adb shell dumpsys activity activities)"
+            resumed="$(grep -E 'topResumedActivity|mResumedActivity' <<< "$state" || true)"
+            if [[ -n "$resumed" && "$resumed" != *com.silentexec.android.debug/* ]]; then
+              left_foreground=true
+              break
+            fi
+            sleep 1
+          done
+          [[ "$left_foreground" == true ]]
+          adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
+            -n com.silentexec.android.debug/com.silentexec.android.ui.MainActivity
+          wait_control 'Switch to Chat mode' 'Switch to Chat mode' >/dev/null
+          wait_control 'Screen control is off' 'Screen control is off' >/dev/null
+          resumed_package_matches
+          test "$(adb shell pidof com.silentexec.android.debug | tr -d '\r')" = "$pid_before"
+          assert_screen_control_off
+          tap_control 'Switch to Chat mode'
+          wait_control 'Switch to Agent mode' 'Switch to Agent mode' >/dev/null
+          echo 'Lifecycle: resumed the existing process in Agent mode without screen control or an active task.'
           # Exercise the real executor, with accessibility unavailable in this fresh fixture.
           assert_screen_control_off
           adb install --no-streaming "$SMOKE_TEST_APK"
