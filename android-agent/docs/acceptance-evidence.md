@@ -27,6 +27,8 @@ This is an Android-only engineering recovery. An Android debug build, a simulato
 | Unsupported instruction | JVM parser/batch tests reject unknown and malformed actions; model interpretation was not tested. | Distinguish rejected command from an unsupported natural-language request on a real inference path. |
 | Recover after application backgrounding | The [API 35 emulator run](https://github.com/tahadeab-ai/silent-exec/actions/runs/48756685147) verified Home → resume of the same Activity and process, preserving idle Agent mode with screen control off. | Verify trace and task state across backgrounding with an active isolated task; idle resume is not active-task recovery. |
 
+At `d9319a0279ff32aa02ac5cf2280969418c70758d` the [Android JVM and ARM64 checks](https://github.com/tahadeab-ai/silent-exec/actions/runs/48763945747) passed. At `59f73969021329478f8d874657f80d20b5f3ddbb`, the [API 35 emulator](https://github.com/tahadeab-ai/silent-exec/actions/runs/48764003019) passed seven tests, including explicit failure on the step limit and on a failed fake reply. The latter commit changes only the smoke workflow. Neither test validates a model-declared completion or the real-world outcome of a task.
+
 The test harness also includes a permission-free parser-to-executor fixture for a synthetic local `reply`. This checks only existing local dispatch and returned content, not model or GUI automation; record its run evidence separately once verified.
 
 ## Release limits
