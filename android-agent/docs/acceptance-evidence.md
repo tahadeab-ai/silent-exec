@@ -36,6 +36,7 @@ The test harness also includes a permission-free parser-to-executor fixture for 
 - [Android attachment fixture](https://github.com/tahadeab-ai/silent-exec/actions/runs/48810237292): read a synthetic text file into the prompt and separated synthetic OCR text from the native-vision prompt path. No real model, file picker, PDF, or image pixels were validated by that run.
 - [Bounded text fixture](https://github.com/tahadeab-ai/silent-exec/actions/runs/48813544610): verified prefix retention and the truncation notice for an oversized synthetic text file; no claims for PDF or image decoders.
 - [API 35 Markdown view](https://github.com/tahadeab-ai/silent-exec/actions/runs/48819534191): observed a real Compose table cell, fenced code, and the English and Arabic copy controls inside Chat. This run did not verify the clipboard, Markdown images, external links, or screen readers.
+- [API 35 Markdown clipboard and image fallback](https://github.com/tahadeab-ai/silent-exec/actions/runs/48824748828): 13 instrumentation tests passed. Chat’s copy button copied the synthetic code without fences, and model-supplied Markdown image references displayed an English or Arabic placeholder rather than automatically loading the URL. This is not a visual-model or external-image test.
 
 ## Release limits
 

@@ -3,17 +3,22 @@ package com.silentexec.android
 import android.app.Instrumentation
 import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import com.silentexec.android.core.AttachmentKind
+import com.silentexec.android.core.ChatAttachment
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.ChatMessage
 import com.silentexec.android.ui.ChatRole
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
+import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -60,6 +65,32 @@ class ChatMarkdownUiTest {
             awaitText(inst, context.packageName, "Image not loaded: Map preview")
             show("![خريطة](https://example.invalid/map.png)", arabic = true)
             awaitText(inst, context.packageName, "لم تُحمّل الصورة: خريطة")
+            show("Local image fixture", arabic = true)
+            val bitmap = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+            val bytes = try {
+                bitmap.eraseColor(Color.BLUE)
+                ByteArrayOutputStream().use { out ->
+                    assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
+                    out.toByteArray()
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            inst.runOnMainSync {
+                vm.chatState.pendingAttachments.add(ChatAttachment(
+                    kind = AttachmentKind.IMAGE,
+                    displayName = "fixture.png",
+                    mimeType = "image/png",
+                    sizeBytes = bytes.size.toLong(),
+                    imageBytes = bytes
+                ))
+            }
+            try {
+                awaitText(inst, context.packageName, "معاينة fixture.png")
+                awaitText(inst, context.packageName, "إزالة fixture.png")
+            } finally {
+                inst.runOnMainSync { vm.chatState.pendingAttachments.clear() }
+            }
         } finally {
             inst.runOnMainSync { activity.finish() }
         }

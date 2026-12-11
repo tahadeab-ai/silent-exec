@@ -1,11 +1,13 @@
 package com.silentexec.android.ui.screens
 
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
@@ -84,6 +86,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -95,8 +98,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -119,7 +125,9 @@ import com.silentexec.android.ui.components.ProChatMessageItem
 import com.silentexec.android.ui.components.springPressScale
 import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.ui.theme.SilentExecColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -733,11 +741,11 @@ fun ChatScreen(
                                 }
                             },
                             leadingIcon = {
-                                Icon(
-                                    imageVector = if (att.kind == AttachmentKind.IMAGE) Icons.Default.Image else Icons.Default.Description,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                if (att.kind == AttachmentKind.IMAGE) {
+                                    LocalAttachmentThumbnail(att.imageBytes, att.displayName, ar)
+                                } else {
+                                    Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
                             },
                             label = {
                                 Text(
@@ -751,7 +759,7 @@ fun ChatScreen(
                                     onClick = { onRemoveAttachment(att.id) },
                                     modifier = Modifier.size(48.dp)
                                 ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Close, contentDescription = if (ar) "إزالة ${att.displayName}" else "Remove ${att.displayName}", modifier = Modifier.size(16.dp))
                                 }
                             }
                         )
@@ -1231,5 +1239,36 @@ private fun StarterCard(
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+
+/** Preview only the image bytes already processed by the local attachment picker. */
+@Composable
+private fun LocalAttachmentThumbnail(bytes: ByteArray?, displayName: String, arabic: Boolean) {
+    val thumbnail by produceState<ImageBitmap?>(initialValue = null, key1 = bytes) {
+        value = null
+        if (bytes == null || bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return@produceState
+        value = withContext(Dispatchers.Default) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || longest > 1280) return@withContext null
+            var sample = 1
+            while (longest / sample > 96) sample *= 2
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+        }
+    }
+    val bitmap = thumbnail
+    if (bitmap == null) {
+        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+    } else {
+        Image(
+            bitmap = bitmap,
+            contentDescription = if (arabic) "معاينة ${displayName}" else "Preview of ${displayName}",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(5.dp))
+        )
     }
 }
