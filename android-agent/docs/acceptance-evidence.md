@@ -31,6 +31,12 @@ At `d9319a0279ff32aa02ac5cf2280969418c70758d` the [Android JVM and ARM64 checks]
 
 The test harness also includes a permission-free parser-to-executor fixture for a synthetic local `reply`. This checks only existing local dispatch and returned content, not model or GUI automation; record its run evidence separately once verified.
 
+## Chat intake and rendered Markdown evidence
+
+- [Android attachment fixture](https://github.com/tahadeab-ai/silent-exec/actions/runs/48810237292): read a synthetic text file into the prompt and separated synthetic OCR text from the native-vision prompt path. No real model, file picker, PDF, or image pixels were validated by that run.
+- [Bounded text fixture](https://github.com/tahadeab-ai/silent-exec/actions/runs/48813544610): verified prefix retention and the truncation notice for an oversized synthetic text file; no claims for PDF or image decoders.
+- [API 35 Markdown view](https://github.com/tahadeab-ai/silent-exec/actions/runs/48819534191): observed a real Compose table cell, fenced code, and the English and Arabic copy controls inside Chat. This run did not verify the clipboard, Markdown images, external links, or screen readers.
+
 ## Release limits
 
 Not tested here: physical hardware, full permission onboarding or TalkBack, model and task latency, before/after visual evidence, performance on a handset, or source-to-release signer continuity. Use [release checklist](release-checklist.md) for package identity, signer, component notices, checksum and publication gates.

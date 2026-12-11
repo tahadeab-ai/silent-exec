@@ -1,8 +1,11 @@
 package com.silentexec.android
 
 import android.app.Instrumentation
+import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.Rect
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -11,6 +14,8 @@ import com.silentexec.android.ui.ChatMessage
 import com.silentexec.android.ui.ChatRole
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatMarkdownUiTest {
@@ -40,7 +45,15 @@ class ChatMarkdownUiTest {
             val code = fence + "kotlin\nval marker = 742\n" + fence
             show(code, arabic = false)
             awaitText(inst, context.packageName, "val marker = 742")
-            awaitText(inst, context.packageName, "Copy code")
+            val copy = awaitText(inst, context.packageName, "Copy code")
+            tap(inst, copy)
+            awaitText(inst, context.packageName, "Copied")
+            var clipped: String? = null
+            inst.runOnMainSync {
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                clipped = clipboard?.primaryClip?.getItemAt(0)?.text?.toString()
+            }
+            assertEquals("Only the synthetic code body should be copied", "val marker = 742", clipped)
             show(code, arabic = true)
             awaitText(inst, context.packageName, "نسخ الكود")
         } finally {
@@ -48,7 +61,23 @@ class ChatMarkdownUiTest {
         }
     }
 
-    private fun awaitText(inst: Instrumentation, packageName: String, expected: String) {
+    private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo) {
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        assertTrue("Copy control has no visible bounds", !bounds.isEmpty)
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                bounds.exactCenterX(), bounds.exactCenterY(), 0)
+            try {
+                assertTrue("Copy input was not delivered", inst.uiAutomation.injectInputEvent(event, true))
+            } finally {
+                event.recycle()
+            }
+        }
+    }
+
+    private fun awaitText(inst: Instrumentation, packageName: String, expected: String): AccessibilityNodeInfo {
         val ui = inst.uiAutomation
         val until = SystemClock.uptimeMillis() + 12_000L
         var activePackage = "<no active window>"
@@ -70,7 +99,7 @@ class ChatMarkdownUiTest {
                             node.contentDescription?.toString()?.contains(expected) == true
                         if (matches) {
                             matchingNode = true
-                            if (node.isVisibleToUser) return
+                            if (node.isVisibleToUser) return node
                         }
                     }
                     for (index in 0 until node.childCount) node.getChild(index)?.let(nodes::add)
