@@ -291,3 +291,34 @@ jobs:
             exit 1
           fi
           assert_screen_control_off
+          # Diagnostic current-build sample only: stop the process, preserve its local data.
+          # This is not a regression threshold and does not measure fully drawn or first token.
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '35'
+          adb shell getprop ro.product.cpu.abi | tr -d '\r' | grep -Fx 'x86_64'
+          start_samples="$RUNNER_TEMP/silentexec-cold-start-ms.txt"
+          : > "$start_samples"
+          for sample in $(seq 0 7); do
+            raw="$(timeout 30 "$adb_bin" -s emulator-5554 shell am start -S -W \
+              -n com.silentexec.android.debug/com.silentexec.android.ui.MainActivity | tr -d '\r')"
+            grep -Eq '^Status: ok[[:space:]]*$' <<< "$raw"
+            total="$(awk '/^TotalTime: [0-9]+$/ {print $2}' <<< "$raw")"
+            [[ "$total" =~ ^[0-9]+$ ]] && (( total > 0 ))
+            if (( sample > 0 )); then
+              printf '%s\n' "$total" >> "$start_samples"
+            fi
+            sleep 2
+          done
+          python3 - "$start_samples" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          from pathlib import Path
+          from statistics import median
+          import sys
+
+          values = [int(line) for line in Path(sys.argv[1]).read_text().splitlines()]
+          if len(values) != 7 or any(value <= 0 for value in values):
+              raise SystemExit("Invalid Android launch sample series")
+          print("### SilentExec Android launch diagnostic")
+          print("API 35 / x86_64 / debug / offline / no user model configured")
+          print("Process-cold launches after one discarded warm-up; app data and OS caches retained")
+          print(f"am start -S -W TotalTime (ms): samples={values}, median={median(values)}, range={min(values)}–{max(values)}")
+          print("No before/after, production, time-to-full-display, or model latency claim.")
+          PY
