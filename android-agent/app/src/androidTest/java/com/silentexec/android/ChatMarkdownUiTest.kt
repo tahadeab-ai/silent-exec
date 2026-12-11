@@ -87,7 +87,11 @@ class ChatMarkdownUiTest {
             }
             try {
                 awaitText(inst, context.packageName, "معاينة fixture.png")
-                awaitText(inst, context.packageName, "إزالة fixture.png")
+                tap(inst, awaitText(inst, context.packageName, "إزالة fixture.png"))
+                inst.waitForIdleSync()
+                inst.runOnMainSync {
+                    assertTrue("The remove control did not remove the local attachment", vm.chatState.pendingAttachments.isEmpty())
+                }
             } finally {
                 inst.runOnMainSync { vm.chatState.pendingAttachments.clear() }
             }
@@ -99,13 +103,13 @@ class ChatMarkdownUiTest {
     private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo) {
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
-        assertTrue("Copy control has no visible bounds", !bounds.isEmpty)
+        assertTrue("Control has no visible bounds", !bounds.isEmpty)
         val down = SystemClock.uptimeMillis()
         for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
             val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
                 bounds.exactCenterX(), bounds.exactCenterY(), 0)
             try {
-                assertTrue("Copy input was not delivered", inst.uiAutomation.injectInputEvent(event, true))
+                assertTrue("Touch input was not delivered", inst.uiAutomation.injectInputEvent(event, true))
             } finally {
                 event.recycle()
             }

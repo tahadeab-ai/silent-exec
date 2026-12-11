@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.items
@@ -733,36 +734,41 @@ fun ChatScreen(
                 ) {
                     chatState.pendingAttachments.forEach { att ->
                         val supportsVision = !isLocalTextOnly
-                        InputChip(
-                            selected = true,
-                            onClick = {
-                                if (att.needsVisionModelFallback(supportsVision)) {
-                                    onOpenEngineSwitcher()
-                                }
-                            },
-                            leadingIcon = {
-                                if (att.kind == AttachmentKind.IMAGE) {
-                                    LocalAttachmentThumbnail(att.imageBytes, att.displayName, ar)
-                                } else {
-                                    Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
-                                }
-                            },
-                            label = {
-                                Text(
-                                    text = att.formattedSummary(supportsVision),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            InputChip(
+                                selected = true,
+                                onClick = {
+                                    if (att.needsVisionModelFallback(supportsVision)) {
+                                        onOpenEngineSwitcher()
+                                    }
+                                },
+                                leadingIcon = {
+                                    if (att.kind == AttachmentKind.IMAGE) {
+                                        LocalAttachmentThumbnail(att.imageBytes, att.displayName, ar)
+                                    } else {
+                                        Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = att.formattedSummary(supportsVision),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.widthIn(max = 200.dp)
+                            )
+                            IconButton(
+                                onClick = { onRemoveAttachment(att.id) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = if (ar) "إزالة ${att.displayName}" else "Remove ${att.displayName}",
+                                    modifier = Modifier.size(16.dp)
                                 )
-                            },
-                            trailingIcon = {
-                                IconButton(
-                                    onClick = { onRemoveAttachment(att.id) },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(Icons.Default.Close, contentDescription = if (ar) "إزالة ${att.displayName}" else "Remove ${att.displayName}", modifier = Modifier.size(16.dp))
-                                }
                             }
-                        )
+                        }
                     }
                 }
                 if (hasImage && isLocalTextOnly) {
