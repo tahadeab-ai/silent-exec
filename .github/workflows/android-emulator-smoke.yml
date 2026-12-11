@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
+      - 'android-agent/app/src/androidTest/**'
       - android-agent/app/build.gradle.kts
   workflow_dispatch:
 
@@ -76,7 +77,7 @@ jobs:
         shell: bash
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug -PsilentexecEmulatorSmoke=true --no-daemon
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon
           apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
           test -n "$apk"
           unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
@@ -86,6 +87,9 @@ jobs:
             exit 1
           fi
           printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
         shell: bash
         run: |
@@ -274,3 +278,16 @@ jobs:
           tap_control 'Chat'
           verify_modes English 'Switch to Agent mode' 'Screen control is off' 'Switch to Chat mode'
           verify_navigation_direction LTR 'Models' 'Settings'
+          # Exercise the real executor, with accessibility unavailable in this fresh fixture.
+          assert_screen_control_off
+          adb install --no-streaming "$SMOKE_TEST_APK"
+          instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
+          adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
+          timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+            -e class com.silentexec.android.MissingScreenControlTest "$instrumentation" \
+            | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
+          grep -Fx 'OK (2 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
+            exit 1
+          fi
+          assert_screen_control_off
