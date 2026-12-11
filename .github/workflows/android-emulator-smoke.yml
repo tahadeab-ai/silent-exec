@@ -35,8 +35,12 @@ jobs:
         run: |
           # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
           if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
-            sudo apt-get -q update
-            sudo apt-get -qy --no-install-recommends install libpulse0
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
           fi
           ldconfig -p | grep 'libpulse.so.0' >/dev/null
           test -c /dev/kvm
