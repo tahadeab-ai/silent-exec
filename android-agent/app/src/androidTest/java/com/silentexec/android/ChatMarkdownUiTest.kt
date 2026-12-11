@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.SystemClock
+import android.os.Bundle
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.appcompat.app.AppCompatDelegate
@@ -98,6 +99,44 @@ class ChatMarkdownUiTest {
                 }
             } finally {
                 inst.runOnMainSync { vm.chatState.pendingAttachments.clear() }
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
+    fun voiceTranscriptJoinsAnEditableDraftWithoutSending() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            lateinit var vm: SilentExecSessionViewModel
+            var messageCount = -1
+            inst.runOnMainSync {
+                vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.MODELS
+                vm.chatState.isAgentMode = false
+                vm.chatState.composerText = "Existing draft:"
+                messageCount = vm.chatState.messages.size
+                activity.acceptVoiceTranscript("VOICE-FIXTURE-72")
+            }
+            val node = awaitText(inst, context.packageName, "Existing draft: VOICE-FIXTURE-72")
+            val field = generateSequence(node) { it.parent }.firstOrNull { it.isEditable }
+                ?: error("Transcript is not in an editable UI field")
+            val revised = "Edited fixture text"
+            val edit = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, revised)
+            }
+            assertTrue("Could not edit the transcript in the composer",
+                field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, edit))
+            awaitText(inst, context.packageName, revised)
+            inst.runOnMainSync {
+                assertEquals(revised, vm.chatState.composerText)
+                assertEquals(messageCount, vm.chatState.messages.size)
+                assertTrue("Voice draft started an Agent task", !vm.uiState.isRunning && vm.activeEngine == null)
             }
         } finally {
             inst.runOnMainSync { activity.finish() }

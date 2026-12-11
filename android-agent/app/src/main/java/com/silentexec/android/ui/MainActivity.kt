@@ -205,6 +205,13 @@ class MainActivity : AppCompatActivity() {
         uiState.notificationsEnabled = granted
     }
 
+    /** A final recognition result is draft input, never a chat submission or a task command. */
+    internal fun acceptVoiceTranscript(transcript: String) {
+        chatState.composerText = com.silentexec.android.voice.appendVoiceDraft(chatState.composerText, transcript)
+        uiState.activeTab = AgentTab.CHAT
+        voiceController?.state?.isOverlayOpen = false
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -220,11 +227,7 @@ class MainActivity : AppCompatActivity() {
         modelDownloader = ModelDownloader(this)
         appUpdater = AppUpdater(this, releaseClient)
         overlayController = LiveOverlayController(this)
-        voiceController = VoiceController(this) { transcript ->
-            chatState.composerText = com.silentexec.android.voice.appendVoiceDraft(chatState.composerText, transcript)
-            uiState.activeTab = AgentTab.CHAT
-            voiceController?.state?.isOverlayOpen = false
-        }
+        voiceController = VoiceController(this, onFinalTranscript = ::acceptVoiceTranscript)
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
 
         syncStateFromSettings()
