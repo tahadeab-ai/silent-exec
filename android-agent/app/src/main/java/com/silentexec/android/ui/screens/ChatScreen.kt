@@ -699,6 +699,7 @@ fun ChatScreen(
         }
 
         // Attachment Preview Chips + Vision Notice
+        val attachmentsBlockAgent = chatState.isAgentMode && chatState.pendingAttachments.isNotEmpty()
         if (chatState.pendingAttachments.isNotEmpty()) {
             val hasImage = chatState.pendingAttachments.any { it.kind == AttachmentKind.IMAGE }
             val isLocalTextOnly = agentState.inferenceSource == InferenceSource.OFFLINE
@@ -708,6 +709,14 @@ fun ChatScreen(
                     .background(MaterialTheme.colorScheme.surface)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
+                if (attachmentsBlockAgent) {
+                    Text(
+                        text = if (ar) "انتقل إلى المحادثة لتحليل المرفقات، أو أزلها لتشغيل الوكيل."
+                            else "Switch to Chat to analyze attachments, or remove them to run the agent.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -803,7 +812,9 @@ fun ChatScreen(
                                 onSend = {
                                     val text = chatState.composerText.trim()
                                     val busy = chatState.isStreaming || agentState.isRunning
-                                    if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) && !busy) {
+                                    if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) &&
+                                        !busy && !attachmentsBlockAgent
+                                    ) {
                                         chatState.composerText = ""
                                         if (chatState.isAgentMode) {
                                             onSendAgentGoal(text)
@@ -974,7 +985,8 @@ fun ChatScreen(
                                 )
                             }
 
-                            val canSend = chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty()
+                            val canSend = !attachmentsBlockAgent &&
+                                (chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty())
                             val isBusy = chatState.isStreaming || agentState.isRunning
                             if (isBusy) {
                                 FilledIconButton(

@@ -573,6 +573,15 @@ class MainActivity : AppCompatActivity() {
     private fun runAgentGoal(goal: String) {
         val clean = goal.trim()
         if (clean.isEmpty()) return
+        if (chatState.pendingAttachments.isNotEmpty()) {
+            val notice = if (uiState.isArabic) {
+                "المرفقات لم تُرسل. استخدم وضع المحادثة لتحليلها، أو أزلها قبل تشغيل الوكيل."
+            } else {
+                "Attachments were not sent. Use Chat to analyze them, or remove them before starting the agent."
+            }
+            Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
+            return
+        }
         if (uiState.isRunning) {
             val busyMsg = if (uiState.isArabic) {
                 "الوكيل قيد التنفيذ حالياً. أوقفه أولاً أو انتظر انتهاء المهمة."
