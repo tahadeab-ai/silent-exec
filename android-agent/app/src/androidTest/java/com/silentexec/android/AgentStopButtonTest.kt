@@ -5,6 +5,8 @@ import android.content.Intent
 import android.graphics.Rect
 import android.view.MotionEvent
 import android.os.SystemClock
+import android.os.ParcelFileDescriptor
+import androidx.lifecycle.Lifecycle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -31,7 +33,12 @@ import org.junit.Test
 
 class AgentStopButtonTest {
     @Test
-    fun visibleStopCancelsAnIsolatedInFlightFakeAction() {
+    fun visibleStopCancelsAnIsolatedInFlightFakeAction() = verifyStop(backgroundFirst = false)
+
+    @Test
+    fun activeFixtureReturnsFromHomeAndCanStillBeStopped() = verifyStop(backgroundFirst = true)
+
+    private fun verifyStop(backgroundFirst: Boolean) {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
         assertNull(SilentExecAccessibilityService.get())
@@ -57,7 +64,7 @@ class AgentStopButtonTest {
                 actions.add(command.action)
                 if (actions.size == 1) {
                     entered.countDown()
-                    check(release.await(35, TimeUnit.SECONDS)) { "Fixture was never released" }
+                    check(release.await(55, TimeUnit.SECONDS)) { "Fixture was never released" }
                 }
                 ActionExecutionResult.Success("fixture", verified = true)
             },
@@ -76,6 +83,23 @@ class AgentStopButtonTest {
             }
             val run = worker.submit { agent.run("Run the isolated fixture") { events.add(it) } }
             assertTrue("Fake step did not begin", entered.await(8, TimeUnit.SECONDS))
+            if (backgroundFirst) {
+                shell(inst, "input keyevent KEYCODE_HOME")
+                awaitLifecycle(inst, activity, Lifecycle.State.CREATED)
+                inst.runOnMainSync {
+                    assertTrue("The controlled task should still be in flight while backgrounded", vm.uiState.isRunning)
+                    assertTrue(vm.activeEngine === agent)
+                }
+                val component = "${context.packageName}/${MainActivity::class.java.name}"
+                val launch = shell(inst, "am start -W --activity-reorder-to-front -n $component")
+                assertTrue("Could not bring the fixture activity forward", launch.lineSequence().any { it.trim() == "Status: ok" })
+                awaitLifecycle(inst, activity, Lifecycle.State.RESUMED)
+                inst.runOnMainSync {
+                    assertTrue("Expected the same ViewModel after return", ViewModelProvider(activity)[SilentExecSessionViewModel::class.java] === vm)
+                    assertTrue("Active task identity did not survive return", vm.activeEngine === agent && vm.uiState.isRunning)
+                    assertEquals("Isolated cancellation fixture", vm.uiState.traceItems.filterIsInstance<TraceItem.UserGoal>().single().text)
+                }
+            }
             clickGlobalStop(inst, context.packageName)
             inst.runOnMainSync {
                 assertFalse("Stop did not leave the running state", vm.uiState.isRunning)
@@ -95,6 +119,21 @@ class AgentStopButtonTest {
             worker.shutdownNow()
             inst.runOnMainSync { activity.finish() }
         }
+    }
+
+    private fun shell(inst: Instrumentation, command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText() }
+
+    private fun awaitLifecycle(inst: Instrumentation, activity: MainActivity, expected: Lifecycle.State) {
+        val deadline = SystemClock.uptimeMillis() + 10_000L
+        var actual = Lifecycle.State.INITIALIZED
+        while (SystemClock.uptimeMillis() < deadline) {
+            inst.runOnMainSync { actual = activity.lifecycle.currentState }
+            if (actual == expected) return
+            SystemClock.sleep(100)
+        }
+        assertEquals("Unexpected fixture activity lifecycle", expected, actual)
     }
 
     private fun clickGlobalStop(instrumentation: Instrumentation, packageName: String) {
