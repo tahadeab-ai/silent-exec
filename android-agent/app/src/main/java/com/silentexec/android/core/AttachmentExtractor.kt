@@ -14,6 +14,7 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -196,43 +197,79 @@ object AttachmentExtractor {
         )
     }
 
+    private const val MAX_IMAGE_INPUT_BYTES = 16L * 1024 * 1024
+    private const val MAX_IMAGE_SOURCE_PIXELS = 100_000_000L
+    private const val MAX_IMAGE_SOURCE_EDGE = 32_768
+
     fun extractImage(context: Context, uri: Uri, maxDimensionPx: Int = 1280): Result<ChatAttachment> = runCatching {
         val resolver = context.contentResolver
         val (name, size) = queryDisplayNameAndSize(context, uri)
         val mime = resolver.getType(uri) ?: "image/jpeg"
+        val target = maxDimensionPx.coerceIn(1, 1280)
+        require(size <= MAX_IMAGE_INPUT_BYTES) { "Image exceeds the 16 MiB input limit" }
 
-        val original = resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream)
-        } ?: throw IllegalStateException("Unable to decode image")
+        // Inspect and decode the same bounded local snapshot, not two independent provider reads.
+        val snapshot = File.createTempFile("attachment-image-", ".tmp", context.cacheDir)
+        val original = try {
+            val source = resolver.openInputStream(uri) ?: error("Unable to open image")
+            source.use { input ->
+                snapshot.outputStream().use { output ->
+                    val buffer = ByteArray(32 * 1024)
+                    var received = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        check(count > 0) { "Image stream made no progress" }
+                        received += count
+                        require(received <= MAX_IMAGE_INPUT_BYTES) { "Image exceeds the 16 MiB input limit" }
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(snapshot.path, bounds)
+            val width = bounds.outWidth
+            val height = bounds.outHeight
+            val longest = maxOf(width, height)
+            require(width > 0 && height > 0) { "Unable to read image dimensions" }
+            require(longest <= MAX_IMAGE_SOURCE_EDGE && width.toLong() * height <= MAX_IMAGE_SOURCE_PIXELS) {
+                "Image dimensions exceed the supported limit"
+            }
 
-        val scaled = scaleBitmapIfNeeded(original, maxDimensionPx)
-        val scaledW = scaled.width
-        val scaledH = scaled.height
+            var sample = 1
+            while ((longest + sample - 1) / sample > target * 2) sample *= 2
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(snapshot.path, options) ?: error("Unable to decode image")
+        } finally {
+            snapshot.delete()
+        }
 
-        // On-device ML Kit OCR so text-only local GGUF models can also read image text
-        val ocrText = runMlKitOcr(scaled)
-
-        val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
-        if (scaled !== original) scaled.recycle()
-        original.recycle()
-
-        val bytes = out.toByteArray()
-        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        val dataUrl = "data:image/jpeg;base64,$b64"
-
-        ChatAttachment(
-            kind = AttachmentKind.IMAGE,
-            displayName = name,
-            mimeType = mime,
-            sizeBytes = size.coerceAtLeast(bytes.size.toLong()),
-            extractedText = ocrText,
-            base64DataUrl = dataUrl,
-            imageBytes = bytes,
-            imageWidth = scaledW,
-            imageHeight = scaledH,
-            uriString = uri.toString()
-        )
+        try {
+            val scaled = scaleBitmapIfNeeded(original, target)
+            try {
+                val ocrText = runMlKitOcr(scaled)
+                val bytes = ByteArrayOutputStream().use { output ->
+                    check(scaled.compress(Bitmap.CompressFormat.JPEG, 85, output)) { "Unable to encode image" }
+                    output.toByteArray()
+                }
+                ChatAttachment(
+                    kind = AttachmentKind.IMAGE,
+                    displayName = name,
+                    mimeType = mime,
+                    sizeBytes = size.coerceAtLeast(bytes.size.toLong()),
+                    extractedText = ocrText,
+                    base64DataUrl = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP),
+                    imageBytes = bytes,
+                    imageWidth = scaled.width,
+                    imageHeight = scaled.height,
+                    uriString = uri.toString()
+                )
+            } finally {
+                if (scaled !== original) scaled.recycle()
+            }
+        } finally {
+            original.recycle()
+        }
     }
 
     /**

@@ -1,17 +1,57 @@
 package com.silentexec.android
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.core.AttachmentExtractor
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.ChatAttachment
 import java.io.File
+import java.io.RandomAccessFile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatAttachmentPayloadTest {
+    @Test
+    fun sampledImageAttachmentRespectsOutputDimensions() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("silentexec-image-fixture-", ".png", context.cacheDir)
+        try {
+            val bitmap = Bitmap.createBitmap(1600, 800, Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(Color.BLUE)
+                file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally {
+                bitmap.recycle()
+            }
+            val attachment = AttachmentExtractor.extractImage(context, Uri.fromFile(file), maxDimensionPx = 320).getOrThrow()
+            assertEquals(AttachmentKind.IMAGE, attachment.kind)
+            assertEquals(320, attachment.imageWidth)
+            assertEquals(160, attachment.imageHeight)
+            assertTrue(attachment.imageBytes?.isNotEmpty() == true)
+            assertTrue(attachment.base64DataUrl?.startsWith("data:image/jpeg;base64,") == true)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun oversizedImageStreamIsRejectedBeforeDecode() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("silentexec-large-image-fixture-", ".png", context.cacheDir)
+        try {
+            RandomAccessFile(file, "rw").use { it.setLength(16L * 1024 * 1024 + 1) }
+            val result = AttachmentExtractor.extractImage(context, Uri.fromFile(file))
+            assertTrue(result.isFailure)
+            assertEquals("Image exceeds the 16 MiB input limit", result.exceptionOrNull()?.message)
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test
     fun textFromAnAndroidFileReachesTheChatPayload() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
