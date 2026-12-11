@@ -9,8 +9,11 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.ChatAttachment
 import com.silentexec.android.ui.AgentTab
@@ -125,53 +128,94 @@ class ChatMarkdownUiTest {
         }
     }
 
-    private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo) {
-        val bounds = Rect()
-        node.getBoundsInScreen(bounds)
-        assertTrue("Control has no visible bounds", !bounds.isEmpty)
-        val down = SystemClock.uptimeMillis()
-        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
-                bounds.exactCenterX(), bounds.exactCenterY(), 0)
-            try {
-                assertTrue("Touch input was not delivered", inst.uiAutomation.injectInputEvent(event, true))
-            } finally {
-                event.recycle()
-            }
-        }
-    }
+}
 
-    private fun awaitText(inst: Instrumentation, packageName: String, expected: String): AccessibilityNodeInfo {
-        val ui = inst.uiAutomation
-        val until = SystemClock.uptimeMillis() + 12_000L
-        var activePackage = "<no active window>"
-        var matchingNode = false
-        var inAppNodes = 0
-        inst.waitForIdleSync()
-        while (SystemClock.uptimeMillis() < until) {
-            val root = ui.rootInActiveWindow
-            if (root != null) {
-                activePackage = root.packageName?.toString() ?: "<unknown>"
-                val nodes = ArrayDeque<AccessibilityNodeInfo>()
-                nodes.add(root)
-                var observed = 0
-                while (nodes.isNotEmpty()) {
-                    val node = nodes.removeFirst()
-                    if (node.packageName?.toString() == packageName) {
-                        observed++
-                        val matches = node.text?.toString()?.contains(expected) == true ||
-                            node.contentDescription?.toString()?.contains(expected) == true
-                        if (matches) {
-                            matchingNode = true
-                            if (node.isVisibleToUser) return node
-                        }
-                    }
-                    for (index in 0 until node.childCount) node.getChild(index)?.let(nodes::add)
-                }
-                inAppNodes = maxOf(inAppNodes, observed)
+class ChatPermissionScaledUiTest {
+    @Test
+    fun arabicPermissionSetupCanBeSkippedWithLargerText() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val prefs = context.getSharedPreferences(AppSettings.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        val savedLanguage = prefs.getString(AppSettings.KEY_LANGUAGE, null)
+        val savedLocale = AppCompatDelegate.getApplicationLocales()
+        var activity: MainActivity? = null
+        try {
+            assertTrue(prefs.edit().putString(AppSettings.KEY_LANGUAGE, "ar").commit())
+            inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags("ar")) }
+            val launched = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            activity = launched
+            lateinit var vm: SilentExecSessionViewModel
+            inst.runOnMainSync {
+                assertTrue("Expected enlarged Android font scale", launched.resources.configuration.fontScale >= 1.29f)
+                vm = ViewModelProvider(launched)[SilentExecSessionViewModel::class.java]
+                vm.uiState.showPermissionsHub = true
             }
-            SystemClock.sleep(180)
+            awaitText(inst, context.packageName, "مطلوب للتحكم بالشاشة")
+            tap(inst, awaitText(inst, context.packageName, "ليس الآن"))
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                assertTrue("Skip should leave the permission hub", !vm.uiState.showPermissionsHub)
+                assertTrue("Skip must not enable screen control", !vm.uiState.accessibilityEnabled)
+            }
+        } finally {
+            inst.runOnMainSync { activity?.finish() }
+            if (savedLanguage == null) {
+                prefs.edit().remove(AppSettings.KEY_LANGUAGE).commit()
+            } else {
+                prefs.edit().putString(AppSettings.KEY_LANGUAGE, savedLanguage).commit()
+            }
+            inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(savedLocale) }
         }
-        throw AssertionError("Fixture not visible: $expected (package=$activePackage, nodes=$inAppNodes, match=$matchingNode)")
     }
+}
+
+private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo) {
+    val bounds = Rect()
+    node.getBoundsInScreen(bounds)
+    assertTrue("Control has no visible bounds", !bounds.isEmpty)
+    val down = SystemClock.uptimeMillis()
+    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+            bounds.exactCenterX(), bounds.exactCenterY(), 0)
+        try {
+            assertTrue("Touch input was not delivered", inst.uiAutomation.injectInputEvent(event, true))
+        } finally {
+            event.recycle()
+        }
+    }
+}
+
+private fun awaitText(inst: Instrumentation, packageName: String, expected: String): AccessibilityNodeInfo {
+    val ui = inst.uiAutomation
+    val until = SystemClock.uptimeMillis() + 12_000L
+    var activePackage = "<no active window>"
+    var matchingNode = false
+    var inAppNodes = 0
+    inst.waitForIdleSync()
+    while (SystemClock.uptimeMillis() < until) {
+        val root = ui.rootInActiveWindow
+        if (root != null) {
+            activePackage = root.packageName?.toString() ?: "<unknown>"
+            val nodes = ArrayDeque<AccessibilityNodeInfo>()
+            nodes.add(root)
+            var observed = 0
+            while (nodes.isNotEmpty()) {
+                val node = nodes.removeFirst()
+                if (node.packageName?.toString() == packageName) {
+                    observed++
+                    val matches = node.text?.toString()?.contains(expected) == true ||
+                        node.contentDescription?.toString()?.contains(expected) == true
+                    if (matches) {
+                        matchingNode = true
+                        if (node.isVisibleToUser) return node
+                    }
+                }
+                for (index in 0 until node.childCount) node.getChild(index)?.let(nodes::add)
+            }
+            inAppNodes = maxOf(inAppNodes, observed)
+        }
+        SystemClock.sleep(180)
+    }
+    throw AssertionError("Fixture not visible: $expected (package=$activePackage, nodes=$inAppNodes, match=$matchingNode)")
 }

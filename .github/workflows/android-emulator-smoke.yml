@@ -339,6 +339,27 @@ jobs:
             exit 1
           fi
           assert_screen_control_off
+
+          # Exercise one isolated onboarding case at an enlarged system text size.
+          original_scale="$(adb shell settings get system font_scale | tr -d '\r')"
+          adb shell settings put system font_scale 1.30
+          scaled_output="$RUNNER_TEMP/silentexec-scaled-permissions.txt"
+          scaled_exit=0
+          timeout 60 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+            -e class 'com.silentexec.android.ChatPermissionScaledUiTest#arabicPermissionSetupCanBeSkippedWithLargerText' "$instrumentation" \
+            | tr -d '\r' | tee "$scaled_output" || scaled_exit=$?
+          if [[ "$original_scale" == null ]]; then
+            adb shell settings delete system font_scale
+          else
+            adb shell settings put system font_scale "$original_scale"
+          fi
+          test "$scaled_exit" -eq 0
+          grep -Fx 'OK (1 test)' "$scaled_output"
+          grep -Fx 'INSTRUMENTATION_STATUS: test=arabicPermissionSetupCanBeSkippedWithLargerText' "$scaled_output"
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$scaled_output"; then
+            exit 1
+          fi
+          assert_screen_control_off
           # Diagnostic current-build sample only: stop the process, preserve its local data.
           # This is not a regression threshold and does not measure fully drawn or first token.
           adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '35'

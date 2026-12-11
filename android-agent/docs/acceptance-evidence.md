@@ -31,6 +31,10 @@ At `d9319a0279ff32aa02ac5cf2280969418c70758d` the [Android JVM and ARM64 checks]
 
 The test harness also includes a permission-free parser-to-executor fixture for a synthetic local `reply`. This checks only existing local dispatch and returned content, not model or GUI automation; record its run evidence separately once verified.
 
+## Permission setup evidence
+
+- [API 35 onboarding](https://github.com/tahadeab-ai/silent-exec/actions/runs/48836953252): the English screen-control explanation was visible, and tapping Not now closed the sheet with Accessibility Service disabled. This did not test granting permissions, TalkBack, or physical devices.
+
 ## Chat intake and rendered Markdown evidence
 
 - [Android attachment fixture](https://github.com/tahadeab-ai/silent-exec/actions/runs/48810237292): read a synthetic text file into the prompt and separated synthetic OCR text from the native-vision prompt path. No real model, file picker, PDF, or image pixels were validated by that run.
