@@ -45,6 +45,9 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x android-agent/gradlew
 
+      - name: Test read-only APK preflight policy
+        run: python3 -m unittest discover -s android-agent/tools -p test_verify_release_apk.py -v
+
       - name: Run Unit Tests (JVM)
         working-directory: android-agent
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace

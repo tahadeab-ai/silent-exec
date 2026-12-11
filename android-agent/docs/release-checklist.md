@@ -11,6 +11,16 @@ This checklist governs the Android APK only. Do not use a shared desktop release
 - Separate verification from publication. The current build-and-publish workflow is not a preflight: it does not compare signer continuity and it may proceed if no `apksigner` binary is found. Do not invoke it merely to check signing, and do not publish if a gate is missing.
 - Verify onboarding, approval and Stop flows, Android restricted-settings behavior, Arabic RTL, TalkBack and recovery on appropriate isolated fixtures before describing these behaviors as validated. Report startup/inference performance only if measured with a reproducible comparison.
 
+## Read-only candidate verification
+
+Run the preflight against an existing signed APK, with the official [APK Analyzer](https://developer.android.com/tools/apkanalyzer) and [APK Signer](https://developer.android.com/tools/apksigner) on the path (or supply paths explicitly):
+
+```sh
+python3 android-agent/tools/verify_release_apk.py /path/to/signed-candidate.apk
+```
+
+Success prints the checked application ID, version code, certificate fingerprint, native ABI and file SHA-256. This command does not sign, install, upload, or publish anything. It cannot attest source-commit provenance, UX, dependencies or redistribution rights; independently confirm those before publishing. Android CI checks the verifier policy with synthetic fixtures; the CI debug APK is not a signed candidate.
+
 ## Android package and rights inventory
 
 | Item | Source or scope | Before redistribution |
