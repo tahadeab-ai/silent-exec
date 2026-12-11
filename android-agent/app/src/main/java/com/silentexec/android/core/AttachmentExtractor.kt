@@ -11,10 +11,13 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.Writer
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -149,6 +152,60 @@ object AttachmentExtractor {
         }.getOrElse { pdfBoxText }
     }
 
+    private const val MAX_PDF_INPUT_BYTES = 16L * 1024 * 1024
+    private const val MAX_PDF_TEXT_PAGES = 24
+    private const val MAX_PDF_SCRATCH_BYTES = 64L * 1024 * 1024
+
+    private class TextOutputLimit : IOException()
+
+    private fun collectPdfText(doc: PDDocument, limit: Int): Pair<String, Boolean> {
+        val prefix = StringBuilder(minOf(limit + 1, 8192))
+        val collector = object : Writer() {
+            override fun write(chars: CharArray, offset: Int, length: Int) {
+                val available = limit + 1 - prefix.length
+                val count = minOf(length, available)
+                if (count > 0) prefix.append(chars, offset, count)
+                if (prefix.length > limit) throw TextOutputLimit()
+            }
+
+            override fun flush() = Unit
+            override fun close() = Unit
+        }
+        var truncated = false
+        try {
+            PDFTextStripper().apply { endPage = MAX_PDF_TEXT_PAGES }.writeText(doc, collector)
+        } catch (_: TextOutputLimit) {
+            truncated = true
+        }
+        return prefix.toString() to truncated
+    }
+
+    private fun <T> useAttachmentSnapshot(
+        context: Context, uri: Uri, maxBytes: Long, limitMessage: String, read: (File) -> T
+    ): T {
+        val snapshot = File.createTempFile("attachment-snapshot-", ".tmp", context.cacheDir)
+        try {
+            val source = context.contentResolver.openInputStream(uri) ?: error("Unable to open attachment")
+            source.use { input ->
+                snapshot.outputStream().use { output ->
+                    val buffer = ByteArray(32 * 1024)
+                    var received = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        check(count > 0) { "Attachment stream made no progress" }
+                        received += count
+                        require(received <= maxBytes) { limitMessage }
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            return read(snapshot)
+        } finally {
+            snapshot.delete()
+        }
+    }
+
     fun extractDocument(context: Context, uri: Uri, maxChars: Int = 120_000): Result<ChatAttachment> = runCatching {
         val limit = maxChars.coerceIn(1, 120_000)
         val resolver = context.contentResolver
@@ -157,14 +214,22 @@ object AttachmentExtractor {
         val isPdf = mime.equals("application/pdf", ignoreCase = true) ||
             name.endsWith(".pdf", ignoreCase = true)
 
+        var pdfPrefixClipped = false
+        var pdfPageClipped = false
         val rawText = if (isPdf) {
+            val limitMessage = "PDF exceeds the 16 MiB input limit"
+            require(size <= MAX_PDF_INPUT_BYTES) { limitMessage }
             ensurePdfBox(context)
-            val pdfText = resolver.openInputStream(uri)?.use { stream ->
-                PDDocument.load(stream).use { doc ->
-                    PDFTextStripper().getText(doc)
+            useAttachmentSnapshot(context, uri, MAX_PDF_INPUT_BYTES, limitMessage) { snapshot ->
+                val memory = MemoryUsageSetting.setupTempFileOnly(MAX_PDF_SCRATCH_BYTES).setTempDir(context.cacheDir)
+                val pdfText = PDDocument.load(snapshot, memory).use { doc ->
+                    pdfPageClipped = doc.numberOfPages > MAX_PDF_TEXT_PAGES
+                    val (prefix, clipped) = collectPdfText(doc, limit)
+                    pdfPrefixClipped = clipped
+                    prefix
                 }
-            } ?: throw IllegalStateException("Unable to open PDF stream")
-            extractScannedPdfOcr(context, uri, pdfText)
+                if (pdfPrefixClipped) pdfText else extractScannedPdfOcr(context, Uri.fromFile(snapshot), pdfText)
+            }
         } else {
             resolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
                 val buffer = CharArray(minOf(8192, limit + 1))
@@ -179,12 +244,12 @@ object AttachmentExtractor {
         }
 
         // For streams the sentinel character records overflow even if it is whitespace.
-        val truncated = if (isPdf) rawText.trim().length > limit else rawText.length > limit
+        val truncated = if (isPdf) pdfPrefixClipped || rawText.trim().length > limit else rawText.length > limit
         val cleaned = if (isPdf) rawText.trim().take(limit) else rawText.take(limit).trim()
-        val finalText = if (truncated) {
-            cleaned + "\n\n[Truncated to ${limit} chars to fit context window]"
-        } else {
-            cleaned
+        val finalText = buildString {
+            append(cleaned)
+            if (truncated) append("\n\n[Truncated to ${limit} chars to fit context window]")
+            if (pdfPageClipped) append("\n\n[Text extraction limited to the first ${MAX_PDF_TEXT_PAGES} PDF pages]")
         }
 
         ChatAttachment(
@@ -209,23 +274,7 @@ object AttachmentExtractor {
         require(size <= MAX_IMAGE_INPUT_BYTES) { "Image exceeds the 16 MiB input limit" }
 
         // Inspect and decode the same bounded local snapshot, not two independent provider reads.
-        val snapshot = File.createTempFile("attachment-image-", ".tmp", context.cacheDir)
-        val original = try {
-            val source = resolver.openInputStream(uri) ?: error("Unable to open image")
-            source.use { input ->
-                snapshot.outputStream().use { output ->
-                    val buffer = ByteArray(32 * 1024)
-                    var received = 0L
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        check(count > 0) { "Image stream made no progress" }
-                        received += count
-                        require(received <= MAX_IMAGE_INPUT_BYTES) { "Image exceeds the 16 MiB input limit" }
-                        output.write(buffer, 0, count)
-                    }
-                }
-            }
+        val original = useAttachmentSnapshot(context, uri, MAX_IMAGE_INPUT_BYTES, "Image exceeds the 16 MiB input limit") { snapshot ->
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(snapshot.path, bounds)
             val width = bounds.outWidth
@@ -240,8 +289,6 @@ object AttachmentExtractor {
             while ((longest + sample - 1) / sample > target * 2) sample *= 2
             val options = BitmapFactory.Options().apply { inSampleSize = sample }
             BitmapFactory.decodeFile(snapshot.path, options) ?: error("Unable to decode image")
-        } finally {
-            snapshot.delete()
         }
 
         try {

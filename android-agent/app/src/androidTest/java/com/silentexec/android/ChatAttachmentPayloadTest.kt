@@ -7,6 +7,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.core.AttachmentExtractor
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.ChatAttachment
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import java.io.File
 import java.io.RandomAccessFile
 import org.junit.Assert.assertEquals
@@ -15,6 +20,53 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatAttachmentPayloadTest {
+    @Test
+    fun pdfExtractionBoundsTextAndReportsPageLimit() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("silentexec-pdf-fixture-", ".pdf", context.cacheDir)
+        PDFBoxResourceLoader.init(context)
+        try {
+            PDDocument().use { document ->
+                repeat(25) { index ->
+                    val page = PDPage()
+                    document.addPage(page)
+                    if (index == 0 || index == 24) {
+                        PDPageContentStream(document, page).use { pdf ->
+                            pdf.beginText()
+                            pdf.setFont(PDType1Font.HELVETICA, 12f)
+                            pdf.newLineAtOffset(48f, 680f)
+                            pdf.showText(if (index == 0) "Synthetic PDF fixture TOKEN-25 is intentionally longer" else "OUTSIDE-PAGE-MARKER")
+                            pdf.endText()
+                        }
+                    }
+                }
+                document.save(file)
+            }
+            val extracted = AttachmentExtractor.extractDocument(context, Uri.fromFile(file), maxChars = 24).getOrThrow()
+            val text = extracted.extractedText.orEmpty()
+            assertTrue(text.startsWith("Synthetic PDF fixture"))
+            assertTrue(text.contains("[Truncated to 24 chars"))
+            assertTrue(text.contains("[Text extraction limited to the first 24 PDF pages]"))
+            assertFalse(text.contains("OUTSIDE-PAGE-MARKER"))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun oversizedPdfIsRejectedBeforeParsing() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("silentexec-large-pdf-fixture-", ".pdf", context.cacheDir)
+        try {
+            RandomAccessFile(file, "rw").use { it.setLength(16L * 1024 * 1024 + 1) }
+            val result = AttachmentExtractor.extractDocument(context, Uri.fromFile(file))
+            assertTrue(result.isFailure)
+            assertEquals("PDF exceeds the 16 MiB input limit", result.exceptionOrNull()?.message)
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test
     fun sampledImageAttachmentRespectsOutputDimensions() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
