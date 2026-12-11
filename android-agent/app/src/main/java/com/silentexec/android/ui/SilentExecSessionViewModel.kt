@@ -11,8 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.Executors
 
 /**
- * Lifecycle-aware session ViewModel that survives screen rotations (`isChangingConfigurations`)
- * so active GGUF/LiteRT-LM models, streaming replies, and agent runs are never torn down on rotate.
+ * Retains session state and model instances across Activity recreation.
+ * Activity-owned agent jobs stop on recreation and are not automatically replayed.
  */
 class SilentExecSessionViewModel : ViewModel() {
     val uiState = AgentUiState()

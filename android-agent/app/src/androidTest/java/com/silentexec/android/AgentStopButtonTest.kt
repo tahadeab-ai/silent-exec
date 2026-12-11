@@ -10,6 +10,8 @@ import androidx.lifecycle.Lifecycle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
@@ -38,7 +40,11 @@ class AgentStopButtonTest {
     @Test
     fun activeFixtureReturnsFromHomeAndCanStillBeStopped() = verifyStop(backgroundFirst = true)
 
-    private fun verifyStop(backgroundFirst: Boolean) {
+    @Test
+    fun activityRecreationStopsTaskWithoutReplayingTheNextStep() =
+        verifyStop(backgroundFirst = false, recreate = true)
+
+    private fun verifyStop(backgroundFirst: Boolean, recreate: Boolean = false) {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
         assertNull(SilentExecAccessibilityService.get())
@@ -72,6 +78,7 @@ class AgentStopButtonTest {
             settleDelayMs = 0L
         )
         lateinit var vm: SilentExecSessionViewModel
+        var replacement: MainActivity? = null
         try {
             inst.runOnMainSync {
                 vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
@@ -100,7 +107,23 @@ class AgentStopButtonTest {
                     assertEquals("Isolated cancellation fixture", vm.uiState.traceItems.filterIsInstance<TraceItem.UserGoal>().single().text)
                 }
             }
-            clickGlobalStop(inst, context.packageName)
+            if (recreate) {
+                inst.runOnMainSync {
+                    vm.uiState.isArabic = false
+                    activity.recreate()
+                }
+                val recreated = awaitReplacement(inst, activity)
+                replacement = recreated
+                inst.runOnMainSync {
+                    assertTrue("Expected retained session",
+                        ViewModelProvider(recreated)[SilentExecSessionViewModel::class.java] === vm)
+                    assertTrue(vm.uiState.traceItems.filterIsInstance<TraceItem.Error>().any {
+                        it.message.contains("screen was recreated")
+                    })
+                }
+            } else {
+                clickGlobalStop(inst, context.packageName)
+            }
             inst.runOnMainSync {
                 assertFalse("Stop did not leave the running state", vm.uiState.isRunning)
                 assertNull(vm.activeEngine)
@@ -117,8 +140,22 @@ class AgentStopButtonTest {
         } finally {
             release.countDown()
             worker.shutdownNow()
-            inst.runOnMainSync { activity.finish() }
+            inst.runOnMainSync { (replacement ?: activity).finish() }
         }
+    }
+
+    private fun awaitReplacement(inst: Instrumentation, original: MainActivity): MainActivity {
+        val deadline = SystemClock.uptimeMillis() + 12_000L
+        while (SystemClock.uptimeMillis() < deadline) {
+            var current: MainActivity? = null
+            inst.runOnMainSync {
+                current = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    .filterIsInstance<MainActivity>().firstOrNull { it !== original }
+            }
+            current?.let { return it }
+            SystemClock.sleep(100)
+        }
+        error("No recreated SilentExec activity became visible")
     }
 
     private fun shell(inst: Instrumentation, command: String): String =

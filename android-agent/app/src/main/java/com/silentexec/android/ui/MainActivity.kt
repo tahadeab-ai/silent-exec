@@ -464,6 +464,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (isChangingConfigurations && activeEngine != null) {
+            val reason = if (uiState.isArabic) "أُوقفت المهمة عند إعادة إنشاء الشاشة. راجع ما تم قبل إعادة المحاولة."
+                else "Task stopped when the screen was recreated. Review the completed steps before retrying."
+            stopAgent(reason)
+        }
         super.onDestroy()
         if (activeInstance === this) {
             activeInstance = null
@@ -838,7 +843,7 @@ class MainActivity : AppCompatActivity() {
         mainHandler.post { runAgentGoal(command) }
     }
 
-    private fun stopAgent() {
+    private fun stopAgent(reason: String? = null) {
         val engine = activeEngine ?: return
         activeEngine = null
         engine.cancel()
@@ -859,7 +864,7 @@ class MainActivity : AppCompatActivity() {
         FloatingBubbleService.hideConfirmation()
         overlayController.hide()
         uiState.traceItems.add(
-            TraceItem.Error(message = if (uiState.isArabic) "تم إيقاف المهمة" else "Task cancelled")
+            TraceItem.Error(message = reason ?: if (uiState.isArabic) "تم إيقاف المهمة" else "Task cancelled")
         )
     }
 
