@@ -329,9 +329,9 @@ jobs:
           instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
           adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
           timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
-            -e class com.silentexec.android.MissingScreenControlTest "$instrumentation" \
+            -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
-          grep -Fx 'OK (3 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
+          grep -Fx 'OK (5 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
             exit 1
           fi

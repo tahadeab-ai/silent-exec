@@ -25,7 +25,7 @@ This is an Android-only engineering recovery. An Android debug build, a simulato
 | Handle missing permissions | Back and Scroll refusal reproduced on Android; UI showed disabled screen control in both languages. | Cover other required access and service loss during a task; untested behavior stays unverified. |
 | Stop a running task | JVM fakes cover cancellation before dispatch and during confirmation; visible Stop control is in active `MainActivity` when running. | Press Stop during a consented isolated job; confirm no subsequent actions and no success claim. |
 | Unsupported instruction | JVM parser/batch tests reject unknown and malformed actions; model interpretation was not tested. | Distinguish rejected command from an unsupported natural-language request on a real inference path. |
-| Recover after application backgrounding | Launch checks are not resume checks. | Verify UI, trace and task state after leaving/reopening the app; no unattended restart. |
+| Recover after application backgrounding | The [API 35 emulator run](https://github.com/tahadeab-ai/silent-exec/actions/runs/48756685147) verified Home → resume of the same Activity and process, preserving idle Agent mode with screen control off. | Verify trace and task state across backgrounding with an active isolated task; idle resume is not active-task recovery. |
 
 The test harness also includes a permission-free parser-to-executor fixture for a synthetic local `reply`. This checks only existing local dispatch and returned content, not model or GUI automation; record its run evidence separately once verified.
 
