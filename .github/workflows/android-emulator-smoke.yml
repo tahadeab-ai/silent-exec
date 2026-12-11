@@ -140,31 +140,40 @@ jobs:
           adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F 'com.silentexec.android.debug'
           adb shell pidof com.silentexec.android.debug
           hierarchy_ready=0
-          for attempt in $(seq 1 8); do
+          # A first Compose frame can lag behind Android marking an Activity resumed.
+          # Keep the labelled-node requirement and report useful context when it is not met.
+          for attempt in $(seq 1 12); do
             remote="/sdcard/silentexec-hierarchy-${attempt}.xml"
             local_xml="$RUNNER_TEMP/silentexec-hierarchy-${attempt}.xml"
             if timeout 15 "$adb_bin" -s emulator-5554 shell uiautomator dump "$remote" >/dev/null &&
                timeout 5 "$adb_bin" -s emulator-5554 exec-out cat "$remote" > "$local_xml" &&
                python3 - "$local_xml" <<'PY'
+          from collections import Counter
           import sys
           import xml.etree.ElementTree as ET
           try:
               tree = ET.parse(sys.argv[1])
-          except (ET.ParseError, OSError):
+          except (ET.ParseError, OSError) as exc:
+              print(f"UI hierarchy unavailable: {type(exc).__name__}")
               sys.exit(1)
           app = "com.silentexec.android.debug"
-          sys.exit(0 if any(n.get("package") == app and (n.get("text") or n.get("content-desc"))
-                            for n in tree.iter("node")) else 1)
+          nodes = list(tree.iter("node"))
+          labelled = sum(n.get("package") == app and bool(n.get("text") or n.get("content-desc")) for n in nodes)
+          if not labelled:
+              # Log package/count only, never UI labels or the full hierarchy.
+              print("UI node packages:", dict(Counter(n.get("package", "unknown") for n in nodes)))
+          sys.exit(0 if labelled else 1)
           PY
             then
               hierarchy_ready=1
               break
             fi
-            echo "Waiting for a labelled SilentExec control (attempt $attempt of 8)"
+            echo "Waiting for a labelled SilentExec control (attempt $attempt of 12)"
             sleep 2
           done
           if [[ "$hierarchy_ready" != 1 ]]; then
             echo 'No labelled SilentExec control was exposed'
+            adb shell dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp' || true
             exit 1
           fi
           adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F 'com.silentexec.android.debug'
