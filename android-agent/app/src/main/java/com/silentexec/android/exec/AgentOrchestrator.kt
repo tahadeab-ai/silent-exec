@@ -113,8 +113,11 @@ class AgentOrchestrator(
     private val settleDelayMs: Long = IdleWaiter.DEFAULT_MAX_WAIT_MS,
     private val inferenceEngine: InferenceEngine? = null,
     private val runtimeEngine: ModelRuntimeEngine? = null,
-    private val context: Context? = null
+    private val context: Context? = null,
+    private val approvalAwarePerformer: ((ActionCommand, ExecutionMode, Boolean) -> ActionExecutionResult)? = null
 ) {
+    private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
+
     @Volatile
     private var isCancelled: Boolean = false
 
@@ -454,14 +457,15 @@ class AgentOrchestrator(
             }
 
             // 3. Safety Confirmation
-            if (isCancelled || !confirmIfSensitive(step, cmd, onEvent) || isCancelled) {
+            val approval = if (isCancelled) StepApproval.DENIED else confirmIfSensitive(step, cmd, onEvent)
+            if (approval == StepApproval.DENIED || isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
                 return
             }
 
             // 4. Act
             val actStartMs = System.currentTimeMillis()
-            val execResult = executeCommand(cmd)
+            val execResult = executeCommand(cmd, approval)
             val actMs = System.currentTimeMillis() - actStartMs
             onEvent(AgentTraceEvent.Acted(step, cmd, execResult.toAgentActionResult()))
 
@@ -594,9 +598,22 @@ class AgentOrchestrator(
         onEvent(AgentTraceEvent.Finished("Completed $maxSteps steps", maxSteps))
     }
 
-    private fun executeCommand(cmd: ActionCommand): ActionExecutionResult {
-        verifiedPerformer?.let { return it(cmd, settings.executionMode) }
-        val legacy = performer?.perform(cmd, settings.executionMode)
+    private fun executeCommand(
+        cmd: ActionCommand,
+        approval: StepApproval = StepApproval.NOT_REQUIRED
+    ): ActionExecutionResult {
+        if (isCancelled) return ActionExecutionResult.Blocked("Task cancelled")
+        val mode = settings.executionMode
+        val decision = SafetyGate.evaluate(cmd)
+        if (decision is SafetyDecision.Block) return ActionExecutionResult.Blocked(decision.reason)
+        val explicitlyApproved = approval == StepApproval.APPROVED && mode != ExecutionMode.DRY_RUN
+        if (mode != ExecutionMode.DRY_RUN && !explicitlyApproved &&
+            (decision is SafetyDecision.RequireConfirm || hasSensitiveUiTarget(cmd))) {
+            return ActionExecutionResult.Blocked("Explicit confirmation required")
+        }
+        approvalAwarePerformer?.let { return it(cmd, mode, explicitlyApproved) }
+        verifiedPerformer?.let { return it(cmd, mode) }
+        val legacy = performer?.perform(cmd, mode)
             ?: return ActionExecutionResult.ExecutionFailed("No action performer configured")
         return if (legacy.success) {
             ActionExecutionResult.Success(legacy.message, verified = true)
@@ -623,24 +640,28 @@ class AgentOrchestrator(
         is ActionExecutionResult.NotImplemented -> AgentActionResult(false, "NotImplemented: $reason")
     }
 
+    private fun hasSensitiveUiTarget(cmd: ActionCommand): Boolean =
+        isSensitiveUiTarget(cmd) || (cmd.action == ActionType.BATCH_ACTIONS &&
+            cmd.effectiveBatchActions().orEmpty().any(::isSensitiveUiTarget))
+
     private fun confirmIfSensitive(
         step: Int,
         cmd: ActionCommand,
         onEvent: (AgentTraceEvent) -> Unit
-    ): Boolean {
+    ): StepApproval {
         val gateDecision = SafetyGate.evaluate(cmd)
         val sensitiveReason = when {
             gateDecision is SafetyDecision.Block -> {
                 onEvent(AgentTraceEvent.Failed(gateDecision.reason))
-                return false
+                return StepApproval.DENIED
             }
             gateDecision is SafetyDecision.RequireConfirm -> gateDecision.reason
-            isSensitiveUiTarget(cmd) -> "Confirm sensitive action: ${cmd.action.wireName} (${cmd.target.orEmpty()})"
+            hasSensitiveUiTarget(cmd) -> "Confirm sensitive action: ${cmd.action.wireName}"
             else -> null
-        } ?: return true
+        } ?: return StepApproval.NOT_REQUIRED
 
         if (settings.executionMode == ExecutionMode.DRY_RUN) {
-            return true
+            return StepApproval.NOT_REQUIRED
         }
 
         val latch = CountDownLatch(1)
@@ -660,10 +681,14 @@ class AgentOrchestrator(
             while (!isCancelled && decision.get() == null && System.nanoTime() < deadline) {
                 latch.await(100, TimeUnit.MILLISECONDS)
             }
-            !isCancelled && System.nanoTime() < deadline && decision.get() == true
+            if (!isCancelled && System.nanoTime() < deadline && decision.get() == true) {
+                StepApproval.APPROVED
+            } else {
+                StepApproval.DENIED
+            }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            false
+            StepApproval.DENIED
         }
 
     }

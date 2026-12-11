@@ -6,6 +6,7 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
+import com.silentexec.android.exec.ActionExecutionResult
 import com.silentexec.android.exec.ActionPerformer
 import com.silentexec.android.exec.AgentActionResult
 import com.silentexec.android.exec.AgentLoopRunner
@@ -191,4 +192,43 @@ class AndroidDirectApprovalTest {
         assertTrue(cancelled)
         assertEquals(0, performed)
     }
+    @Test
+    fun silentModeDoesNotProduceAnApprovalForARegularStep() {
+        val grants = mutableListOf<Boolean>()
+        val agent = approvalFixture(
+            """{"action":"reply","target":"fixture response","confidence":1.0}""", grants
+        )
+        agent.run("Fixture only") { assertFalse(it is AgentTraceEvent.ConfirmRequired) }
+        assertEquals(listOf(false), grants)
+    }
+
+    @Test
+    fun aSensitiveStepReceivesApprovalOnlyFromTheCurrentConfirmation() {
+        val grants = mutableListOf<Boolean>()
+        val agent = approvalFixture(
+            """{"action":"toggle_setting","target":"wifi","confidence":1.0}""", grants
+        )
+        agent.run("Fixture only") { event ->
+            if (event is AgentTraceEvent.ConfirmRequired) {
+                assertTrue(grants.isEmpty())
+                event.respond(true)
+            }
+        }
+        assertEquals(listOf(true), grants)
+    }
+
+    private fun approvalFixture(command: String, grants: MutableList<Boolean>) = AgentOrchestrator(
+        settings = AppSettings().apply {
+            executionMode = ExecutionMode.SILENT
+            fastRouterEnabled = false
+        },
+        observer = ScreenObserver { ScreenObservation("com.example.fixture", emptyList()) },
+        approvalAwarePerformer = { _, _, explicitlyApproved ->
+            grants.add(explicitlyApproved)
+            ActionExecutionResult.Success("synthetic only", verified = true)
+        },
+        customDecider = { command },
+        maxSteps = 1,
+        settleDelayMs = 0
+    )
 }

@@ -600,14 +600,14 @@ class MainActivity : AppCompatActivity() {
         val currentRuntime = activeRuntimeEngine()
         val engine = AgentOrchestrator(
             settings = settings,
-            verifiedPerformer = { cmd, mode ->
+            approvalAwarePerformer = { cmd, mode, explicitlyApproved ->
                 if (mode == ExecutionMode.DRY_RUN) {
                     ActionExecutionResult.Success(
                         detail = "DRY_RUN simulated: ${cmd.action.wireName}(${cmd.target ?: ""})",
                         verified = true
                     )
                 } else {
-                    executor.executeVerified(cmd, confirmed = (mode == ExecutionMode.SILENT))
+                    executor.executeVerified(cmd, confirmed = (mode == ExecutionMode.SILENT && explicitlyApproved))
                 }
             },
             llamaEngine = llamaEngine,
