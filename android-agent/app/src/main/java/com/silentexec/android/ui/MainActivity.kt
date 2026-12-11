@@ -592,11 +592,6 @@ class MainActivity : AppCompatActivity() {
         uiState.planSteps.clear()
         uiState.traceItems.add(TraceItem.UserGoal(text = clean))
 
-        overlayController.show(
-            initialText = if (uiState.isArabic) "SilentExec: جارٍ التنفيذ..." else "SilentExec: Running...",
-            onCancel = { stopAgent() }
-        )
-
         val currentRuntime = activeRuntimeEngine()
         val engine = AgentOrchestrator(
             settings = settings,
@@ -615,6 +610,10 @@ class MainActivity : AppCompatActivity() {
             context = this
         )
         activeEngine = engine
+        overlayController.show(
+            initialText = if (uiState.isArabic) "SilentExec: جارٍ التنفيذ..." else "SilentExec: Running...",
+            onCancel = { if (activeEngine === engine) stopAgent() }
+        )
         activeAgentJob?.cancel()
         activeAgentJob = lifecycleScope.launch(Dispatchers.IO) {
             try {
@@ -623,7 +622,7 @@ class MainActivity : AppCompatActivity() {
                     runCatching { future.get() }
                 }
                 engine.run(clean) { event ->
-                    mainHandler.post { handleAgentEvent(event) }
+                    mainHandler.post { handleAgentEvent(engine, event) }
                 }
             } finally {
                 if (settings.inferenceSource == InferenceSource.OFFLINE) {
@@ -636,7 +635,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleAgentEvent(event: AgentTraceEvent) {
+    private fun handleAgentEvent(engine: AgentOrchestrator, event: AgentTraceEvent) {
+        // Callbacks queued before Stop must not reopen prompts or finish a later run.
+        if (activeEngine !== engine) return
         when (event) {
             is AgentTraceEvent.Started -> {
                 overlayController.updateStatus(
@@ -688,7 +689,7 @@ class MainActivity : AppCompatActivity() {
                 val resolvedOnce = java.util.concurrent.atomic.AtomicBoolean(false)
                 lateinit var confirmItem: TraceItem.Confirmation
                 val resolveDecision: (Boolean) -> Unit = { approved ->
-                    if (resolvedOnce.compareAndSet(false, true)) {
+                    if (activeEngine === engine && resolvedOnce.compareAndSet(false, true)) {
                         uiState.activeTakeOverPrompt = null
                         val idx = uiState.traceItems.indexOfFirst { it.id == confirmItem.id }
                         if (idx >= 0) {
@@ -712,8 +713,10 @@ class MainActivity : AppCompatActivity() {
                     reason = "${event.command.action.wireName}: ${event.command.target ?: event.reason}",
                     onApprove = { resolveDecision(true) },
                     onTakeOver = {
-                        resolveDecision(false)
-                        stopAgent()
+                        if (activeEngine === engine) {
+                            resolveDecision(false)
+                            stopAgent()
+                        }
                     },
                     onCancel = { resolveDecision(false) }
                 )
@@ -751,6 +754,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             is AgentTraceEvent.Finished -> {
+                activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
                 uiState.activeTakeOverPrompt = null
@@ -766,6 +770,7 @@ class MainActivity : AppCompatActivity() {
                 uiState.traceItems.add(TraceItem.Summary(text = event.summary, stepsTaken = event.stepsTaken))
             }
             is AgentTraceEvent.Failed -> {
+                activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
                 uiState.activeTakeOverPrompt = null
@@ -784,6 +789,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             AgentTraceEvent.Cancelled -> {
+                activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
                 uiState.activeTakeOverPrompt = null
@@ -806,14 +812,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopAgent() {
+        val engine = activeEngine ?: return
+        activeEngine = null
+        engine.cancel()
         activeAgentJob?.cancel()
         activeAgentJob = null
-        activeEngine?.cancel()
         llamaEngine.cancel()
+        stopThinkingTicker()
         uiState.activeTakeOverPrompt = null
         uiState.isRunning = false
         uiState.runningSessionId = null
+        for (index in uiState.traceItems.indices) {
+            val item = uiState.traceItems[index]
+            if (item is TraceItem.Confirmation && !item.resolved) {
+                uiState.traceItems[index] = item.copy(resolved = true, approved = false)
+            }
+        }
+        overlayController.hideConfirmation()
+        FloatingBubbleService.hideConfirmation()
         overlayController.hide()
+        uiState.traceItems.add(
+            TraceItem.Error(message = if (uiState.isArabic) "تم إيقاف المهمة" else "Task cancelled")
+        )
     }
 
     private fun onVoiceButtonClicked() {
