@@ -129,8 +129,19 @@ jobs:
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           adb shell input keyevent 82
-          adb shell svc wifi disable
-          adb shell svc data disable
+          # Android can report boot complete before the phone service is registered.
+          # Keep tests offline: never install the fixture until both commands succeed.
+          radios_disabled=false
+          for attempt in $(seq 1 12); do
+            if timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable &&
+               timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then
+              radios_disabled=true
+              break
+            fi
+            echo "Waiting for offline emulator controls (attempt $attempt of 12)"
+            sleep 2
+          done
+          [[ "$radios_disabled" == true ]] || { echo 'Could not disable emulator network'; exit 1; }
           adb install --no-streaming "$SMOKE_APK"
           adb shell am start -W -n com.silentexec.android.debug/com.silentexec.android.ui.MainActivity
           for attempt in $(seq 1 20); do
