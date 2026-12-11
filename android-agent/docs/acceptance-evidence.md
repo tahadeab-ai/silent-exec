@@ -1,0 +1,34 @@
+# SilentExec Android acceptance evidence
+
+This is an Android-only engineering recovery. An Android debug build, a simulator script, and a physical-phone task are distinct kinds of evidence. Do not treat this matrix as a release approval.
+
+## Verified reference
+
+- Reference SHA: `2754a28a5a8a5a14fe24121ec63cf79274c48df9`.
+- [Android CI](https://github.com/tahadeab-ai/silent-exec/actions/runs/48725719535) passed Kotlin/JVM tests, ARM64 debug assembly and native library inspection.
+- [Isolated emulator](https://github.com/tahadeab-ai/silent-exec/actions/runs/48725719556) verified install and foreground launch, Chat → Agent → Chat in Arabic and English, and opposite horizontal ordering of Models and Settings. Android instrumentation verified rejection of Back and Scroll with Accessibility Service disconnected. It did not grant access or execute an external action.
+- Initial debug launch diagnostic: API 35, x86_64, offline, no model; seven process-cold launches after one discarded run. Median `2245 ms`, range `2108–2710 ms`. This is `am start -S -W` TotalTime, not TTFD or a before/after result. See [method](startup-measurement.md).
+
+## Required task matrix
+
+| Scenario | Evidence now | Remaining acceptance condition |
+| --- | --- | --- |
+| Open Android Settings | Source route uses explicit Settings intents in `NativeIntentExecutors.kt`; no observed agent-driven launch. | A safe request opens the expected Settings page and the agent verifies it. |
+| Open a user-installed app | `AndroidActionExecutor.kt` has a verified app-launch path; not exercised. | Launch an authorized fixture app and verify the observed package. |
+| Navigate Back | Android instrumentation verifies refusal with screen control off. | With normal consent in an authorized fixture, verify Back changes the expected screen and stop on failure. |
+| Scroll | Android instrumentation verifies refusal with screen control off. | Scroll a fixture list and verify content changed in the requested direction. |
+| Search via Android Intent | Routing code is not proof of handler availability or result. | Verify an appropriate handler receives synthetic search text and document whether results were observed. |
+| Open a browser | `AndroidActionExecutor.kt` has a URL path; no external launch tested. | Use a harmless approved destination in isolation, and verify the browser, not just intent dispatch. |
+| Copy text | Android clipboard code reviewed; no real clipboard assertion performed. | Verify exact synthetic text against the isolated clipboard while foregrounded. |
+| Create an alarm | `NativeIntentExecutors.kt` uses `AlarmClock.ACTION_SET_ALARM`; no alarm created. | Use only an authorized fixture, verify clock state and document the clean-up. |
+| Recover from unavailable target | Verified execution can return `TargetNotFound` or a failure; no end-to-end recovery observed. | Simulate an absent fixture target; verify bounded retries and accurate terminal state. |
+| Handle missing permissions | Back and Scroll refusal reproduced on Android; UI showed disabled screen control in both languages. | Cover other required access and service loss during a task; untested behavior stays unverified. |
+| Stop a running task | JVM fakes cover cancellation before dispatch and during confirmation; visible Stop control is in active `MainActivity` when running. | Press Stop during a consented isolated job; confirm no subsequent actions and no success claim. |
+| Unsupported instruction | JVM parser/batch tests reject unknown and malformed actions; model interpretation was not tested. | Distinguish rejected command from an unsupported natural-language request on a real inference path. |
+| Recover after application backgrounding | Launch checks are not resume checks. | Verify UI, trace and task state after leaving/reopening the app; no unattended restart. |
+
+The test harness also includes a permission-free parser-to-executor fixture for a synthetic local `reply`. This checks only existing local dispatch and returned content, not model or GUI automation; record its run evidence separately once verified.
+
+## Release limits
+
+Not tested here: physical hardware, full permission onboarding or TalkBack, model and task latency, before/after visual evidence, performance on a handset, or source-to-release signer continuity. Use [release checklist](release-checklist.md) for package identity, signer, component notices, checksum and publication gates.

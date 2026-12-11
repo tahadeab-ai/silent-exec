@@ -2,6 +2,7 @@ package com.silentexec.android
 
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.core.ActionCommand
+import com.silentexec.android.core.ActionJson
 import com.silentexec.android.core.ActionType
 import com.silentexec.android.exec.ActionExecutionResult
 import com.silentexec.android.exec.AndroidActionExecutor
@@ -19,6 +20,19 @@ class MissingScreenControlTest {
     @Test
     fun scrollReportsUnavailableScreenControl() {
         verifyDenied(ActionType.UI_SCROLL, "down")
+    }
+
+    @Test
+    fun parsedLocalReplySucceedsWithoutScreenControl() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assertNull(SilentExecAccessibilityService.get())
+        val command = ActionJson.fromLlmJson(
+            """{"action":"reply","target":"fixture response","confidence":1.0}"""
+        )
+        val result = AndroidActionExecutor(context).executeVerified(command)
+        assertTrue("Expected a verified local reply, got $result",
+            result is ActionExecutionResult.Success && result.verified && result.detail == "fixture response")
+        assertNull(SilentExecAccessibilityService.get())
     }
 
     private fun verifyDenied(action: ActionType, target: String?) {
