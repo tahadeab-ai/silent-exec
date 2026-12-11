@@ -27,6 +27,43 @@ class AgentStopBoundaryTest {
         assertEquals(AgentTraceEvent.Cancelled, terminal)
     }
 
+    @Test
+    fun reachingStepLimitDoesNotReportSuccess() {
+        val terminal = terminalFor(
+            """{"action":"ui_back","platform":"android","confidence":1.0}""",
+            ActionExecutionResult.Success("fixture", verified = true)
+        )
+        assertTrue(terminal is AgentTraceEvent.Failed && terminal.message.contains("Step limit"))
+    }
+
+    @Test
+    fun failedReplyCannotReportSuccess() {
+        val terminal = terminalFor(
+            """{"action":"reply","target":"fixture response","platform":"android","confidence":1.0}""",
+            ActionExecutionResult.ExecutionFailed("fixture reply rejected")
+        )
+        assertTrue(terminal is AgentTraceEvent.Failed && terminal.message.contains("fixture reply rejected"))
+    }
+
+    private fun terminalFor(json: String, result: ActionExecutionResult): AgentTraceEvent {
+        val events = mutableListOf<AgentTraceEvent>()
+        var dispatches = 0
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            observer = ScreenObserver { ScreenObservation("fixture", emptyList()) },
+            verifiedPerformer = { _, _ ->
+                dispatches++
+                result
+            },
+            customDecider = { json },
+            maxSteps = 1,
+            settleDelayMs = 0L
+        ).run("Run one isolated fixture step") { events.add(it) }
+        assertEquals(1, dispatches)
+        assertTrue(events.none { it is AgentTraceEvent.Finished })
+        return events.last()
+    }
+
     private fun runFixture(stopAfterFirst: Boolean): Pair<List<ActionType>, AgentTraceEvent> {
         val actions = mutableListOf<ActionType>()
         val events = mutableListOf<AgentTraceEvent>()

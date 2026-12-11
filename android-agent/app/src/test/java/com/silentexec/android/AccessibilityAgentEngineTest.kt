@@ -204,9 +204,10 @@ class AccessibilityAgentEngineTest {
         assertEquals(0, openAppExecutions)
         assertEquals(4, promptsSeen.size)
         assertTrue(promptsSeen[1].contains("Already inside com.google.android.youtube"))
-        val finished = events.filterIsInstance<AgentTraceEvent.Finished>().firstOrNull()
-        assertNotNull(finished)
-        assertEquals(4, finished!!.stepsTaken)
+        assertTrue(events.none { it is AgentTraceEvent.Finished })
+        val failure = events.filterIsInstance<AgentTraceEvent.Failed>().single()
+        assertEquals(4, failure.step)
+        assertTrue(failure.message.contains("already inside"))
     }
 
     @Test

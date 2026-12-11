@@ -251,7 +251,7 @@ class AgentOrchestrator(
                             val summary = buildHonestStopSummary(
                                 "Stopped cleanly: screen remained unchanged after programmatic recovery in $pkgLabel."
                             )
-                            onEvent(AgentTraceEvent.Finished(summary, step))
+                            onEvent(AgentTraceEvent.Failed(summary, step = step))
                             return
                         }
                     }
@@ -368,8 +368,16 @@ class AgentOrchestrator(
                 val res = executeCommand(cmd)
                 val legacyRes = res.toAgentActionResult()
                 onEvent(AgentTraceEvent.Acted(step, cmd, legacyRes))
-                context?.let { TaskStateStore.clear(it) }
-                onEvent(AgentTraceEvent.Finished(cmd.target ?: legacyRes.message, step))
+                when {
+                    isCancelled -> onEvent(AgentTraceEvent.Cancelled)
+                    res is ActionExecutionResult.Success && res.verified -> {
+                        context?.let { TaskStateStore.clear(it) }
+                        onEvent(AgentTraceEvent.Finished(cmd.target ?: res.detail, step))
+                    }
+                    res is ActionExecutionResult.Success ->
+                        onEvent(AgentTraceEvent.Failed("Reply could not be verified.", step = step))
+                    else -> onEvent(AgentTraceEvent.Failed(legacyRes.message, step = step))
+                }
                 return
             }
 
@@ -417,9 +425,9 @@ class AgentOrchestrator(
                 if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
                     val pkgLabel = beforeObs.packageName.ifBlank { "current screen" }
                     onEvent(
-                        AgentTraceEvent.Finished(
+                        AgentTraceEvent.Failed(
                             "Stopped cleanly: already inside $pkgLabel after $MAX_RECOVERY_RETRIES attempts.",
-                            step
+                            step = step
                         )
                     )
                     return
@@ -525,9 +533,9 @@ class AgentOrchestrator(
                     recoveryDirective = structuredFailure
                     if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
                         onEvent(
-                            AgentTraceEvent.Finished(
+                            AgentTraceEvent.Failed(
                                 "Paused cleanly after $MAX_RECOVERY_RETRIES recovery retries: $failureTag",
-                                step
+                                step = step
                             )
                         )
                         return
@@ -574,9 +582,9 @@ class AgentOrchestrator(
                         if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
                             val pkgLabel = afterObs.packageName.ifBlank { "current screen" }
                             onEvent(
-                                AgentTraceEvent.Finished(
+                                AgentTraceEvent.Failed(
                                     "Stopped cleanly: screen remained unchanged for $MAX_RECOVERY_RETRIES consecutive recovery turns in $pkgLabel.",
-                                    step
+                                    step = step
                                 )
                             )
                             return
@@ -595,7 +603,14 @@ class AgentOrchestrator(
             }
         }
 
-        onEvent(AgentTraceEvent.Finished("Completed $maxSteps steps", maxSteps))
+        if (isCancelled) {
+            onEvent(AgentTraceEvent.Cancelled)
+        } else {
+            onEvent(AgentTraceEvent.Failed(
+                buildHonestStopSummary("Step limit ($maxSteps) reached without verified completion."),
+                step = maxSteps
+            ))
+        }
     }
 
     private fun executeCommand(

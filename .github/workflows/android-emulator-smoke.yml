@@ -331,7 +331,7 @@ jobs:
           timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
             -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
-          grep -Fx 'OK (5 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
+          grep -Fx 'OK (7 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
             exit 1
           fi
