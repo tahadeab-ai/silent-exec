@@ -7,6 +7,7 @@ This is an Android-only engineering recovery. An Android debug build, a simulato
 | Checkpoint | Evidence | Limit |
 | --- | --- | --- |
 | Onboarding, Agent Stop and Chat | [Offline API 35: 14 normal tests plus one Arabic large-text test](https://github.com/tahadeab-ai/silent-exec/actions/runs/48854246320) at `1a9a13a`. | Verified only within the isolated emulator fixtures, without permission grant, a real model, or a physical device. |
+| Editable voice draft | [18 normal plus one Arabic large-text test](https://github.com/tahadeab-ai/silent-exec/actions/runs/48871285818), [Kotlin and ARM64 CI](https://github.com/tahadeab-ai/silent-exec/actions/runs/48871285780), at `fb0c533`. | A synthetic transcript was edited in the real composer. No message or task started. No microphone, platform recognition or TTS assessment. |
 | Offline onboarding UI captures | [English and Arabic at 130%, 320×640 each](https://github.com/tahadeab-ai/silent-exec/actions/runs/48854246320/artifacts/16560955162). | GitHub Actions artifact is retained for seven days; not a before/after comparison or a TalkBack audit. |
 | APK preflight policy | [Android CI and four synthetic policy tests](https://github.com/tahadeab-ai/silent-exec/actions/runs/48852646825) at `d2f1571`. | These tests do not verify a newly signed APK or certify redistribution rights. |
 

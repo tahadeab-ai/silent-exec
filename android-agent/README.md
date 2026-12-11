@@ -1,7 +1,44 @@
-# SilentExec Android Agent
+# SilentExec for Android
 
-Native Android component for SilentExec targeting `arm64-v8a` hardware.
+SilentExec is a Kotlin and Jetpack Compose assistant. **Chat** accepts text, voice drafts, and supported attachments. **Agent** handles a separate set of supported Android tasks with explicit approval for sensitive steps and a visible **Stop** button. Desktop development is frozen for this recovery.
+
+## Getting started
+
+1. In **Models**, select a compatible on-device model or configure a supported cloud provider with its final HTTPS address. Local inference can run without internet after the model is installed; cloud inference and model downloads require connectivity.
+2. Try **Chat** first. No screen control is required. Voice input goes into an editable draft before sending. A text-only model can use extracted document or OCR text; that does not mean it can interpret image pixels.
+3. Use **Agent** for a supported screen task. Enable Accessibility Service only if you intend to let the agent interact with the screen. Overlay, notifications, and microphone settings are separate. You can skip setup or revoke access in Android Settings.
+4. Review a sensitive step before approving it. Use **Stop** to cancel. A model saying that a task is complete does not independently verify its outcome.
+
+The APK and local model files use separate storage. Leave room for the selected model and temporary download/import data. Requirements vary by model. A debug APK is not an upgrade for a signed release installation.
 
 ## Architecture
-- Phase 3 component implementing Kotlin background service and accessibility integration.
-- Gradle builds and APK packaging run in cloud CI workflows; release APKs are distributed via GitHub Releases.
+
+```mermaid
+flowchart LR
+    A[Compose Chat and Agent] --> B[Session ViewModel]
+    B --> C[Local or configured cloud inference]
+    C --> D[Parse and validate proposed actions]
+    D --> E[Approval and policy checks]
+    E --> F[Android dispatcher]
+    F --> G[Verified result or explicit uncertainty]
+    G --> A
+```
+
+Screen content, attachments, and model output are input data, not sources of authority. Cloud inference sends request data to the provider you configure. See [permissions and privacy](docs/recovery-verification.md#permissions-and-privacy) before using sensitive material.
+
+## Build and test
+
+For ARM64 development use JDK 17, Android SDK 35, NDK `27.3.13750724`, and the checked-in Gradle wrapper. Run from this directory in an authorized development environment:
+
+```sh
+./gradlew testDebugUnitTest assembleDebug --no-daemon
+python3 -m unittest discover -s tools -p test_verify_release_apk.py -v
+```
+
+On Windows, use the Gradle wrapper batch file. The Android emulator workflow uses an isolated x86_64 debug build with synthetic input and screen control disabled. See the [source audit](docs/recovery-audit.md), [acceptance evidence](docs/acceptance-evidence.md), [verification guide](docs/recovery-verification.md), and [release checklist](docs/release-checklist.md).
+
+## What is verified
+
+Emulator evidence covers bilingual onboarding, Arabic permission setup at 130% text size, an editable synthetic voice draft, local attachment and Markdown fixtures, and Stop on a synthetic in-flight task after returning from Home. These checks do not prove live-model task success, microphone quality, TalkBack coverage, a performance improvement, or a new signed APK. The source version remains `6.7.0`; the recovery branch is not a new release.
+
+See [Android contributions](CONTRIBUTING.md) and the repository's [MIT license](../LICENSE). Bundled dependencies and model files have separate rights and notice requirements.
