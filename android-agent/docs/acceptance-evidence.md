@@ -2,6 +2,14 @@
 
 This is an Android-only engineering recovery. An Android debug build, a simulator script, and a physical-phone task are distinct kinds of evidence. Do not treat this matrix as a release approval.
 
+## Latest verified checkpoints
+
+| Checkpoint | Evidence | Limit |
+| --- | --- | --- |
+| Onboarding, Agent Stop and Chat | [Offline API 35: 14 normal tests plus one Arabic large-text test](https://github.com/tahadeab-ai/silent-exec/actions/runs/48854246320) at `1a9a13a`. | Verified only within the isolated emulator fixtures, without permission grant, a real model, or a physical device. |
+| Offline onboarding UI captures | [English and Arabic at 130%, 320×640 each](https://github.com/tahadeab-ai/silent-exec/actions/runs/48854246320/artifacts/16560955162). | GitHub Actions artifact is retained for seven days; not a before/after comparison or a TalkBack audit. |
+| APK preflight policy | [Android CI and four synthetic policy tests](https://github.com/tahadeab-ai/silent-exec/actions/runs/48852646825) at `d2f1571`. | These tests do not verify a newly signed APK or certify redistribution rights. |
+
 ## Verified reference
 
 - Reference SHA: `2754a28a5a8a5a14fe24121ec63cf79274c48df9`.
@@ -13,13 +21,13 @@ This is an Android-only engineering recovery. An Android debug build, a simulato
 
 | Scenario | Evidence now | Remaining acceptance condition |
 | --- | --- | --- |
-| Open Android Settings | Source route uses explicit Settings intents in `NativeIntentExecutors.kt`; no observed agent-driven launch. | A safe request opens the expected Settings page and the agent verifies it. |
-| Open a user-installed app | `AndroidActionExecutor.kt` has a verified app-launch path; not exercised. | Launch an authorized fixture app and verify the observed package. |
+| Open Android Settings | Source contains a Settings intent path in `NativeIntentExecutors.kt`; no observed agent-driven launch. | A safe request opens the expected Settings page and the agent verifies it. |
+| Open a user-installed app | `AndroidActionExecutor.kt` has an app-launch path; the path was reviewed in source but not exercised. | Launch an authorized fixture app and verify the observed package. |
 | Navigate Back | Android instrumentation verifies refusal with screen control off. | With normal consent in an authorized fixture, verify Back changes the expected screen and stop on failure. |
 | Scroll | Android instrumentation verifies refusal with screen control off. | Scroll a fixture list and verify content changed in the requested direction. |
 | Search via Android Intent | Routing code is not proof of handler availability or result. | Verify an appropriate handler receives synthetic search text and document whether results were observed. |
 | Open a browser | `AndroidActionExecutor.kt` has a URL path; no external launch tested. | Use a harmless approved destination in isolation, and verify the browser, not just intent dispatch. |
-| Copy text | Android clipboard code reviewed; no real clipboard assertion performed. | Verify exact synthetic text against the isolated clipboard while foregrounded. |
+| Copy text | Agent clipboard code reviewed. The separate Chat code-copy button was verified on the emulator, not the Agent action. | Verify exact synthetic text against the isolated clipboard while foregrounded. |
 | Create an alarm | `NativeIntentExecutors.kt` uses `AlarmClock.ACTION_SET_ALARM`; no alarm created. | Use only an authorized fixture, verify clock state and document the clean-up. |
 | Recover from unavailable target | Verified execution can return `TargetNotFound` or a failure; no end-to-end recovery observed. | Simulate an absent fixture target; verify bounded retries and accurate terminal state. |
 | Handle missing permissions | Back and Scroll refusal reproduced on Android; UI showed disabled screen control in both languages. | Cover other required access and service loss during a task; untested behavior stays unverified. |
@@ -45,6 +53,10 @@ The test harness also includes a permission-free parser-to-executor fixture for 
 - [API 35 Markdown view](https://github.com/tahadeab-ai/silent-exec/actions/runs/48819534191): observed a real Compose table cell, fenced code, and the English and Arabic copy controls inside Chat. This run did not verify the clipboard, Markdown images, external links, or screen readers.
 - [API 35 Markdown clipboard and image fallback](https://github.com/tahadeab-ai/silent-exec/actions/runs/48824748828): 13 instrumentation tests passed. Chat’s copy button copied the synthetic code without fences, and model-supplied Markdown image references displayed an English or Arabic placeholder rather than automatically loading the URL. This is not a visual-model or external-image test.
 
+- [Android local image preview and removal](https://github.com/tahadeab-ai/silent-exec/actions/runs/48833488709): verified that a synthetic PNG placed in the pending composer was shown and could be removed using the actual Arabic button. This did not exercise the system picker or ask a model to read the image.
+
 ## Release limits
 
 Not tested here: physical hardware, full permission onboarding or TalkBack, model and task latency, before/after visual evidence, performance on a handset, or source-to-release signer continuity. Use [release checklist](release-checklist.md) for package identity, signer, component notices, checksum and publication gates.
+
+Next acceptance gates: validate one harmless model-driven flow end to end, verify active-task backgrounding, assess microphone/TTS quality and TalkBack on authorized fixtures, measure comparable performance, and validate an exact signed ARM64 candidate and its redistribution notices. An isolated screenshot, passing test suite, or debug build does not authorize a release.
