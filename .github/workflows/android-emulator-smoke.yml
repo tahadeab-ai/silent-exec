@@ -288,13 +288,15 @@ jobs:
           wait_control 'Screen control is off' 'Screen control is off' >/dev/null
           pid_before="$(adb shell pidof com.silentexec.android.debug | tr -d '\r')"
           [[ "$pid_before" =~ ^[0-9]+$ ]]
-          resumed_package_matches() {
+          resumed_activity_record() {
             local activities
             activities="$(adb shell dumpsys activity activities)" || return 2
             grep -E 'topResumedActivity|mResumedActivity' <<< "$activities" |
-              grep -F 'com.silentexec.android.debug/' >/dev/null
+              grep -F 'com.silentexec.android.debug/' |
+              sed -nE 's/.*ActivityRecord[{]([^ ]+).*/\1/p'
           }
-          resumed_package_matches
+          original_record="$(resumed_activity_record)"
+          [[ -n "$original_record" ]] || { echo 'No foreground SilentExec activity record'; exit 1; }
           adb shell input keyevent KEYCODE_HOME
           left_foreground=false
           for attempt in $(seq 1 10); do
@@ -306,13 +308,17 @@ jobs:
             fi
             sleep 1
           done
-          [[ "$left_foreground" == true ]]
-          adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER \
-            -n com.silentexec.android.debug/com.silentexec.android.ui.MainActivity
-          wait_control 'Switch to Chat mode' 'Switch to Chat mode' >/dev/null
-          wait_control 'Screen control is off' 'Screen control is off' >/dev/null
-          resumed_package_matches
-          test "$(adb shell pidof com.silentexec.android.debug | tr -d '\r')" = "$pid_before"
+          [[ "$left_foreground" == true ]] || { echo 'Home did not background SilentExec'; exit 1; }
+          # Match the fixture's initial explicit launch; bring the existing Activity forward.
+          adb shell am start -W --activity-reorder-to-front -n com.silentexec.android.debug/com.silentexec.android.ui.MainActivity
+          returned_record="$(resumed_activity_record)"
+          [[ "$returned_record" == "$original_record" ]] || { echo 'Return did not reuse the original Activity'; exit 1; }
+          test "$(adb shell pidof com.silentexec.android.debug | tr -d '\r')" = "$pid_before" ||
+            { echo 'SilentExec process restarted'; exit 1; }
+          wait_control 'Switch to Chat mode' 'Switch to Chat mode' >/dev/null ||
+            { echo 'Agent mode missing after returning to the existing Activity'; exit 1; }
+          wait_control 'Screen control is off' 'Screen control is off' >/dev/null ||
+            { echo 'Missing disabled screen-control status after resume'; exit 1; }
           assert_screen_control_off
           tap_control 'Switch to Chat mode'
           wait_control 'Switch to Agent mode' 'Switch to Agent mode' >/dev/null
