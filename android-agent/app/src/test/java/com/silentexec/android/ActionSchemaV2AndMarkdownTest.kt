@@ -1,5 +1,7 @@
 package com.silentexec.android
 
+import androidx.compose.ui.graphics.Color
+import com.silentexec.android.ui.components.formatRichInline
 import com.silentexec.android.core.ActionJson
 import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.AppSettings
@@ -52,6 +54,21 @@ class ActionSchemaV2AndMarkdownTest {
         val parsed = PromptFormatter.parsePlanOrSingleAction("""{"action":"tap","id":5}""")
         assertTrue(parsed is PlanOrAction.Action)
         assertEquals("#5", (parsed as PlanOrAction.Action).actionCommand.target)
+    }
+
+    @Test
+    fun modelMarkdownImagesUseLocalizedTextWithoutLinkAnnotations() {
+        val body = "Before ![Map preview](https://example.invalid/map.png) after"
+        val en = formatRichInline(body, Color.Blue, isArabic = false)
+        assertEquals("Before Image not loaded: Map preview after", en.text)
+        assertTrue(en.getLinkAnnotations(0, en.length).isEmpty())
+
+        val ar = formatRichInline("![](content://fixture/hidden)", Color.Blue, isArabic = true)
+        assertEquals("لم تُحمّل الصورة", ar.text)
+        assertTrue(ar.getLinkAnnotations(0, ar.length).isEmpty())
+
+        val link = formatRichInline("[Help](https://example.invalid/help)", Color.Blue, isArabic = false)
+        assertEquals(1, link.getLinkAnnotations(0, link.length).size)
     }
 
     @Test

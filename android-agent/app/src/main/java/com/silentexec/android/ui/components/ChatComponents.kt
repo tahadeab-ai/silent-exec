@@ -765,7 +765,7 @@ object MarkdownParser {
     }
 }
 
-private fun formatRichInline(text: String, linkColor: Color): AnnotatedString {
+internal fun formatRichInline(text: String, linkColor: Color, isArabic: Boolean): AnnotatedString {
     val lines = text.lines()
     return buildAnnotatedString {
         lines.forEachIndexed { idx, rawLine ->
@@ -773,17 +773,17 @@ private fun formatRichInline(text: String, linkColor: Color): AnnotatedString {
             when {
                 trimmed.startsWith("### ") -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 15.sp)) {
-                        appendInlineSpans(trimmed.removePrefix("### "), linkColor)
+                        appendInlineSpans(trimmed.removePrefix("### "), linkColor, isArabic)
                     }
                 }
                 trimmed.startsWith("## ") -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 16.sp)) {
-                        appendInlineSpans(trimmed.removePrefix("## "), linkColor)
+                        appendInlineSpans(trimmed.removePrefix("## "), linkColor, isArabic)
                     }
                 }
                 trimmed.startsWith("# ") -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 18.sp)) {
-                        appendInlineSpans(trimmed.removePrefix("# "), linkColor)
+                        appendInlineSpans(trimmed.removePrefix("# "), linkColor, isArabic)
                     }
                 }
                 else -> {
@@ -797,16 +797,16 @@ private fun formatRichInline(text: String, linkColor: Color): AnnotatedString {
                         }
                         append(indent)
                         append(bullet)
-                        appendInlineSpans(listItem.content, linkColor)
+                        appendInlineSpans(listItem.content, linkColor, isArabic)
                     } else {
                         val numMatch = MarkdownParser.matchNumberedList(trimmed)
                         if (numMatch != null) {
                             withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
                                 append(numMatch.groupValues[1])
                             }
-                            appendInlineSpans(numMatch.groupValues[2], linkColor)
+                            appendInlineSpans(numMatch.groupValues[2], linkColor, isArabic)
                         } else {
-                            appendInlineSpans(rawLine, linkColor)
+                            appendInlineSpans(rawLine, linkColor, isArabic)
                         }
                     }
                 }
@@ -816,10 +816,11 @@ private fun formatRichInline(text: String, linkColor: Color): AnnotatedString {
     }
 }
 
-private fun AnnotatedString.Builder.appendInlineSpans(line: String, linkColor: Color) {
-    val tokenRegex = Regex("(\\*\\*[^*]+\\*\\*|~~[^~]+~~|\\[[^\\]]+]\\([^)]+\\)|`[^`]+`|(?<!\\*)\\*(?!\\s)[^*\\n]+?(?<!\\s)\\*(?!\\*))")
+private val RICH_INLINE_TOKEN_REGEX = Regex("(\\*\\*[^*]+\\*\\*|~~[^~]+~~|!\\[[^\\]\\r\\n]{0,160}]\\([^\\s()]{1,2048}\\)|(?<!!)\\[[^\\]]+]\\([^)]+\\)|`[^`]+`|(?<!\\*)\\*(?!\\s)[^*\\n]+?(?<!\\s)\\*(?!\\*))")
+
+private fun AnnotatedString.Builder.appendInlineSpans(line: String, linkColor: Color, isArabic: Boolean) {
     var pos = 0
-    for (m in tokenRegex.findAll(line)) {
+    for (m in RICH_INLINE_TOKEN_REGEX.findAll(line)) {
         if (m.range.first > pos) {
             append(MarkdownParser.isolateBidiRuns(line.substring(pos, m.range.first)))
         }
@@ -835,6 +836,18 @@ private fun AnnotatedString.Builder.appendInlineSpans(line: String, linkColor: C
                 val inner = tok.substring(2, tok.length - 2)
                 withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
                     appendInlineCodeAndText(inner)
+                }
+            }
+            tok.startsWith("![") -> {
+                // Model-supplied image destinations are not fetched or exposed as links.
+                val description = tok.substring(2, tok.indexOf("](")).trim()
+                val placeholder = if (isArabic) "لم تُحمّل الصورة" else "Image not loaded"
+                withStyle(SpanStyle(color = linkColor, fontStyle = FontStyle.Italic)) {
+                    append(placeholder)
+                    if (description.isNotEmpty()) {
+                        append(": ")
+                        append(MarkdownParser.isolateBidiRuns(description))
+                    }
                 }
             }
             tok.startsWith("[") && tok.contains("](") && tok.endsWith(")") -> {
@@ -993,7 +1006,7 @@ fun RichMarkdownContent(
                                 is MathSegment.Prose -> {
                                     val isRtlParagraph = ArabicCharRegex.containsMatchIn(mSeg.text)
                                     Text(
-                                        text = formatRichInline(mSeg.text, linkColor),
+                                        text = formatRichInline(mSeg.text, linkColor, isArabic),
                                         style = MaterialTheme.typography.bodyMedium.copy(
                                             textDirection = if (isRtlParagraph) TextDirection.ContentOrRtl else TextDirection.Ltr,
                                             lineHeight = 22.sp
@@ -1043,7 +1056,7 @@ fun RichMarkdownContent(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = formatRichInline(seg.text, linkColor),
+                                text = formatRichInline(seg.text, linkColor, isArabic),
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontStyle = FontStyle.Italic,
                                     lineHeight = 22.sp
@@ -1076,7 +1089,7 @@ fun RichMarkdownContent(
                                 ) {
                                     seg.headers.forEachIndexed { cIdx, header ->
                                         Text(
-                                            text = formatRichInline(header, linkColor),
+                                            text = formatRichInline(header, linkColor, isArabic),
                                             style = MaterialTheme.typography.labelMedium.copy(
                                                 textDirection = TextDirection.ContentOrRtl
                                             ),
@@ -1100,7 +1113,7 @@ fun RichMarkdownContent(
                                         for (cIdx in seg.headers.indices) {
                                             val cell = row.getOrElse(cIdx) { "" }
                                             Text(
-                                                text = formatRichInline(cell, linkColor),
+                                                text = formatRichInline(cell, linkColor, isArabic),
                                                 style = MaterialTheme.typography.bodySmall.copy(
                                                     textDirection = TextDirection.ContentOrRtl
                                                 ),

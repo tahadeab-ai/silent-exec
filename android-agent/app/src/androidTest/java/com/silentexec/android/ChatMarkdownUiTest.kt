@@ -56,6 +56,10 @@ class ChatMarkdownUiTest {
             assertEquals("Only the synthetic code body should be copied", "val marker = 742", clipped)
             show(code, arabic = true)
             awaitText(inst, context.packageName, "نسخ الكود")
+            show("![Map preview](https://example.invalid/map.png)", arabic = false)
+            awaitText(inst, context.packageName, "Image not loaded: Map preview")
+            show("![خريطة](https://example.invalid/map.png)", arabic = true)
+            awaitText(inst, context.packageName, "لم تُحمّل الصورة: خريطة")
         } finally {
             inst.runOnMainSync { activity.finish() }
         }
