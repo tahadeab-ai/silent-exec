@@ -329,10 +329,10 @@ jobs:
           instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
           adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
           timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
-            -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest "$instrumentation" \
+            -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
-          grep -Fx 'OK (8 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
-          for test_name in reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess visibleStopCancelsAnIsolatedInFlightFakeAction; do
+          grep -Fx 'OK (9 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
+          for test_name in reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess visibleStopCancelsAnIsolatedInFlightFakeAction dependentStepsRecoverFromMissingTargetAndReadFixtureResult; do
             grep -Fx "INSTRUMENTATION_STATUS: test=$test_name" "$RUNNER_TEMP/silentexec-instrumentation.txt"
           done
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
