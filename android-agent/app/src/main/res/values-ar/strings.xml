@@ -204,12 +204,12 @@
     <string name="perm_hub_a11y_title">خدمة إمكانية الوصول (A11y)</string>
     <string name="perm_hub_a11y_subtitle">تتيح قراءة الشاشة الظاهرة والنقر أثناء مهام الوكيل. لا تحتاجها للمحادثة، ويمكنك إيقافها من إعدادات أندرويد في أي وقت.</string>
     <string name="perm_hub_overlay_title">الظهور فوق التطبيقات (Overlay)</string>
-    <string name="perm_hub_overlay_subtitle">لعرض كبسولة الحالة العائمة وزر الإيقاف الفوري أثناء المهام</string>
-    <string name="perm_hub_battery_title">إلغاء قيود البطارية</string>
-    <string name="perm_hub_battery_subtitle">نصيحة Samsung One UI: العناية بالجهاز ← البطارية ← تطبيقات لا تنام أبداً ← أضف SilentExec</string>
-    <string name="perm_hub_notif_title">الإشعارات (POST_NOTIFICATIONS)</string>
-    <string name="perm_hub_notif_subtitle">تُبقي إشعار الخدمة الأمامية مرئياً حتى لا يوقف النظام الوكيل في الخلفية</string>
-    <string name="perm_hub_mic_title">الميكروفون (RECORD_AUDIO)</string>
+    <string name="perm_hub_overlay_subtitle">يعرض حالة الوكيل وزر الإيقاف فوق التطبيقات الأخرى.</string>
+    <string name="perm_hub_battery_title">تشغيل في الخلفية</string>
+    <string name="perm_hub_battery_subtitle">يمكنك مراجعة إعدادات البطارية إذا أوقف أندرويد المهام عند الانتقال إلى الخلفية.</string>
+    <string name="perm_hub_notif_title">الإشعارات</string>
+    <string name="perm_hub_notif_subtitle">يعرض إشعار المهام الجارية. عدم السماح لا يمنع استخدام المحادثة.</string>
+    <string name="perm_hub_mic_title">الميكروفون</string>
     <string name="perm_hub_mic_subtitle">مطلوب للأوامر الصوتية بالعربية والإنجليزية</string>
     <string name="perm_hub_shizuku_title">Shizuku (مساعد الأوامر المتقدم)</string>
     <string name="perm_hub_shizuku_connected">متصل ✓</string>
@@ -224,7 +224,7 @@
     <string name="perm_hub_action_enable">تفعيل</string>
     <string name="perm_hub_action_unrestrict">استثناء</string>
     <string name="perm_hub_action_allow">السماح</string>
-    <string name="perm_hub_badge_required">مطلوب</string>
+    <string name="perm_hub_badge_required">مطلوب للتحكم بالشاشة</string>
     <string name="perm_hub_badge_optional">اختياري</string>
-    <string name="perm_hub_dismiss">متابعة</string>
+    <string name="perm_hub_dismiss">ليس الآن</string>
 </resources>

@@ -331,8 +331,8 @@ jobs:
           timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
             -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
-          grep -Fx 'OK (13 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
-          for test_name in reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess visibleStopCancelsAnIsolatedInFlightFakeAction dependentStepsRecoverFromMissingTargetAndReadFixtureResult textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl; do
+          grep -Fx 'OK (14 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
+          for test_name in reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess visibleStopCancelsAnIsolatedInFlightFakeAction dependentStepsRecoverFromMissingTargetAndReadFixtureResult textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl permissionsExplainScreenControlAndCanBeSkipped; do
             grep -Fx "INSTRUMENTATION_STATUS: test=$test_name" "$RUNNER_TEMP/silentexec-instrumentation.txt"
           done
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then

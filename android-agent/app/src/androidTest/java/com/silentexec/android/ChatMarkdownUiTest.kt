@@ -100,6 +100,31 @@ class ChatMarkdownUiTest {
         }
     }
 
+    @Test
+    fun permissionsExplainScreenControlAndCanBeSkipped() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            lateinit var vm: SilentExecSessionViewModel
+            inst.runOnMainSync {
+                vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                vm.uiState.isArabic = false
+                vm.uiState.showPermissionsHub = true
+            }
+            awaitText(inst, context.packageName, "For screen control")
+            tap(inst, awaitText(inst, context.packageName, "Not now"))
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                assertTrue("Skip should leave the permission hub", !vm.uiState.showPermissionsHub)
+                assertTrue("Skip must not enable screen control", !vm.uiState.accessibilityEnabled)
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
     private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo) {
         val bounds = Rect()
         node.getBoundsInScreen(bounds)

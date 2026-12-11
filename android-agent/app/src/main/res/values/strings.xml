@@ -204,12 +204,12 @@
     <string name="perm_hub_a11y_title">Accessibility Service (A11y)</string>
     <string name="perm_hub_a11y_subtitle">Enables reading visible screen content and tapping for Agent tasks. Optional for chat. Turn it off any time in Android Settings.</string>
     <string name="perm_hub_overlay_title">Display Over Other Apps (Overlay)</string>
-    <string name="perm_hub_overlay_subtitle">Shows the floating Dynamic-Island status pill and instant Stop button</string>
-    <string name="perm_hub_battery_title">Battery Optimization Unrestricted</string>
-    <string name="perm_hub_battery_subtitle">Samsung One UI Tip: Device Care → Battery → Never sleeping apps → add SilentExec</string>
-    <string name="perm_hub_notif_title">Notifications (POST_NOTIFICATIONS)</string>
-    <string name="perm_hub_notif_subtitle">Keeps the Foreground Service notification visible so Android won\'t demote the agent</string>
-    <string name="perm_hub_mic_title">Microphone (RECORD_AUDIO)</string>
+    <string name="perm_hub_overlay_subtitle">Shows Agent status and a Stop button over other apps.</string>
+    <string name="perm_hub_battery_title">Background activity</string>
+    <string name="perm_hub_battery_subtitle">Review Android battery settings if tasks are interrupted in the background.</string>
+    <string name="perm_hub_notif_title">Notifications</string>
+    <string name="perm_hub_notif_subtitle">Shows notifications for ongoing tasks. You can still use Chat without it.</string>
+    <string name="perm_hub_mic_title">Microphone</string>
     <string name="perm_hub_mic_subtitle">Required for Arabic and English voice commands</string>
     <string name="perm_hub_shizuku_title">Shizuku (Enhanced Shell/Input Fallback)</string>
     <string name="perm_hub_shizuku_connected">Shizuku Connected ✓</string>
@@ -224,7 +224,7 @@
     <string name="perm_hub_action_enable">Enable</string>
     <string name="perm_hub_action_unrestrict">Unrestrict</string>
     <string name="perm_hub_action_allow">Allow</string>
-    <string name="perm_hub_badge_required">Required</string>
+    <string name="perm_hub_badge_required">For screen control</string>
     <string name="perm_hub_badge_optional">Optional</string>
-    <string name="perm_hub_dismiss">Continue</string>
+    <string name="perm_hub_dismiss">Not now</string>
 </resources>
