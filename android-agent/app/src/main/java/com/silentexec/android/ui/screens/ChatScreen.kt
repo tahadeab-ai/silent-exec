@@ -408,7 +408,7 @@ fun ChatScreen(
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.DeleteOutline,
-                                                    contentDescription = if (ar) "حذف" else "Delete",
+                                                    contentDescription = if (ar) "حذف المحادثة: ${session.title}" else "Delete conversation: ${session.title}",
                                                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                                     modifier = Modifier.size(16.dp)
                                                 )

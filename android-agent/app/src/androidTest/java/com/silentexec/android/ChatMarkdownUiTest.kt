@@ -21,6 +21,7 @@ import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.ChatMessage
 import com.silentexec.android.ui.ChatRole
+import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import java.io.ByteArrayOutputStream
@@ -30,6 +31,44 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatMarkdownUiTest {
+    @Test
+    fun historyDeleteControlsIdentifyEachConversationInBothLanguages() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        lateinit var vm: SilentExecSessionViewModel
+        var original = emptyList<ChatSession>()
+        try {
+            inst.runOnMainSync {
+                vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                original = vm.chatState.sessions.toList()
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.uiState.isArabic = false
+                vm.chatState.isAgentMode = false
+                vm.chatState.sessions.clear()
+                vm.chatState.sessions.addAll(listOf(ChatSession(title = "Fixture Alpha"), ChatSession(title = "Fixture Beta")))
+            }
+            tap(inst, awaitText(inst, context.packageName, "Chat History"))
+            fun assertDescription(expected: String) {
+                val node = awaitText(inst, context.packageName, expected)
+                assertEquals(expected, node.contentDescription?.toString())
+            }
+            assertDescription("Delete conversation: Fixture Alpha")
+            assertDescription("Delete conversation: Fixture Beta")
+            inst.runOnMainSync { vm.uiState.isArabic = true }
+            assertDescription("حذف المحادثة: Fixture Alpha")
+            assertDescription("حذف المحادثة: Fixture Beta")
+        } finally {
+            inst.runOnMainSync {
+                vm.chatState.sessions.clear()
+                vm.chatState.sessions.addAll(original)
+                activity.finish()
+            }
+        }
+    }
+
     @Test
     fun rendersFixtureTableAndBilingualCodeCopyControl() {
         val inst = InstrumentationRegistry.getInstrumentation()
