@@ -97,6 +97,7 @@ jobs:
       - name: Verify initial activity on a fresh offline emulator
         env:
           RUN_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-evidence]') }}
+          RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
         shell: bash
         run: |
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -402,15 +403,25 @@ jobs:
                   raise SystemExit(f"Unexpected dimensions for {name}: {width}x{height}")
               print(f"Captured {name}: {width}x{height}")
           PY
-          if [[ "$RUN_LOCAL_MODEL_FIXTURE" == true ]]; then
+          if [[ "$RUN_LOCAL_MODEL_FIXTURE" == true || "$RUN_LARGER_LOCAL_MODEL_FIXTURE" == true ]]; then
             # Fixed public file and SHA-256 from the quantization publisher, no credentials or upload.
             fixture="$RUNNER_TEMP/ci-agent-fixture.gguf"
             model_sha="bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169"
             model_url="https://huggingface.co/lmstudio-community/SmolLM2-135M-Instruct-GGUF/resolve/bc0c9750aafd6018c0bf14262d2e6a58017bf500/SmolLM2-135M-Instruct-Q4_K_M.gguf"
+            model_max_bytes=110000000
+            if [[ "$RUN_LARGER_LOCAL_MODEL_FIXTURE" == true ]]; then
+              # Compare against the publisher's 360M Q8_0 artifact without changing the test.
+              model_sha="48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201"
+              model_url="https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/2633ada/smollm2-360m-instruct-q8_0.gguf"
+              model_max_bytes=390000000
+              echo 'Fixture model: SmolLM2-360M-Instruct Q8_0'
+            else
+              echo 'Fixture model: SmolLM2-135M-Instruct Q4_K_M'
+            fi
             curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-              --max-filesize 110000000 --max-time 120 --output "$fixture" "$model_url"
+              --max-filesize "$model_max_bytes" --max-time 120 --output "$fixture" "$model_url"
             printf '%s  %s\n' "$model_sha" "$fixture" | sha256sum -c -
-            timeout 45 "$adb_bin" -s emulator-5554 shell -T \
+            timeout 90 "$adb_bin" -s emulator-5554 shell -T \
               "run-as com.silentexec.android.debug sh -c 'mkdir -p files && cat > files/ci-agent-fixture.gguf'" < "$fixture"
             staged_hash="$(adb shell run-as com.silentexec.android.debug sha256sum files/ci-agent-fixture.gguf | tr -d '\r' | cut -d ' ' -f 1)"
             [[ "$staged_hash" == "$model_sha" ]]
