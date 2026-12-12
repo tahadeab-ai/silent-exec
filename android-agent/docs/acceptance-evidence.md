@@ -70,6 +70,8 @@ The test harness also includes a permission-free parser-to-executor fixture for 
 
 ## Chat intake and rendered Markdown evidence
 
+- [API 35 image notice check](https://github.com/tahadeab-ai/silent-exec/actions/runs/48980856545) at `6bff86a`: 30 instrumentation tests and the separate enlarged-text test passed. `offlineImageNoticeDistinguishesMissingAndExtractedText` checked the English no-text and extracted-text messages and the Arabic no-text message using synthetic attachment state in the real Compose screen. This verifies what Chat tells the user, not on-device OCR or visual inference. [Android CI](https://github.com/tahadeab-ai/silent-exec/actions/runs/48980856623) passed on the same commit.
+
 - [Offline emulator request-body check](https://github.com/tahadeab-ai/silent-exec/actions/runs/48979692847) at `4e1c3ba`: the OpenAI-compatible streaming JSON included the text extracted from a generated PDF and the exact encoded bytes of a generated image in the current turn. The earlier turn stayed text-only; neither local file path was included. No server received the request, and no model interpretation was tested.
 
 - [Android attachment fixture](https://github.com/tahadeab-ai/silent-exec/actions/runs/48810237292): read a synthetic text file into the prompt and separated synthetic OCR text from the native-vision prompt path. No real model, file picker, PDF, or image pixels were validated by that run.
