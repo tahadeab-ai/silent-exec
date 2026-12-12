@@ -1,6 +1,7 @@
 package com.silentexec.android
 
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.AppSettings
@@ -74,13 +75,28 @@ class LocalModelAgentFixtureTest {
                 maxSteps = 3,
                 settleDelayMs = 0L
             )
+            val startedAt = SystemClock.elapsedRealtime()
             agent.run("Open the sample by clicking its button. After opening, report only the sample code as your reply.") {
                 trace.add(it)
             }
             val actions = trace.filterIsInstance<AgentTraceEvent.Reasoned>().map { it.command.action.wireName }
             if (actions.isNotEmpty()) evidence("model_action_parsed")
             if (observedDetails) evidence("new_fixture_state_observed")
-            assertEquals("Observed model action types: $actions", listOf("open", "reply"), applied)
+            val terminal = trace.lastOrNull()
+            val failure = (terminal as? AgentTraceEvent.Failed)?.message.orEmpty()
+            val failureKind = when {
+                terminal is AgentTraceEvent.Finished -> "finished"
+                terminal == AgentTraceEvent.Cancelled -> "cancelled"
+                failure.contains("timed out", ignoreCase = true) -> "inference_timeout"
+                failure.contains("invalid action json", ignoreCase = true) -> "invalid_action_json"
+                failure.contains("Not an allowed action", ignoreCase = true) -> "fixture_policy_rejection"
+                terminal is AgentTraceEvent.Failed -> "other_failure"
+                else -> "missing_terminal_event"
+            }
+            evidence("terminal_$failureKind")
+            val elapsedMs = SystemClock.elapsedRealtime() - startedAt
+            assertEquals("Planner did not complete fixture: terminal=$failureKind, durationMs=$elapsedMs, actions=$actions",
+                listOf("open", "reply"), applied)
             val end = trace.filterIsInstance<AgentTraceEvent.Finished>().single()
             assertEquals(marker, end.summary)
             assertEquals(AgentCompletionSource.SIMULATED_REPLY, end.source)
