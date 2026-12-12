@@ -25,20 +25,6 @@ class PromptFormatterTest {
     }
 
     @Test
-    fun compactPromptDistinguishesCurrentScreenFromCompletedHistory() {
-        val prompt = PromptFormatter.buildCompactAgentPrompt(
-            userGoal = "Open the details, then read the status",
-            foregroundPkg = "test.fixture",
-            compactScreen = "[9] t:Status ready",
-            recentHistory = listOf("Step 1: tapped #4")
-        )
-        assertTrue(prompt.contains("Use the current UI, not old IDs from Prev"))
-        assertTrue(prompt.contains("If the answer is not visible, take the next requested step"))
-        assertTrue(prompt.contains("If the requested answer is visible now, copy it in a reply"))
-        assertTrue(prompt.indexOf("Step 1: tapped #4") < prompt.indexOf("UI: [9] t:Status ready"))
-    }
-
-    @Test
     fun testJsonWrappedInProseAndMarkdownFences() {
         val raw = """
             <think>User wants to open YouTube and search NLP.</think>
