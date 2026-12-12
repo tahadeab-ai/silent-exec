@@ -301,7 +301,7 @@ class AgentOrchestrator(
             val cmd: ActionCommand
             // A queued suffix was generated for one snapshot. A reused numeric ID may
             // name a different element after a transition, even if it is still clickable.
-            if (pendingPlanQueue.isNotEmpty() && queuedPlanObservation != beforeObs) {
+            if (pendingPlanQueue.isNotEmpty() && queuedPlanObservation?.hasSamePlanningTargets(beforeObs) != true) {
                 pendingPlanQueue.clear()
                 queuedPlanObservation = null
             }
@@ -518,9 +518,7 @@ class AgentOrchestrator(
                     return
                 }
                 val id = indexedTarget.groupValues[1].toIntOrNull()
-                val screenChanged = dispatchObs.packageName != beforeObs.packageName ||
-                    dispatchObs.elements != beforeObs.elements || dispatchObs.indexedTargets != beforeObs.indexedTargets ||
-                    dispatchObs.clickableTargets != beforeObs.clickableTargets
+                val screenChanged = !dispatchObs.hasSamePlanningTargets(beforeObs)
                 val isUnknownId = id == null || beforeObs.indexedTargets?.contains(id) == false
                 val isReadOnlyTarget = id != null && cmd.action == ActionType.UI_CLICK &&
                     beforeObs.clickableTargets?.contains(id) == false
@@ -685,6 +683,11 @@ class AgentOrchestrator(
             ))
         }
     }
+
+    // Reuse the same visible-target comparison for queued and immediately dispatched actions.
+    private fun ScreenObservation.hasSamePlanningTargets(other: ScreenObservation): Boolean =
+        packageName == other.packageName && elements == other.elements &&
+            indexedTargets == other.indexedTargets && clickableTargets == other.clickableTargets
 
     private fun executeCommand(
         cmd: ActionCommand,
