@@ -113,6 +113,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.ChatUiState
@@ -711,7 +712,8 @@ fun ChatScreen(
         val attachmentsBlockAgent = chatState.isAgentMode && chatState.pendingAttachments.isNotEmpty()
         if (chatState.pendingAttachments.isNotEmpty()) {
             val hasImage = chatState.pendingAttachments.any { it.kind == AttachmentKind.IMAGE }
-            val isLocalTextOnly = agentState.inferenceSource == InferenceSource.OFFLINE
+            val isLocalTextOnly = agentState.inferenceSource == InferenceSource.OFFLINE &&
+                ModelRuntimeType.fromFilename(agentState.activeModelFile) == ModelRuntimeType.LLAMA_CPP
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -772,11 +774,15 @@ fun ChatScreen(
                     }
                 }
                 if (hasImage && isLocalTextOnly) {
+                    val hasExtractedImageText = chatState.pendingAttachments.any {
+                        it.kind == AttachmentKind.IMAGE && !it.extractedText.isNullOrBlank()
+                    }
                     Text(
-                        text = if (ar) {
-                            "تم استخراج النص عبر OCR للنموذج المحلي؛ اضغط هنا للتبديل إلى Cloud/LiteRT-LM Vision لتحليل الصورة بصرياً."
-                        } else {
-                            "On-device OCR extracted text for local GGUF; tap to switch to Cloud/LiteRT-LM Vision."
+                        text = when {
+                            hasExtractedImageText && ar -> "النموذج الحالي يقرأ النص المستخرج فقط. اضغط لاختيار نموذج يدعم تحليل الصور."
+                            hasExtractedImageText -> "The current model can read extracted text only. Tap to choose a vision-capable model."
+                            ar -> "لم يُستخرج نص من الصور. اضغط لاختيار نموذج يدعم تحليل الصور."
+                            else -> "No text was extracted from the images. Tap to choose a vision-capable model."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = SilentExecColors.Warning,

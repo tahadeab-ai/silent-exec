@@ -17,6 +17,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.ChatAttachment
+import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.ChatMessage
 import com.silentexec.android.ui.ChatRole
@@ -100,6 +101,45 @@ class ChatMarkdownUiTest {
             } finally {
                 inst.runOnMainSync { vm.chatState.pendingAttachments.clear() }
             }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
+    fun offlineImageNoticeDistinguishesMissingAndExtractedText() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            lateinit var vm: SilentExecSessionViewModel
+            inst.runOnMainSync {
+                vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                vm.uiState.isArabic = false
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.uiState.activeModelFile = "fixture.gguf"
+                vm.uiState.inferenceSource = InferenceSource.OFFLINE
+                vm.chatState.isAgentMode = false
+                vm.chatState.pendingAttachments.clear()
+                vm.chatState.pendingAttachments.add(ChatAttachment(
+                    kind = AttachmentKind.IMAGE, displayName = "blank-fixture.png",
+                    mimeType = "image/png", sizeBytes = 0L
+                ))
+            }
+            awaitText(inst, context.packageName, "No text was extracted from the images.")
+            inst.runOnMainSync {
+                val image = vm.chatState.pendingAttachments.single()
+                vm.chatState.pendingAttachments[0] = image.copy(extractedText = "Synthetic OCR")
+            }
+            awaitText(inst, context.packageName, "The current model can read extracted text only.")
+            inst.runOnMainSync {
+                vm.uiState.isArabic = true
+                val image = vm.chatState.pendingAttachments.single()
+                vm.chatState.pendingAttachments[0] = image.copy(extractedText = null)
+            }
+            awaitText(inst, context.packageName, "لم يُستخرج نص من الصور.")
         } finally {
             inst.runOnMainSync { activity.finish() }
         }

@@ -70,6 +70,8 @@ The test harness also includes a permission-free parser-to-executor fixture for 
 
 ## Chat intake and rendered Markdown evidence
 
+- [Offline emulator request-body check](https://github.com/tahadeab-ai/silent-exec/actions/runs/48979692847) at `4e1c3ba`: the OpenAI-compatible streaming JSON included the text extracted from a generated PDF and the exact encoded bytes of a generated image in the current turn. The earlier turn stayed text-only; neither local file path was included. No server received the request, and no model interpretation was tested.
+
 - [Android attachment fixture](https://github.com/tahadeab-ai/silent-exec/actions/runs/48810237292): read a synthetic text file into the prompt and separated synthetic OCR text from the native-vision prompt path. No real model, file picker, PDF, or image pixels were validated by that run.
 - [Bounded text fixture](https://github.com/tahadeab-ai/silent-exec/actions/runs/48813544610): verified prefix retention and the truncation notice for an oversized synthetic text file; no claims for PDF or image decoders.
 - [API 35 Markdown view](https://github.com/tahadeab-ai/silent-exec/actions/runs/48819534191): observed a real Compose table cell, fenced code, and the English and Arabic copy controls inside Chat. This run did not verify the clipboard, Markdown images, external links, or screen readers.
