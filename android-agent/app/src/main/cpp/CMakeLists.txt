@@ -14,6 +14,12 @@ set(LLAMA_BUILD_TESTS OFF CACHE BOOL "Disable tests" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "Disable examples" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "Disable server" FORCE)
 
+# The isolated x86_64 emulator measures actual inference, not unoptimized Debug kernels.
+# Keep debuggable JNI and leave the ARM64 build and signing path unchanged.
+if(ANDROID AND ANDROID_ABI STREQUAL "x86_64" AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+    add_compile_options(-O2)
+endif()
+
 include(FetchContent)
 # Pinned to upstream ggml-org/llama.cpp tag v1.1.1 (commit 1579b02545274244eb159d204218d8dfab37baf0)
 FetchContent_Declare(
