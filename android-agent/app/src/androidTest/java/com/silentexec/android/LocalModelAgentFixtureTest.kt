@@ -79,6 +79,7 @@ class LocalModelAgentFixtureTest {
             }
             val actions = trace.filterIsInstance<AgentTraceEvent.Reasoned>().map { it.command.action.wireName }
             if (actions.isNotEmpty()) evidence("model_action_parsed")
+            if (observedDetails) evidence("new_fixture_state_observed")
             assertEquals("Observed model action types: $actions", listOf("open", "reply"), applied)
             val end = trace.filterIsInstance<AgentTraceEvent.Finished>().single()
             assertEquals(marker, end.summary)
