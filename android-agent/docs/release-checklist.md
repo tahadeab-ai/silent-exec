@@ -30,6 +30,8 @@ Success prints the checked application ID, version code, certificate fingerprint
 | Android libraries and native dependencies | Gradle pulls Compose, Material, Shizuku, PDFBox Android, LiteRT-LM, ML Kit and transitives. | Resolve the exact release classpath and final package inventory; check upstream redistribution terms and required notices for each shipped component. |
 | Model weights | The source tree does not establish rights to any separately downloaded model. Gradle dependencies can contribute packaged assets independently of this tree. | Inspect the final APK and sidecars. Do not redistribute model files without documented rights for the exact version. |
 
+On the Android recovery branch, the regular Android CI run logs the resolved Gradle `releaseRuntimeClasspath` without signing, assembling, or uploading a release APK. Use that output for the exact source revision when reviewing dependency versions. The graph is not a package inventory, a model provenance record, or a license determination.
+
 The inventory is preliminary, not redistribution clearance. See [verification guide](recovery-verification.md) for test requirements and known limits.
 
 Reference package inventory: the hash-pinned public APK contains four ML Kit OCR `.tflite` files and eight ARM64 shared libraries. No `.gguf`, `.onnx`, or `.litertlm` entry was observed. The previous package is not evidence of rights for, or contents of, the candidate. Review the exact candidate and confirm the governing terms and notices for the OCR assets and native dependencies.

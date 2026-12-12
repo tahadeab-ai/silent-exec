@@ -48,6 +48,20 @@ jobs:
       - name: Test read-only APK preflight policy
         run: python3 -m unittest discover -s android-agent/tools -p test_verify_release_apk.py -v
 
+      - name: Resolve Android release runtime dependencies (no signing)
+        if: github.ref == 'refs/heads/fix/android-product-recovery' || github.event_name == 'workflow_dispatch'
+        working-directory: android-agent
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/android-release-runtime.txt"
+          ./gradlew :app:dependencies --configuration releaseRuntimeClasspath --no-daemon --console=plain | tee "$report"
+          grep -Eq '^releaseRuntimeClasspath([[:space:]]|$)' "$report"
+          if grep -Eq '(^|[[:space:]])FAILED([[:space:]]|$)' "$report"; then
+            echo "::error::One or more release runtime dependencies could not be resolved"
+            exit 1
+          fi
+
       - name: Run Unit Tests (JVM)
         working-directory: android-agent
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
