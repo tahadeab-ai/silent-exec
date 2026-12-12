@@ -106,6 +106,40 @@ class ChatMarkdownUiTest {
     }
 
     @Test
+    fun retryOfAttachmentTurnKeepsOriginalResponseAndDoesNotSend() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            lateinit var vm: SilentExecSessionViewModel
+            lateinit var originalIds: List<String>
+            inst.runOnMainSync {
+                vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                vm.uiState.isArabic = false
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.chatState.isAgentMode = false
+                vm.chatState.messages.clear()
+                vm.chatState.messages.add(ChatMessage(role = ChatRole.USER, content = "Read the fixture",
+                    attachmentNames = listOf("fixture.txt")))
+                vm.chatState.messages.add(ChatMessage(role = ChatRole.ASSISTANT, content = "Original fixture response"))
+                originalIds = vm.chatState.messages.map { it.id }
+            }
+            val regenerate = awaitText(inst, context.packageName, "Regenerate")
+            tap(inst, regenerate)
+            inst.waitForIdleSync()
+            awaitText(inst, context.packageName, "Original fixture response")
+            inst.runOnMainSync {
+                assertEquals(originalIds, vm.chatState.messages.map { it.id })
+                assertTrue("Retry without attachments must not start generation", !vm.chatState.isStreaming)
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
     fun voiceTranscriptJoinsAnEditableDraftWithoutSending() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext

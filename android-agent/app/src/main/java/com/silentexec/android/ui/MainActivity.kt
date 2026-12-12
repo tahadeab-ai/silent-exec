@@ -1473,6 +1473,16 @@ class MainActivity : AppCompatActivity() {
         val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
         if (idx <= 0) return
         val prevUser = chatState.messages.subList(0, idx).lastOrNull { it.role == ChatRole.USER } ?: return
+        // History retains names only. Do not replace an answer with a retry that silently drops files.
+        if (prevUser.attachmentNames.isNotEmpty()) {
+            val message = if (uiState.isArabic) {
+                "أعد إرفاق الملفات وأرسل الرسالة من جديد."
+            } else {
+                "Attach the files again and send a new message."
+            }
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            return
+        }
         while (chatState.messages.size > idx) {
             chatState.messages.removeAt(chatState.messages.lastIndex)
         }
