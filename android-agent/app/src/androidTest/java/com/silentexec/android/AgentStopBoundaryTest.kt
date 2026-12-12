@@ -116,6 +116,33 @@ class AgentStopBoundaryTest {
         assertTrue(events.last() is AgentTraceEvent.Finished)
     }
 
+    @Test
+    fun readOnlyElementRejectsClicksWithoutDispatch() {
+        val events = mutableListOf<AgentTraceEvent>()
+        var decisions = 0
+        var dispatches = 0
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            observer = ScreenObserver {
+                ScreenObservation("fixture", listOf("2:Result ready(txt)"),
+                    indexedTargets = setOf(2), clickableTargets = emptySet())
+            },
+            verifiedPerformer = { _, _ ->
+                dispatches++
+                ActionExecutionResult.Success("unexpected dispatch", verified = true)
+            },
+            customDecider = { prompt ->
+                if (++decisions > 1) assertTrue(prompt.contains("not a clickable element"))
+                """{"action":"tap","id":2}"""
+            },
+            maxSteps = 6,
+            settleDelayMs = 0L
+        ).run("Read the synthetic result") { events.add(it) }
+        assertEquals(0, dispatches)
+        assertEquals(AgentOrchestrator.MAX_RECOVERY_RETRIES, decisions)
+        assertTrue(events.last() is AgentTraceEvent.Failed)
+    }
+
     private fun terminalFor(json: String, result: ActionExecutionResult): AgentTraceEvent {
         val events = mutableListOf<AgentTraceEvent>()
         var dispatches = 0

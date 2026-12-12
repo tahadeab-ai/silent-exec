@@ -33,7 +33,8 @@ data class ScreenObservation(
     val packageName: String,
     val elements: List<String>,
     val signatureHash: String = "$packageName|${elements.joinToString("\n")}".hashCode().toString(),
-    val indexedTargets: Set<Int>? = null
+    val indexedTargets: Set<Int>? = null,
+    val clickableTargets: Set<Int>? = null
 )
 
 fun interface ScreenObserver {
@@ -497,14 +498,21 @@ class AgentOrchestrator(
                 }
                 val id = indexedTarget.groupValues[1].toIntOrNull()
                 val screenChanged = dispatchObs.packageName != beforeObs.packageName ||
-                    dispatchObs.elements != beforeObs.elements || dispatchObs.indexedTargets != beforeObs.indexedTargets
+                    dispatchObs.elements != beforeObs.elements || dispatchObs.indexedTargets != beforeObs.indexedTargets ||
+                    dispatchObs.clickableTargets != beforeObs.clickableTargets
                 val isUnknownId = id == null || beforeObs.indexedTargets?.contains(id) == false
-                if (screenChanged || isUnknownId) {
+                val isReadOnlyTarget = id != null && cmd.action == ActionType.UI_CLICK &&
+                    beforeObs.clickableTargets?.contains(id) == false
+                if (screenChanged || isUnknownId || isReadOnlyTarget) {
                     pendingPlanQueue.clear()
                     consecutiveRecoveryTurns++
                     recoveryStage = 0
                     lastScreenChanged = screenChanged
-                    val reason = if (screenChanged) "The screen changed before dispatch." else "That element ID is not in the current observation."
+                    val reason = when {
+                        screenChanged -> "The screen changed before dispatch."
+                        isUnknownId -> "That element ID is not in the current observation."
+                        else -> "That ID is not a clickable element. Read visible text without tapping it."
+                    }
                     recoveryDirective = "$reason Choose a fresh target from the latest UI."
                     stepHistory.add("Step $step: discarded invalid UI target before dispatch")
                     if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
@@ -981,7 +989,8 @@ class AgentOrchestrator(
                 ScreenObservation(
                     packageName = pkg,
                     elements = compact.nodeMap.values.map { it.formatUltraCompact() },
-                    indexedTargets = compact.nodeMap.keys
+                    indexedTargets = compact.nodeMap.keys,
+                    clickableTargets = compact.nodeMap.filterValues { it.isClickable }.keys
                 )
             }
         }
