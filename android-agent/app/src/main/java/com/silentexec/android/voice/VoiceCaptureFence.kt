@@ -18,6 +18,23 @@ internal class VoiceCaptureFence {
     }
 }
 
+/** Main-thread gate for the current TextToSpeech utterance, keyed by Android's callback ID. */
+internal class VoicePlaybackFence {
+    private var activeId: String? = null
+
+    fun start(): String = java.util.UUID.randomUUID().toString().also { activeId = it }
+
+    fun finish(id: String?): Boolean {
+        if (id == null || activeId != id) return false
+        cancel()
+        return true
+    }
+
+    fun cancel() {
+        activeId = null
+    }
+}
+
 internal fun appendVoiceDraft(draft: String, transcript: String): String {
     val text = transcript.trim()
     if (text.isEmpty()) return draft

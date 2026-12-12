@@ -1,6 +1,7 @@
 package com.silentexec.android
 
 import com.silentexec.android.voice.VoiceCaptureFence
+import com.silentexec.android.voice.VoicePlaybackFence
 import com.silentexec.android.voice.appendVoiceDraft
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +9,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceCaptureFenceTest {
+    @Test fun playbackOnlyAcceptsTheCurrentUtteranceOnce() {
+        val playback = VoicePlaybackFence()
+        val previous = playback.start()
+        val current = playback.start()
+        assertFalse(playback.finish(null))
+        assertFalse(playback.finish(previous))
+        assertTrue(playback.finish(current))
+        assertFalse(playback.finish(current))
+    }
+
+    @Test fun stoppedPlaybackRejectsDelayedCallbacks() {
+        val playback = VoicePlaybackFence()
+        val stopped = playback.start()
+        playback.cancel()
+        assertFalse(playback.finish(stopped))
+        assertTrue(playback.finish(playback.start()))
+    }
+
     @Test fun delayedFinalCannotSubmitAfterClosing() {
         val capture = VoiceCaptureFence()
         val old = capture.start()
