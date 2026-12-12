@@ -1,0 +1,92 @@
+package com.silentexec.android
+
+import android.os.Bundle
+import androidx.test.platform.app.InstrumentationRegistry
+import com.silentexec.android.core.ActionType
+import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.exec.ActionExecutionResult
+import com.silentexec.android.exec.AgentCompletionSource
+import com.silentexec.android.exec.AgentOrchestrator
+import com.silentexec.android.exec.AgentTraceEvent
+import com.silentexec.android.exec.ScreenObservation
+import com.silentexec.android.exec.ScreenObserver
+import com.silentexec.android.exec.SilentExecAccessibilityService
+import com.silentexec.android.nlp.OnDeviceLlamaEngine
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LocalModelAgentFixtureTest {
+    @Test
+    fun localModelPlansAcrossTwoFixtureStates() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        assertTrue("Only the explicit CI fixture may run this case",
+            InstrumentationRegistry.getArguments().getString("offlineModelFixture") == "true")
+        assertNull(SilentExecAccessibilityService.get())
+        val modelFile = File(context.filesDir, "ci-agent-fixture.gguf")
+        assertTrue("Pinned GGUF fixture was not staged", modelFile.isFile)
+        val runtime = OnDeviceLlamaEngine(context)
+        val trace = mutableListOf<AgentTraceEvent>()
+        val applied = mutableListOf<String>()
+        var details = false
+        var observedDetails = false
+        val marker = "GREEN-742"
+        fun evidence(stage: String) = inst.sendStatus(2, Bundle().apply { putString("local_model_fixture", stage) })
+
+        try {
+            runtime.strictGbnfGrammar = true
+            assertTrue("Actual native GGUF load failed", runtime.loadModel(modelFile, threads = 2, nCtx = 2048))
+            assertTrue("Native GGUF did not report readiness", runtime.isLoaded())
+            evidence("native_model_loaded")
+            val agent = AgentOrchestrator(
+                settings = AppSettings().apply {
+                    inferenceSource = InferenceSource.OFFLINE
+                    executionMode = ExecutionMode.DRY_RUN
+                },
+                llamaEngine = runtime,
+                observer = ScreenObserver {
+                    if (details) observedDetails = true
+                    val nodes = if (details) listOf("[2] t:Sample code $marker") else listOf("[1] b:Open sample")
+                    ScreenObservation("isolated.fixture", nodes)
+                },
+                verifiedPerformer = { command, _ ->
+                    // Allowlisted in-memory fixture only. No Android or network actions are dispatched.
+                    val target = command.target.orEmpty().trim()
+                    when {
+                        command.action == ActionType.UI_CLICK && !details &&
+                            (target == "#1" || target.equals("Open sample", ignoreCase = true)) -> {
+                            details = true
+                            applied.add("open")
+                            ActionExecutionResult.Success("Opened sample in fixture", verified = true)
+                        }
+                        command.action == ActionType.REPLY && details && observedDetails && target == marker -> {
+                            applied.add("reply")
+                            ActionExecutionResult.Success(marker, verified = true)
+                        }
+                        else -> ActionExecutionResult.Blocked("Not an allowed action for the current fixture state")
+                    }
+                },
+                maxSteps = 3,
+                settleDelayMs = 0L
+            )
+            agent.run("Open the sample by clicking its button. After opening, report only the sample code as your reply.") {
+                trace.add(it)
+            }
+            val actions = trace.filterIsInstance<AgentTraceEvent.Reasoned>().map { it.command.action.wireName }
+            if (actions.isNotEmpty()) evidence("model_action_parsed")
+            assertEquals("Observed model action types: $actions", listOf("open", "reply"), applied)
+            val end = trace.filterIsInstance<AgentTraceEvent.Finished>().single()
+            assertEquals(marker, end.summary)
+            assertEquals(AgentCompletionSource.SIMULATED_REPLY, end.source)
+            assertTrue(trace.none { it is AgentTraceEvent.Failed || it == AgentTraceEvent.Cancelled })
+            evidence("dependent_fixture_verified")
+        } finally {
+            runtime.unload()
+        }
+    }
+}

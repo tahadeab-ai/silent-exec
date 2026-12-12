@@ -95,6 +95,8 @@ jobs:
           test -n "$test_apk"
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
+        env:
+          RUN_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-evidence]') }}
         shell: bash
         run: |
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -400,6 +402,28 @@ jobs:
                   raise SystemExit(f"Unexpected dimensions for {name}: {width}x{height}")
               print(f"Captured {name}: {width}x{height}")
           PY
+          if [[ "$RUN_LOCAL_MODEL_FIXTURE" == true ]]; then
+            # Fixed public file and SHA-256 from the quantization publisher, no credentials or upload.
+            fixture="$RUNNER_TEMP/ci-agent-fixture.gguf"
+            model_sha="bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169"
+            model_url="https://huggingface.co/lmstudio-community/SmolLM2-135M-Instruct-GGUF/resolve/bc0c9750aafd6018c0bf14262d2e6a58017bf500/SmolLM2-135M-Instruct-Q4_K_M.gguf"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --max-filesize 110000000 --max-time 120 --output "$fixture" "$model_url"
+            printf '%s  %s\n' "$model_sha" "$fixture" | sha256sum -c -
+            timeout 45 "$adb_bin" -s emulator-5554 shell -T \
+              "run-as com.silentexec.android.debug sh -c 'mkdir -p files && cat > files/ci-agent-fixture.gguf'" < "$fixture"
+            staged_hash="$(adb shell run-as com.silentexec.android.debug sha256sum files/ci-agent-fixture.gguf | tr -d '\r' | cut -d ' ' -f 1)"
+            [[ "$staged_hash" == "$model_sha" ]]
+            local_report="$RUNNER_TEMP/silentexec-local-model-fixture.txt"
+            timeout 240 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e offlineModelFixture true \
+              -e class com.silentexec.android.LocalModelAgentFixtureTest "$instrumentation" \
+              | tr -d '\r' | tee "$local_report"
+            grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=native_model_loaded' "$local_report"
+            grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=dependent_fixture_verified' "$local_report"
+            grep -Fx 'OK (1 test)' "$local_report"
+            assert_screen_control_off
+            rm -f "$fixture"
+          fi
           # Diagnostic current-build sample only: stop the process, preserve its local data.
           # This is not a regression threshold and does not measure fully drawn or first token.
           adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '35'
