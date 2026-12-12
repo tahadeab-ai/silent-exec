@@ -8,6 +8,10 @@ on:
       - 'android-agent/app/src/main/**'
       - 'android-agent/app/src/androidTest/**'
       - android-agent/app/build.gradle.kts
+      - 'android-agent/*.gradle.kts'
+      - android-agent/gradle.properties
+      - 'android-agent/gradle/**'
+      - android-agent/gradlew
   workflow_dispatch:
 
 permissions:
