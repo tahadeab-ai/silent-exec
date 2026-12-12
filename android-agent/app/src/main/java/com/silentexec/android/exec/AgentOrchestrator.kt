@@ -168,6 +168,7 @@ class AgentOrchestrator(
         val stepHistory = mutableListOf<String>()
         val actionHistory = mutableListOf<StepRecord>()
         val pendingPlanQueue = ArrayDeque<ActionCommand>()
+        var queuedPlanObservation: ScreenObservation? = null
         val journal = ScreenJournal()
         val workingMemory = AgentWorkingMemory(goal = cleanGoal, maxSteps = maxSteps)
         val subGoals = parseSubGoals(cleanGoal)
@@ -298,6 +299,12 @@ class AgentOrchestrator(
             val inferStartMs: Long
             val rawOutput: String
             val cmd: ActionCommand
+            // A queued suffix was generated for one snapshot. A reused numeric ID may
+            // name a different element after a transition, even if it is still clickable.
+            if (pendingPlanQueue.isNotEmpty() && queuedPlanObservation != beforeObs) {
+                pendingPlanQueue.clear()
+                queuedPlanObservation = null
+            }
             if (pendingPlanQueue.isNotEmpty()) {
                 inferStartMs = System.currentTimeMillis()
                 cmd = pendingPlanQueue.removeFirst()
@@ -361,6 +368,7 @@ class AgentOrchestrator(
                             return
                         }
                         steps.drop(1).forEach { pendingPlanQueue.addLast(it) }
+                        queuedPlanObservation = beforeObs.takeIf { pendingPlanQueue.isNotEmpty() }
                         steps.first()
                     }
                 }

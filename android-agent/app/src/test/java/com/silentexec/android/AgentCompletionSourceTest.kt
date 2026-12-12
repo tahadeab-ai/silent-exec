@@ -6,6 +6,7 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.Platform
 import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.exec.ActionExecutionResult
 import com.silentexec.android.exec.AgentCompletionSource
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.AgentTraceEvent
@@ -21,6 +22,46 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentCompletionSourceTest {
+    @Test
+    fun aQueuedTapIsNotReusedWhenTheNextScreenHasTheSameId() {
+        var detailsOpen = false
+        var decisions = 0
+        val performed = mutableListOf<ActionType>()
+        val events = mutableListOf<AgentTraceEvent>()
+        val agent = AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            observer = ScreenObserver {
+                val elements = if (detailsOpen) listOf("[1] b:Other item", "[2] t:Fixture result")
+                    else listOf("[1] b:Open sample")
+                ScreenObservation("fixture", elements,
+                    indexedTargets = if (detailsOpen) setOf(1, 2) else setOf(1),
+                    clickableTargets = setOf(1))
+            },
+            verifiedPerformer = { command, _ ->
+                performed.add(command.action)
+                if (command.action == ActionType.UI_CLICK) {
+                    check(!detailsOpen) { "A tap from the old screen was dispatched" }
+                    detailsOpen = true
+                }
+                ActionExecutionResult.Success(command.target.orEmpty(), verified = true)
+            },
+            customDecider = { prompt ->
+                if (++decisions == 1) {
+                    """{"steps":[{"action":"tap","id":1},{"action":"tap","id":1}]}"""
+                } else {
+                    assertTrue(prompt.contains("Fixture result"))
+                    """{"action":"reply","target":"Fixture result"}"""
+                }
+            },
+            maxSteps = 3,
+            settleDelayMs = 0L
+        )
+        agent.run("Open the isolated sample and report its result") { events.add(it) }
+        assertEquals(2, decisions)
+        assertEquals(listOf(ActionType.UI_CLICK, ActionType.REPLY), performed)
+        assertEquals("Fixture result", (events.last() as AgentTraceEvent.Finished).summary)
+    }
+
     @Test
     fun inferenceWorkerExitsAfterEachRunIncludingFailures() {
         val currentWorker = AtomicReference<Thread>()
