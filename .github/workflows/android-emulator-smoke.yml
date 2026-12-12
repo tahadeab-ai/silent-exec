@@ -111,6 +111,10 @@ jobs:
           cleanup() {
             status=$?
             if (( status != 0 )); then
+              if [[ "$RUN_LOCAL_MODEL_FIXTURE" == true || "$RUN_LARGER_LOCAL_MODEL_FIXTURE" == true ]]; then
+                timeout 8 "$adb_bin" -s emulator-5554 logcat -d -s SilentExecLlama:I \
+                  | grep -E 'JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$' || true
+              fi
               "$adb_bin" devices -l || true
               tail -n 60 "$emulator_log" || true
             fi

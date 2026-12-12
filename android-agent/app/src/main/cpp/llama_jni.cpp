@@ -8,6 +8,7 @@
 #include <thread>
 #include <mutex>
 #include <atomic>
+#include <chrono>
 #include <exception>
 #include <stdexcept>
 #include <android/log.h>
@@ -355,6 +356,19 @@ static std::string run_generation_locked(
 ) {
     try {
         g_cancel_requested.store(false);
+#ifndef NDEBUG
+        const auto json_trace_start = std::chrono::steady_clock::now();
+        const auto trace_json_stage = [&](const char* stage) {
+            if (!stop_on_json) return;
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - json_trace_start).count();
+            // Diagnostic metadata only: never emit prompt, tokens, or generated content.
+            LOGI("JSON timing: %s elapsed_ms=%lld", stage, static_cast<long long>(elapsed));
+        };
+#else
+        const auto trace_json_stage = [](const char*) {};
+#endif
+        trace_json_stage("entered");
 
         if (g_model == nullptr || g_ctx == nullptr || g_vocab == nullptr) {
             return "{\"error\":\"Model not loaded\"}";
@@ -436,6 +450,7 @@ static std::string run_generation_locked(
         const int remaining_ctx = static_cast<int>(n_ctx) - n_tokens;
         const int limit = std::min(requested_limit, std::max(1, remaining_ctx));
 
+        trace_json_stage("prefill_started");
         // Prefill only the uncached suffix in chunks <= n_batch
         const uint32_t ctx_batch = llama_n_batch(g_ctx);
         const int chunk_size = static_cast<int>(std::min<uint32_t>(ctx_batch > 0 ? ctx_batch : 256, 256));
@@ -477,6 +492,7 @@ static std::string run_generation_locked(
             }
         }
 
+        trace_json_stage("prefill_finished");
         g_cached_tokens = prompt_tokens;
         auto sparams = llama_sampler_chain_default_params();
         llama_sampler* smpl = llama_sampler_chain_init(sparams);
@@ -583,6 +599,7 @@ static std::string run_generation_locked(
             }
 
             llama_token new_token = llama_sampler_sample(smpl, g_ctx, -1);
+            if (i == 0) trace_json_stage("first_token_sampled");
             llama_sampler_accept(smpl, new_token);
 
             if (llama_vocab_is_eog(g_vocab, new_token)) {
@@ -670,6 +687,7 @@ static std::string run_generation_locked(
                     }
                 }
                 if (json_complete) {
+                    trace_json_stage("json_closed");
                     break;
                 }
             }
@@ -708,6 +726,7 @@ static std::string run_generation_locked(
             utf8_pending.clear();
         }
 
+        trace_json_stage(was_cancelled ? "cancelled" : "loop_finished");
         llama_sampler_free(smpl);
         if (was_cancelled) {
             clear_kv_cache_locked();
