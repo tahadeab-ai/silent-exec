@@ -1,5 +1,7 @@
 package com.silentexec.android
 
+import android.content.ClipboardManager
+import android.content.Intent
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
@@ -9,6 +11,8 @@ import com.silentexec.android.core.ActionType
 import com.silentexec.android.exec.ActionExecutionResult
 import com.silentexec.android.exec.AndroidActionExecutor
 import com.silentexec.android.exec.SilentExecAccessibilityService
+import com.silentexec.android.ui.MainActivity
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -70,6 +74,43 @@ class MissingScreenControlTest {
             assertNull(SilentExecAccessibilityService.get())
         } finally {
             context.startActivity(returnIntent)
+        }
+    }
+
+    @Test
+    fun parsedAgentCopyWritesExactSyntheticTextToForegroundClipboard() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        val expected = "SilentExec fixture 742: نص تجريبي"
+        val command = ActionJson.fromLlmJson(
+            """{"action":"copy_to_clipboard","target":"SilentExec fixture 742: نص تجريبي","confidence":1.0}"""
+        )
+        assertNull(SilentExecAccessibilityService.get())
+        try {
+            val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+            val deadline = SystemClock.elapsedRealtime() + 5_000L
+            var hasFocus = false
+            while (!hasFocus && SystemClock.elapsedRealtime() < deadline) {
+                instrumentation.runOnMainSync { hasFocus = activity.hasWindowFocus() }
+                if (!hasFocus) SystemClock.sleep(100)
+            }
+            assertTrue("Clipboard verification needs this fixture app in the foreground", hasFocus)
+            var execution: ActionExecutionResult? = null
+            var copied: String? = null
+            instrumentation.runOnMainSync {
+                execution = AndroidActionExecutor(context).executeVerified(command)
+                copied = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+                if (copied == expected) clipboard.clearPrimaryClip()
+            }
+            assertTrue("Expected a successful local copy, got $execution",
+                (execution as? ActionExecutionResult.Success)?.verified == true)
+            assertEquals(expected, copied)
+            assertNull(SilentExecAccessibilityService.get())
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
         }
     }
 

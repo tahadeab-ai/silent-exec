@@ -37,7 +37,7 @@ Timings are single-run engineering diagnostics, not handset benchmarks. The nati
 
 | Scenario | Evidence now | Remaining acceptance condition |
 | --- | --- | --- |
-| Open Android Settings | Source contains a Settings intent path in `NativeIntentExecutors.kt`; no observed agent-driven launch. | A safe request opens the expected Settings page and the agent verifies it. |
+| Open Android Settings | [API 35 instrumentation](https://github.com/tahadeab-ai/silent-exec/actions/runs/48949211998) passed a parsed action to the real executor and independently observed the Settings foreground package. The executor correctly reported that it could not verify the launch without Accessibility Service. | A real model must request the launch and independently verify the result in an authorized environment. No settings were changed. |
 | Open a user-installed app | `AndroidActionExecutor.kt` has an app-launch path; the path was reviewed in source but not exercised. | Launch an authorized fixture app and verify the observed package. |
 | Navigate Back | Android instrumentation verifies refusal with screen control off. | With normal consent in an authorized fixture, verify Back changes the expected screen and stop on failure. |
 | Scroll | Android instrumentation verifies refusal with screen control off. | Scroll a fixture list and verify content changed in the requested direction. |
