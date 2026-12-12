@@ -42,6 +42,10 @@ Enter the final HTTPS base URL for OpenAI-compatible providers. Redirects are no
 
 A compatible model must already be available on the device to use local inference offline. Downloading a model, cloud inference, and remote services require connectivity. Cloud inference sends request content to the provider you configure; review its data handling before using sensitive text or screens. This permission guide is based on the Android manifest and application code, not a platform compliance certification.
 
+**Chat attachments and history.** Saved chat history retains your typed messages, attachment filenames, and generated replies. It does not store extracted document text or selected image payloads as attachment bodies. Replies may still quote attachment content, and previous message text can be included as context for later turns. In cloud mode, the configured provider can receive extracted document text and encoded image data. SilentExec does not control that provider's retention. Deleting a local conversation does not delete anything already sent to a provider.
+
+**Android backup and transfer.** The manifest disables Android app backup. On Android versions that support the app's data extraction rules, those rules also exclude app files, databases, preferences, and app-specific external data from cloud backup and device-to-device transfer. They do not delete files on the device or data already sent to a provider. Backup and transfer behavior has not been verified on a physical device.
+
 ## Known limits
 - Stopping a task prevents further dispatch at checked boundaries; it does not roll back an action already handed to Android.
 - Fixture tests use a fake performer and never change device settings. UI, accessibility and physical-device acceptance must be reported separately.
