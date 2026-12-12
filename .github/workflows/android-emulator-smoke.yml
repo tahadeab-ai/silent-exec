@@ -437,6 +437,9 @@ jobs:
             grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=dependent_fixture_verified' "$local_report"
             grep -Fx 'OK (1 test)' "$local_report"
             assert_screen_control_off
+            # Preserve successful native phase timings as well as the failure diagnostics.
+            timeout 8 "$adb_bin" -s emulator-5554 logcat -d -s SilentExecLlama:I \
+              | grep -E 'JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$' || true
             rm -f "$fixture"
           fi
           # Diagnostic current-build sample only: stop the process, preserve its local data.
