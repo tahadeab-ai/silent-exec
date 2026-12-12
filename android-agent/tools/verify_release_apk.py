@@ -14,7 +14,11 @@ PACKAGE = "com.silentexec.android"
 BASELINE_CODE = 32
 BASELINE_SIGNER = "440ee7e95d6a0d83ab05346261adf69c057c27561f60fed5b919edae8b38cd49"
 LLAMA_LIBRARY = "lib/arm64-v8a/libllama_jni.so"
-CERT_LINE = re.compile(r"^\s*Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F:]+)\s*$", re.MULTILINE)
+CERT_PREFIX = re.compile(r"^Signer .+? certificate SHA-256 digest:")
+CERT_LINE = re.compile(
+    r"^Signer (?:(#\d+)|\(minSdkVersion=(\d+)(?: \(dev release=true\))?, maxSdkVersion=(\d+)\))"
+    r" certificate SHA-256 digest:\s*([0-9a-fA-F]{64}|[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){31})$"
+)
 
 
 def tool_output(tool, args):
@@ -28,10 +32,27 @@ def tool_output(tool, args):
 
 
 def verify_signer(output):
-    certs = [s.replace(":", "").lower() for s in CERT_LINE.findall(output)]
-    if certs != [BASELINE_SIGNER]:
+    signers = []
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not CERT_PREFIX.match(line):
+            continue
+        match = CERT_LINE.fullmatch(line)
+        if match is None:
+            raise ValueError("Unrecognized APK signer certificate record")
+        number, min_sdk, max_sdk, digest = match.groups()
+        if digest.replace(":", "").lower() != BASELINE_SIGNER:
+            raise ValueError("APK signer differs from the pinned public v6.7.0 Android signer")
+        if min_sdk is not None and int(min_sdk) > int(max_sdk):
+            raise ValueError("Invalid APK signer SDK range")
+        signers.append((number, min_sdk, max_sdk))
+    # Classic output must contain exactly one numbered signer. SDK-scoped output
+    # may repeat the pinned certificate on separate, distinct ranges.
+    if not signers or (any(number for number, _, _ in signers) and len(signers) != 1):
         raise ValueError("Expected exactly the pinned public v6.7.0 Android signer")
-    return certs[0]
+    if len(signers) != len(set(signers)):
+        raise ValueError("Duplicate APK signer certificate records")
+    return BASELINE_SIGNER
 
 
 def verify_manifest(package, version_code, debuggable):

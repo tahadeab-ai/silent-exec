@@ -23,6 +23,21 @@ class ReleasePreflightTest(unittest.TestCase):
             with self.subTest(output=output), self.assertRaises(ValueError):
                 preflight.verify_signer(output)
 
+    def test_sdk_scoped_signers_must_all_match_the_pin(self):
+        first = f"Signer (minSdkVersion=26, maxSdkVersion=32) certificate SHA-256 digest: {preflight.BASELINE_SIGNER}"
+        second = f"Signer (minSdkVersion=33 (dev release=true), maxSdkVersion=2147483647) certificate SHA-256 digest: {preflight.BASELINE_SIGNER.upper()}"
+        self.assertEqual(preflight.BASELINE_SIGNER, preflight.verify_signer(first + "\n" + second))
+        for bad in (
+            second.replace(preflight.BASELINE_SIGNER.upper(), "ab" * 32),
+            second.replace("minSdkVersion=33", "minSdkVersion=2147483648"),
+            first,
+            cert_line(),
+            "Signer unknown certificate SHA-256 digest: " + preflight.BASELINE_SIGNER,
+            second[:-1],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                preflight.verify_signer(first + "\n" + bad)
+
     def test_manifest_rejects_wrong_package_old_version_and_debug(self):
         self.assertEqual(33, preflight.verify_manifest(preflight.PACKAGE, "33", "false"))
         for fields in (
