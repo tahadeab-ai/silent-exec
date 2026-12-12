@@ -24,6 +24,7 @@ import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PlanOrAction
 import com.silentexec.android.nlp.PromptFormatter
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -129,10 +130,6 @@ class AgentOrchestrator(
     @Volatile
     private var isCancelled: Boolean = false
 
-    private val inferExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "agent-infer").apply { isDaemon = true }
-    }
-
     fun cancel() {
         isCancelled = true
         llamaEngine?.cancel()
@@ -146,6 +143,21 @@ class AgentOrchestrator(
         val cleanGoal = goal.trim()
         if (cleanGoal.isEmpty()) return
 
+        val inferenceWorker = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "agent-infer").apply { isDaemon = true }
+        }
+        try {
+            runWithWorker(cleanGoal, inferenceWorker, onEvent)
+        } finally {
+            inferenceWorker.shutdownNow()
+        }
+    }
+
+    private fun runWithWorker(
+        cleanGoal: String,
+        inferenceWorker: ExecutorService,
+        onEvent: (AgentTraceEvent) -> Unit
+    ) {
         onEvent(AgentTraceEvent.Started(cleanGoal))
 
         // Enforce fast 4096 context for local llama.cpp before Step 1
@@ -298,7 +310,7 @@ class AgentOrchestrator(
                 )
                 inferStartMs = System.currentTimeMillis()
                 val initialRaw = try {
-                    decideNextJsonWithTimeout(prompt, stepTimeoutMs)
+                    decideNextJsonWithTimeout(inferenceWorker, prompt, stepTimeoutMs)
                 } catch (t: Throwable) {
                     onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
                     return
@@ -314,7 +326,7 @@ class AgentOrchestrator(
                     val repairPrompt = "Fix malformed JSON and reply ONLY 1 valid ActionCommand JSON. " +
                         "Invalid output: ${initialRaw.take(240)}\n$prompt"
                     val repairedRaw = try {
-                        decideNextJsonWithTimeout(repairPrompt, stepTimeoutMs)
+                        decideNextJsonWithTimeout(inferenceWorker, repairPrompt, stepTimeoutMs)
                     } catch (t: Throwable) {
                         onEvent(
                             AgentTraceEvent.Failed(
@@ -760,9 +772,13 @@ class AgentOrchestrator(
         }
 
     }
-    private fun decideNextJsonWithTimeout(prompt: String, timeoutMs: Long = DEFAULT_STEP_TIMEOUT_MS): String {
+    private fun decideNextJsonWithTimeout(
+        inferenceWorker: ExecutorService,
+        prompt: String,
+        timeoutMs: Long
+    ): String {
         customDecider?.let { return it(prompt) }
-        val future = inferExecutor.submit<String> { decideNextJson(prompt) }
+        val future = inferenceWorker.submit<String> { decideNextJson(prompt) }
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
