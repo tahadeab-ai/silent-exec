@@ -70,6 +70,46 @@ jobs:
         working-directory: android-agent
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 
+      - name: Build and inventory an unsigned ARM64 APK (no upload)
+        if: github.ref == 'refs/heads/fix/android-product-recovery' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[apk-inventory]'))
+        working-directory: android-agent
+        shell: bash
+        run: |
+          set -euo pipefail
+          env -u ANDROID_KEYSTORE_PATH -u ANDROID_KEYSTORE_PASSWORD -u ANDROID_KEY_ALIAS -u ANDROID_KEY_PASSWORD \
+            ./gradlew :app:assembleRelease --no-daemon --console=plain
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          tool="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -n "$tool" && test -x "$tool"
+          test -s "$apk"
+          if "$tool" verify "$apk" > "$RUNNER_TEMP/unsigned-apk-result.txt" 2>&1; then
+            echo "::error::Expected an unsigned inventory candidate"
+            exit 1
+          fi
+          python3 - "$apk" <<'PY'
+          from pathlib import Path
+          import sys
+          import zipfile
+
+          candidate = Path(sys.argv[1])
+          with zipfile.ZipFile(candidate) as apk:
+              entries = apk.infolist()
+              names = [entry.filename for entry in entries]
+              if len(names) != len(set(names)):
+                  raise SystemExit("Duplicate archive entries")
+              libraries = [name for name in names if name.startswith("lib/") and name.endswith(".so")]
+              if "lib/arm64-v8a/libllama_jni.so" not in libraries:
+                  raise SystemExit("Missing ARM64 llama JNI")
+              if any(not name.startswith("lib/arm64-v8a/") for name in libraries):
+                  raise SystemExit("Unexpected native ABI in the release archive")
+              suffixes = (".tflite", ".gguf", ".onnx", ".litertlm", ".task")
+              print(f"Unsigned APK size: {candidate.stat().st_size} bytes")
+              print(f"Native libraries: {len(libraries)}")
+              for entry in sorted(entries, key=lambda item: item.filename):
+                  if entry.filename in libraries or entry.filename.lower().endswith(suffixes):
+                      print(f"{entry.filename!r}: {entry.file_size} bytes")
+          PY
+
       - name: Verify Built APK and Native Shared Library
         working-directory: android-agent
         run: |

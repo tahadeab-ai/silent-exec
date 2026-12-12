@@ -32,7 +32,7 @@ Success prints the checked application ID, version code, certificate fingerprint
 
 On the Android recovery branch, the regular Android CI run logs the resolved Gradle `releaseRuntimeClasspath` without signing, assembling, or uploading a release APK. Use that output for the exact source revision when reviewing dependency versions. The graph is not a package inventory, a model provenance record, or a license determination.
 
-The inventory is preliminary, not redistribution clearance. See [verification guide](recovery-verification.md) for test requirements and known limits.
+For a targeted recovery-branch run marked `[apk-inventory]`, Android CI also builds an unsigned release APK and logs the names and sizes of its native libraries and recognized model-file types. That APK is not uploaded or suitable for installation as an update. The inventory is preliminary, not redistribution clearance. See [verification guide](recovery-verification.md) for test requirements and known limits.
 
 Reference package inventory: the hash-pinned public APK contains four ML Kit OCR `.tflite` files and eight ARM64 shared libraries. No `.gguf`, `.onnx`, or `.litertlm` entry was observed. The previous package is not evidence of rights for, or contents of, the candidate. Review the exact candidate and confirm the governing terms and notices for the OCR assets and native dependencies.
 
