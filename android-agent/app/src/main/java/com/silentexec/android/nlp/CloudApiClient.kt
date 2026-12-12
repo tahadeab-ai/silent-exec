@@ -98,51 +98,7 @@ class CloudApiClient(
             conn.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
         }
 
-        val lastUserIdx = messages.indexOfLast { it.first.equals("user", ignoreCase = true) }
-        val msgArray = buildJsonArray {
-            if (systemPrompt.isNotBlank()) {
-                add(buildJsonObject {
-                    put("role", "system")
-                    put("content", systemPrompt)
-                })
-            }
-            messages.forEachIndexed { idx, (role, content) ->
-                if (idx == lastUserIdx && imageDataUrls.isNotEmpty()) {
-                    add(buildJsonObject {
-                        put("role", role)
-                        put("content", buildJsonArray {
-                            add(buildJsonObject {
-                                put("type", "text")
-                                put("text", content)
-                            })
-                            for (dataUrl in imageDataUrls) {
-                                add(buildJsonObject {
-                                    put("type", "image_url")
-                                    put("image_url", buildJsonObject {
-                                        put("url", dataUrl)
-                                    })
-                                })
-                            }
-                        })
-                    })
-                } else {
-                    add(buildJsonObject {
-                        put("role", role)
-                        put("content", content)
-                    })
-                }
-            }
-        }
-
-        val body = buildJsonObject {
-            put("model", model)
-            put("messages", msgArray)
-            put("temperature", temperature.coerceIn(0.0f, 1.5f).toDouble())
-            if (maxTokens > 0) {
-                put("max_tokens", maxTokens)
-            }
-            put("stream", true)
-        }
+        val body = buildStreamingChatBody(messages, systemPrompt, temperature, maxTokens, imageDataUrls)
 
         conn.doOutput = true
         OutputStreamWriter(conn.outputStream).use { writer ->
@@ -215,6 +171,61 @@ class CloudApiClient(
         data.mapNotNull { item ->
             runCatching { item.jsonObject["id"]?.jsonPrimitive?.contentOrNull }.getOrNull()
         }.distinct()
+    }
+
+    /** Builds exactly the payload sent by the streaming request, without opening a connection. */
+    internal fun buildStreamingChatBody(
+        messages: List<Pair<String, String>>,
+        systemPrompt: String,
+        temperature: Float,
+        maxTokens: Int,
+        imageDataUrls: List<String>
+    ): JsonObject {
+        val lastUserIdx = messages.indexOfLast { it.first.equals("user", ignoreCase = true) }
+        val msgArray = buildJsonArray {
+            if (systemPrompt.isNotBlank()) {
+                add(buildJsonObject {
+                    put("role", "system")
+                    put("content", systemPrompt)
+                })
+            }
+            messages.forEachIndexed { idx, (role, content) ->
+                if (idx == lastUserIdx && imageDataUrls.isNotEmpty()) {
+                    add(buildJsonObject {
+                        put("role", role)
+                        put("content", buildJsonArray {
+                            add(buildJsonObject {
+                                put("type", "text")
+                                put("text", content)
+                            })
+                            for (dataUrl in imageDataUrls) {
+                                add(buildJsonObject {
+                                    put("type", "image_url")
+                                    put("image_url", buildJsonObject {
+                                        put("url", dataUrl)
+                                    })
+                                })
+                            }
+                        })
+                    })
+                } else {
+                    add(buildJsonObject {
+                        put("role", role)
+                        put("content", content)
+                    })
+                }
+            }
+        }
+
+        return buildJsonObject {
+            put("model", model)
+            put("messages", msgArray)
+            put("temperature", temperature.coerceIn(0.0f, 1.5f).toDouble())
+            if (maxTokens > 0) {
+                put("max_tokens", maxTokens)
+            }
+            put("stream", true)
+        }
     }
 
     private fun openProviderConnection(endpoint: String): HttpURLConnection =

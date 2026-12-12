@@ -3,10 +3,12 @@ package com.silentexec.android
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.util.Base64
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.core.AttachmentExtractor
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.ChatAttachment
+import com.silentexec.android.nlp.CloudApiClient
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -14,12 +16,70 @@ import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import java.io.File
 import java.io.RandomAccessFile
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatAttachmentPayloadTest {
+    @Test
+    fun cloudWireBodyIncludesExtractedPdfTextAndSyntheticImageBytes() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pdf = File.createTempFile("silentexec-wire-pdf-", ".pdf", context.cacheDir)
+        val image = File.createTempFile("silentexec-wire-image-", ".png", context.cacheDir)
+        val marker = "Fixture PDF verification code QZ-371"
+        PDFBoxResourceLoader.init(context)
+        try {
+            PDDocument().use { document ->
+                val page = PDPage()
+                document.addPage(page)
+                PDPageContentStream(document, page).use { stream ->
+                    stream.beginText()
+                    stream.setFont(PDType1Font.HELVETICA, 12f)
+                    stream.newLineAtOffset(48f, 680f)
+                    stream.showText(marker)
+                    stream.endText()
+                }
+                document.save(pdf)
+            }
+            val fixture = Bitmap.createBitmap(40, 24, Bitmap.Config.ARGB_8888)
+            try {
+                fixture.eraseColor(Color.BLUE)
+                image.outputStream().use { assertTrue(fixture.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally {
+                fixture.recycle()
+            }
+            val document = AttachmentExtractor.extractDocument(context, Uri.fromFile(pdf)).getOrThrow()
+            val photo = AttachmentExtractor.extractImage(context, Uri.fromFile(image)).getOrThrow()
+            val question = "Read the code and describe the image."
+            val prompt = AttachmentExtractor.buildPromptWithDocuments(question, listOf(document, photo),
+                contextLimitTokens = 4096, supportsNativeVision = true)
+            val dataUrl = checkNotNull(photo.base64DataUrl)
+            val body = CloudApiClient(model = "fixture-no-provider").buildStreamingChatBody(
+                listOf("user" to "Earlier turn", "assistant" to "Earlier answer", "user" to prompt),
+                "Synthetic request", 0f, 64, listOf(dataUrl)
+            )
+            val messages = checkNotNull(body["messages"]).jsonArray
+            assertEquals("Earlier turn", messages[1].jsonObject["content"]?.jsonPrimitive?.content)
+            val parts = checkNotNull(messages.last().jsonObject["content"]).jsonArray
+            assertEquals(listOf("text", "image_url"), parts.map { it.jsonObject["type"]?.jsonPrimitive?.content })
+            val sentText = checkNotNull(parts[0].jsonObject["text"]).jsonPrimitive.content
+            assertTrue(sentText.contains(marker) && sentText.endsWith(question))
+            assertFalse(sentText.contains(pdf.absolutePath) || sentText.contains(image.absolutePath))
+            val sentImage = parts[1].jsonObject["image_url"]?.jsonObject?.get("url")?.jsonPrimitive?.content
+            assertEquals(dataUrl, sentImage)
+            assertTrue(dataUrl.startsWith("data:image/jpeg;base64,"))
+            assertArrayEquals(checkNotNull(photo.imageBytes), Base64.decode(dataUrl.substringAfter(","), Base64.DEFAULT))
+        } finally {
+            pdf.delete()
+            image.delete()
+        }
+    }
+
     @Test
     fun pdfExtractionBoundsTextAndReportsPageLimit() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
