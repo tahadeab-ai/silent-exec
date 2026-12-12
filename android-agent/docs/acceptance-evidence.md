@@ -4,6 +4,18 @@ This is an Android-only engineering recovery. An Android debug build, a simulato
 
 ## Latest verified checkpoints
 
+- [Android CI](https://github.com/tahadeab-ai/silent-exec/actions/runs/48945531757) and [25 emulator scenarios](https://github.com/tahadeab-ai/silent-exec/actions/runs/48945531726) passed at `afa4178`. The isolated executor received no action for an absent numbered element; a separate case rejected a target after the screen changed and dispatched only the fresh target. These tests require neither Accessibility permissions nor real UI actions.
+
+### Local planner acceptance remains open
+
+| Comparison | Observed outcome |
+| --- | --- |
+| [135M, baseline emulator debug build](https://github.com/tahadeab-ai/silent-exec/actions/runs/48933634060) | Time to first native token sample: 86.066 s. The 90 s step deadline expired before a parsed action. |
+| [135M, optimized x86_64 emulator debug build](https://github.com/tahadeab-ai/silent-exec/actions/runs/48934499736) | First token sample at 19.770 s; parsed a reply before opening the fixture. The fixture rejected it. |
+| [360M, optimized emulator with typed observation IDs](https://github.com/tahadeab-ai/silent-exec/actions/runs/48946965316) | Real GGUF model loaded, proposed a valid opening click, and received a second screen observation. It proposed another click instead of replying with the visible code. The isolated executor blocked the second action. The two-step gate failed, while 25 normal emulator tests and [Android CI](https://github.com/tahadeab-ai/silent-exec/actions/runs/48946965339) passed. |
+
+Timings are single-run engineering diagnostics, not handset benchmarks. The native model is real; the two screens, expected answer and action performer are synthetic. No Android permission was granted and no external Android action was tested in the model experiment. The emulator-only compiler option does not change ARM64 builds.
+
 - [API 35: 22 scenario tests plus the separate Arabic test](https://github.com/tahadeab-ai/silent-exec/actions/runs/48894302727) and [JVM + ARM64 build CI](https://github.com/tahadeab-ai/silent-exec/actions/runs/48894302756) at `0a7306f`. The real Activity was recreated while a synthetic agent step was held. The retained session reported interruption, and the next fake step was not replayed. This is not a process-death test or proof that a live Android action was rolled back.
 - [API 35 PDF fixture](https://github.com/tahadeab-ai/silent-exec/actions/runs/48890997035) at `c54c7a7` verified the text/24-page limits and rejection of input beyond 16 MiB. The test used generated files; scanned-page OCR quality and large-file memory performance were not measured.
 
@@ -61,7 +73,7 @@ The test harness also includes a permission-free parser-to-executor fixture for 
 
 ## Release limits
 
-Not tested here: physical hardware, full permission onboarding or TalkBack, model and task latency, before/after visual evidence, performance on a handset, or source-to-release signer continuity. Use [release checklist](release-checklist.md) for package identity, signer, component notices, checksum and publication gates.
+Not tested here: physical hardware, full permission onboarding or TalkBack, production model and task latency, before/after visual evidence, performance on a handset, or source-to-release signer continuity. Use [release checklist](release-checklist.md) for package identity, signer, component notices, checksum and publication gates.
 
 Next acceptance gates:
 
