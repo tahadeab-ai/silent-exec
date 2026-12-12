@@ -10,7 +10,14 @@ import android.os.SystemClock
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -18,12 +25,17 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.ChatAttachment
 import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.ChatMessage
 import com.silentexec.android.ui.ChatRole
 import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
+import com.silentexec.android.ui.components.VoiceModeOverlay
+import com.silentexec.android.ui.theme.SilentExecTheme
+import com.silentexec.android.voice.VoiceController
+import com.silentexec.android.voice.VoicePhase
 import java.io.ByteArrayOutputStream
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -31,6 +43,49 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatMarkdownUiTest {
+    @Test
+    fun voiceOverlayKeepsControlsVisibleWithLongTranscript() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val arabic = mutableStateOf(false)
+        val closed = mutableStateOf(false)
+        var fixtureController: VoiceController? = null
+        try {
+            inst.runOnMainSync {
+                // No microphone or speech playback: exercise only overlay layout and actions.
+                val controller = VoiceController(activity) { error("Unexpected voice transcript") }
+                fixtureController = controller
+                controller.state.phase = VoicePhase.LISTENING
+                controller.state.liveTranscript = "Synthetic voice transcript. ".repeat(80)
+                activity.setContent {
+                    if (!closed.value) {
+                        SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                            Box(Modifier.fillMaxWidth().height(400.dp)) {
+                                VoiceModeOverlay(controller, arabic.value) { closed.value = true }
+                            }
+                        }
+                    }
+                }
+            }
+            assertTrue(awaitText(inst, context.packageName, "Finish recording").isClickable)
+            assertTrue(awaitText(inst, context.packageName, "Stop").isClickable)
+            assertTrue(awaitText(inst, context.packageName, "Close").isClickable)
+            inst.runOnMainSync { arabic.value = true }
+            assertTrue(awaitText(inst, context.packageName, "أنهِ التسجيل").isClickable)
+            assertTrue(awaitText(inst, context.packageName, "إيقاف").isClickable)
+            tap(inst, awaitText(inst, context.packageName, "إغلاق"))
+            inst.waitForIdleSync()
+            inst.runOnMainSync { assertTrue("Closing the overlay should remain possible", closed.value) }
+        } finally {
+            inst.runOnMainSync {
+                fixtureController?.destroy()
+                activity.finish()
+            }
+        }
+    }
+
     @Test
     fun historyDeleteControlsIdentifyEachConversationInBothLanguages() {
         val inst = InstrumentationRegistry.getInstrumentation()

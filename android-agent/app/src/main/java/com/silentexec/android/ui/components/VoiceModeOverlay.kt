@@ -56,6 +56,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -106,6 +111,13 @@ fun VoiceModeOverlay(
         VoicePhase.PAUSED_GENERATING -> if (isArabic) "متوقف مؤقتاً أثناء التوليد..." else "Paused while generating..."
         VoicePhase.SPEAKING -> if (isArabic) "يتحدث..." else "Speaking..."
         VoicePhase.IDLE -> if (isArabic) "اضغط على الدائرة للتحدث" else "Tap orb to speak"
+    }
+
+    val orbActionLabel = when (state.phase) {
+        VoicePhase.IDLE -> if (isArabic) "ابدأ التحدث" else "Start speaking"
+        VoicePhase.LISTENING -> if (isArabic) "أنهِ التسجيل" else "Finish recording"
+        VoicePhase.SPEAKING -> if (isArabic) "أوقف القراءة الصوتية" else "Stop reading aloud"
+        VoicePhase.PAUSED_GENERATING -> null
     }
 
     Box(
@@ -163,8 +175,13 @@ fun VoiceModeOverlay(
                 }
             }
 
-            // Center Luminous Waveform Orb
+            // Give transcript and status their own scroll area so Stop and Close stay visible.
             Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
@@ -172,17 +189,23 @@ fun VoiceModeOverlay(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(230.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            when (state.phase) {
-                                VoicePhase.SPEAKING -> voiceController.stopSpeaking()
-                                VoicePhase.LISTENING -> voiceController.stopListening()
-                                VoicePhase.IDLE -> voiceController.startListening(isArabic)
-                                VoicePhase.PAUSED_GENERATING -> Unit
-                            }
-                        }
+                        .then(
+                            if (orbActionLabel == null) Modifier else Modifier
+                                .semantics { contentDescription = orbActionLabel }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClickLabel = orbActionLabel
+                                ) {
+                                    when (state.phase) {
+                                        VoicePhase.SPEAKING -> voiceController.stopSpeaking()
+                                        VoicePhase.LISTENING -> voiceController.stopListening()
+                                        VoicePhase.IDLE -> voiceController.startListening(isArabic)
+                                        VoicePhase.PAUSED_GENERATING -> Unit
+                                    }
+                                }
+                        )
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val cx = size.width / 2f
@@ -249,6 +272,7 @@ fun VoiceModeOverlay(
 
                 Text(
                     text = statusText,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = SilentExecColors.TextPrimaryDark
