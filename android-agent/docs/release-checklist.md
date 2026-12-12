@@ -36,6 +36,15 @@ For a targeted recovery-branch run marked `[apk-inventory]`, Android CI also bui
 
 Reference package inventory: the hash-pinned public APK contains four ML Kit OCR `.tflite` files and eight ARM64 shared libraries. No `.gguf`, `.onnx`, or `.litertlm` entry was observed. The previous package is not evidence of rights for, or contents of, the candidate. Review the exact candidate and confirm the governing terms and notices for the OCR assets and native dependencies.
 
+### Recovery candidate inventory
+
+[Android CI run 49024986335](https://github.com/tahadeab-ai/silent-exec/actions/runs/49024986335) built and inspected an **unsigned** ARM64 release archive at `1ec6ce28bfae874783d9e9188c8e16cb7270f70a` without uploading it. The archive was 52,004,476 bytes. The inventory found:
+
+- Eight ARM64 shared libraries: AndroidX graphics path, four llama.cpp/ggml libraries, the SilentExec llama JNI adapter, LiteRT-LM JNI, and the ML Kit OCR pipeline.
+- Four bundled ML Kit OCR `.tflite` assets. No `.gguf`, `.onnx`, `.litertlm`, or `.task` entry was reported by the suffix-based scan. It does not exclude embedded resources or cover every asset type.
+
+Start the notice review with the [tagged LiteRT-LM license](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.18.0/LICENSE), [PDFBox Android license and notices](https://github.com/TomRoush/PdfBox-Android/blob/master/LICENSE.txt), and the [Shizuku API license](https://github.com/RikkaApps/Shizuku-API/blob/master/LICENSE). Map each license and notice to the exact delivered artifact; a source-repository license alone does not cover every transitive library or data asset. Recheck the actual signed candidate before distribution.
+
 ### Google ML Kit OCR
 
 The Android app declares `com.google.mlkit:text-recognition:16.0.1`. Google's [Android integration guide](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) describes bundling this library with the application. That integration is distinct from licensing the extracted OCR model files as independent downloads. The [ML Kit terms](https://developers.google.com/ml-kit/terms) cover the models as related software; do not distribute them separately or label them MIT. Verify the exact release dependency graph and notices; record the applicable terms for the shipped artifact before publication.
