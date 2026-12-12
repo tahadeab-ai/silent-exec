@@ -26,6 +26,8 @@ flowchart LR
 
 Screen content, attachments, and model output are input data, not sources of authority. Cloud inference sends request data to the provider you configure. See [permissions and privacy](docs/recovery-verification.md#permissions-and-privacy) before using sensitive material.
 
+For attachment turns, chat history retains attachment names, not the original files for replay. **Regenerate** does not resend a turn with missing attachments or replace the previous answer. Attach the files again and send a new message to retry.
+
 ## Build and test
 
 For ARM64 development use JDK 17, Android SDK 35, NDK `27.3.13750724`, and the checked-in Gradle wrapper. Run from this directory in an authorized development environment:
