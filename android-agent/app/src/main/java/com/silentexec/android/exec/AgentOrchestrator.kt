@@ -278,7 +278,8 @@ class AgentOrchestrator(
                 recentHistory = stepHistory.takeLast(3),
                 guardNote = recoveryDirective,
                 jsonPrefill = true,
-                maxTotalChars = PROMPT_CHAR_CAP
+                maxTotalChars = PROMPT_CHAR_CAP,
+                clickableElementIds = beforeObs.clickableTargets
             )
 
             val stepTimeoutMs = computeAdaptiveStepTimeoutMs(if (inferCount > 0) totalInferMs / inferCount else 0L)
