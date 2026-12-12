@@ -15,6 +15,11 @@ if (emulatorSmoke) {
     }
 }
 
+val unsignedReleaseInventory = providers.gradleProperty("silentexecUnsignedInventory").orNull == "true"
+check(!unsignedReleaseInventory || System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()) {
+    "Release verification inventory must not use a signing keystore"
+}
+
 android {
     namespace = "com.silentexec.android"
     compileSdk = 35
@@ -56,7 +61,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (unsignedReleaseInventory) null else signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

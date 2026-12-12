@@ -77,7 +77,7 @@ jobs:
         run: |
           set -euo pipefail
           env -u ANDROID_KEYSTORE_PATH -u ANDROID_KEYSTORE_PASSWORD -u ANDROID_KEY_ALIAS -u ANDROID_KEY_PASSWORD \
-            ./gradlew :app:assembleRelease --no-daemon --console=plain
+            ./gradlew :app:assembleRelease -PsilentexecUnsignedInventory=true --no-daemon --console=plain
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           tool="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           test -n "$tool" && test -x "$tool"
