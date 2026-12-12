@@ -358,7 +358,7 @@ jobs:
           timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
             -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
-          grep -Fx 'OK (23 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
+          grep -Fx 'OK (24 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
           for test_name in reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess visibleStopCancelsAnIsolatedInFlightFakeAction activeFixtureReturnsFromHomeAndCanStillBeStopped activityRecreationStopsTaskWithoutReplayingTheNextStep dependentStepsRecoverFromMissingTargetAndReadFixtureResult textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl permissionsExplainScreenControlAndCanBeSkipped voiceTranscriptJoinsAnEditableDraftWithoutSending engineSetupShowsMissingModelsWithoutSelectingAProvider sampledImageAttachmentRespectsOutputDimensions oversizedImageStreamIsRejectedBeforeDecode pdfExtractionBoundsTextAndReportsPageLimit oversizedPdfIsRejectedBeforeParsing; do
             grep -Fx "INSTRUMENTATION_STATUS: test=$test_name" "$RUNNER_TEMP/silentexec-instrumentation.txt"
           done

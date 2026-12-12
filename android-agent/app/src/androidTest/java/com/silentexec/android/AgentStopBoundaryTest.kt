@@ -85,6 +85,37 @@ class AgentStopBoundaryTest {
         assertTrue(terminal is AgentTraceEvent.Finished && terminal.source == AgentCompletionSource.SIMULATED_REPLY)
     }
 
+    @Test
+    fun absentIdOnUnchangedScreenIsNotDispatched() {
+        val actions = mutableListOf<ActionType>()
+        val events = mutableListOf<AgentTraceEvent>()
+        var decisions = 0
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            observer = ScreenObserver {
+                ScreenObservation("fixture", listOf("2:Current target(btn)"), indexedTargets = setOf(2))
+            },
+            verifiedPerformer = { command, _ ->
+                actions.add(command.action)
+                ActionExecutionResult.Success("fixture", verified = true)
+            },
+            customDecider = { prompt ->
+                when (++decisions) {
+                    1 -> """{"action":"tap","id":7}"""
+                    2 -> {
+                        assertTrue(prompt.contains("That element ID is not in the current observation"))
+                        """{"action":"reply","target":"fixture recovered"}"""
+                    }
+                    else -> error("Unexpected extra planning step")
+                }
+            },
+            maxSteps = 2,
+            settleDelayMs = 0L
+        ).run("Inspect the current test screen") { events.add(it) }
+        assertEquals(listOf(ActionType.REPLY), actions)
+        assertTrue(events.last() is AgentTraceEvent.Finished)
+    }
+
     private fun terminalFor(json: String, result: ActionExecutionResult): AgentTraceEvent {
         val events = mutableListOf<AgentTraceEvent>()
         var dispatches = 0

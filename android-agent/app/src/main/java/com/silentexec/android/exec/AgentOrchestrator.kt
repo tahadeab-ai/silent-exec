@@ -32,7 +32,8 @@ import java.util.concurrent.atomic.AtomicReference
 data class ScreenObservation(
     val packageName: String,
     val elements: List<String>,
-    val signatureHash: String = "$packageName|${elements.joinToString("\n")}".hashCode().toString()
+    val signatureHash: String = "$packageName|${elements.joinToString("\n")}".hashCode().toString(),
+    val indexedTargets: Set<Int>? = null
 )
 
 fun interface ScreenObserver {
@@ -482,24 +483,32 @@ class AgentOrchestrator(
                 return
             }
 
-            // A numeric element ID is local to the observation used for planning.
-            if ((cmd.action == ActionType.UI_CLICK || cmd.action == ActionType.UI_TYPE) &&
-                OBSERVATION_ELEMENT_ID.matches(cmd.target.orEmpty().trim())
-            ) {
+            // Numeric IDs are local to the exact observation used for planning.
+            val indexedTarget = if (cmd.action == ActionType.UI_CLICK || cmd.action == ActionType.UI_TYPE) {
+                OBSERVATION_ELEMENT_ID.matchEntire(cmd.target.orEmpty().trim())
+            } else {
+                null
+            }
+            if (indexedTarget != null) {
                 val dispatchObs = observer.observe()
                 if (isCancelled) {
                     onEvent(AgentTraceEvent.Cancelled)
                     return
                 }
-                if (dispatchObs.packageName != beforeObs.packageName || dispatchObs.elements != beforeObs.elements) {
+                val id = indexedTarget.groupValues[1].toIntOrNull()
+                val screenChanged = dispatchObs.packageName != beforeObs.packageName ||
+                    dispatchObs.elements != beforeObs.elements || dispatchObs.indexedTargets != beforeObs.indexedTargets
+                val isUnknownId = id == null || beforeObs.indexedTargets?.contains(id) == false
+                if (screenChanged || isUnknownId) {
                     pendingPlanQueue.clear()
                     consecutiveRecoveryTurns++
                     recoveryStage = 0
-                    lastScreenChanged = true
-                    recoveryDirective = "The screen changed before dispatch. Choose a fresh target from the latest UI."
-                    stepHistory.add("Step $step: discarded stale UI target before dispatch")
+                    lastScreenChanged = screenChanged
+                    val reason = if (screenChanged) "The screen changed before dispatch." else "That element ID is not in the current observation."
+                    recoveryDirective = "$reason Choose a fresh target from the latest UI."
+                    stepHistory.add("Step $step: discarded invalid UI target before dispatch")
                     if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
-                        onEvent(AgentTraceEvent.Failed("Screen kept changing before action; no stale action was dispatched.", step = step))
+                        onEvent(AgentTraceEvent.Failed("No current UI target could be safely used; no invalid action was dispatched.", step = step))
                         return
                     }
                     continue
@@ -843,7 +852,7 @@ class AgentOrchestrator(
             "Recovery 4 (Shizuku/alternate): Use open_app, alternate element, or Shizuku fallback."
         )
 
-        private val OBSERVATION_ELEMENT_ID = Regex("#?[0-9]+")
+        private val OBSERVATION_ELEMENT_ID = Regex("""^\[?#?([0-9]+)]?$""")
 
         private val UI_TRANSITION_ACTIONS = setOf(
             ActionType.UI_CLICK,
@@ -927,7 +936,7 @@ class AgentOrchestrator(
         fun defaultObserver(): ScreenObserver = ScreenObserver {
             val svc = SilentExecAccessibilityService.get()
             if (svc == null) {
-                ScreenObservation(packageName = "", elements = emptyList())
+                ScreenObservation(packageName = "", elements = emptyList(), indexedTargets = emptySet())
             } else {
                 var pkg = svc.activePackageName()
                 var compressed = svc.extractCompressedUiTree()
@@ -962,14 +971,17 @@ class AgentOrchestrator(
                         )
                         return@ScreenObserver ScreenObservation(
                             packageName = pkg,
-                            elements = compact.nodeMap.values.map { it.formatUltraCompact() }
+                            elements = compact.nodeMap.values.map { it.formatUltraCompact() },
+                            // These fallback IDs are not backed by the live compressed executor map.
+                            indexedTargets = emptySet()
                         )
                     }
                 }
                 val compact = TreeCompressor.compressElementsForAgent(compressed)
                 ScreenObservation(
                     packageName = pkg,
-                    elements = compact.nodeMap.values.map { it.formatUltraCompact() }
+                    elements = compact.nodeMap.values.map { it.formatUltraCompact() },
+                    indexedTargets = compact.nodeMap.keys
                 )
             }
         }
