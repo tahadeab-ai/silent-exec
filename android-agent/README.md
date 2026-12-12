@@ -43,4 +43,4 @@ On Windows, use the Gradle wrapper batch file. The Android emulator workflow use
 
 Emulator evidence covers bilingual onboarding, Arabic permission setup at 130% text size, an editable synthetic voice draft, local attachment and Markdown fixtures, and Stop on a synthetic in-flight task after returning from Home. These checks do not prove live-model task success, microphone quality, TalkBack coverage, a performance improvement, or a new signed APK. The source version remains `6.7.0`; the recovery branch is not a new release.
 
-See [Android contributions](CONTRIBUTING.md) and the repository's [MIT license](../LICENSE). Bundled dependencies and model files have separate rights and notice requirements.
+See the [Android security policy](SECURITY.md), [contribution guide](CONTRIBUTING.md), and repository [MIT license](../LICENSE). Bundled dependencies and model files have separate rights and notice requirements.
