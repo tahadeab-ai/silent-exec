@@ -53,7 +53,7 @@ class LocalModelAgentFixtureTest {
                 observer = ScreenObserver {
                     if (details) observedDetails = true
                     val nodes = if (details) listOf("[2] t:Sample code $marker") else listOf("[1] b:Open sample")
-                    ScreenObservation("isolated.fixture", nodes)
+                    ScreenObservation("isolated.fixture", nodes, indexedTargets = setOf(if (details) 2 else 1))
                 },
                 verifiedPerformer = { command, _ ->
                     // Allowlisted in-memory fixture only. No Android or network actions are dispatched.
