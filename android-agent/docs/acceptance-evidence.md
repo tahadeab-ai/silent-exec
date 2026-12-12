@@ -55,6 +55,12 @@ At `d9319a0279ff32aa02ac5cf2280969418c70758d` the [Android JVM and ARM64 checks]
 
 The test harness also includes a permission-free parser-to-executor fixture for a synthetic local `reply`. This checks only existing local dispatch and returned content, not model or GUI automation; record its run evidence separately once verified.
 
+## Voice cancellation evidence
+
+- The [JVM coverage](https://github.com/tahadeab-ai/silent-exec/actions/runs/48951360956) includes `VoiceCaptureFenceTest.delayedFinalCannotSubmitAfterClosing` and `latestCaptureAcceptsOnlyOneFinal`. It tests synthetic callbacks, not Android's installed speech provider.
+- [Android instrumentation](https://github.com/tahadeab-ai/silent-exec/actions/runs/48951360952) exercised `voiceTranscriptJoinsAnEditableDraftWithoutSending` through the real Activity: a synthetic transcript appeared in the editable composer, while the message count and agent running state stayed unchanged.
+- Source inspection confirms the explicit Close handler and `MainActivity.onPause` cancel recognition and stop speech when the voice overlay is open. The full recognizer-to-UI close/background race has not been exercised with a microphone. Arabic/English recognition and TTS quality remain unmeasured.
+
 ## Permission setup evidence
 
 - [API 35 onboarding](https://github.com/tahadeab-ai/silent-exec/actions/runs/48836953252): the English screen-control explanation was visible, and tapping Not now closed the sheet with Accessibility Service disabled. This did not test granting permissions, TalkBack, or physical devices.
