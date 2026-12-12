@@ -482,6 +482,30 @@ class AgentOrchestrator(
                 return
             }
 
+            // A numeric element ID is local to the observation used for planning.
+            if ((cmd.action == ActionType.UI_CLICK || cmd.action == ActionType.UI_TYPE) &&
+                OBSERVATION_ELEMENT_ID.matches(cmd.target.orEmpty().trim())
+            ) {
+                val dispatchObs = observer.observe()
+                if (isCancelled) {
+                    onEvent(AgentTraceEvent.Cancelled)
+                    return
+                }
+                if (dispatchObs.packageName != beforeObs.packageName || dispatchObs.elements != beforeObs.elements) {
+                    pendingPlanQueue.clear()
+                    consecutiveRecoveryTurns++
+                    recoveryStage = 0
+                    lastScreenChanged = true
+                    recoveryDirective = "The screen changed before dispatch. Choose a fresh target from the latest UI."
+                    stepHistory.add("Step $step: discarded stale UI target before dispatch")
+                    if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
+                        onEvent(AgentTraceEvent.Failed("Screen kept changing before action; no stale action was dispatched.", step = step))
+                        return
+                    }
+                    continue
+                }
+            }
+
             // 4. Act
             val actStartMs = System.currentTimeMillis()
             val execResult = executeCommand(cmd, approval)
@@ -818,6 +842,8 @@ class AgentOrchestrator(
             "Recovery 3 (scroll/back): Scroll down/up to reveal target, or press back if stuck.",
             "Recovery 4 (Shizuku/alternate): Use open_app, alternate element, or Shizuku fallback."
         )
+
+        private val OBSERVATION_ELEMENT_ID = Regex("#?[0-9]+")
 
         private val UI_TRANSITION_ACTIONS = setOf(
             ActionType.UI_CLICK,

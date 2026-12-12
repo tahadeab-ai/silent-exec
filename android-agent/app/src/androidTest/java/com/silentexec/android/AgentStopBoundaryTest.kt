@@ -46,6 +46,45 @@ class AgentStopBoundaryTest {
         assertTrue(terminal is AgentTraceEvent.Failed && terminal.message.contains("fixture reply rejected"))
     }
 
+    @Test
+    fun changedScreenDiscardsOldElementIdAndReplansBeforeDispatch() {
+        val targets = mutableListOf<String>()
+        val events = mutableListOf<AgentTraceEvent>()
+        var screenChanged = false
+        var decisions = 0
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            observer = ScreenObserver {
+                if (screenChanged) ScreenObservation("fixture", listOf("[2] b:Current target"))
+                else ScreenObservation("fixture", listOf("[1] b:Expired target"))
+            },
+            verifiedPerformer = { command, _ ->
+                if (command.action == ActionType.UI_CLICK) targets.add(command.target.orEmpty())
+                ActionExecutionResult.Success("fixture", verified = true)
+            },
+            customDecider = { prompt ->
+                when (++decisions) {
+                    1 -> {
+                        screenChanged = true
+                        """{"action":"tap","id":1}"""
+                    }
+                    2 -> {
+                        assertTrue(prompt.contains("Choose a fresh target from the latest UI"))
+                        """{"action":"tap","id":2}"""
+                    }
+                    3 -> """{"action":"reply","target":"fixture complete"}"""
+                    else -> error("Unexpected extra planning step")
+                }
+            },
+            maxSteps = 3,
+            settleDelayMs = 0L
+        ).run("Select the current test item") { events.add(it) }
+        assertEquals(listOf("#2"), targets)
+        assertEquals(listOf(2, 3), events.filterIsInstance<AgentTraceEvent.Acted>().map { it.step })
+        val terminal = events.last()
+        assertTrue(terminal is AgentTraceEvent.Finished && terminal.source == AgentCompletionSource.SIMULATED_REPLY)
+    }
+
     private fun terminalFor(json: String, result: ActionExecutionResult): AgentTraceEvent {
         val events = mutableListOf<AgentTraceEvent>()
         var dispatches = 0
