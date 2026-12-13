@@ -84,9 +84,41 @@ jobs:
           apk="$RUNNER_TEMP/android-candidate-signed.apk"
           test "$("$analyzer" manifest version-name "$apk")" = 6.7.1
           test "$("$analyzer" manifest version-code "$apk")" = 33
+          # Only expose tool version, safe output structure, and record counts.
+          # No certificate subject fields or raw signer output leave this job.
+          "$PREFLIGHT_APKSIGNER" version
+          for mode in terse verbose; do
+            opts=(--print-certs)
+            if [[ "$mode" == verbose ]]; then opts+=(--verbose); fi
+            "$PREFLIGHT_APKSIGNER" verify "${opts[@]}" "$apk" > "$RUNNER_TEMP/android-apksigner-$mode.txt"
+            python3 - "$mode" "$RUNNER_TEMP/android-apksigner-$mode.txt" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          mode, path = sys.argv[1:]
+          lines = Path(path).read_text(encoding="utf-8").splitlines()
+          signer_counts = [line.strip() for line in lines if re.fullmatch(r"Number of signers: \d+", line.strip())]
+          digests = [line for line in lines if "certificate sha-256 digest:" in line.lower()]
+          widths = [len(re.sub(r"[^0-9a-fA-F]", "", line.split(":", 1)[1])) for line in digests]
+          signer_prefixes = [line.split(" certificate", 1)[0].strip() for line in digests]
+          safe_prefixes = [
+              "numbered" if re.fullmatch(r"Signer #\d+", prefix) else
+              "SDK-scoped" if prefix.startswith("Signer (minSdkVersion=") else
+              "source stamp" if prefix == "Source Stamp Signer" else
+              "<unrecognized certificate record>"
+              for prefix in signer_prefixes
+          ]
+          ascii_layout = all(line == line.lstrip() for line in digests)
+          print(f"apksigner {mode}: signer counts={signer_counts}, certificate record lengths={widths}, "
+                f"labels={safe_prefixes}, unindented={ascii_layout}")
+          PY
+          done
           python3 android-agent/tools/verify_release_apk.py "$apk" --apksigner "$PREFLIGHT_APKSIGNER" --apkanalyzer "$analyzer"
           echo "Verified version 6.7.1 (33) built from $(git rev-parse HEAD). No APK uploaded."
       - name: Remove temporary APKs
         if: always()
         shell: bash
-        run: rm -f -- "$RUNNER_TEMP/android-candidate-unsigned.apk" "$RUNNER_TEMP/android-candidate-signed.apk"
+        run: |
+          rm -f -- "$RUNNER_TEMP/android-candidate-unsigned.apk" "$RUNNER_TEMP/android-candidate-signed.apk" \
+            "$RUNNER_TEMP/android-apksigner-terse.txt" "$RUNNER_TEMP/android-apksigner-verbose.txt"
