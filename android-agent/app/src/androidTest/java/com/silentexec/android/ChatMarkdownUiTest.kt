@@ -104,6 +104,32 @@ class VoiceOverlayUiTest {
 
 class ChatMarkdownUiTest {
     @Test
+    fun imageStarterOffersTextExtractionInBothLanguages() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val arabic = mutableStateOf(false)
+        val draft = java.util.concurrent.atomic.AtomicReference("")
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                        com.silentexec.android.ui.screens.EmptyChatStarterGrid(arabic.value) { draft.set(it) }
+                    }
+                }
+            }
+            tap(inst, awaitText(inst, context.packageName, "Read image text"))
+            assertTrue(draft.get().contains("If no text was extracted"))
+            inst.runOnMainSync { arabic.value = true }
+            tap(inst, awaitText(inst, context.packageName, "قراءة نص صورة"))
+            assertTrue(draft.get().contains("إذا لم يُستخرج نص"))
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
     fun runningAgentMissionLabelsPreviewSeparatelyFromExecution() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext

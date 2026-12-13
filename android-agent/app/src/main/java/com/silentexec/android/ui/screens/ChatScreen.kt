@@ -1141,7 +1141,7 @@ private fun groupSessionsByDate(
 }
 
 @Composable
-private fun EmptyChatStarterGrid(
+internal fun EmptyChatStarterGrid(
     isArabic: Boolean,
     onPickStarter: (String) -> Unit
 ) {
@@ -1195,12 +1195,12 @@ private fun EmptyChatStarterGrid(
             )
             StarterCard(
                 icon = Icons.Default.Image,
-                title = if (isArabic) "تحليل صورة" else "Analyze an image",
-                subtitle = if (isArabic) "قراءة النصوص والمحتوى" else "OCR & visual insights",
+                title = if (isArabic) "قراءة نص صورة" else "Read image text",
+                subtitle = if (isArabic) "استخراج النص الظاهر" else "Extract visible text",
                 onClick = {
                     onPickStarter(
-                        if (isArabic) "اقرأ النص والمحتوى في الصورة المرفقة واشرحه بوضوح."
-                        else "Extract and explain all text and details from the attached image."
+                        if (isArabic) "لخّص النص المستخرج من الصورة المرفقة. إذا لم يُستخرج نص، أخبرني."
+                        else "Summarize the extracted text from my attached image. If no text was extracted, tell me."
                     )
                 },
                 modifier = Modifier.weight(1f)
