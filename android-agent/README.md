@@ -37,10 +37,10 @@ For ARM64 development use JDK 17, Android SDK 35, NDK `27.3.13750724`, and the c
 python3 -m unittest discover -s tools -p test_verify_release_apk.py -v
 ```
 
-On Windows, use the Gradle wrapper batch file. The Android emulator workflow uses an isolated x86_64 debug build with synthetic input and screen control disabled. See the [source audit](docs/recovery-audit.md), [acceptance evidence](docs/acceptance-evidence.md), [verification guide](docs/recovery-verification.md), and [release checklist](docs/release-checklist.md).
+On Windows, use the Gradle wrapper batch file. The Android emulator workflow uses an isolated x86_64 debug build with synthetic input and screen control disabled. See the [source audit](docs/recovery-audit.md), [acceptance evidence](docs/acceptance-evidence.md), [verification guide](docs/recovery-verification.md), [release checklist](docs/release-checklist.md), and [v6.8 acceptance checklist](../docs/android/v6.8-acceptance.md).
 
 ## What is verified
 
-Emulator evidence covers bilingual onboarding, Arabic permission setup at 130% text size, an editable synthetic voice draft, local attachment and Markdown fixtures, and Stop on a synthetic in-flight task after returning from Home. These checks do not prove live-model task success, microphone quality, TalkBack coverage, a performance improvement, or a new signed APK. The source version remains `6.7.0`; the recovery branch is not a new release.
+Emulator evidence covers bilingual onboarding, Arabic permission setup at 130% text size, an editable synthetic voice draft, local attachment and Markdown fixtures, and Stop on a synthetic in-flight task after returning from Home. These checks do not prove live-model task success, microphone quality, TalkBack coverage, a performance improvement, or a new signed APK. This development branch still declares `6.7.1` (33); it does not publish a v6.8 update.
 
 See the [Android security policy](SECURITY.md), [contribution guide](CONTRIBUTING.md), and repository [MIT license](../LICENSE). Bundled dependencies and model files have separate rights and notice requirements.
