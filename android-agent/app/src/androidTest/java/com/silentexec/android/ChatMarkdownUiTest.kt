@@ -391,6 +391,27 @@ class ChatComposerImeUiTest {
     fun composerControlsStayAboveVisibleKeyboardAndDraftSurvivesDismissal() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
+        val prefs = context.getSharedPreferences(AppSettings.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        val savedLanguage = prefs.getString(AppSettings.KEY_LANGUAGE, null)
+        val savedLocales = AppCompatDelegate.getApplicationLocales()
+        try {
+            for (arabic in listOf(false, true)) {
+                val language = if (arabic) "ar" else "en"
+                assertTrue(prefs.edit().putString(AppSettings.KEY_LANGUAGE, language).commit())
+                inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(language)) }
+                verifyLocale(inst, arabic)
+            }
+        } finally {
+            val restore = prefs.edit()
+            if (savedLanguage == null) restore.remove(AppSettings.KEY_LANGUAGE)
+            else restore.putString(AppSettings.KEY_LANGUAGE, savedLanguage)
+            assertTrue(restore.commit())
+            inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(savedLocales) }
+        }
+    }
+
+    private fun verifyLocale(inst: Instrumentation, arabic: Boolean) {
+        val context = inst.targetContext
         val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val draft = "IME fixture 68"
@@ -420,91 +441,89 @@ class ChatComposerImeUiTest {
             return null
         }
         try {
-            for (arabic in listOf(false, true)) {
-                inst.runOnMainSync {
-                    val state = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
-                    vm[0] = state
-                    state.uiState.showPermissionsHub = false
-                    state.uiState.activeTab = AgentTab.CHAT
-                    state.uiState.isArabic = arabic
-                    state.chatState.isAgentMode = false
-                    state.chatState.composerText = draft
-                }
-                val models = if (arabic) "النماذج" else "Models"
-                val modelTabVisible = {
-                    find { it.text?.toString() == models || it.contentDescription?.toString() == models } != null
-                }
-                // Start each language with a closed keyboard. Let the localized navigation
-                // and its accessibility nodes settle before looking up the composer.
-                inst.runOnMainSync {
-                    androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-                        .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
-                }
-                val baselineDeadline = SystemClock.uptimeMillis() + 10_000
-                while ((keyboardTop() != null || !modelTabVisible()) &&
-                    SystemClock.uptimeMillis() < baselineDeadline) SystemClock.sleep(120)
-                assertTrue("Pre-IME baseline (Arabic=$arabic, keyboardTop=${keyboardTop()}): navigation must be visible",
-                    keyboardTop() == null && modelTabVisible())
-                Log.i("ComposerImeFixture", "Baseline ready (Arabic=$arabic)")
-                val editableLabel = awaitText(inst, context.packageName, draft)
-                val editable = generateSequence(editableLabel) { it.parent }.firstOrNull { it.isEditable }
-                    ?: find { it.isEditable && it.text?.toString() == draft }
-                    ?: error("Synthetic draft was not exposed as an editable field")
-                tap(inst, editable, sync = false)
-                val labels = if (arabic) listOf("إرسال", "إدخال صوتي", "إرفاق ملف أو صورة")
-                    else listOf("Send", "Voice input", "Attach file or image")
-                val deadline = SystemClock.uptimeMillis() + 12_000
-                var allAbove = false
-                var lastGeometry = ""
-                val minimumTargetPx = 48 * context.resources.displayMetrics.density
-                while (SystemClock.uptimeMillis() < deadline) {
-                    val top = keyboardTop()
-                    val draftField = find { it.isEditable && it.text?.toString() == draft }
-                    val buttons = labels.map { label ->
-                        val named = find { it.contentDescription?.toString() == label }
-                        generateSequence(named) { it.parent }.firstOrNull {
-                            it.packageName?.toString() == context.packageName && it.isVisibleToUser &&
-                                it.isEnabled && it.isClickable
-                        }
-                    }
-                    val nav = find { it.text?.toString() == models || it.contentDescription?.toString() == models }
-                    val controls = buttons + draftField
-                    val boundsByControl = controls.map { node -> node?.let { target -> Rect().also(target::getBoundsInScreen) } }
-                    lastGeometry = "keyboardTop=$top navigationVisible=${nav != null} bounds=$boundsByControl"
-                    val targetsLargeEnough = boundsByControl.take(labels.size).all {
-                        it != null && it.width() + 2 >= minimumTargetPx && it.height() + 2 >= minimumTargetPx
-                    }
-                    if (top != null && nav == null && targetsLargeEnough && controls.all { node ->
-                            val bounds = Rect()
-                            node?.getBoundsInScreen(bounds)
-                            node != null && !bounds.isEmpty && bounds.bottom <= top + 2
-                        }) {
-                        allAbove = true
-                        break
-                    }
-                    SystemClock.sleep(150)
-                }
-                assertTrue("IME/48dp composer check (Arabic=$arabic): $lastGeometry", allAbove)
-                Log.i("ComposerImeFixture", "Keyboard and composer verified (Arabic=$arabic): $lastGeometry")
-                if (InstrumentationRegistry.getArguments().getString("captureUiEvidence") == "true") {
-                    val screenshot = checkNotNull(inst.uiAutomation.takeScreenshot())
-                    try {
-                        val name = if (arabic) "composer-ime-ar.png" else "composer-ime-en.png"
-                        File(context.filesDir, name).outputStream().use {
-                            check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
-                        }
-                    } finally {
-                        screenshot.recycle()
-                    }
-                }
-                assertTrue(inst.uiAutomation.performGlobalAction(
-                    android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
-                val hideDeadline = SystemClock.uptimeMillis() + 8_000
-                while (keyboardTop() != null && SystemClock.uptimeMillis() < hideDeadline) SystemClock.sleep(100)
-                assertEquals("Back should dismiss the keyboard", null, keyboardTop())
-                awaitText(inst, context.packageName, models)
-                inst.runOnMainSync { assertEquals(draft, checkNotNull(vm[0]).chatState.composerText) }
+            inst.runOnMainSync {
+                val state = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                vm[0] = state
+                state.uiState.showPermissionsHub = false
+                state.uiState.activeTab = AgentTab.CHAT
+                assertEquals("Persisted fixture locale must drive UI state", arabic, state.uiState.isArabic)
+                state.chatState.isAgentMode = false
+                state.chatState.composerText = draft
             }
+            val models = if (arabic) "النماذج" else "Models"
+            val modelTabVisible = {
+                find { it.text?.toString() == models || it.contentDescription?.toString() == models } != null
+            }
+            // Start each language with a closed keyboard. Let the localized navigation
+            // and its accessibility nodes settle before looking up the composer.
+            inst.runOnMainSync {
+                androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                    .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+            }
+            val baselineDeadline = SystemClock.uptimeMillis() + 10_000
+            while ((keyboardTop() != null || !modelTabVisible()) &&
+                SystemClock.uptimeMillis() < baselineDeadline) SystemClock.sleep(120)
+            assertTrue("Pre-IME baseline (Arabic=$arabic, keyboardTop=${keyboardTop()}): navigation must be visible",
+                keyboardTop() == null && modelTabVisible())
+            Log.i("ComposerImeFixture", "Baseline ready (Arabic=$arabic)")
+            val editableLabel = awaitText(inst, context.packageName, draft)
+            val editable = generateSequence(editableLabel) { it.parent }.firstOrNull { it.isEditable }
+                ?: find { it.isEditable && it.text?.toString() == draft }
+                ?: error("Synthetic draft was not exposed as an editable field")
+            tap(inst, editable, sync = false)
+            val labels = if (arabic) listOf("إرسال", "إدخال صوتي", "إرفاق ملف أو صورة")
+                else listOf("Send", "Voice input", "Attach file or image")
+            val deadline = SystemClock.uptimeMillis() + 12_000
+            var allAbove = false
+            var lastGeometry = ""
+            val minimumTargetPx = 48 * context.resources.displayMetrics.density
+            while (SystemClock.uptimeMillis() < deadline) {
+                val top = keyboardTop()
+                val draftField = find { it.isEditable && it.text?.toString() == draft }
+                val buttons = labels.map { label ->
+                    val named = find { it.contentDescription?.toString() == label }
+                    generateSequence(named) { it.parent }.firstOrNull {
+                        it.packageName?.toString() == context.packageName && it.isVisibleToUser &&
+                            it.isEnabled && it.isClickable
+                    }
+                }
+                val nav = find { it.text?.toString() == models || it.contentDescription?.toString() == models }
+                val controls = buttons + draftField
+                val boundsByControl = controls.map { node -> node?.let { target -> Rect().also(target::getBoundsInScreen) } }
+                lastGeometry = "keyboardTop=$top navigationVisible=${nav != null} bounds=$boundsByControl"
+                val targetsLargeEnough = boundsByControl.take(labels.size).all {
+                    it != null && it.width() + 2 >= minimumTargetPx && it.height() + 2 >= minimumTargetPx
+                }
+                if (top != null && nav == null && targetsLargeEnough && controls.all { node ->
+                        val bounds = Rect()
+                        node?.getBoundsInScreen(bounds)
+                        node != null && !bounds.isEmpty && bounds.bottom <= top + 2
+                    }) {
+                    allAbove = true
+                    break
+                }
+                SystemClock.sleep(150)
+            }
+            assertTrue("IME/48dp composer check (Arabic=$arabic): $lastGeometry", allAbove)
+            Log.i("ComposerImeFixture", "Keyboard and composer verified (Arabic=$arabic): $lastGeometry")
+            if (InstrumentationRegistry.getArguments().getString("captureUiEvidence") == "true") {
+                val screenshot = checkNotNull(inst.uiAutomation.takeScreenshot())
+                try {
+                    val name = if (arabic) "composer-ime-ar.png" else "composer-ime-en.png"
+                    File(context.filesDir, name).outputStream().use {
+                        check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                } finally {
+                    screenshot.recycle()
+                }
+            }
+            assertTrue(inst.uiAutomation.performGlobalAction(
+                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+            val hideDeadline = SystemClock.uptimeMillis() + 8_000
+            while (keyboardTop() != null && SystemClock.uptimeMillis() < hideDeadline) SystemClock.sleep(100)
+            assertEquals("Back should dismiss the keyboard", null, keyboardTop())
+            awaitText(inst, context.packageName, models)
+            inst.runOnMainSync { assertEquals(draft, checkNotNull(vm[0]).chatState.composerText) }
         } finally {
             inst.runOnMainSync {
                 vm[0]?.chatState?.composerText = ""
