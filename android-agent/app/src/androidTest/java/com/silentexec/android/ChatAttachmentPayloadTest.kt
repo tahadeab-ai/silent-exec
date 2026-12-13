@@ -114,6 +114,52 @@ class ChatAttachmentPayloadTest {
     }
 
     @Test
+    fun mixedPdfOcrPreservesNativeTextAndReportsPagesWithoutText() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("silentexec-mixed-pdf-", ".pdf", context.cacheDir)
+        PDFBoxResourceLoader.init(context)
+        try {
+            PDDocument().use { document ->
+                repeat(12) { index ->
+                    val page = PDPage()
+                    document.addPage(page)
+                    if (index == 0 || index == 10) {
+                        PDPageContentStream(document, page).use { stream ->
+                            stream.beginText()
+                            stream.setFont(PDType1Font.HELVETICA, 12f)
+                            stream.newLineAtOffset(48f, 680f)
+                            if (index == 0) {
+                                repeat(7) {
+                                    stream.showText("Native introduction and selectable content")
+                                    stream.newLineAtOffset(0f, -14f)
+                                }
+                            } else {
+                                stream.showText("Native appendix after the OCR page budget")
+                            }
+                            stream.endText()
+                        }
+                    }
+                }
+                document.save(file)
+            }
+            var requestedPages = emptyList<Int>()
+            val extracted = AttachmentExtractor.extractDocument(context, Uri.fromFile(file), 2000) { _, pages ->
+                requestedPages = pages
+                mapOf(1 to "Synthetic scanned marker", 8 to "Last eligible scan")
+            }.getOrThrow()
+            val text = extracted.extractedText.orEmpty()
+            assertEquals((1..8).toList(), requestedPages)
+            assertTrue(text.indexOf("Native introduction") in 0 until text.indexOf("[Page 2 · OCR]"))
+            assertTrue(text.contains("Synthetic scanned marker"))
+            assertTrue(text.indexOf("Last eligible scan") in 0 until text.indexOf("Native appendix"))
+            assertTrue(text.contains("[Text unavailable or incomplete on PDF pages: 3, 4, 5, 6, 7, 8, 10, 12]"))
+            assertEquals(null, extracted.extractionError)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun oversizedPdfIsRejectedBeforeParsing() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val file = File.createTempFile("silentexec-large-pdf-fixture-", ".pdf", context.cacheDir)
