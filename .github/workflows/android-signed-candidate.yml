@@ -18,14 +18,14 @@ jobs:
       - name: Check out the tested Android source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: c5af5b9b675ac5f3290209e0363da010689f3fd0
+          ref: ac351ecb9ad7d181f195b63bb462702af20b8f28
           persist-credentials: false
       - name: Build an unsigned ARM64 release candidate
         shell: bash
         working-directory: android-agent
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = c5af5b9b675ac5f3290209e0363da010689f3fd0
+          test "$(git rev-parse HEAD)" = ac351ecb9ad7d181f195b63bb462702af20b8f28
           export JAVA_HOME="${JAVA_HOME_17_X64:?Hosted JDK 17 not available}"
           export PATH="$JAVA_HOME/bin:$PATH"
           python3 -m unittest discover -s tools -p test_verify_release_apk.py
@@ -143,6 +143,25 @@ jobs:
               notices = [name for name in names if notice_pattern.search(name)]
               model_assets = [name for name in assets if PurePosixPath(name).suffix.lower() in model_suffixes]
               model_digests = {name: sha256(apk, name) for name in model_assets}
+              # Verify packaged notices are byte-identical to every checked-in original.
+              notice_dir = Path("android-agent/app/src/main/assets/third-party-notices")
+              required = {
+                  "README.txt", "SilentExec-LICENSE.txt", "llama.cpp-LICENSE.txt",
+                  "PDFBox-Android-LICENSE.txt", "PDFBox-Android-NOTICE.txt",
+                  "LiteRT-LM-LICENSE.txt", "Shizuku-API-LICENSE.txt", "OpenPhoneUse-LICENSE.txt",
+              }
+              if {file.name for file in notice_dir.iterdir() if file.is_file()} != required:
+                  raise SystemExit("Expected the eight reviewed notice files at the pinned source")
+              prefix = "assets/third-party-notices/"
+              expected_notice_paths = {prefix + name for name in required}
+              embedded = [name for name in names if name.startswith(prefix) and not name.endswith("/")]
+              if set(embedded) != expected_notice_paths or len(embedded) != len(required):
+                  raise SystemExit("APK contains missing, unexpected or duplicate third-party notice entries")
+              for filename in sorted(required):
+                  original = hashlib.sha256((notice_dir / filename).read_bytes()).hexdigest()
+                  if sha256(apk, prefix + filename) != original:
+                      raise SystemExit(f"Packaged notice bytes differ: {filename}")
+              print(f"Verified {len(required)} unmodified notice files in the signed APK.")
               sizes = {name: apk.getinfo(name).file_size for name in assets}
 
           # Compare candidate model asset bytes against AAR entries already resolved
