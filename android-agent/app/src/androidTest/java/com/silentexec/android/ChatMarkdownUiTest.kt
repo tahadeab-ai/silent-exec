@@ -148,13 +148,13 @@ class ChatMarkdownUiTest {
                     }
                 }
             }
-            awaitText(inst, context.packageName, "Preview only")
+            awaitText(inst, context.packageName, "Preview only", waitForIdle = false)
             inst.runOnMainSync { fixture.isArabic = true }
-            awaitText(inst, context.packageName, "معاينة فقط")
+            awaitText(inst, context.packageName, "معاينة فقط", waitForIdle = false)
             inst.runOnMainSync { fixture.executionMode = com.silentexec.android.core.ExecutionMode.INTERACTIVE }
-            awaitText(inst, context.packageName, "قيد التنفيذ")
+            awaitText(inst, context.packageName, "قيد التنفيذ", waitForIdle = false)
             inst.runOnMainSync { fixture.isArabic = false }
-            awaitText(inst, context.packageName, "Running")
+            awaitText(inst, context.packageName, "Running", waitForIdle = false)
         } finally {
             inst.runOnMainSync { activity.finish() }
         }
@@ -721,15 +721,16 @@ private fun awaitText(
     inst: Instrumentation,
     packageName: String,
     expected: String,
-    exactAction: Boolean = false
+    exactAction: Boolean = false,
+    waitForIdle: Boolean = !exactAction
 ): AccessibilityNodeInfo {
     val ui = inst.uiAutomation
     val until = SystemClock.uptimeMillis() + 12_000L
     var activePackage = "<no active window>"
     var matchingNode = false
     var inAppNodes = 0
-    // Exact voice checks poll for the desired control, not global UI idle during animation.
-    if (!exactAction) inst.waitForIdleSync()
+    // Animated fixtures poll the visible target rather than waiting for global UI idle.
+    if (waitForIdle) inst.waitForIdleSync()
     while (SystemClock.uptimeMillis() < until) {
         val root = ui.rootInActiveWindow
         if (root != null) {
