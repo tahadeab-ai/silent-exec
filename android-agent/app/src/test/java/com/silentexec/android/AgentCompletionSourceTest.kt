@@ -23,6 +23,53 @@ import org.junit.Test
 
 class AgentCompletionSourceTest {
     @Test
+    fun cancellingDuringScreenObservationSkipsPlanningAndDispatch() {
+        val events = mutableListOf<AgentTraceEvent>()
+        lateinit var agent: AgentOrchestrator
+        agent = AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+            observer = ScreenObserver {
+                agent.cancel()
+                ScreenObservation("fixture", emptyList())
+            },
+            verifiedPerformer = { _, _ -> error("A cancelled task must not dispatch") },
+            customDecider = { error("A cancelled task must not plan") },
+            settleDelayMs = 0L
+        )
+        agent.run("Inspect the synthetic fixture") { events.add(it) }
+        assertTrue(events.last() is AgentTraceEvent.Cancelled)
+        assertTrue(events.none { it is AgentTraceEvent.Thinking || it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+    }
+
+    @Test
+    fun cancellationAfterAnActionPreventsFurtherObservationOrCompletion() {
+        val events = mutableListOf<AgentTraceEvent>()
+        var observations = 0
+        var actions = 0
+        lateinit var agent: AgentOrchestrator
+        agent = AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+            observer = ScreenObserver {
+                observations++
+                ScreenObservation("fixture", emptyList())
+            },
+            verifiedPerformer = { _, _ ->
+                actions++
+                agent.cancel()
+                ActionExecutionResult.Success("Synthetic launch accepted", verified = true)
+            },
+            customDecider = { """{"action":"open_android_app","target":"com.example.fixture","platform":"android","confidence":1.0}""" },
+            settleDelayMs = 0L
+        )
+        agent.run("Open the synthetic fixture") { events.add(it) }
+        assertEquals(1, observations)
+        assertEquals(1, actions)
+        assertTrue(events.any { it is AgentTraceEvent.Acted })
+        assertTrue(events.last() is AgentTraceEvent.Cancelled)
+        assertTrue(events.none { it is AgentTraceEvent.Finished })
+    }
+
+    @Test
     fun stalledScreenRecoveryDoesNotDispatchImplicitNavigation() {
         val screen = ScreenObservation("fixture", listOf("4:Details(btn)"),
             indexedTargets = setOf(4), clickableTargets = setOf(4))

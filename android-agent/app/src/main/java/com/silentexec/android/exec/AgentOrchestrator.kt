@@ -205,6 +205,10 @@ class AgentOrchestrator(
             // 1. Observe
             val obsStartMs = System.currentTimeMillis()
             val beforeObs = observer.observe()
+            if (isCancelled) {
+                onEvent(AgentTraceEvent.Cancelled)
+                return
+            }
             val observeMs = System.currentTimeMillis() - obsStartMs
             journal.recordCurrentScreen(beforeObs.packageName, beforeObs.elements)
             if (recoveryDirective == null && journal.stuckWarning() != null) {
@@ -221,6 +225,10 @@ class AgentOrchestrator(
 
             // 2. Plan / Reason (dequeue multi-step plan or infer with <= 2400 chars prompt)
             onEvent(AgentTraceEvent.Thinking(step))
+            if (isCancelled) {
+                onEvent(AgentTraceEvent.Cancelled)
+                return
+            }
             val compactScreen = beforeObs.elements
                 .take(TreeCompressor.MAX_AGENT_ELEMENTS)
                 .joinToString(" ")
@@ -535,12 +543,12 @@ class AgentOrchestrator(
             val execResult = executeCommand(cmd, approval)
             val actMs = System.currentTimeMillis() - actStartMs
             onEvent(AgentTraceEvent.Acted(step, cmd, execResult.toAgentActionResult()))
+            if (isCancelled) {
+                onEvent(AgentTraceEvent.Cancelled)
+                return
+            }
 
             if (searchName != null) {
-                if (isCancelled) {
-                    onEvent(AgentTraceEvent.Cancelled)
-                    return
-                }
                 if (settings.executionMode == ExecutionMode.DRY_RUN ||
                     (execResult is ActionExecutionResult.Success && execResult.detail.startsWith("DRY_RUN"))) {
                     context?.let { TaskStateStore.clear(it) }
