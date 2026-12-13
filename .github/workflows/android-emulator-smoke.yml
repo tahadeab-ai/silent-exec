@@ -362,11 +362,25 @@ jobs:
           timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
             -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest,com.silentexec.android.LauncherIconTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
-          grep -Fx 'OK (33 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
-          for test_name in reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess visibleStopCancelsAnIsolatedInFlightFakeAction activeFixtureReturnsFromHomeAndCanStillBeStopped activityRecreationStopsTaskWithoutReplayingTheNextStep dependentStepsRecoverFromMissingTargetAndReadFixtureResult textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl permissionsExplainScreenControlAndCanBeSkipped voiceTranscriptJoinsAnEditableDraftWithoutSending engineSetupShowsMissingModelsWithoutSelectingAProvider sampledImageAttachmentRespectsOutputDimensions oversizedImageStreamIsRejectedBeforeDecode pdfExtractionBoundsTextAndReportsPageLimit oversizedPdfIsRejectedBeforeParsing historyDeleteControlsIdentifyEachConversationInBothLanguages launcherIconsExposeAdaptiveLayers voiceOverlayKeepsControlsVisibleWithLongTranscript; do
+          grep -Fx 'OK (32 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
+          for test_name in reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess visibleStopCancelsAnIsolatedInFlightFakeAction activeFixtureReturnsFromHomeAndCanStillBeStopped activityRecreationStopsTaskWithoutReplayingTheNextStep dependentStepsRecoverFromMissingTargetAndReadFixtureResult textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl permissionsExplainScreenControlAndCanBeSkipped voiceTranscriptJoinsAnEditableDraftWithoutSending engineSetupShowsMissingModelsWithoutSelectingAProvider sampledImageAttachmentRespectsOutputDimensions oversizedImageStreamIsRejectedBeforeDecode pdfExtractionBoundsTextAndReportsPageLimit oversizedPdfIsRejectedBeforeParsing historyDeleteControlsIdentifyEachConversationInBothLanguages launcherIconsExposeAdaptiveLayers; do
             grep -Fx "INSTRUMENTATION_STATUS: test=$test_name" "$RUNNER_TEMP/silentexec-instrumentation.txt"
           done
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
+            exit 1
+          fi
+          assert_screen_control_off
+
+          # The voice fixture installs its own Compose content. Give it a fresh
+          # instrumentation process so earlier activities cannot own its window.
+          adb shell am force-stop com.silentexec.android.debug
+          voice_output="$RUNNER_TEMP/silentexec-voice-overlay.txt"
+          timeout 60 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+            -e class 'com.silentexec.android.VoiceOverlayUiTest#voiceOverlayKeepsControlsVisibleWithLongTranscript' "$instrumentation" \
+            | tr -d '\r' | tee "$voice_output"
+          grep -Fx 'OK (1 test)' "$voice_output"
+          grep -Fx 'INSTRUMENTATION_STATUS: test=voiceOverlayKeepsControlsVisibleWithLongTranscript' "$voice_output"
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$voice_output"; then
             exit 1
           fi
           assert_screen_control_off

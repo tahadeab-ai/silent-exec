@@ -42,7 +42,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class ChatMarkdownUiTest {
+class VoiceOverlayUiTest {
     @Test
     fun voiceOverlayKeepsControlsVisibleWithLongTranscript() {
         val inst = InstrumentationRegistry.getInstrumentation()
@@ -90,7 +90,9 @@ class ChatMarkdownUiTest {
             }
         }
     }
+}
 
+class ChatMarkdownUiTest {
     @Test
     fun historyDeleteControlsIdentifyEachConversationInBothLanguages() {
         val inst = InstrumentationRegistry.getInstrumentation()
