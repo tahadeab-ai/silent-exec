@@ -15,10 +15,9 @@ class PromptFormatterTest {
     @Test
     fun compactPromptDemonstratesReplyWithoutAdvertisingExcludedActions() {
         val policy = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT
-        val replyExample = policy.lineSequence().first { it.contains("\"action\":\"reply\"") }
-        val parsed = PromptFormatter.parsePlanOrSingleAction(replyExample) as PlanOrAction.Action
-        assertEquals(ActionType.REPLY, parsed.actionCommand.action)
-        assertEquals("value read from the UI", parsed.actionCommand.target)
+        assertFalse(policy.contains("value read from the UI"))
+        assertTrue(policy.contains("action reply"))
+        assertTrue(policy.contains("open_app"))
         assertFalse(policy.contains("\"action\":\"wait\""))
         assertFalse(policy.contains("\"action\":\"web_fetch\""))
         assertTrue(policy.contains("latest UI"))

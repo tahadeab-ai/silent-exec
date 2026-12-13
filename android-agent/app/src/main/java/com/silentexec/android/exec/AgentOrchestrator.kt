@@ -51,7 +51,7 @@ fun interface ActionPerformer {
     fun perform(command: ActionCommand, mode: ExecutionMode): AgentActionResult
 }
 
-enum class AgentCompletionSource { MODEL_REPORTED, VERIFIED_REPLY, SIMULATED_REPLY }
+enum class AgentCompletionSource { MODEL_REPORTED, VERIFIED_REPLY, SIMULATED_REPLY, APP_VISIBLE, LAUNCH_PREVIEW }
 
 sealed interface AgentTraceEvent {
     data class Started(val goal: String) : AgentTraceEvent
@@ -190,6 +190,9 @@ class AgentOrchestrator(
             }
         }
 
+        // Only a complete launch command may skip inference. Never discard follow-up instructions.
+        val whatsappOnly = Regex("""(?:[اأ]فتح|شغل|open|launch)\s+(?:ال)?(?:واتس\s*[اأ]ب|whatsapp)[.!؟]?""",
+            RegexOption.IGNORE_CASE).matches(cleanGoal)
         for (step in 1..maxSteps) {
             if (isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
@@ -299,13 +302,22 @@ class AgentOrchestrator(
             val inferStartMs: Long
             val rawOutput: String
             val cmd: ActionCommand
+            if (whatsappOnly && beforeObs.packageName == "com.whatsapp" && settings.executionMode != ExecutionMode.DRY_RUN) {
+                context?.let { TaskStateStore.clear(it) }
+                onEvent(AgentTraceEvent.Finished("WhatsApp", step - 1, AgentCompletionSource.APP_VISIBLE))
+                return
+            }
             // A queued suffix was generated for one snapshot. A reused numeric ID may
             // name a different element after a transition, even if it is still clickable.
             if (pendingPlanQueue.isNotEmpty() && queuedPlanObservation?.hasSamePlanningTargets(beforeObs) != true) {
                 pendingPlanQueue.clear()
                 queuedPlanObservation = null
             }
-            if (pendingPlanQueue.isNotEmpty()) {
+            if (whatsappOnly) {
+                inferStartMs = System.currentTimeMillis()
+                cmd = ActionCommand(ActionType.OPEN_ANDROID_APP, target = "com.whatsapp", platform = Platform.ANDROID, confidence = 1.0)
+                rawOutput = ActionJson.toJson(cmd)
+            } else if (pendingPlanQueue.isNotEmpty()) {
                 inferStartMs = System.currentTimeMillis()
                 cmd = pendingPlanQueue.removeFirst()
                 rawOutput = ActionJson.toJson(cmd)
@@ -386,6 +398,11 @@ class AgentOrchestrator(
                 return
             }
 
+            if (cmd.action in setOf(ActionType.REPLY, ActionType.DONE) &&
+                cmd.target?.trim().equals("value read from the UI", ignoreCase = true)) {
+                onEvent(AgentTraceEvent.Failed("Model copied a prompt example. No result verified.", step = step))
+                return
+            }
             // Done or Reply terminates loop cleanly
             if (cmd.action == ActionType.DONE) {
                 val summary = cmd.target?.takeIf { it.isNotBlank() } ?: thought
@@ -547,6 +564,20 @@ class AgentOrchestrator(
             val execResult = executeCommand(cmd, approval)
             val actMs = System.currentTimeMillis() - actStartMs
             onEvent(AgentTraceEvent.Acted(step, cmd, execResult.toAgentActionResult()))
+
+            if (whatsappOnly) {
+                if (execResult is ActionExecutionResult.Success && execResult.detail.startsWith("DRY_RUN")) {
+                    onEvent(AgentTraceEvent.Finished("WhatsApp", step, AgentCompletionSource.LAUNCH_PREVIEW))
+                } else if (execResult is ActionExecutionResult.Success && execResult.verified &&
+                    settings.executionMode != ExecutionMode.DRY_RUN && observer.observe().packageName == "com.whatsapp") {
+                    onEvent(AgentTraceEvent.Finished("WhatsApp", step, AgentCompletionSource.APP_VISIBLE))
+                } else {
+                    onEvent(AgentTraceEvent.Failed("WhatsApp foreground not verified. " + execResult.toAgentActionResult().message, step = step))
+                    return
+                }
+                context?.let { TaskStateStore.clear(it) }
+                return
+            }
 
             // 5. Verify & Recover (do NOT advance plan step on failure)
             val verifyStartMs = System.currentTimeMillis()

@@ -24,6 +24,10 @@ enum class AgentTab {
 }
 
 internal fun AgentCompletionSource.displayLabel(isArabic: Boolean): String = when (this) {
+    AgentCompletionSource.APP_VISIBLE ->
+        if (isArabic) "تم التحقق من التطبيق المفتوح" else "Foreground app verified"
+    AgentCompletionSource.LAUNCH_PREVIEW ->
+        if (isArabic) "محاكاة فقط، لم يتم فتح التطبيق" else "Preview only · No app was opened"
     AgentCompletionSource.MODEL_REPORTED ->
         if (isArabic) "أعلن النموذج الانتهاء؛ النتيجة غير مؤكدة" else "Model reported completion; result unverified"
     AgentCompletionSource.VERIFIED_REPLY ->

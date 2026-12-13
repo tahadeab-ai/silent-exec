@@ -407,7 +407,7 @@ class AndroidActionExecutor(
         var resolvedName = target
 
         // 2. Fuzzy match application label
-        if (launchIntent == null) {
+        if (launchIntent == null && targetNorm != "com.whatsapp") {
             val match = resolveInfos.firstOrNull { ri ->
                 val label = ri.loadLabel(pm).toString().lowercase()
                 label == targetNorm || label.contains(targetNorm) || targetNorm.contains(label)

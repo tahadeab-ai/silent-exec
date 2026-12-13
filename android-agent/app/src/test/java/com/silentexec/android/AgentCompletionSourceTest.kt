@@ -23,6 +23,38 @@ import org.junit.Test
 
 class AgentCompletionSourceTest {
     @Test
+    fun arabicLaunchPreviewUsesExecutorWithoutModelAndDoesNotClaimSuccess() {
+        val events = mutableListOf<AgentTraceEvent>()
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            observer = ScreenObserver { ScreenObservation("fixture", emptyList()) },
+            verifiedPerformer = { command, mode ->
+                assertEquals(ExecutionMode.DRY_RUN, mode)
+                assertEquals(ActionType.OPEN_ANDROID_APP, command.action)
+                assertEquals("com.whatsapp", command.target)
+                ActionExecutionResult.Success("DRY_RUN simulated: open_app", verified = true)
+            },
+            customDecider = { error("Unexpected inference") },
+            settleDelayMs = 0L
+        ).run("افتح الواتساب") { events.add(it) }
+        assertEquals(AgentCompletionSource.LAUNCH_PREVIEW, (events.last() as AgentTraceEvent.Finished).source)
+    }
+
+    @Test
+    fun compoundRequestDoesNotFinishOnCopiedExample() {
+        val events = mutableListOf<AgentTraceEvent>()
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            observer = ScreenObserver { ScreenObservation("fixture", emptyList()) },
+            verifiedPerformer = { _, _ -> error("Unexpected dispatch") },
+            customDecider = { """{"action":"reply","target":"value read from the UI"}""" },
+            settleDelayMs = 0L
+        ).run("افتح الواتساب و ابحث عن احمد") { events.add(it) }
+        assertTrue(events.last() is AgentTraceEvent.Failed)
+        assertTrue(events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+    }
+
+    @Test
     fun aQueuedTapIsNotReusedWhenTheNextScreenHasTheSameId() {
         var detailsOpen = false
         var decisions = 0

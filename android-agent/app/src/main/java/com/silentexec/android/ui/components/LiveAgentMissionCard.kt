@@ -166,13 +166,16 @@ fun LiveAgentMissionCard(
                 reasons.forEachIndexed { idx, r ->
                     val res = results.firstOrNull { it.step == r.step }
                     val isCurrent = agentState.isRunning && res == null && idx == reasons.lastIndex
+                    val simulated = res?.message?.startsWith("DRY_RUN") == true
                     val statusIcon = when {
+                        simulated -> Icons.Default.RadioButtonUnchecked
                         res != null && res.success -> Icons.Default.CheckCircle
                         res != null && !res.success -> Icons.Default.ErrorOutline
                         isCurrent -> Icons.Default.Sync
                         else -> Icons.Default.RadioButtonUnchecked
                     }
                     val statusColor = when {
+                        simulated -> MaterialTheme.colorScheme.tertiary
                         res != null && res.success -> SilentExecColors.Success
                         res != null && !res.success -> SilentExecColors.Error
                         isCurrent -> MaterialTheme.colorScheme.primary
@@ -200,7 +203,7 @@ fun LiveAgentMissionCard(
                         )
                         if (res != null) {
                             Text(
-                                text = if (res.success) "✓" else "✕",
+                                text = if (simulated) (if (ar) "محاكاة" else "Preview") else if (res.success) "✓" else "✕",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = statusColor
                             )
