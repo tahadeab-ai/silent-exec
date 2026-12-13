@@ -79,6 +79,7 @@ fun SettingsScreen(
     onSetSafeMode: (Boolean) -> Unit,
     onSetStrictGbnfGrammar: (Boolean) -> Unit = {},
     contextWindowSize: Int = AppSettings.DEFAULT_CONTEXT_WINDOW_SIZE,
+    observedLocalContextSize: Int? = null,
     maxOutputTokens: Int = AppSettings.DEFAULT_MAX_OUTPUT_TOKENS,
     kvCacheQuant: String = AppSettings.DEFAULT_KV_CACHE_QUANT,
     onSetContextWindow: (Int) -> Unit = {},
@@ -150,16 +151,27 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (ar) "السياق المطلوب: $contextWindowSize رمز" else "Requested context: $contextWindowSize tokens",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        observedLocalContextSize?.let { observed ->
+                            Text(
+                                text = if (ar) "آخر سياق محلي مقاس: $observed رمز" else "Last observed local context: $observed tokens",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
-                                selected = contextWindowSize <= 4096,
+                                selected = contextWindowSize == 4096,
                                 onClick = { onSetContextWindow(4096) },
                                 label = { Text(if (ar) "السرعة (4K)" else "Speed (4K)") }
                             )
                             FilterChip(
-                                selected = contextWindowSize >= 8192,
+                                selected = contextWindowSize == 8192,
                                 onClick = { onSetContextWindow(8192) },
-                                label = { Text(if (ar) "الدقة (8K+)" else "Accuracy (8K+)") }
+                                label = { Text(if (ar) "سياق أوسع (8K)" else "Larger context (8K)") }
                             )
                         }
                     }
@@ -340,19 +352,21 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(12.dp))
                     val ctxPresets = AppSettings.CONTEXT_PRESETS
-                    val ctxIdx = ctxPresets.indexOf(contextWindowSize).let { if (it >= 0) it else 1 }
+                    val ctxIdx = ctxPresets.indices.minByOrNull { index ->
+                        kotlin.math.abs(ctxPresets[index].toLong() - contextWindowSize.toLong())
+                    } ?: 0
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (ar) "نافذة السياق (n_ctx)" else "Context Window (n_ctx)",
+                            text = if (ar) "نافذة السياق المطلوبة" else "Requested context window",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = formatCompactTokens(ctxPresets[ctxIdx]),
+                            text = formatCompactTokens(contextWindowSize),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -671,7 +685,7 @@ fun SettingsScreen(
                     )
                     LtrCodeBlock(
                         text = PerformanceMetrics.formatSummary(
-                            contextSize = contextWindowSize,
+                            contextSize = observedLocalContextSize ?: contextWindowSize,
                             kvQuant = com.silentexec.android.nlp.KvCacheQuant.fromString(kvCacheQuant)
                         )
                     )

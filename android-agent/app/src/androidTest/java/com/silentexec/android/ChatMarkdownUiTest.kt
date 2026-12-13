@@ -104,6 +104,30 @@ class VoiceOverlayUiTest {
 
 class ChatMarkdownUiTest {
     @Test
+    fun settingsDistinguishesRequestedAndObservedLocalContext() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            inst.runOnMainSync {
+                val vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.SETTINGS
+                vm.uiState.isArabic = false
+                vm.uiState.inferenceSource = InferenceSource.OFFLINE
+                vm.chatState.contextWindowSize = 32768
+                vm.chatState.activeEngineContextLimit = 4096
+            }
+            // A clamp in the runtime must not replace the user's requested setting.
+            awaitText(inst, context.packageName, "Requested context: 32768 tokens")
+            awaitText(inst, context.packageName, "Last observed local context: 4096 tokens")
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
     fun historyDeleteControlsIdentifyEachConversationInBothLanguages() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
