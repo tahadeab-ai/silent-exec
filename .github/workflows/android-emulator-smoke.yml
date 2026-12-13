@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [fix/android-product-recovery]
+    branches: [fix/android-product-recovery, feat/android-v6.8-product-overhaul]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -388,6 +388,32 @@ jobs:
           fi
           assert_screen_control_off
 
+          # Use the emulator's real soft keyboard, without any model or provider.
+          if [[ "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' ]]; then
+            original_soft_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            adb shell am force-stop com.silentexec.android.debug
+            composer_output="$RUNNER_TEMP/silentexec-composer-ime.txt"
+            composer_exit=0
+            timeout 85 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+              -e class com.silentexec.android.ChatComposerImeUiTest "$instrumentation" \
+              | tr -d '\r' | tee "$composer_output" || composer_exit=$?
+            if [[ "$original_soft_ime" == null ]]; then
+              adb shell settings delete secure show_ime_with_hard_keyboard
+            else
+              adb shell settings put secure show_ime_with_hard_keyboard "$original_soft_ime"
+            fi
+            test "$composer_exit" -eq 0
+            grep -Fx 'OK (1 test)' "$composer_output"
+            grep -Fx 'INSTRUMENTATION_STATUS: test=composerControlsStayAboveVisibleKeyboardAndDraftSurvivesDismissal' "$composer_output"
+            assert_screen_control_off
+            mkdir -p "$RUNNER_TEMP/silentexec-ui-evidence"
+            for name in composer-ime-en.png composer-ime-ar.png; do
+              timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$RUNNER_TEMP/silentexec-ui-evidence/$name"
+              test -s "$RUNNER_TEMP/silentexec-ui-evidence/$name"
+            done
+          fi
+
           # Exercise one isolated onboarding case at an enlarged system text size.
           original_scale="$(adb shell settings get system font_scale | tr -d '\r')"
           adb shell settings put system font_scale 1.30
@@ -495,7 +521,7 @@ jobs:
           print("No before/after, production, time-to-full-display, or model latency claim.")
           PY
 
-      - name: Attach synthetic permission UI screenshots
+      - name: Attach synthetic Android UI screenshots
         uses: actions/upload-artifact@v4
         with:
           name: android-permission-ui-evidence
