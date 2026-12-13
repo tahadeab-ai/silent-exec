@@ -928,11 +928,13 @@ fun ChatScreen(
                                 IconButton(
                                     onClick = { showAttachMenu = true },
                                     enabled = !chatState.isStreaming,
-                                    modifier = Modifier.size(ChatActionSize)
+                                    modifier = Modifier.size(ChatActionSize).semantics {
+                                        contentDescription = if (ar) "إرفاق ملف أو صورة" else "Attach file or image"
+                                    }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
-                                        contentDescription = if (ar) "إرفاق ملف أو صورة" else "Attach file or image",
+                                        contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(ChatActionIconSize)
                                     )
@@ -1017,11 +1019,13 @@ fun ChatScreen(
                             IconButton(
                                 onClick = onVoiceClick,
                                 enabled = !chatState.isStreaming,
-                                modifier = Modifier.size(ChatActionSize)
+                                modifier = Modifier.size(ChatActionSize).semantics {
+                                    contentDescription = if (ar) "إدخال صوتي" else "Voice input"
+                                }
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Mic,
-                                    contentDescription = if (ar) "إدخال صوتي" else "Voice input",
+                                    contentDescription = null,
                                     tint = if (agentState.isListening) SilentExecColors.Error else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(ChatActionIconSize)
                                 )
@@ -1041,11 +1045,12 @@ fun ChatScreen(
                                     shape = CircleShape,
                                     modifier = Modifier
                                         .size(ChatActionSize)
+                                        .semantics { contentDescription = if (ar) "إيقاف" else "Stop" }
                                         .springPressScale()
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Stop,
-                                        contentDescription = if (ar) "إيقاف" else "Stop",
+                                        contentDescription = null,
                                         tint = Color.White,
                                         modifier = Modifier.size(ChatActionIconSize)
                                     )
@@ -1067,11 +1072,12 @@ fun ChatScreen(
                                     shape = CircleShape,
                                     modifier = Modifier
                                         .size(ChatActionSize)
+                                        .semantics { contentDescription = if (ar) "إرسال" else "Send" }
                                         .springPressScale()
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.Send,
-                                        contentDescription = if (ar) "إرسال" else "Send",
+                                        contentDescription = null,
                                         modifier = Modifier.size(ChatActionIconSize)
                                     )
                                 }

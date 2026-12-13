@@ -447,9 +447,13 @@ class ChatComposerImeUiTest {
                 while (SystemClock.uptimeMillis() < deadline) {
                     val top = keyboardTop()
                     val draftField = find { it.isEditable && it.text?.toString() == draft }
-                    val buttons = labels.map { label -> find {
-                        it.isEnabled && it.isClickable && it.contentDescription?.toString() == label
-                    } }
+                    val buttons = labels.map { label ->
+                        val named = find { it.contentDescription?.toString() == label }
+                        generateSequence(named) { it.parent }.firstOrNull {
+                            it.packageName?.toString() == context.packageName && it.isVisibleToUser &&
+                                it.isEnabled && it.isClickable
+                        }
+                    }
                     val nav = find { it.text?.toString() == models || it.contentDescription?.toString() == models }
                     val controls = buttons + draftField
                     val boundsByControl = controls.map { node -> node?.let { target -> Rect().also(target::getBoundsInScreen) } }
