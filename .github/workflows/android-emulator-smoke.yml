@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [fix/android-product-recovery, feat/android-v6.8-product-overhaul]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'

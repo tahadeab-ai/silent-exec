@@ -1,10 +1,11 @@
 name: Release Android APK
 
 on:
-  push:
-    tags:
-      - 'v*-android'
   workflow_dispatch:
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-and-release-android:
@@ -12,6 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
 
     steps:
       - name: Checkout repository
@@ -47,6 +49,23 @@ jobs:
           fi
           echo "EXPECTED_VERSION_NAME=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
           echo "EXPECTED_VERSION_CODE=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)[[:space:]]*$/\1/p' android-agent/app/build.gradle.kts)" >> "$GITHUB_ENV"
+
+      - name: Require successful Android checks on the tagged commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit="$(git rev-parse HEAD)"
+          echo "RELEASE_COMMIT=$commit" >> "$GITHUB_ENV"
+          for workflow in android-ci.yml android-emulator-smoke.yml; do
+            runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+              -f head_sha="$commit" -f branch=main -F per_page=20)"
+            conclusion="$(jq -r '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")] | first | .conclusion // ""' <<< "$runs")"
+            if [[ "$conclusion" != success ]]; then
+              echo "The latest $workflow check on main must pass for $commit." >&2
+              exit 1
+            fi
+          done
 
       - name: Run tests and build with the existing signing identity
         working-directory: android-agent
@@ -91,24 +110,21 @@ jobs:
             > release_assets/android-verification.json
           (cd release_assets && sha256sum silent-exec-android-arm64.apk > SHA256SUMS.txt)
 
-      - name: Publish verified Android prerelease
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: "SilentExec Android ${{ github.ref_name }} (prerelease)"
-          prerelease: true
-          fail_on_unmatched_files: true
-          body: |
-            Signed ARM64 Android candidate for device validation. This is not a production-readiness claim.
-
-            The attached verification report records the package, version, signer certificate and APK checksum.
-            Install as an update without uninstalling the existing app. If Android refuses the update, stop and report the error.
-            Use the Android acceptance checklist for physical device testing and report unverified cases separately.
-
-            Source commit: ${{ github.sha }}
-          files: |
-            release_assets/silent-exec-android-arm64.apk
-            release_assets/SHA256SUMS.txt
-            release_assets/android-verification.json
+      - name: Create verified Android prerelease without replacing an existing release
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > "$RUNNER_TEMP/silentexec-release-notes.md" <<EOF
+          Signed ARM64 Android candidate for device validation. This is not a production-readiness claim.
+
+          The attached verification report records the package, version, signer certificate and APK checksum.
+          Install as an update without uninstalling the existing app. If Android refuses the update, stop and report the error.
+          Follow the Android acceptance checklist for physical-device testing and report unverified cases separately.
+
+          Source commit: $RELEASE_COMMIT
+          EOF
+          gh release create "$GITHUB_REF_NAME" \
+            release_assets/silent-exec-android-arm64.apk release_assets/SHA256SUMS.txt release_assets/android-verification.json \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "SilentExec Android $GITHUB_REF_NAME (prerelease)" --notes-file "$RUNNER_TEMP/silentexec-release-notes.md"
