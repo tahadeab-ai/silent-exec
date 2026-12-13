@@ -195,7 +195,9 @@ jobs:
           done
           if [[ "$hierarchy_ready" != 1 ]]; then
             echo 'No labelled SilentExec control was exposed'
-            adb shell dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp' || true
+            adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true
+            adb shell pidof com.silentexec.android.debug || true
+            timeout 10 "$adb_bin" -s emulator-5554 logcat -d -b crash -t 180 || true
             exit 1
           fi
           adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F 'com.silentexec.android.debug'
