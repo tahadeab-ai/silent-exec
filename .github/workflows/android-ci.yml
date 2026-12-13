@@ -43,8 +43,8 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x android-agent/gradlew
 
-      - name: Test read-only APK preflight policy
-        run: python3 -m unittest discover -s android-agent/tools -p test_verify_release_apk.py -v
+      - name: Test APK preflight and Android manifest privacy policy
+        run: python3 -m unittest discover -s android-agent/tools -p 'test_*.py' -v
 
       - name: Resolve Android release runtime dependencies (no signing)
         if: github.ref == 'refs/heads/fix/android-product-recovery' || github.event_name == 'workflow_dispatch'
