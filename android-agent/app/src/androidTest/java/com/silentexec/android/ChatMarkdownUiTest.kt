@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.os.SystemClock
 import android.os.Bundle
+import android.util.Log
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
@@ -47,6 +48,7 @@ class VoiceOverlayUiTest {
     fun voiceOverlayKeepsControlsVisibleWithLongTranscript() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
+        Log.i("VoiceOverlayFixture", "launch")
         val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val arabic = mutableStateOf(false)
@@ -69,20 +71,28 @@ class VoiceOverlayUiTest {
                     }
                 }
             }
+            Log.i("VoiceOverlayFixture", "find EN actions")
             awaitAction(inst, context.packageName, "Finish recording")
             awaitAction(inst, context.packageName, "Stop")
             awaitAction(inst, context.packageName, "Close")
+            Log.i("VoiceOverlayFixture", "find AR actions")
             inst.runOnMainSync { arabic.value = true }
             awaitAction(inst, context.packageName, "أنهِ التسجيل")
-            tap(inst, awaitAction(inst, context.packageName, "إيقاف"))
-            inst.waitForIdleSync()
+            Log.i("VoiceOverlayFixture", "tap Stop")
+            tap(inst, awaitAction(inst, context.packageName, "إيقاف"), sync = false)
+            awaitAction(inst, context.packageName, "ابدأ التحدث")
             inst.runOnMainSync {
                 assertEquals("Stop must end the synthetic listening state",
                     VoicePhase.IDLE, checkNotNull(fixtureController).state.phase)
             }
-            tap(inst, awaitAction(inst, context.packageName, "إغلاق"))
-            inst.waitForIdleSync()
-            inst.runOnMainSync { assertTrue("Closing the overlay should remain possible", closed.value) }
+            Log.i("VoiceOverlayFixture", "tap Close")
+            tap(inst, awaitAction(inst, context.packageName, "إغلاق"), sync = false)
+            val closeDeadline = SystemClock.uptimeMillis() + 4_000
+            while (!closed.value && SystemClock.uptimeMillis() < closeDeadline) {
+                SystemClock.sleep(50)
+            }
+            assertTrue("Closing the overlay should remain possible", closed.value)
+            Log.i("VoiceOverlayFixture", "controls verified")
         } finally {
             inst.runOnMainSync {
                 fixtureController?.destroy()
@@ -460,7 +470,7 @@ private fun tapPermissionSkip(
     }
 }
 
-private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo) {
+private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo, sync: Boolean = true) {
     val bounds = Rect()
     node.getBoundsInScreen(bounds)
     assertTrue("Control has no visible bounds", !bounds.isEmpty)
@@ -469,7 +479,7 @@ private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo) {
         val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
             bounds.exactCenterX(), bounds.exactCenterY(), 0)
         try {
-            assertTrue("Touch input was not delivered", inst.uiAutomation.injectInputEvent(event, true))
+            assertTrue("Touch input was not delivered", inst.uiAutomation.injectInputEvent(event, sync))
         } finally {
             event.recycle()
         }
@@ -490,7 +500,8 @@ private fun awaitText(
     var activePackage = "<no active window>"
     var matchingNode = false
     var inAppNodes = 0
-    inst.waitForIdleSync()
+    // Exact voice checks poll for the desired control, not global UI idle during animation.
+    if (!exactAction) inst.waitForIdleSync()
     while (SystemClock.uptimeMillis() < until) {
         val root = ui.rootInActiveWindow
         if (root != null) {

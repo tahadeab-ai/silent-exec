@@ -375,9 +375,12 @@ jobs:
           # instrumentation process so earlier activities cannot own its window.
           adb shell am force-stop com.silentexec.android.debug
           voice_output="$RUNNER_TEMP/silentexec-voice-overlay.txt"
-          timeout 60 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+          if ! timeout 60 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
             -e class 'com.silentexec.android.VoiceOverlayUiTest#voiceOverlayKeepsControlsVisibleWithLongTranscript' "$instrumentation" \
-            | tr -d '\r' | tee "$voice_output"
+            | tr -d '\r' | tee "$voice_output"; then
+            adb logcat -d -s 'VoiceOverlayFixture:I' || true
+            exit 1
+          fi
           grep -Fx 'OK (1 test)' "$voice_output"
           grep -Fx 'INSTRUMENTATION_STATUS: test=voiceOverlayKeepsControlsVisibleWithLongTranscript' "$voice_output"
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$voice_output"; then
