@@ -1,0 +1,58 @@
+name: Android Signing Certificate Preflight
+
+on:
+  push:
+    branches: [fix/android-product-recovery]
+    paths:
+      - .github/workflows/android-signing-preflight.yml
+
+permissions: {}
+
+jobs:
+  certificate:
+    if: github.repository == 'tahadeab-ai/silent-exec' && contains(github.event.head_commit.message, '[verify-android-signing]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Compare the configured release certificate against v6.7.0-android
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_ALIAS" ]]; then
+            echo '::error::Existing Android signing configuration is unavailable in this run.'
+            exit 1
+          fi
+          work="$(mktemp -d "$RUNNER_TEMP/android-cert-check.XXXXXX")"
+          trap 'rm -f -- "$work/keystore" "$work/certificate.der" "$work/keytool.txt"; rmdir -- "$work"' EXIT
+          keytool="${JAVA_HOME_17_X64:?Hosted JDK 17 not available}/bin/keytool"
+          if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$work/keystore" 2>/dev/null; then
+            echo '::error::Existing Android keystore could not be decoded.'
+            exit 1
+          fi
+          unset ANDROID_KEYSTORE_BASE64
+          if ! "$keytool" -list -v -J-Duser.language=en -J-Duser.country=US \
+              -keystore "$work/keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD \
+              -alias "$ANDROID_KEY_ALIAS" > "$work/keytool.txt" 2>&1 ||
+              ! grep -Fxq 'Entry type: PrivateKeyEntry' "$work/keytool.txt"; then
+            echo '::error::Existing Android release alias could not be verified as a signing entry.'
+            exit 1
+          fi
+          if ! "$keytool" -exportcert -keystore "$work/keystore" \
+              -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" \
+              -file "$work/certificate.der" >/dev/null 2>&1; then
+            echo '::error::Existing Android signing certificate could not be read.'
+            exit 1
+          fi
+          # Public signer certificate SHA-256 from the published v6.7.0-android ARM64 APK.
+          expected=440ee7e95d6a0d83ab05346261adf69c057c27561f60fed5b919edae8b38cd49
+          got="$(sha256sum "$work/certificate.der" | cut -d ' ' -f 1)"
+          if [[ "$got" != "$expected" ]]; then
+            echo '::error::Configured signing certificate does not match the published Android baseline.'
+            exit 1
+          fi
+          echo 'Configured release certificate matches v6.7.0-android. No APK built, signed, or uploaded.'
