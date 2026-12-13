@@ -120,6 +120,60 @@ class AgentCompletionSourceTest {
     }
 
     @Test
+    fun realReplyDeliveryDoesNotVerifyScreenEvidence() {
+        val payload = """{"action":"reply","target":"fallback","args":{"text":"FIXTURE-99"}}"""
+        var dispatches = 0
+        val events = runReplyFixture(payload, ExecutionMode.INTERACTIVE) {
+            dispatches++
+            ActionExecutionResult.Success("FIXTURE-99", verified = true)
+        }
+        assertEquals(1, dispatches)
+        val finished = events.filterIsInstance<AgentTraceEvent.Finished>().single()
+        assertEquals("FIXTURE-99", finished.summary)
+        assertEquals(AgentCompletionSource.MODEL_REPORTED, finished.source)
+    }
+
+    @Test
+    fun matchingPreviewReplyRemainsExplicitlySimulated() {
+        val events = runReplyFixture(
+            """{"action":"reply","target":"FIXTURE-72"}""",
+            ExecutionMode.DRY_RUN
+        ) { ActionExecutionResult.Success("fixture reply delivered", verified = true) }
+        val finished = events.last() as AgentTraceEvent.Finished
+        assertEquals("FIXTURE-72", finished.summary)
+        assertEquals(AgentCompletionSource.SIMULATED_REPLY, finished.source)
+    }
+
+    @Test
+    fun invalidEffectiveReplyTextNeverDispatches() {
+        for (args in listOf("""{"text":" VALUE READ FROM THE UI "}""", """{"text":" "}""", """{"text":null}""")) {
+            val events = runReplyFixture(
+                """{"action":"reply","target":"plausible fallback","args":$args}""",
+                ExecutionMode.INTERACTIVE
+            ) { error("Invalid reply must never dispatch") }
+            assertTrue(events.last() is AgentTraceEvent.Failed)
+            assertTrue(events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+        }
+    }
+
+    private fun runReplyFixture(
+        payload: String,
+        mode: ExecutionMode,
+        performer: () -> ActionExecutionResult
+    ): List<AgentTraceEvent> {
+        val events = mutableListOf<AgentTraceEvent>()
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = mode },
+            observer = ScreenObserver { ScreenObservation("fixture", listOf("4:FIXTURE-72(txt)")) },
+            verifiedPerformer = { _, _ -> performer() },
+            customDecider = { payload },
+            maxSteps = 1,
+            settleDelayMs = 0L
+        ).run("Read the result from the isolated sample") { events.add(it) }
+        return events
+    }
+
+    @Test
     fun aQueuedTapIsNotReusedWhenTheNextScreenHasTheSameId() {
         var detailsOpen = false
         var decisions = 0

@@ -23,6 +23,8 @@ import com.silentexec.android.nlp.ModelRuntimeEngine
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PlanOrAction
 import com.silentexec.android.nlp.PromptFormatter
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -357,19 +359,31 @@ class AgentOrchestrator(
                 return
             }
 
-            if (cmd.action in setOf(ActionType.REPLY, ActionType.DONE) &&
-                cmd.target?.trim().equals("value read from the UI", ignoreCase = true)) {
-                onEvent(AgentTraceEvent.Failed("Model copied a prompt example. No result verified.", step = step))
-                return
-            }
-            // Done or Reply terminates loop cleanly
+            // Done and Reply carry model claims, not proof that an action achieved its goal.
             if (cmd.action == ActionType.DONE) {
+                if (isReplyPlaceholder(cmd.target)) {
+                    onEvent(AgentTraceEvent.Failed("Model copied a prompt example. No result verified.", step = step))
+                    return
+                }
                 val summary = cmd.target?.takeIf { it.isNotBlank() } ?: thought
                 context?.let { TaskStateStore.clear(it) }
                 onEvent(AgentTraceEvent.Finished(summary, step, AgentCompletionSource.MODEL_REPORTED))
                 return
             }
             if (cmd.action == ActionType.REPLY) {
+                // Match the executor's precedence: args.text overrides target when present.
+                val textArg = (cmd.args as? JsonObject)?.get("text")
+                val replyText = (if (textArg == null) cmd.target
+                    else (textArg as? JsonPrimitive)?.takeIf { it.isString }?.content)?.trim()
+                if (replyText.isNullOrEmpty() || isReplyPlaceholder(replyText)) {
+                    val reason = if (isReplyPlaceholder(replyText)) {
+                        "Model copied a prompt example. No result verified."
+                    } else {
+                        "Model reply has no valid text. No result verified."
+                    }
+                    onEvent(AgentTraceEvent.Failed(reason, step = step))
+                    return
+                }
                 val res = executeCommand(cmd)
                 val legacyRes = res.toAgentActionResult()
                 onEvent(AgentTraceEvent.Acted(step, cmd, legacyRes))
@@ -377,12 +391,15 @@ class AgentOrchestrator(
                     isCancelled -> onEvent(AgentTraceEvent.Cancelled)
                     res is ActionExecutionResult.Success && res.verified -> {
                         context?.let { TaskStateStore.clear(it) }
+                        // Executor success confirms delivery, not the truth of the reply.
+                        // Compressed observations can contain truncated labels and resource IDs;
+                        // string equality alone is not proof that the user's goal was met.
                         val source = if (settings.executionMode == ExecutionMode.DRY_RUN) {
                             AgentCompletionSource.SIMULATED_REPLY
                         } else {
-                            AgentCompletionSource.VERIFIED_REPLY
+                            AgentCompletionSource.MODEL_REPORTED
                         }
-                        onEvent(AgentTraceEvent.Finished(cmd.target ?: res.detail, step, source))
+                        onEvent(AgentTraceEvent.Finished(replyText, step, source))
                     }
                     res is ActionExecutionResult.Success ->
                         onEvent(AgentTraceEvent.Failed("Reply could not be verified.", step = step))
@@ -696,6 +713,9 @@ class AgentOrchestrator(
             ))
         }
     }
+
+    private fun isReplyPlaceholder(text: String?): Boolean =
+        text?.trim().equals("value read from the UI", ignoreCase = true)
 
     // Reuse the same visible-target comparison for queued and immediately dispatched actions.
     private fun ScreenObservation.hasSamePlanningTargets(other: ScreenObservation): Boolean =
