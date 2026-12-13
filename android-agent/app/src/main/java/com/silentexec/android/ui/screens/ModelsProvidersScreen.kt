@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -593,8 +595,9 @@ fun ModelsProvidersScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EdgeModelCard(
+internal fun EdgeModelCard(
     model: ModelCardState,
     activeEngine: String,
     isArabic: Boolean,
@@ -610,6 +613,7 @@ private fun EdgeModelCard(
     val runtime = ModelRuntimeType.fromFilename(filename)
     val runtimeTag = if (runtime == ModelRuntimeType.LITERT_LM) "LiteRT-LM" else "GGUF"
     val displayName = catalogEntry?.displayName ?: filename
+    var confirmRemoval by remember(filename) { mutableStateOf(false) }
     val sizeMb = model.release.sizeBytes / (1024.0 * 1024.0)
     val sizeLabel = if (sizeMb >= 1000.0) {
         String.format(Locale.US, "%.2f GB", sizeMb / 1024.0)
@@ -704,102 +708,114 @@ private fun EdgeModelCard(
                 LtrCodeBlock(text = err, borderColor = SilentExecColors.Error)
             }
 
-            // Row 3: Subtle metadata on left + sleek right-aligned action button (36.dp)
-            Row(
+            Text(
+                text = metaLine,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            // Let controls wrap instead of compressing their touch targets on compact displays.
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = metaLine,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(8.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    when {
-                        model.status == DownloadStatus.DOWNLOADING -> {
-                            OutlinedButton(
-                                onClick = onPause,
-                                shape = DesignTokens.CompactButtonShape,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Text(if (isArabic) "إيقاف" else "Pause", style = MaterialTheme.typography.labelMedium)
-                            }
-                            TextButton(
-                                onClick = onCancel,
-                                modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
-                            }
+                when {
+                    model.status == DownloadStatus.DOWNLOADING -> {
+                        OutlinedButton(
+                            onClick = onPause,
+                            shape = DesignTokens.CompactButtonShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(if (isArabic) "إيقاف" else "Pause", style = MaterialTheme.typography.labelMedium)
                         }
-                        model.status == DownloadStatus.PAUSED -> {
-                            Button(
-                                onClick = onResume,
-                                shape = DesignTokens.CompactButtonShape,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Text(if (isArabic) "استئناف" else "Resume", style = MaterialTheme.typography.labelMedium)
-                            }
-                            TextButton(
-                                onClick = onCancel,
-                                modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
-                            }
+                        TextButton(
+                            onClick = onCancel,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
                         }
-                        model.isDownloaded -> {
-                            IconButton(
-                                onClick = onDelete,
-                                modifier = Modifier.size(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Delete,
-                                    contentDescription = if (isArabic) "حذف" else "Delete",
-                                    tint = SilentExecColors.Error,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Button(
-                                onClick = onActivate,
-                                enabled = !model.isActive,
-                                shape = DesignTokens.CompactButtonShape,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Text(
-                                    text = if (model.isActive) {
-                                        if (isArabic) "نشط ✓" else "Active ✓"
-                                    } else {
-                                        if (isArabic) "تحميل" else "Load"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            }
+                    }
+                    model.status == DownloadStatus.PAUSED -> {
+                        Button(
+                            onClick = onResume,
+                            shape = DesignTokens.CompactButtonShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(if (isArabic) "استئناف" else "Resume", style = MaterialTheme.typography.labelMedium)
                         }
-                        else -> {
-                            Button(
-                                onClick = onDownload,
-                                shape = DesignTokens.CompactButtonShape,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(if (isArabic) "تنزيل" else "Download", style = MaterialTheme.typography.labelMedium)
-                            }
+                        TextButton(
+                            onClick = onCancel,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
+                        }
+                    }
+                    model.isDownloaded -> {
+                        IconButton(
+                            onClick = { confirmRemoval = true },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = if (isArabic) "حذف النموذج: $displayName" else "Delete model: $displayName",
+                                tint = SilentExecColors.Error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Button(
+                            onClick = onActivate,
+                            enabled = !model.isActive,
+                            shape = DesignTokens.CompactButtonShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(
+                                text = if (model.isActive) {
+                                    if (isArabic) "نشط ✓" else "Active ✓"
+                                } else {
+                                    if (isArabic) "تحميل" else "Load"
+                                },
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                    else -> {
+                        Button(
+                            onClick = onDownload,
+                            shape = DesignTokens.CompactButtonShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(if (isArabic) "تنزيل" else "Download", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
             }
         }
+    }
+
+    if (confirmRemoval && model.isDownloaded) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoval = false },
+            title = { Text(if (isArabic) "حذف النموذج من الجهاز؟" else "Remove model from this device?") },
+            text = { Text(displayName) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemoval = false
+                    onDelete()
+                }) {
+                    Text(if (isArabic) "حذف النموذج" else "Remove model", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoval = false }) {
+                    Text(if (isArabic) "إلغاء" else "Cancel")
+                }
+            }
+        )
     }
 }
