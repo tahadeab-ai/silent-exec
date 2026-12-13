@@ -108,6 +108,9 @@ sealed class AndroidExecutionResult {
     ) : AndroidExecutionResult()
 }
 
+internal fun foregroundMatchesResolvedPackage(activePackage: String, resolvedPackage: String): Boolean =
+    resolvedPackage.isNotBlank() && activePackage == resolvedPackage
+
 class AndroidActionExecutor(
     private val context: Context? = null,
     private val uiDriverProvider: () -> UiActionDriver? = {
@@ -349,8 +352,8 @@ class AndroidActionExecutor(
             ctx.startActivity(intent)
             AndroidExecutionResult.Success(
                 action = "launch_app",
-                details = "Launched YouTube search for '$query'",
-                targetResolved = query
+                details = "Dispatched YouTube search",
+                targetResolved = intent.`package`
             )
         } catch (_: Exception) {
             val webIntent = Intent(
@@ -362,8 +365,8 @@ class AndroidActionExecutor(
             ctx.startActivity(webIntent)
             AndroidExecutionResult.Success(
                 action = "open_url",
-                details = "Launched YouTube web search for '$query'",
-                targetResolved = query
+                details = "Opened YouTube web search in a browser",
+                targetResolved = null
             )
         }
     }
@@ -404,8 +407,6 @@ class AndroidActionExecutor(
 
         // 1. Try exact package name
         var launchIntent = pm.getLaunchIntentForPackage(target.trim())
-        var resolvedName = target
-
         // 2. Fuzzy match application label
         if (launchIntent == null && targetNorm != "com.whatsapp") {
             val match = resolveInfos.firstOrNull { ri ->
@@ -415,18 +416,21 @@ class AndroidActionExecutor(
 
             if (match != null) {
                 val pkgName = match.activityInfo.packageName
-                resolvedName = match.loadLabel(pm).toString()
                 launchIntent = pm.getLaunchIntentForPackage(pkgName)
             }
         }
 
         return if (launchIntent != null) {
+            val expectedPackage = launchIntent.component?.packageName ?: launchIntent.`package`
+            if (expectedPackage.isNullOrBlank()) {
+                return AndroidExecutionResult.Error("open_android_app", "Launch intent did not resolve to an explicit package")
+            }
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ctx.startActivity(launchIntent)
             AndroidExecutionResult.Success(
                 action = "open_android_app",
                 details = "Launched application successfully",
-                targetResolved = resolvedName
+                targetResolved = expectedPackage
             )
         } else {
             AndroidExecutionResult.Error(
@@ -765,13 +769,16 @@ class AndroidActionExecutor(
                 ActionExecutionResult.VerificationFailed("Cannot verify openApp('$target'): accessibility service not connected")
             }
 
-        val resolvedTarget = (launchRes.targetResolved ?: target).trim()
+        val resolvedPackage = launchRes.targetResolved
+            ?: return ActionExecutionResult.VerificationFailed(
+                "No explicit app package was resolved; foreground app could not be verified"
+            )
         val deadline = System.currentTimeMillis() + 2000L
         while (System.currentTimeMillis() < deadline) {
             val activePkg = driver.activePackageName()
-            if (packageMatchesTarget(activePkg, target, resolvedTarget)) {
+            if (foregroundMatchesResolvedPackage(activePkg, resolvedPackage)) {
                 return ActionExecutionResult.Success(
-                    detail = "Launched '$resolvedTarget' (active=$activePkg)",
+                    detail = "Foreground package verified: $resolvedPackage",
                     verified = true
                 )
             }
@@ -781,17 +788,6 @@ class AndroidActionExecutor(
         return ActionExecutionResult.VerificationFailed(
             "openApp('$target') did not bring target package to foreground within timeout (active=$actualPkg)"
         )
-    }
-
-    private fun packageMatchesTarget(activePkg: String, target: String, resolvedTarget: String): Boolean {
-        if (activePkg.isBlank()) return false
-        val pkgLower = activePkg.lowercase()
-        val t1 = target.trim().lowercase()
-        val t2 = resolvedTarget.trim().lowercase()
-        if (pkgLower == t1 || pkgLower == t2) return true
-        if (t1.length >= 3 && pkgLower.contains(t1)) return true
-        if (t2.length >= 3 && pkgLower.contains(t2)) return true
-        return false
     }
 
     private fun handleUiBackVerified(): ActionExecutionResult {
