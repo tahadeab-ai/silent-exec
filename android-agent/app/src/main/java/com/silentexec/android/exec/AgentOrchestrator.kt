@@ -51,7 +51,7 @@ fun interface ActionPerformer {
     fun perform(command: ActionCommand, mode: ExecutionMode): AgentActionResult
 }
 
-enum class AgentCompletionSource { MODEL_REPORTED, VERIFIED_REPLY, SIMULATED_REPLY, APP_VISIBLE, LAUNCH_PREVIEW }
+enum class AgentCompletionSource { MODEL_REPORTED, VERIFIED_REPLY, SIMULATED_REPLY, APP_VISIBLE, SEARCH_ENTERED, LAUNCH_PREVIEW }
 
 sealed interface AgentTraceEvent {
     data class Started(val goal: String) : AgentTraceEvent
@@ -193,6 +193,9 @@ class AgentOrchestrator(
         // Only a complete launch command may skip inference. Never discard follow-up instructions.
         val whatsappOnly = Regex("""(?:[اأ]فتح|شغل|open|launch)\s+(?:ال)?(?:واتس\s*[اأ]ب|whatsapp)[.!؟]?""",
             RegexOption.IGNORE_CASE).matches(cleanGoal)
+        val searchName = Regex("""(?:[اأ]فتح\s+(?:ال)?واتس\s*[اأ]ب\s*و\s*[اإا]بحث\s+عن|open\s+whatsapp\s+and\s+search\s+for)\s+([\p{L}\p{M}]+(?: +[\p{L}\p{M}]+){0,3})""",
+            RegexOption.IGNORE_CASE).matchEntire(cleanGoal)?.groupValues?.get(1)
+        var searchTapped = false
         for (step in 1..maxSteps) {
             if (isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
@@ -313,7 +316,28 @@ class AgentOrchestrator(
                 pendingPlanQueue.clear()
                 queuedPlanObservation = null
             }
-            if (whatsappOnly) {
+            if (searchName != null) {
+                inferStartMs = System.currentTimeMillis()
+                val inApp = beforeObs.packageName == "com.whatsapp"
+                val searchButton = beforeObs.elements.mapNotNull {
+                    Regex("""(\d+):(?:Search|بحث|البحث|menuitem_search|search_button)\(btn\)""", RegexOption.IGNORE_CASE)
+                        .matchEntire(it)?.groupValues?.get(1)?.toIntOrNull()
+                }.singleOrNull()
+                cmd = when {
+                    !inApp && step == 1 -> ActionCommand(ActionType.OPEN_ANDROID_APP, target = "com.whatsapp", platform = Platform.ANDROID, confidence = 1.0)
+                    !inApp -> {
+                        onEvent(AgentTraceEvent.Failed("WhatsApp is no longer visible. Search stopped.", step = step))
+                        return
+                    }
+                    !searchTapped && searchButton != null && beforeObs.clickableTargets?.contains(searchButton) == true -> {
+                        searchTapped = true
+                        ActionCommand(ActionType.UI_CLICK, target = "#$searchButton", platform = Platform.ANDROID, confidence = 1.0)
+                    }
+                    else -> ActionCommand(ActionType.UI_TYPE, target = searchName, platform = Platform.ANDROID, confidence = 1.0,
+                        args = kotlinx.serialization.json.JsonObject(mapOf("field" to kotlinx.serialization.json.JsonPrimitive("whatsapp:search-only"))))
+                }
+                rawOutput = ActionJson.toJson(cmd)
+            } else if (whatsappOnly) {
                 inferStartMs = System.currentTimeMillis()
                 cmd = ActionCommand(ActionType.OPEN_ANDROID_APP, target = "com.whatsapp", platform = Platform.ANDROID, confidence = 1.0)
                 rawOutput = ActionJson.toJson(cmd)
@@ -565,6 +589,34 @@ class AgentOrchestrator(
             val actMs = System.currentTimeMillis() - actStartMs
             onEvent(AgentTraceEvent.Acted(step, cmd, execResult.toAgentActionResult()))
 
+            if (searchName != null) {
+                if (isCancelled) {
+                    onEvent(AgentTraceEvent.Cancelled)
+                    return
+                }
+                if (settings.executionMode == ExecutionMode.DRY_RUN ||
+                    (execResult is ActionExecutionResult.Success && execResult.detail.startsWith("DRY_RUN"))) {
+                    context?.let { TaskStateStore.clear(it) }
+                    onEvent(AgentTraceEvent.Finished("WhatsApp · $searchName", step, AgentCompletionSource.LAUNCH_PREVIEW))
+                    return
+                }
+                if (execResult !is ActionExecutionResult.Success || !execResult.verified) {
+                    onEvent(AgentTraceEvent.Failed("WhatsApp search stopped: " + execResult.toAgentActionResult().message, step = step))
+                    return
+                }
+                if (cmd.action == ActionType.UI_TYPE) {
+                    if (observer.observe().packageName != "com.whatsapp") {
+                        onEvent(AgentTraceEvent.Failed("Search screen changed", step = step))
+                        return
+                    }
+                    context?.let { TaskStateStore.clear(it) }
+                    onEvent(AgentTraceEvent.Finished(searchName, step, AgentCompletionSource.SEARCH_ENTERED))
+                    return
+                }
+                if (settleDelayMs > 0L) IdleWaiter.awaitSettled(
+                    maxWaitMs = settleDelayMs.coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS), isCancelled = { isCancelled })
+                continue
+            }
             if (whatsappOnly) {
                 if (execResult is ActionExecutionResult.Success && execResult.detail.startsWith("DRY_RUN")) {
                     onEvent(AgentTraceEvent.Finished("WhatsApp", step, AgentCompletionSource.LAUNCH_PREVIEW))

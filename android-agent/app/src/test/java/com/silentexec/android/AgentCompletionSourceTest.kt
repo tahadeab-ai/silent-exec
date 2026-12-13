@@ -23,6 +23,39 @@ import org.junit.Test
 
 class AgentCompletionSourceTest {
     @Test
+    fun whatsappSearchStaysInAppAndNeverSendsOrGoesBack() {
+        for (missingField in listOf(false, true)) {
+            val events = mutableListOf<AgentTraceEvent>()
+            val actions = mutableListOf<ActionType>()
+            AgentOrchestrator(
+                settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+                observer = ScreenObserver {
+                    when (actions.size) {
+                        0 -> ScreenObservation("fixture", emptyList())
+                        1 -> ScreenObservation("com.whatsapp", listOf("4:بحث(btn)"), indexedTargets = setOf(4), clickableTargets = setOf(4))
+                        else -> ScreenObservation("com.whatsapp", listOf("2:Search(input)"))
+                    }
+                },
+                verifiedPerformer = { command, _ ->
+                    actions.add(command.action)
+                    if (command.action == ActionType.UI_TYPE) {
+                        assertEquals("احمد", command.target)
+                        assertTrue(command.args.toString().contains("whatsapp:search-only"))
+                    }
+                    if (missingField && command.action == ActionType.UI_TYPE)
+                        ActionExecutionResult.TargetNotFound("search")
+                    else ActionExecutionResult.Success("verified", verified = true)
+                },
+                customDecider = { error("No free-form actions during search") },
+                settleDelayMs = 0L
+            ).run("افتح الواتساب و ابحث عن احمد") { events.add(it) }
+            assertEquals(listOf(ActionType.OPEN_ANDROID_APP, ActionType.UI_CLICK, ActionType.UI_TYPE), actions)
+            if (missingField) assertTrue(events.last() is AgentTraceEvent.Failed)
+            else assertEquals(AgentCompletionSource.SEARCH_ENTERED, (events.last() as AgentTraceEvent.Finished).source)
+        }
+    }
+
+    @Test
     fun arabicLaunchPreviewUsesExecutorWithoutModelAndDoesNotClaimSuccess() {
         val events = mutableListOf<AgentTraceEvent>()
         AgentOrchestrator(
@@ -49,7 +82,7 @@ class AgentCompletionSourceTest {
             verifiedPerformer = { _, _ -> error("Unexpected dispatch") },
             customDecider = { """{"action":"reply","target":"value read from the UI"}""" },
             settleDelayMs = 0L
-        ).run("افتح الواتساب و ابحث عن احمد") { events.add(it) }
+        ).run("افتح التطبيق و اقرأ النتيجة") { events.add(it) }
         assertTrue(events.last() is AgentTraceEvent.Failed)
         assertTrue(events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
     }
