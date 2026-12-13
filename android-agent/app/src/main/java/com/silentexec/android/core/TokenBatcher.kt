@@ -6,12 +6,12 @@ package com.silentexec.android.core
  */
 class TokenBatcher(
     private val flushIntervalMs: Long = DEFAULT_CADENCE_MS,
-    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val onFlush: (accumulatedBatch: String) -> Unit
 ) {
     private val lock = Any()
     private val buffer = StringBuilder()
-    private var lastFlushMs: Long = 0L
+    private var lastFlushMs: Long? = null
 
     fun append(token: String) {
         if (token.isEmpty()) return
@@ -19,10 +19,8 @@ class TokenBatcher(
         synchronized(lock) {
             buffer.append(token)
             val now = nowMs()
-            if (lastFlushMs == 0L) {
-                lastFlushMs = now
-            }
-            if (now - lastFlushMs >= flushIntervalMs) {
+            val last = lastFlushMs ?: now.also { lastFlushMs = it }
+            if (now - last >= flushIntervalMs) {
                 toEmit = buffer.toString()
                 buffer.setLength(0)
                 lastFlushMs = now
