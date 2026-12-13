@@ -431,12 +431,25 @@ class ChatComposerImeUiTest {
                     state.chatState.composerText = draft
                 }
                 val models = if (arabic) "النماذج" else "Models"
+                val modelTabVisible = {
+                    find { it.text?.toString() == models || it.contentDescription?.toString() == models } != null
+                }
+                // Start each language with a closed keyboard. Let the localized navigation
+                // and its accessibility nodes settle before looking up the composer.
+                inst.runOnMainSync {
+                    androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                        .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+                }
+                val baselineDeadline = SystemClock.uptimeMillis() + 10_000
+                while ((keyboardTop() != null || !modelTabVisible()) &&
+                    SystemClock.uptimeMillis() < baselineDeadline) SystemClock.sleep(120)
+                assertTrue("Pre-IME baseline (Arabic=$arabic, keyboardTop=${keyboardTop()}): navigation must be visible",
+                    keyboardTop() == null && modelTabVisible())
+                Log.i("ComposerImeFixture", "Baseline ready (Arabic=$arabic)")
                 val editableLabel = awaitText(inst, context.packageName, draft)
                 val editable = generateSequence(editableLabel) { it.parent }.firstOrNull { it.isEditable }
                     ?: find { it.isEditable && it.text?.toString() == draft }
                     ?: error("Synthetic draft was not exposed as an editable field")
-                assertTrue("Navigation should be visible before opening the keyboard",
-                    find { it.text?.toString() == models || it.contentDescription?.toString() == models } != null)
                 tap(inst, editable, sync = false)
                 val labels = if (arabic) listOf("إرسال", "إدخال صوتي", "إرفاق ملف أو صورة")
                     else listOf("Send", "Voice input", "Attach file or image")
@@ -472,6 +485,7 @@ class ChatComposerImeUiTest {
                     SystemClock.sleep(150)
                 }
                 assertTrue("IME/48dp composer check (Arabic=$arabic): $lastGeometry", allAbove)
+                Log.i("ComposerImeFixture", "Keyboard and composer verified (Arabic=$arabic): $lastGeometry")
                 if (InstrumentationRegistry.getArguments().getString("captureUiEvidence") == "true") {
                     val screenshot = checkNotNull(inst.uiAutomation.takeScreenshot())
                     try {
