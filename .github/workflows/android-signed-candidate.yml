@@ -115,6 +115,59 @@ jobs:
                             "abi": "arm64-v8a", "native_library_count": libraries, "apk_sha256": digest}))
           PY
           echo "Verified version 6.7.1 (33) built from $(git rev-parse HEAD). No APK uploaded."
+      - name: Inventory bundled assets and notices in the verified APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/android-candidate-signed.apk" <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path, PurePosixPath
+          import os
+          import re
+          import sys
+          from zipfile import ZipFile
+
+          candidate = Path(sys.argv[1])
+          model_suffixes = {".gguf", ".bin", ".onnx", ".litertlm", ".safetensors", ".task", ".tflite"}
+          notice_pattern = re.compile(r"(^|[/_.-])(licen[sc]e|notice|copying|copyright|third[_-]?party)(s|$|[/_.-])", re.I)
+
+          def sha256(archive, member):
+              with archive.open(member) as stream:
+                  return hashlib.file_digest(stream, "sha256").hexdigest()
+
+          with ZipFile(candidate) as apk:
+              names = apk.namelist()
+              assets = [name for name in names if name.startswith("assets/") and not name.endswith("/")]
+              native = [name for name in names if name.startswith("lib/") and name.endswith(".so")]
+              notices = [name for name in names if notice_pattern.search(name)]
+              model_assets = [name for name in assets if PurePosixPath(name).suffix.lower() in model_suffixes]
+              model_digests = {name: sha256(apk, name) for name in model_assets}
+              sizes = {name: apk.getinfo(name).file_size for name in assets}
+
+          # Compare candidate model asset bytes against AAR entries already resolved
+          # by Gradle. Do not extract weights or emit certificate or resource contents.
+          cache = Path(os.environ.get("GRADLE_USER_HOME", Path.home() / ".gradle"))
+          cache = cache / "caches/modules-2/files-2.1"
+          origins = {name: [] for name in model_assets}
+          for group in ("com.google.mlkit", "com.google.android.gms", "com.google.ai.edge.litertlm"):
+              for aar in sorted((cache / group).glob("*/*/*/*.aar")):
+                  coordinate = ":".join(aar.relative_to(cache).parts[:3])
+                  with ZipFile(aar) as dep:
+                      members = set(dep.namelist())
+                      for asset, digest in model_digests.items():
+                          if asset in members and sha256(dep, asset) == digest:
+                              origins[asset].append(coordinate)
+
+          print(json.dumps({
+              "asset_count": len(assets),
+              "asset_paths_and_sizes": {name: sizes[name] for name in assets[:100]},
+              "native_library_paths": native[:100],
+              "notice_like_paths": notices[:100],
+              "model_assets_and_matching_aars": origins,
+          }, indent=2))
+          print("Inventory only; matching bytes are not a redistribution determination.")
+          PY
       - name: Remove temporary APKs
         if: always()
         shell: bash
