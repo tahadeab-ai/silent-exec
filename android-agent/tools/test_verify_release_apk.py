@@ -69,6 +69,23 @@ class ReleasePreflightTest(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             preflight.verify_abi(path)
 
+    def test_preflight_checks_exact_release_identity_when_requested(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "synthetic.apk"
+            with zipfile.ZipFile(path, "w") as apk:
+                apk.writestr(preflight.LLAMA_LIBRARY, elf())
+            fields = [cert_line(), preflight.PACKAGE, "34", "false"]
+            options = {"expected_version_name": "6.8.0", "expected_version_code": 34}
+            with patch.object(preflight, "tool_output", side_effect=[*fields, "6.8.0"]) as sdk:
+                self.assertEqual("6.8.0", preflight.verify(path, "apksigner", "apkanalyzer", **options)["version_name"])
+                self.assertEqual("version-name", sdk.call_args.args[1][1])
+            with patch.object(preflight, "tool_output", side_effect=[*fields, "6.7.1"]):
+                with self.assertRaisesRegex(ValueError, "version name"):
+                    preflight.verify(path, "apksigner", "apkanalyzer", **options)
+            with patch.object(preflight, "tool_output", side_effect=fields):
+                with self.assertRaisesRegex(ValueError, "version code"):
+                    preflight.verify(path, "apksigner", "apkanalyzer", **(options | {"expected_version_code": 35}))
+
     def test_preflight_reports_checksum_for_passed_fixture(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "synthetic.apk"
