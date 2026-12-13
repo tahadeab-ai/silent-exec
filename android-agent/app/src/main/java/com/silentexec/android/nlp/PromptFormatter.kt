@@ -68,7 +68,7 @@ object PromptFormatter {
     const val COMPACT_AGENT_SYSTEM_PROMPT: String =
         "Android UI agent. Return ONE flat JSON action for the latest UI, not a whole plan.\n" +
         "If the requested value is visible, reply with that value. Do not tap visible result text.\n" +
-        "{\"action\":\"reply\",\"target\":\"value read from the UI\"}\n" +
+        "Use action reply with target copied from the screen only for a question. For launch requests use open_app first.\n" +
         "{\"action\":\"tap\",\"id\":1,\"thought\":\"Open the item\",\"confidence\":0.92}\n" +
         "{\"action\":\"type\",\"id\":1,\"text\":\"hi\",\"enter\":true}\n" +
         "{\"action\":\"scroll\",\"dir\":\"down\"}\n" +

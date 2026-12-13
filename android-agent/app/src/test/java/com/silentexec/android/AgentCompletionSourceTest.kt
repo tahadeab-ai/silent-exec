@@ -23,6 +23,77 @@ import org.junit.Test
 
 class AgentCompletionSourceTest {
     @Test
+    fun whatsappSearchStaysInAppAndNeverSendsOrGoesBack() {
+        for (missingField in listOf(false, true)) {
+            val events = mutableListOf<AgentTraceEvent>()
+            val actions = mutableListOf<ActionType>()
+            AgentOrchestrator(
+                settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+                observer = ScreenObserver {
+                    when (actions.size) {
+                        0 -> ScreenObservation("fixture", emptyList())
+                        1 -> ScreenObservation("com.whatsapp", listOf("4:بحث(btn)"), indexedTargets = setOf(4), clickableTargets = setOf(4))
+                        else -> ScreenObservation("com.whatsapp", listOf("2:Search(input)"))
+                    }
+                },
+                verifiedPerformer = { command, _ ->
+                    actions.add(command.action)
+                    if (command.action == ActionType.UI_TYPE) {
+                        assertEquals("احمد", command.target)
+                        assertTrue(command.args.toString().contains("whatsapp:search-only"))
+                    }
+                    if (missingField && command.action == ActionType.UI_TYPE)
+                        ActionExecutionResult.TargetNotFound("search")
+                    else ActionExecutionResult.Success("verified", verified = true)
+                },
+                customDecider = {
+                    when (actions.size) {
+                        0 -> """{"action":"open_android_app","target":"WhatsApp"}"""
+                        1 -> """{"action":"tap","id":4}"""
+                        else -> """{"action":"type","id":2,"text":"احمد","enter":true}"""
+                    }
+                },
+                settleDelayMs = 0L
+            ).run("افتح الواتساب و ابحث عن احمد") { events.add(it) }
+            assertEquals(listOf(ActionType.OPEN_ANDROID_APP, ActionType.UI_CLICK, ActionType.UI_TYPE), actions)
+            if (missingField) assertTrue(events.last() is AgentTraceEvent.Failed)
+            else assertEquals(AgentCompletionSource.SEARCH_ENTERED, (events.last() as AgentTraceEvent.Finished).source)
+        }
+    }
+
+    @Test
+    fun arabicLaunchPreviewUsesExecutorAndDoesNotClaimSuccess() {
+        val events = mutableListOf<AgentTraceEvent>()
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            observer = ScreenObserver { ScreenObservation("fixture", emptyList()) },
+            verifiedPerformer = { command, mode ->
+                assertEquals(ExecutionMode.DRY_RUN, mode)
+                assertEquals(ActionType.OPEN_ANDROID_APP, command.action)
+                assertEquals("com.whatsapp", command.target)
+                ActionExecutionResult.Success("DRY_RUN simulated: open_app", verified = true)
+            },
+            customDecider = { """{"action":"open_android_app","target":"WhatsApp"}""" },
+            settleDelayMs = 0L
+        ).run("افتح الواتساب") { events.add(it) }
+        assertEquals(AgentCompletionSource.LAUNCH_PREVIEW, (events.last() as AgentTraceEvent.Finished).source)
+    }
+
+    @Test
+    fun compoundRequestDoesNotFinishOnCopiedExample() {
+        val events = mutableListOf<AgentTraceEvent>()
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            observer = ScreenObserver { ScreenObservation("fixture", emptyList()) },
+            verifiedPerformer = { _, _ -> error("Unexpected dispatch") },
+            customDecider = { """{"action":"reply","target":"value read from the UI"}""" },
+            settleDelayMs = 0L
+        ).run("افتح التطبيق و اقرأ النتيجة") { events.add(it) }
+        assertTrue(events.last() is AgentTraceEvent.Failed)
+        assertTrue(events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+    }
+
+    @Test
     fun aQueuedTapIsNotReusedWhenTheNextScreenHasTheSameId() {
         var detailsOpen = false
         var decisions = 0

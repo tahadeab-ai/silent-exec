@@ -20,6 +20,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.foundation.layout.heightIn
@@ -1856,19 +1861,21 @@ private fun SilentExecApp(
         }
     }
     androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
+    val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Scaffold(
+        modifier = Modifier.imePadding(),
         topBar = {
             if (state.isRunning) {
                 FilledTonalButton(
                     onClick = onStop,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp)
+                    modifier = Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp)
                 ) {
                     Text(if (ar) "إيقاف مهمة الوكيل" else "Stop agent task")
                 }
             }
         },
         bottomBar = {
-            NavigationBar(
+            if (!typing) NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface,
                 tonalElevation = 0.dp,
                 modifier = Modifier.height(DesignTokens.BottomNavHeight)

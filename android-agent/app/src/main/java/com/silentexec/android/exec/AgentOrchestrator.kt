@@ -51,7 +51,7 @@ fun interface ActionPerformer {
     fun perform(command: ActionCommand, mode: ExecutionMode): AgentActionResult
 }
 
-enum class AgentCompletionSource { MODEL_REPORTED, VERIFIED_REPLY, SIMULATED_REPLY }
+enum class AgentCompletionSource { MODEL_REPORTED, VERIFIED_REPLY, SIMULATED_REPLY, APP_VISIBLE, SEARCH_ENTERED, LAUNCH_PREVIEW }
 
 sealed interface AgentTraceEvent {
     data class Started(val goal: String) : AgentTraceEvent
@@ -190,6 +190,12 @@ class AgentOrchestrator(
             }
         }
 
+        // Keep launch-only and compound requests distinct.
+        val whatsappOnly = Regex("""(?:[اأ]فتح|شغل|open|launch)\s+(?:ال)?(?:واتس\s*[اأ]ب|whatsapp)[.!؟]?""",
+            RegexOption.IGNORE_CASE).matches(cleanGoal)
+        val searchName = Regex("""(?:[اأ]فتح\s+(?:ال)?واتس\s*[اأ]ب\s*و\s*[اإا]بحث\s+عن|open\s+whatsapp\s+and\s+search\s+for)\s+([\p{L}\p{M}]+(?: +[\p{L}\p{M}]+){0,3})""",
+            RegexOption.IGNORE_CASE).matchEntire(cleanGoal)?.groupValues?.get(1)
+        var searchTapped = false
         for (step in 1..maxSteps) {
             if (isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
@@ -298,7 +304,12 @@ class AgentOrchestrator(
             val stepTimeoutMs = computeAdaptiveStepTimeoutMs(if (inferCount > 0) totalInferMs / inferCount else 0L)
             val inferStartMs: Long
             val rawOutput: String
-            val cmd: ActionCommand
+            val proposed: ActionCommand
+            if (whatsappOnly && beforeObs.packageName == "com.whatsapp" && settings.executionMode != ExecutionMode.DRY_RUN) {
+                context?.let { TaskStateStore.clear(it) }
+                onEvent(AgentTraceEvent.Finished("WhatsApp", step - 1, AgentCompletionSource.APP_VISIBLE))
+                return
+            }
             // A queued suffix was generated for one snapshot. A reused numeric ID may
             // name a different element after a transition, even if it is still clickable.
             if (pendingPlanQueue.isNotEmpty() && queuedPlanObservation?.hasSamePlanningTargets(beforeObs) != true) {
@@ -307,8 +318,8 @@ class AgentOrchestrator(
             }
             if (pendingPlanQueue.isNotEmpty()) {
                 inferStartMs = System.currentTimeMillis()
-                cmd = pendingPlanQueue.removeFirst()
-                rawOutput = ActionJson.toJson(cmd)
+                proposed = pendingPlanQueue.removeFirst()
+                rawOutput = ActionJson.toJson(proposed)
             } else {
                 val activeCtx = llamaEngine?.getActiveContextSize() ?: 4096
                 CrashDiagnosticStore.recordEvent(
@@ -359,7 +370,7 @@ class AgentOrchestrator(
                     }
                 }
 
-                cmd = when (parsed) {
+                proposed = when (parsed) {
                     is PlanOrAction.Action -> parsed.actionCommand
                     is PlanOrAction.Plan -> {
                         val steps = parsed.multiStepPlan.steps
@@ -370,6 +381,34 @@ class AgentOrchestrator(
                         steps.drop(1).forEach { pendingPlanQueue.addLast(it) }
                         queuedPlanObservation = beforeObs.takeIf { pendingPlanQueue.isNotEmpty() }
                         steps.first()
+                    }
+                }
+            }
+            // Validate the proposed operation against the current screen and user intent.
+            val cmd = if (searchName == null && !whatsappOnly) proposed else {
+                pendingPlanQueue.clear()
+                val inApp = beforeObs.packageName == "com.whatsapp"
+                val launch = proposed.action in setOf(ActionType.OPEN_ANDROID_APP, ActionType.LAUNCH_APP) &&
+                    normalizeTarget(proposed.target) in setOf("whatsapp", "com.whatsapp", "واتساب", "الواتساب", "واتس اب")
+                val searchButton = beforeObs.elements.mapNotNull {
+                    Regex("""(\d+):(?:Search|بحث|البحث|menuitem_search|search_button)\(btn\)""", RegexOption.IGNORE_CASE)
+                        .matchEntire(it)?.groupValues?.get(1)?.toIntOrNull()
+                }.singleOrNull()
+                when {
+                    launch && (step == 1 || inApp) ->
+                        ActionCommand(ActionType.OPEN_ANDROID_APP, target = "com.whatsapp", platform = Platform.ANDROID, confidence = proposed.confidence)
+                    searchName != null && inApp && !searchTapped && proposed.action == ActionType.UI_CLICK &&
+                        searchButton != null && beforeObs.clickableTargets?.contains(searchButton) == true &&
+                        OBSERVATION_ELEMENT_ID.matchEntire(proposed.target.orEmpty())?.groupValues?.get(1)?.toIntOrNull() == searchButton -> {
+                        searchTapped = true
+                        ActionCommand(ActionType.UI_CLICK, target = "#$searchButton", platform = Platform.ANDROID, confidence = proposed.confidence)
+                    }
+                    searchName != null && inApp && proposed.action == ActionType.UI_TYPE ->
+                        ActionCommand(ActionType.UI_TYPE, target = searchName, platform = Platform.ANDROID, confidence = proposed.confidence,
+                            args = kotlinx.serialization.json.JsonObject(mapOf("field" to kotlinx.serialization.json.JsonPrimitive("whatsapp:search-only"))))
+                    else -> {
+                        onEvent(AgentTraceEvent.Failed("WhatsApp task stopped: suggested step does not match the requested operation.", step = step))
+                        return
                     }
                 }
             }
@@ -386,6 +425,11 @@ class AgentOrchestrator(
                 return
             }
 
+            if (cmd.action in setOf(ActionType.REPLY, ActionType.DONE) &&
+                cmd.target?.trim().equals("value read from the UI", ignoreCase = true)) {
+                onEvent(AgentTraceEvent.Failed("Model copied a prompt example. No result verified.", step = step))
+                return
+            }
             // Done or Reply terminates loop cleanly
             if (cmd.action == ActionType.DONE) {
                 val summary = cmd.target?.takeIf { it.isNotBlank() } ?: thought
@@ -547,6 +591,48 @@ class AgentOrchestrator(
             val execResult = executeCommand(cmd, approval)
             val actMs = System.currentTimeMillis() - actStartMs
             onEvent(AgentTraceEvent.Acted(step, cmd, execResult.toAgentActionResult()))
+
+            if (searchName != null) {
+                if (isCancelled) {
+                    onEvent(AgentTraceEvent.Cancelled)
+                    return
+                }
+                if (settings.executionMode == ExecutionMode.DRY_RUN ||
+                    (execResult is ActionExecutionResult.Success && execResult.detail.startsWith("DRY_RUN"))) {
+                    context?.let { TaskStateStore.clear(it) }
+                    onEvent(AgentTraceEvent.Finished("WhatsApp · $searchName", step, AgentCompletionSource.LAUNCH_PREVIEW))
+                    return
+                }
+                if (execResult !is ActionExecutionResult.Success || !execResult.verified) {
+                    onEvent(AgentTraceEvent.Failed("WhatsApp search stopped: " + execResult.toAgentActionResult().message, step = step))
+                    return
+                }
+                if (cmd.action == ActionType.UI_TYPE) {
+                    if (observer.observe().packageName != "com.whatsapp") {
+                        onEvent(AgentTraceEvent.Failed("Search screen changed", step = step))
+                        return
+                    }
+                    context?.let { TaskStateStore.clear(it) }
+                    onEvent(AgentTraceEvent.Finished(searchName, step, AgentCompletionSource.SEARCH_ENTERED))
+                    return
+                }
+                if (settleDelayMs > 0L) IdleWaiter.awaitSettled(
+                    maxWaitMs = settleDelayMs.coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS), isCancelled = { isCancelled })
+                continue
+            }
+            if (whatsappOnly) {
+                if (execResult is ActionExecutionResult.Success && execResult.detail.startsWith("DRY_RUN")) {
+                    onEvent(AgentTraceEvent.Finished("WhatsApp", step, AgentCompletionSource.LAUNCH_PREVIEW))
+                } else if (execResult is ActionExecutionResult.Success && execResult.verified &&
+                    settings.executionMode != ExecutionMode.DRY_RUN && observer.observe().packageName == "com.whatsapp") {
+                    onEvent(AgentTraceEvent.Finished("WhatsApp", step, AgentCompletionSource.APP_VISIBLE))
+                } else {
+                    onEvent(AgentTraceEvent.Failed("WhatsApp foreground not verified. " + execResult.toAgentActionResult().message, step = step))
+                    return
+                }
+                context?.let { TaskStateStore.clear(it) }
+                return
+            }
 
             // 5. Verify & Recover (do NOT advance plan step on failure)
             val verifyStartMs = System.currentTimeMillis()

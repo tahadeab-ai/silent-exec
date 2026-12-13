@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
@@ -588,6 +589,20 @@ fun ChatScreen(
             }
         }
 
+        if (chatState.isAgentMode) {
+            val preview = agentState.executionMode == com.silentexec.android.core.ExecutionMode.DRY_RUN
+            Text(
+                text = when {
+                    preview && ar -> "محاكاة فقط · لتغيير الوضع افتح الإعدادات ← متقدم"
+                    preview -> "Simulation only · Change in Settings → Advanced"
+                    ar -> "تحكم فعلي بالجهاز · ${agentState.executionMode.name}"
+                    else -> "Device control · ${agentState.executionMode.name}"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (preview) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+        }
         if (chatState.isAgentMode && !agentState.accessibilityEnabled) {
             Text(
                 text = if (ar) "التحكم بالشاشة غير مفعّل" else "Screen control is off",
@@ -1123,6 +1138,7 @@ private fun EmptyChatStarterGrid(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(20.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
@@ -1142,9 +1158,9 @@ private fun EmptyChatStarterGrid(
         Spacer(Modifier.height(4.dp))
         Text(
             text = if (isArabic) {
-                "ذاكرة متعددة الأدوار، سياق حتى 256K، ودعم الملفات والرموز البرمجية"
+                "اطرح سؤالًا أو أرفق ملفًا للبدء."
             } else {
-                "Multi-turn memory, up to 256K context, PDF/code attachments & live streaming"
+                "Ask a question or attach a file to get started."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
