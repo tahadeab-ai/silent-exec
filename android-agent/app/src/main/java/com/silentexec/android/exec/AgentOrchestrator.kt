@@ -190,7 +190,7 @@ class AgentOrchestrator(
             }
         }
 
-        // Only a complete launch command may skip inference. Never discard follow-up instructions.
+        // Keep launch-only and compound requests distinct.
         val whatsappOnly = Regex("""(?:[اأ]فتح|شغل|open|launch)\s+(?:ال)?(?:واتس\s*[اأ]ب|whatsapp)[.!؟]?""",
             RegexOption.IGNORE_CASE).matches(cleanGoal)
         val searchName = Regex("""(?:[اأ]فتح\s+(?:ال)?واتس\s*[اأ]ب\s*و\s*[اإا]بحث\s+عن|open\s+whatsapp\s+and\s+search\s+for)\s+([\p{L}\p{M}]+(?: +[\p{L}\p{M}]+){0,3})""",
@@ -304,7 +304,7 @@ class AgentOrchestrator(
             val stepTimeoutMs = computeAdaptiveStepTimeoutMs(if (inferCount > 0) totalInferMs / inferCount else 0L)
             val inferStartMs: Long
             val rawOutput: String
-            val cmd: ActionCommand
+            val proposed: ActionCommand
             if (whatsappOnly && beforeObs.packageName == "com.whatsapp" && settings.executionMode != ExecutionMode.DRY_RUN) {
                 context?.let { TaskStateStore.clear(it) }
                 onEvent(AgentTraceEvent.Finished("WhatsApp", step - 1, AgentCompletionSource.APP_VISIBLE))
@@ -316,35 +316,10 @@ class AgentOrchestrator(
                 pendingPlanQueue.clear()
                 queuedPlanObservation = null
             }
-            if (searchName != null) {
+            if (pendingPlanQueue.isNotEmpty()) {
                 inferStartMs = System.currentTimeMillis()
-                val inApp = beforeObs.packageName == "com.whatsapp"
-                val searchButton = beforeObs.elements.mapNotNull {
-                    Regex("""(\d+):(?:Search|بحث|البحث|menuitem_search|search_button)\(btn\)""", RegexOption.IGNORE_CASE)
-                        .matchEntire(it)?.groupValues?.get(1)?.toIntOrNull()
-                }.singleOrNull()
-                cmd = when {
-                    !inApp && step == 1 -> ActionCommand(ActionType.OPEN_ANDROID_APP, target = "com.whatsapp", platform = Platform.ANDROID, confidence = 1.0)
-                    !inApp -> {
-                        onEvent(AgentTraceEvent.Failed("WhatsApp is no longer visible. Search stopped.", step = step))
-                        return
-                    }
-                    !searchTapped && searchButton != null && beforeObs.clickableTargets?.contains(searchButton) == true -> {
-                        searchTapped = true
-                        ActionCommand(ActionType.UI_CLICK, target = "#$searchButton", platform = Platform.ANDROID, confidence = 1.0)
-                    }
-                    else -> ActionCommand(ActionType.UI_TYPE, target = searchName, platform = Platform.ANDROID, confidence = 1.0,
-                        args = kotlinx.serialization.json.JsonObject(mapOf("field" to kotlinx.serialization.json.JsonPrimitive("whatsapp:search-only"))))
-                }
-                rawOutput = ActionJson.toJson(cmd)
-            } else if (whatsappOnly) {
-                inferStartMs = System.currentTimeMillis()
-                cmd = ActionCommand(ActionType.OPEN_ANDROID_APP, target = "com.whatsapp", platform = Platform.ANDROID, confidence = 1.0)
-                rawOutput = ActionJson.toJson(cmd)
-            } else if (pendingPlanQueue.isNotEmpty()) {
-                inferStartMs = System.currentTimeMillis()
-                cmd = pendingPlanQueue.removeFirst()
-                rawOutput = ActionJson.toJson(cmd)
+                proposed = pendingPlanQueue.removeFirst()
+                rawOutput = ActionJson.toJson(proposed)
             } else {
                 val activeCtx = llamaEngine?.getActiveContextSize() ?: 4096
                 CrashDiagnosticStore.recordEvent(
@@ -395,7 +370,7 @@ class AgentOrchestrator(
                     }
                 }
 
-                cmd = when (parsed) {
+                proposed = when (parsed) {
                     is PlanOrAction.Action -> parsed.actionCommand
                     is PlanOrAction.Plan -> {
                         val steps = parsed.multiStepPlan.steps
@@ -406,6 +381,34 @@ class AgentOrchestrator(
                         steps.drop(1).forEach { pendingPlanQueue.addLast(it) }
                         queuedPlanObservation = beforeObs.takeIf { pendingPlanQueue.isNotEmpty() }
                         steps.first()
+                    }
+                }
+            }
+            // Validate the proposed operation against the current screen and user intent.
+            val cmd = if (searchName == null && !whatsappOnly) proposed else {
+                pendingPlanQueue.clear()
+                val inApp = beforeObs.packageName == "com.whatsapp"
+                val launch = proposed.action in setOf(ActionType.OPEN_ANDROID_APP, ActionType.LAUNCH_APP) &&
+                    normalizeTarget(proposed.target) in setOf("whatsapp", "com.whatsapp", "واتساب", "الواتساب", "واتس اب")
+                val searchButton = beforeObs.elements.mapNotNull {
+                    Regex("""(\d+):(?:Search|بحث|البحث|menuitem_search|search_button)\(btn\)""", RegexOption.IGNORE_CASE)
+                        .matchEntire(it)?.groupValues?.get(1)?.toIntOrNull()
+                }.singleOrNull()
+                when {
+                    launch && (step == 1 || inApp) ->
+                        ActionCommand(ActionType.OPEN_ANDROID_APP, target = "com.whatsapp", platform = Platform.ANDROID, confidence = proposed.confidence)
+                    searchName != null && inApp && !searchTapped && proposed.action == ActionType.UI_CLICK &&
+                        searchButton != null && beforeObs.clickableTargets?.contains(searchButton) == true &&
+                        OBSERVATION_ELEMENT_ID.matchEntire(proposed.target.orEmpty())?.groupValues?.get(1)?.toIntOrNull() == searchButton -> {
+                        searchTapped = true
+                        ActionCommand(ActionType.UI_CLICK, target = "#$searchButton", platform = Platform.ANDROID, confidence = proposed.confidence)
+                    }
+                    searchName != null && inApp && proposed.action == ActionType.UI_TYPE ->
+                        ActionCommand(ActionType.UI_TYPE, target = searchName, platform = Platform.ANDROID, confidence = proposed.confidence,
+                            args = kotlinx.serialization.json.JsonObject(mapOf("field" to kotlinx.serialization.json.JsonPrimitive("whatsapp:search-only"))))
+                    else -> {
+                        onEvent(AgentTraceEvent.Failed("WhatsApp task stopped: suggested step does not match the requested operation.", step = step))
+                        return
                     }
                 }
             }

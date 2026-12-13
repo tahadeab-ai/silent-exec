@@ -46,7 +46,13 @@ class AgentCompletionSourceTest {
                         ActionExecutionResult.TargetNotFound("search")
                     else ActionExecutionResult.Success("verified", verified = true)
                 },
-                customDecider = { error("No free-form actions during search") },
+                customDecider = {
+                    when (actions.size) {
+                        0 -> """{"action":"open_android_app","target":"WhatsApp"}"""
+                        1 -> """{"action":"tap","id":4}"""
+                        else -> """{"action":"type","id":2,"text":"احمد","enter":true}"""
+                    }
+                },
                 settleDelayMs = 0L
             ).run("افتح الواتساب و ابحث عن احمد") { events.add(it) }
             assertEquals(listOf(ActionType.OPEN_ANDROID_APP, ActionType.UI_CLICK, ActionType.UI_TYPE), actions)
@@ -56,7 +62,7 @@ class AgentCompletionSourceTest {
     }
 
     @Test
-    fun arabicLaunchPreviewUsesExecutorWithoutModelAndDoesNotClaimSuccess() {
+    fun arabicLaunchPreviewUsesExecutorAndDoesNotClaimSuccess() {
         val events = mutableListOf<AgentTraceEvent>()
         AgentOrchestrator(
             settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
@@ -67,7 +73,7 @@ class AgentCompletionSourceTest {
                 assertEquals("com.whatsapp", command.target)
                 ActionExecutionResult.Success("DRY_RUN simulated: open_app", verified = true)
             },
-            customDecider = { error("Unexpected inference") },
+            customDecider = { """{"action":"open_android_app","target":"WhatsApp"}""" },
             settleDelayMs = 0L
         ).run("افتح الواتساب") { events.add(it) }
         assertEquals(AgentCompletionSource.LAUNCH_PREVIEW, (events.last() as AgentTraceEvent.Finished).source)
