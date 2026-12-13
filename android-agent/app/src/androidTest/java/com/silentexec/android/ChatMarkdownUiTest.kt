@@ -127,7 +127,10 @@ class ChatMarkdownUiTest {
             cases.forEachIndexed { index, (explanation, label) ->
                 inst.runOnMainSync { arabic.value = index == 1 }
                 awaitText(inst, context.packageName, explanation)
-                val action = awaitAction(inst, context.packageName, label)
+                val named = awaitText(inst, context.packageName, label)
+                val action = generateSequence(named) { it.parent }.firstOrNull {
+                    it.isClickable && it.isEnabled && it.isVisibleToUser
+                } ?: throw AssertionError("No enabled, visible permissions action for $label")
                 val bounds = Rect().also { action.getBoundsInScreen(it) }
                 assertTrue("Permission hub control must be at least 48dp", bounds.width() >= minPixels && bounds.height() >= minPixels)
                 tap(inst, action)
