@@ -1,7 +1,6 @@
 package com.silentexec.android.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,14 +19,12 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.TraceItem
 import com.silentexec.android.ui.displayLabel
@@ -52,7 +50,6 @@ import com.silentexec.android.ui.theme.SilentExecColors
 @Composable
 fun LiveAgentMissionCard(
     agentState: AgentUiState,
-    onStopAgent: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ar = agentState.isArabic
@@ -64,11 +61,6 @@ fun LiveAgentMissionCard(
     val results = currentRun.filterIsInstance<TraceItem.ActionResult>()
     val summary = currentRun.filterIsInstance<TraceItem.Summary>().lastOrNull()
     val errorItem = currentRun.filterIsInstance<TraceItem.Error>().lastOrNull()
-
-    val totalSteps = maxOf(reasons.size, agentState.planSteps.size, 1)
-    val doneSteps = results.count { it.success }
-    val rawProgress = (doneSteps.toFloat() / totalSteps).coerceIn(0.08f, 0.95f)
-    val animatedProgress by animateFloatAsState(targetValue = rawProgress, label = "mission_progress")
 
     var expandedDetails by remember { mutableStateOf(false) }
 
@@ -82,7 +74,7 @@ fun LiveAgentMissionCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header: Mission title + Stop button
+            // Keep cancellation in the app bar and composer; the mission card explains the mode.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -119,39 +111,25 @@ fun LiveAgentMissionCard(
                     }
                 }
                 if (agentState.isRunning) {
-                    Surface(
-                        onClick = onStopAgent,
-                        shape = RoundedCornerShape(10.dp),
-                        color = SilentExecColors.Error.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, SilentExecColors.Error.copy(alpha = 0.45f)),
-                        modifier = Modifier.springPressScale()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Stop,
-                                contentDescription = if (ar) "إيقاف" else "Stop",
-                                tint = SilentExecColors.Error,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = if (ar) "إيقاف" else "Stop",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SilentExecColors.Error,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                    val status = when {
+                        agentState.executionMode == ExecutionMode.DRY_RUN && ar -> "معاينة فقط"
+                        agentState.executionMode == ExecutionMode.DRY_RUN -> "Preview only"
+                        ar -> "قيد التنفيذ"
+                        else -> "Running"
                     }
+                    Text(
+                        text = status,
+                        modifier = Modifier.padding(start = 8.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
 
             if (agentState.isRunning) {
-                // Live progress bar
+                // The model can re-plan; an exact completion percentage is not known.
                 LinearProgressIndicator(
-                    progress = { animatedProgress },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(5.dp)

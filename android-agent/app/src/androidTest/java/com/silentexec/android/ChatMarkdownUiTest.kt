@@ -104,6 +104,37 @@ class VoiceOverlayUiTest {
 
 class ChatMarkdownUiTest {
     @Test
+    fun runningAgentMissionLabelsPreviewSeparatelyFromExecution() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val fixture = com.silentexec.android.ui.AgentUiState().apply {
+            isArabic = false
+            isRunning = true
+            executionMode = com.silentexec.android.core.ExecutionMode.DRY_RUN
+        }
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, fixture.isArabic) {
+                        com.silentexec.android.ui.components.LiveAgentMissionCard(fixture)
+                    }
+                }
+            }
+            awaitText(inst, context.packageName, "Preview only")
+            inst.runOnMainSync { fixture.isArabic = true }
+            awaitText(inst, context.packageName, "معاينة فقط")
+            inst.runOnMainSync { fixture.executionMode = com.silentexec.android.core.ExecutionMode.INTERACTIVE }
+            awaitText(inst, context.packageName, "قيد التنفيذ")
+            inst.runOnMainSync { fixture.isArabic = false }
+            awaitText(inst, context.packageName, "Running")
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
     fun settingsDistinguishesRequestedAndObservedLocalContext() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
