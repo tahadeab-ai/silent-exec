@@ -23,6 +23,32 @@ import org.junit.Test
 
 class AgentCompletionSourceTest {
     @Test
+    fun stalledScreenRecoveryDoesNotDispatchImplicitNavigation() {
+        val screen = ScreenObservation("fixture", listOf("4:Details(btn)"),
+            indexedTargets = setOf(4), clickableTargets = setOf(4))
+        val events = mutableListOf<AgentTraceEvent>()
+        val dispatched = mutableListOf<ActionType>()
+        var proposals = 0
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+            observer = ScreenObserver { screen },
+            verifiedPerformer = { command, _ ->
+                dispatched.add(command.action)
+                ActionExecutionResult.Success("accepted by fixture, screen unchanged", verified = false)
+            },
+            customDecider = {
+                proposals++
+                """{"action":"tap","id":4}"""
+            },
+            settleDelayMs = 0L
+        ).run("Open the fixture details") { events.add(it) }
+        assertEquals(listOf(ActionType.UI_CLICK), dispatched)
+        assertTrue("Recovery reconsults the planner", proposals > 2)
+        assertTrue(events.last() is AgentTraceEvent.Failed)
+        assertTrue(events.none { it is AgentTraceEvent.Finished })
+    }
+
+    @Test
     fun whatsappSearchStaysInAppAndNeverSendsOrGoesBack() {
         for (missingField in listOf(false, true)) {
             val events = mutableListOf<AgentTraceEvent>()

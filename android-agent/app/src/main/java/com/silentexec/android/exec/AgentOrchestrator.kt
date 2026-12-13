@@ -176,8 +176,6 @@ class AgentOrchestrator(
         var lastScreenChanged: Boolean? = null
         var recoveryDirective: String? = null
         var consecutiveRecoveryTurns = 0
-        var recoveryStage = 0
-        var lastRecoveryHash: String? = null
         var totalInferMs = 0L
         var inferCount = 0
 
@@ -218,72 +216,6 @@ class AgentOrchestrator(
                     previousScreenChanged = lastScreenChanged
                 )
             )
-
-            // Programmatic loop-breaker recovery (do NOT re-ask the LLM while screen hash is unchanged)
-            if (recoveryStage > 0) {
-                if (lastRecoveryHash != null && beforeObs.signatureHash != lastRecoveryHash) {
-                    recoveryStage = 0
-                    consecutiveRecoveryTurns = 0
-                    recoveryDirective = null
-                    lastScreenChanged = true
-                } else {
-                    recoveryStage++
-                    when (recoveryStage) {
-                        2 -> {
-                            val scrollCmd = ActionCommand(ActionType.UI_SCROLL, target = "down", platform = Platform.ANDROID)
-                            val scrollRes = executeCommand(scrollCmd)
-                            onEvent(AgentTraceEvent.Acted(step, scrollCmd, scrollRes.toAgentActionResult()))
-                            if (settleDelayMs > 0L) {
-                                IdleWaiter.awaitSettled(
-                                    maxWaitMs = settleDelayMs.coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS),
-                                    isCancelled = { isCancelled }
-                                )
-                            }
-                            val afterObs = observer.observe()
-                            val changed = afterObs.signatureHash != beforeObs.signatureHash
-                            lastScreenChanged = changed
-                            lastRecoveryHash = beforeObs.signatureHash
-                            stepHistory.add("Step $step: recovery_scroll(down) -> ok (screenChanged=$changed)")
-                            if (changed) {
-                                recoveryStage = 0
-                                consecutiveRecoveryTurns = 0
-                                recoveryDirective = null
-                            }
-                            continue
-                        }
-                        3 -> {
-                            val backCmd = ActionCommand(ActionType.UI_BACK, platform = Platform.ANDROID)
-                            val backRes = executeCommand(backCmd)
-                            onEvent(AgentTraceEvent.Acted(step, backCmd, backRes.toAgentActionResult()))
-                            if (settleDelayMs > 0L) {
-                                IdleWaiter.awaitSettled(
-                                    maxWaitMs = settleDelayMs.coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS),
-                                    isCancelled = { isCancelled }
-                                )
-                            }
-                            val afterObs = observer.observe()
-                            val changed = afterObs.signatureHash != beforeObs.signatureHash
-                            lastScreenChanged = changed
-                            lastRecoveryHash = beforeObs.signatureHash
-                            stepHistory.add("Step $step: recovery_back() -> ok (screenChanged=$changed)")
-                            if (changed) {
-                                recoveryStage = 0
-                                consecutiveRecoveryTurns = 0
-                                recoveryDirective = null
-                            }
-                            continue
-                        }
-                        else -> {
-                            val pkgLabel = beforeObs.packageName.ifBlank { "current screen" }
-                            val summary = buildHonestStopSummary(
-                                "Stopped cleanly: screen remained unchanged after programmatic recovery in $pkgLabel."
-                            )
-                            onEvent(AgentTraceEvent.Failed(summary, step = step))
-                            return
-                        }
-                    }
-                }
-            }
 
             // 2. Plan / Reason (dequeue multi-step plan or infer with <= 2400 chars prompt)
             onEvent(AgentTraceEvent.Thinking(step))
@@ -518,27 +450,23 @@ class AgentOrchestrator(
                 continue
             }
 
-            if (sameFingerprintInLast3) {
+            // A stalled action is not permission to leave the user's current screen.
+            val navigationDuringRecovery = recoveryDirective != null &&
+                cmd.action in setOf(ActionType.UI_BACK, ActionType.UI_HOME)
+            if (sameFingerprintInLast3 || navigationDuringRecovery) {
                 pendingPlanQueue.clear()
                 consecutiveRecoveryTurns++
-                recoveryStage = 1
-                // Recovery 1: deeper re-observe without re-asking the LLM
-                if (settleDelayMs > 0L) {
-                    IdleWaiter.awaitSettled(
-                        maxWaitMs = maxOf(settleDelayMs, 300L).coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS),
-                        isCancelled = { isCancelled }
-                    )
+                val reason = if (navigationDuringRecovery) "Back or Home was proposed during recovery."
+                    else "The previous action already ran on the unchanged screen."
+                stepHistory.add("Step $step: blocked unsafe recovery proposal")
+                if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
+                    onEvent(AgentTraceEvent.Failed(
+                        buildHonestStopSummary("Stopped after bounded recovery without a safe next action."),
+                        step = step
+                    ))
+                    return
                 }
-                val deeperObs = observer.observe()
-                val changed = deeperObs.signatureHash != beforeObs.signatureHash
-                lastScreenChanged = changed
-                lastRecoveryHash = beforeObs.signatureHash
-                stepHistory.add("Step $step: BLOCKED repeat ${cmd.action.wireName}(${cmd.target ?: ""}) -> recovery_reobserve (screenChanged=$changed)")
-                if (changed) {
-                    recoveryStage = 0
-                    consecutiveRecoveryTurns = 0
-                    recoveryDirective = null
-                }
+                recoveryDirective = "$reason Use a fresh semantic target or stop; do not use Back or Home."
                 continue
             }
 
@@ -569,7 +497,6 @@ class AgentOrchestrator(
                 if (screenChanged || isUnknownId || isReadOnlyTarget) {
                     pendingPlanQueue.clear()
                     consecutiveRecoveryTurns++
-                    recoveryStage = 0
                     lastScreenChanged = screenChanged
                     val reason = when {
                         screenChanged -> "The screen changed before dispatch."
@@ -969,9 +896,9 @@ class AgentOrchestrator(
 
         private val RECOVERY_STRATEGIES = listOf(
             "Recovery 1 (ACTION_CLICK): Pick an exact clickable node [id] from UI.",
-            "Recovery 2 (coordinate gesture): Tap visible element [id] by bounds or adjust target.",
-            "Recovery 3 (scroll/back): Scroll down/up to reveal target, or press back if stuck.",
-            "Recovery 4 (Shizuku/alternate): Use open_app, alternate element, or Shizuku fallback."
+            "Recovery 2: Recheck the latest UI for a visible, semantically equivalent target.",
+            "Recovery 3: If no safe target is visible, stop or ask the user to continue.",
+            "Recovery 4: Do not use Back, Home, shell, or privileged fallbacks to recover."
         )
 
         private val OBSERVATION_ELEMENT_ID = Regex("""^\[?#?([0-9]+)]?$""")
