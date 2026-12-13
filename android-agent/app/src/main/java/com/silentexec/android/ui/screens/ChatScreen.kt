@@ -605,18 +605,11 @@ fun ChatScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    OutlinedButton(
-                        onClick = onResumeInterruptedTask,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(if (ar) "استئناف" else "Resume", style = MaterialTheme.typography.labelSmall)
-                    }
-                    IconButton(
-                        onClick = onDismissResumableTask,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = if (ar) "تجاهل" else "Dismiss", modifier = Modifier.size(16.dp))
-                    }
+                    InterruptedTaskControls(
+                        isArabic = ar,
+                        onResume = onResumeInterruptedTask,
+                        onDismiss = onDismissResumableTask
+                    )
                 }
             }
         }
@@ -1137,6 +1130,25 @@ private fun groupSessionsByDate(
         if (yesterday.isNotEmpty()) add((if (isArabic) "أمس" else "Yesterday") to yesterday)
         if (prev7Days.isNotEmpty()) add((if (isArabic) "آخر 7 أيام" else "Previous 7 Days") to prev7Days)
         if (older.isNotEmpty()) add((if (isArabic) "الأقدم" else "Older") to older)
+    }
+}
+
+@Composable
+internal fun InterruptedTaskControls(isArabic: Boolean, onResume: () -> Unit, onDismiss: () -> Unit) {
+    OutlinedButton(
+        onClick = onResume,
+        modifier = Modifier.heightIn(min = ChatActionSize),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Text(if (isArabic) "استئناف" else "Resume", style = MaterialTheme.typography.labelSmall)
+    }
+    IconButton(
+        onClick = onDismiss,
+        modifier = Modifier.size(ChatActionSize).semantics {
+            contentDescription = if (isArabic) "تجاهل المهمة المتوقفة" else "Dismiss interrupted task"
+        }
+    ) {
+        Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(ChatActionIconSize))
     }
 }
 

@@ -104,6 +104,40 @@ class VoiceOverlayUiTest {
 
 class ChatMarkdownUiTest {
     @Test
+    fun interruptedTaskDismissHasAccessibleTouchTargetInBothLanguages() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val arabic = mutableStateOf(false)
+        val dismissals = java.util.concurrent.atomic.AtomicInteger(0)
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                        androidx.compose.foundation.layout.Row {
+                            com.silentexec.android.ui.screens.InterruptedTaskControls(
+                                arabic.value, { error("Unexpected task resume") }, { dismissals.incrementAndGet() }
+                            )
+                        }
+                    }
+                }
+            }
+            val minPixels = (48 * activity.resources.displayMetrics.density).toInt()
+            listOf("Dismiss interrupted task", "تجاهل المهمة المتوقفة").forEachIndexed { index, label ->
+                inst.runOnMainSync { arabic.value = index == 1 }
+                val action = awaitAction(inst, context.packageName, label)
+                val bounds = Rect().also { action.getBoundsInScreen(it) }
+                assertTrue("Dismiss action must be at least 48dp", bounds.width() >= minPixels && bounds.height() >= minPixels)
+                tap(inst, action)
+                assertEquals(index + 1, dismissals.get())
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
     fun imageStarterOffersTextExtractionInBothLanguages() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
