@@ -597,7 +597,7 @@ fun ModelsProvidersScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EdgeModelCard(
+internal fun EdgeModelCard(
     model: ModelCardState,
     activeEngine: String,
     isArabic: Boolean,
