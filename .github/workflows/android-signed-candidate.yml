@@ -1,0 +1,92 @@
+name: Android Signed Candidate Verification
+
+on:
+  push:
+    branches: [fix/android-product-recovery]
+    paths:
+      - .github/workflows/android-signed-candidate.yml
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'tahadeab-ai/silent-exec' && contains(github.event.head_commit.message, '[verify-signed-android]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out the tested Android source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: c5af5b9b675ac5f3290209e0363da010689f3fd0
+          persist-credentials: false
+      - name: Build an unsigned ARM64 release candidate
+        shell: bash
+        working-directory: android-agent
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = c5af5b9b675ac5f3290209e0363da010689f3fd0
+          export JAVA_HOME="${JAVA_HOME_17_X64:?Hosted JDK 17 not available}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          python3 -m unittest discover -s tools -p test_verify_release_apk.py
+          chmod +x gradlew
+          env -u ANDROID_KEYSTORE_PATH -u ANDROID_KEYSTORE_PASSWORD -u ANDROID_KEY_ALIAS -u ANDROID_KEY_PASSWORD \
+            ./gradlew :app:assembleRelease -PsilentexecUnsignedInventory=true --no-daemon --console=plain
+          mapfile -t candidates < <(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print)
+          test "${#candidates[@]}" -eq 1
+          cp -- "${candidates[0]}" "$RUNNER_TEMP/android-candidate-unsigned.apk"
+      - name: Sign temporarily using the existing Android release configuration
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export JAVA_HOME="${JAVA_HOME_17_X64:?Hosted JDK 17 not available}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
+            echo '::error::Existing Android release signing configuration is unavailable.'
+            exit 1
+          fi
+          work="$(mktemp -d "$RUNNER_TEMP/android-candidate-sign.XXXXXX")"
+          trap 'rm -f -- "$work/keystore" "$work/aligned.apk" "$work/signing.log"; rmdir -- "$work"' EXIT
+          if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$work/keystore" 2>/dev/null; then
+            echo '::error::Existing Android keystore could not be decoded.'
+            exit 1
+          fi
+          unset ANDROID_KEYSTORE_BASE64
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk:?Android SDK not available}"
+          apksigner="$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          zipalign="$(dirname "$apksigner")/zipalign"
+          test -x "$apksigner" && test -x "$zipalign"
+          printf 'PREFLIGHT_APKSIGNER=%s\n' "$apksigner" >> "$GITHUB_ENV"
+          "$zipalign" -P 16 -f 4 "$RUNNER_TEMP/android-candidate-unsigned.apk" "$work/aligned.apk"
+          if ! "$apksigner" sign --ks "$work/keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+              --v4-signing-enabled false --out "$RUNNER_TEMP/android-candidate-signed.apk" "$work/aligned.apk" \
+              > "$work/signing.log" 2>&1; then
+            echo '::error::The configured Android signer could not sign the temporary candidate.'
+            exit 1
+          fi
+      - name: Verify signed APK metadata and fingerprint without publishing it
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_17_X64:?Hosted JDK 17 not available}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          analyzer="$(find "$sdk/cmdline-tools" -type f -name apkanalyzer | sort -V | tail -n 1)"
+          test -x "$analyzer"
+          apk="$RUNNER_TEMP/android-candidate-signed.apk"
+          test "$("$analyzer" manifest version-name "$apk")" = 6.7.1
+          test "$("$analyzer" manifest version-code "$apk")" = 33
+          python3 android-agent/tools/verify_release_apk.py "$apk" --apksigner "$PREFLIGHT_APKSIGNER" --apkanalyzer "$analyzer"
+          echo "Verified version 6.7.1 (33) built from $(git rev-parse HEAD). No APK uploaded."
+      - name: Remove temporary APKs
+        if: always()
+        shell: bash
+        run: rm -f -- "$RUNNER_TEMP/android-candidate-unsigned.apk" "$RUNNER_TEMP/android-candidate-signed.apk"
