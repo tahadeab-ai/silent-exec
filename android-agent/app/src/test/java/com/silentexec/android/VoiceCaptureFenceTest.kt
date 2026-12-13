@@ -35,6 +35,21 @@ class VoiceCaptureFenceTest {
         assertFalse(capture.finish(old))
     }
 
+    @Test fun onlyTheCurrentCaptureCanReleaseTheRecognizerOnce() {
+        val capture = VoiceCaptureFence()
+        val stale = capture.start()
+        val current = capture.start()
+        var releases = 0
+        assertFalse(capture.finish(stale) { releases++ })
+        assertTrue(capture.isCurrent(current))
+        assertTrue(capture.finish(current) {
+            assertFalse(capture.isCurrent(current))
+            releases++
+        })
+        assertFalse(capture.finish(current) { releases++ })
+        assertEquals(1, releases)
+    }
+
     @Test fun latestCaptureAcceptsOnlyOneFinal() {
         val capture = VoiceCaptureFence()
         val previous = capture.start()

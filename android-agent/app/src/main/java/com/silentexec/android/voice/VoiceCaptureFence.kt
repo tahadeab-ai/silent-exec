@@ -7,9 +7,10 @@ internal class VoiceCaptureFence {
     fun start(): Any = Any().also { active = it }
     fun isCurrent(token: Any): Boolean = active === token
 
-    fun finish(token: Any): Boolean {
+    fun finish(token: Any, onFinished: () -> Unit = {}): Boolean {
         if (!isCurrent(token)) return false
         cancel()
+        onFinished()
         return true
     }
 

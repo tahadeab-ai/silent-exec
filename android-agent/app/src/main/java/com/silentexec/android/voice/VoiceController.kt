@@ -102,7 +102,7 @@ class VoiceController(
             }
 
             override fun onError(error: Int) {
-                if (!capture.finish(captureToken)) return
+                if (!capture.finish(captureToken, ::destroyRecognizer)) return
                 state.rmsAmplitude = 0f
                 if (state.phase == VoicePhase.LISTENING) {
                     state.phase = VoicePhase.IDLE
@@ -115,7 +115,7 @@ class VoiceController(
             }
 
             override fun onResults(results: Bundle?) {
-                if (!capture.finish(captureToken)) return
+                if (!capture.finish(captureToken, ::destroyRecognizer)) return
                 state.rmsAmplitude = 0f
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
                 if (text.isNotEmpty()) {
