@@ -91,6 +91,7 @@ class AgentStopButtonTest {
             val run = worker.submit { agent.run("Run the isolated fixture") { events.add(it) } }
             assertTrue("Fake step did not begin", entered.await(8, TimeUnit.SECONDS))
             if (backgroundFirst) {
+                android.util.Log.i("StopLifecycleFixture", "moving task to Home")
                 shell(inst, "input keyevent KEYCODE_HOME")
                 awaitLifecycle(inst, activity, Lifecycle.State.CREATED)
                 inst.runOnMainSync {
@@ -98,6 +99,7 @@ class AgentStopButtonTest {
                     assertTrue(vm.activeEngine === agent)
                 }
                 val component = "${context.packageName}/${MainActivity::class.java.name}"
+                android.util.Log.i("StopLifecycleFixture", "returning to task")
                 val launch = shell(inst, "am start -W --activity-reorder-to-front -n $component")
                 assertTrue("Could not bring the fixture activity forward", launch.lineSequence().any { it.trim() == "Status: ok" })
                 awaitLifecycle(inst, activity, Lifecycle.State.RESUMED)
@@ -122,7 +124,15 @@ class AgentStopButtonTest {
                     })
                 }
             } else {
+                android.util.Log.i("StopLifecycleFixture", "looking for visible Stop")
                 clickGlobalStop(inst, context.packageName)
+                val deadline = SystemClock.uptimeMillis() + 5_000L
+                var stopped = false
+                while (!stopped && SystemClock.uptimeMillis() < deadline) {
+                    inst.runOnMainSync { stopped = !vm.uiState.isRunning && vm.activeEngine == null }
+                    if (!stopped) SystemClock.sleep(50)
+                }
+                assertTrue("Tapping the visible Stop control did not cancel the fixture", stopped)
             }
             inst.runOnMainSync {
                 assertFalse("Stop did not leave the running state", vm.uiState.isRunning)
@@ -179,7 +189,7 @@ class AgentStopButtonTest {
         val end = SystemClock.uptimeMillis() + 15_000L
         var lastPackage = "<no active window>"
         var matchedLabel = false
-        instrumentation.waitForIdleSync()
+        // The running fixture has a continuous progress animation; poll its visible Stop target.
         while (SystemClock.uptimeMillis() < end) {
             val root = ui.rootInActiveWindow
             if (root != null) {
@@ -206,7 +216,6 @@ class AgentStopButtonTest {
                                     event.recycle()
                                 }
                             }
-                            instrumentation.waitForIdleSync()
                             return
                         }
                     }
