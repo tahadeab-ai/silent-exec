@@ -113,6 +113,9 @@ fun VoiceModeOverlay(
         VoicePhase.IDLE -> if (isArabic) "اضغط على الدائرة للتحدث" else "Tap orb to speak"
     }
 
+    val closeLabel = if (isArabic) "إغلاق" else "Close"
+    val stopLabel = if (isArabic) "إيقاف" else "Stop"
+
     val orbActionLabel = when (state.phase) {
         VoicePhase.IDLE -> if (isArabic) "ابدأ التحدث" else "Start speaking"
         VoicePhase.LISTENING -> if (isArabic) "أنهِ التسجيل" else "Finish recording"
@@ -165,11 +168,11 @@ fun VoiceModeOverlay(
                         voiceController.stopSpeaking()
                         onClose()
                     },
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size(48.dp).semantics { contentDescription = closeLabel }
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = if (isArabic) "إغلاق" else "Close",
+                        contentDescription = null,
                         tint = SilentExecColors.TextPrimaryDark
                     )
                 }
@@ -322,10 +325,11 @@ fun VoiceModeOverlay(
                         modifier = Modifier
                             .size(64.dp)
                             .springPressScale()
+                            .semantics { contentDescription = stopLabel }
                     ) {
                         Icon(
                             imageVector = Icons.Default.Stop,
-                            contentDescription = if (isArabic) "إيقاف" else "Stop",
+                            contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(28.dp)
                         )

@@ -69,13 +69,18 @@ class ChatMarkdownUiTest {
                     }
                 }
             }
-            assertTrue(awaitText(inst, context.packageName, "Finish recording").isClickable)
-            assertTrue(awaitText(inst, context.packageName, "Stop").isClickable)
-            assertTrue(awaitText(inst, context.packageName, "Close").isClickable)
+            awaitAction(inst, context.packageName, "Finish recording")
+            awaitAction(inst, context.packageName, "Stop")
+            awaitAction(inst, context.packageName, "Close")
             inst.runOnMainSync { arabic.value = true }
-            assertTrue(awaitText(inst, context.packageName, "أنهِ التسجيل").isClickable)
-            assertTrue(awaitText(inst, context.packageName, "إيقاف").isClickable)
-            tap(inst, awaitText(inst, context.packageName, "إغلاق"))
+            awaitAction(inst, context.packageName, "أنهِ التسجيل")
+            tap(inst, awaitAction(inst, context.packageName, "إيقاف"))
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                assertEquals("Stop must end the synthetic listening state",
+                    VoicePhase.IDLE, checkNotNull(fixtureController).state.phase)
+            }
+            tap(inst, awaitAction(inst, context.packageName, "إغلاق"))
             inst.waitForIdleSync()
             inst.runOnMainSync { assertTrue("Closing the overlay should remain possible", closed.value) }
         } finally {
@@ -469,7 +474,15 @@ private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo) {
     }
 }
 
-private fun awaitText(inst: Instrumentation, packageName: String, expected: String): AccessibilityNodeInfo {
+private fun awaitAction(inst: Instrumentation, packageName: String, label: String): AccessibilityNodeInfo =
+    awaitText(inst, packageName, label, exactAction = true)
+
+private fun awaitText(
+    inst: Instrumentation,
+    packageName: String,
+    expected: String,
+    exactAction: Boolean = false
+): AccessibilityNodeInfo {
     val ui = inst.uiAutomation
     val until = SystemClock.uptimeMillis() + 12_000L
     var activePackage = "<no active window>"
@@ -487,8 +500,12 @@ private fun awaitText(inst: Instrumentation, packageName: String, expected: Stri
                 val node = nodes.removeFirst()
                 if (node.packageName?.toString() == packageName) {
                     observed++
-                    val matches = node.text?.toString()?.contains(expected) == true ||
-                        node.contentDescription?.toString()?.contains(expected) == true
+                    val description = node.contentDescription?.toString()
+                    val matches = if (exactAction) {
+                        node.isClickable && node.isEnabled && description == expected
+                    } else {
+                        node.text?.toString()?.contains(expected) == true || description?.contains(expected) == true
+                    }
                     if (matches) {
                         matchingNode = true
                         if (node.isVisibleToUser) return node
