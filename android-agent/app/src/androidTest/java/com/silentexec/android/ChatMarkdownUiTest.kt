@@ -104,6 +104,41 @@ class VoiceOverlayUiTest {
 
 class ChatMarkdownUiTest {
     @Test
+    fun permissionSettingsExplainsScreenControlWithoutImplyingChatRequiresIt() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val arabic = mutableStateOf(false)
+        val openings = java.util.concurrent.atomic.AtomicInteger(0)
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                        com.silentexec.android.ui.screens.SettingsPermissionsCard(arabic.value) { openings.incrementAndGet() }
+                    }
+                }
+            }
+            val cases = listOf(
+                "Regular chat does not require it." to "Manage permissions",
+                "الدردشة العادية لا تحتاج إليه." to "إدارة الأذونات"
+            )
+            val minPixels = (48 * activity.resources.displayMetrics.density).toInt()
+            cases.forEachIndexed { index, (explanation, label) ->
+                inst.runOnMainSync { arabic.value = index == 1 }
+                awaitText(inst, context.packageName, explanation)
+                val action = awaitAction(inst, context.packageName, label)
+                val bounds = Rect().also { action.getBoundsInScreen(it) }
+                assertTrue("Permission hub control must be at least 48dp", bounds.width() >= minPixels && bounds.height() >= minPixels)
+                tap(inst, action)
+                assertEquals(index + 1, openings.get())
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
     fun interruptedTaskDismissHasAccessibleTouchTargetInBothLanguages() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext

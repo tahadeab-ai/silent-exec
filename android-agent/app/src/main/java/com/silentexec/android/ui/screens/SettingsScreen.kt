@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -51,6 +52,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.BuildConfig
@@ -180,51 +183,7 @@ fun SettingsScreen(
         }
 
         if (selectedTier == 0) {
-        // 0. Permissions & System Readiness Hub Card
-        item {
-            val grantedCount = listOf(
-                state.accessibilityEnabled,
-                state.overlayEnabled,
-                state.batteryUnrestricted,
-                state.notificationsEnabled,
-                state.microphoneEnabled,
-                state.shizukuAuthorized
-            ).count { it }
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (ar) "مركز الصلاحيات والجاهزية ($grantedCount/6)" else "Permissions & System Readiness ($grantedCount/6)",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = if (ar) "إمكانية الوصول، الظهور، البطارية، الإشعارات، Shizuku" else "A11y, Overlay, Battery, Notifications, Mic & Shizuku",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Button(
-                        onClick = onOpenPermissionsHub,
-                        shape = DesignTokens.PrimaryButtonShape,
-                        modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                    ) {
-                        Text(if (ar) "فتح" else "Open")
-                    }
-                }
-            }
-        }
+        item { SettingsPermissionsCard(ar, onOpenPermissionsHub) }
 
         // 0.5. Skills Manager Card
         item {
@@ -783,5 +742,48 @@ fun SettingsScreen(
             }
         }
         } // end Developer tier
+    }
+}
+
+@Composable
+internal fun SettingsPermissionsCard(isArabic: Boolean, onOpen: () -> Unit) {
+    val openLabel = if (isArabic) "إدارة الأذونات" else "Manage permissions"
+    Card(
+        shape = DesignTokens.CardShape,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = if (isArabic) "أذونات الميزات" else "Feature permissions",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
+            Text(
+                text = if (isArabic) {
+                    "التحكم بالشاشة مطلوب فقط لمهام الوكيل التي تتفاعل مع الشاشة. الدردشة العادية لا تحتاج إليه."
+                } else {
+                    "Screen control is only needed for agent tasks that interact with the screen. Regular chat does not require it."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Button(
+                onClick = onOpen,
+                shape = DesignTokens.PrimaryButtonShape,
+                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = openLabel }
+            ) {
+                Text(openLabel)
+            }
+        }
     }
 }
