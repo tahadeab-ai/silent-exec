@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,6 +54,8 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
@@ -133,6 +136,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 
+private val ChatActionSize = 48.dp
+private val ChatActionIconSize = 20.dp
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -171,6 +177,7 @@ fun ChatScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var showAttachMenu by remember { mutableStateOf(false) }
+    var showChatActions by remember { mutableStateOf(false) }
     var drawerSearch by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var savedDraft by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(chatState.composerText) }
     LaunchedEffect(chatState.composerText) {
@@ -429,7 +436,7 @@ fun ChatScreen(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            // Clean Top Bar: [☰ Drawer] — [Model Selector Pill ▾] — [⚙ Params] — [+ New Chat]
+            // Keep history, model selection, and new chat directly accessible.
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
@@ -446,13 +453,13 @@ fun ChatScreen(
                     ) {
                         IconButton(
                             onClick = { scope.launch { drawerState.open() } },
-                            modifier = Modifier.size(DesignTokens.HeaderButtonSize)
+                            modifier = Modifier.size(ChatActionSize)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Menu,
                                 contentDescription = if (ar) "سجل المحادثات" else "Chat History",
                                 tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
+                                modifier = Modifier.size(ChatActionIconSize)
                             )
                         }
 
@@ -460,11 +467,10 @@ fun ChatScreen(
                             onClick = onOpenEngineSwitcher,
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).heightIn(min = ChatActionSize)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                modifier = Modifier.heightIn(min = ChatActionSize).padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -476,7 +482,9 @@ fun ChatScreen(
                                 )
                                 Box(modifier = Modifier.weight(1f)) {
                                     LtrTechnicalBanner(
-                                        text = agentState.activeProviderLabel.ifBlank { "Local / Cloud" },
+                                        text = agentState.activeProviderLabel.ifBlank {
+                                            if (ar) "اختر نموذجًا" else "Choose model"
+                                        },
                                         containerColor = Color.Transparent,
                                         contentColor = MaterialTheme.colorScheme.onSurface
                                     )
@@ -490,39 +498,63 @@ fun ChatScreen(
                             }
                         }
 
-                        IconButton(
-                            onClick = onOpenSkillsManager,
-                            modifier = Modifier.size(DesignTokens.HeaderButtonSize)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Extension,
-                                contentDescription = if (ar) "المهارات" else "Skills",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { chatState.showParametersSheet = true },
-                            modifier = Modifier.size(DesignTokens.HeaderButtonSize)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = if (ar) "إعدادات السياق" else "Chat Parameters",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
-                            )
+                        Box {
+                            IconButton(
+                                onClick = { showChatActions = true },
+                                modifier = Modifier.size(ChatActionSize)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = if (ar) "المزيد من خيارات المحادثة" else "More chat options",
+                                    modifier = Modifier.size(ChatActionIconSize)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showChatActions,
+                                onDismissRequest = { showChatActions = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(if (ar) "المهارات" else "Skills") },
+                                    leadingIcon = { Icon(Icons.Rounded.Extension, contentDescription = null) },
+                                    onClick = {
+                                        showChatActions = false
+                                        onOpenSkillsManager()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (ar) "إعدادات السياق" else "Chat Parameters") },
+                                    leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                                    onClick = {
+                                        showChatActions = false
+                                        chatState.showParametersSheet = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (ar) "وضع التفكير" else "Thinking mode") },
+                                    leadingIcon = { Icon(Icons.Default.Psychology, contentDescription = null) },
+                                    trailingIcon = {
+                                        if (agentState.thinkingModeEnabled) Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = if (ar) "مفعّل" else "On"
+                                        )
+                                    },
+                                    onClick = {
+                                        showChatActions = false
+                                        onSetThinkingMode(!agentState.thinkingModeEnabled)
+                                    }
+                                )
+                            }
                         }
 
                         IconButton(
                             onClick = onNewChat,
-                            modifier = Modifier.size(DesignTokens.HeaderButtonSize)
+                            modifier = Modifier.size(ChatActionSize)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.EditNote,
                                 contentDescription = if (ar) "محادثة جديدة" else "New Chat",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
+                                modifier = Modifier.size(ChatActionIconSize)
                             )
                         }
                     }
@@ -885,9 +917,10 @@ fun ChatScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -895,12 +928,13 @@ fun ChatScreen(
                                 IconButton(
                                     onClick = { showAttachMenu = true },
                                     enabled = !chatState.isStreaming,
-                                    modifier = Modifier.size(48.dp)
+                                    modifier = Modifier.size(ChatActionSize)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
                                         contentDescription = if (ar) "إرفاق ملف أو صورة" else "Attach file or image",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(ChatActionIconSize)
                                     )
                                 }
                                 DropdownMenu(
@@ -928,36 +962,6 @@ fun ChatScreen(
                                 }
                             }
 
-                            val thinkActive = agentState.thinkingModeEnabled
-                            Surface(
-                                onClick = { onSetThinkingMode(!thinkActive) },
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (thinkActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(
-                                    DesignTokens.HairlineBorder,
-                                    if (thinkActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-                                ),
-                                modifier = Modifier.springPressScale()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Psychology,
-                                        contentDescription = null,
-                                        tint = if (thinkActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = if (ar) "تفكير" else "Think",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (thinkActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
                             // Give the mode switch a different accessible label from the Chat tab.
                             val agentActive = chatState.isAgentMode
                             val switchLabel = when {
@@ -975,11 +979,14 @@ fun ChatScreen(
                                     if (agentActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
                                 ),
                                 modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .widthIn(min = ChatActionSize)
+                                    .heightIn(min = ChatActionSize)
                                     .semantics { contentDescription = switchLabel }
                                     .springPressScale()
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    modifier = Modifier.heightIn(min = ChatActionSize).padding(horizontal = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -1010,13 +1017,13 @@ fun ChatScreen(
                             IconButton(
                                 onClick = onVoiceClick,
                                 enabled = !chatState.isStreaming,
-                                modifier = Modifier.size(48.dp)
+                                modifier = Modifier.size(ChatActionSize)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Mic,
                                     contentDescription = if (ar) "إدخال صوتي" else "Voice input",
                                     tint = if (agentState.isListening) SilentExecColors.Error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(ChatActionIconSize)
                                 )
                             }
 
@@ -1033,14 +1040,14 @@ fun ChatScreen(
                                     ),
                                     shape = CircleShape,
                                     modifier = Modifier
-                                        .size(48.dp)
+                                        .size(ChatActionSize)
                                         .springPressScale()
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Stop,
                                         contentDescription = if (ar) "إيقاف" else "Stop",
                                         tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(ChatActionIconSize)
                                     )
                                 }
                             } else {
@@ -1059,13 +1066,13 @@ fun ChatScreen(
                                     enabled = canSend,
                                     shape = CircleShape,
                                     modifier = Modifier
-                                        .size(48.dp)
+                                        .size(ChatActionSize)
                                         .springPressScale()
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.Send,
                                         contentDescription = if (ar) "إرسال" else "Send",
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(ChatActionIconSize)
                                     )
                                 }
                             }

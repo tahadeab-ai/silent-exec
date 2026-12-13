@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.Base64
 import com.google.android.gms.tasks.Tasks
@@ -128,56 +129,113 @@ object AttachmentExtractor {
         }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
-    private fun extractScannedPdfOcr(context: Context, uri: Uri, pdfBoxText: String): String {
-        if (!shouldFallbackToPdfOcr(pdfBoxText)) return pdfBoxText
-        return runCatching {
-            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+    private fun extractScannedPdfOcr(snapshot: File, pages: List<Int>): Map<Int, String> {
+        if (pages.isEmpty()) return emptyMap()
+        val extracted = mutableMapOf<Int, String>()
+        runCatching {
+            ParcelFileDescriptor.open(snapshot, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 android.graphics.pdf.PdfRenderer(pfd).use { renderer ->
-                    extractPdfWithOcrFallback(pdfBoxText, renderer.pageCount, maxPages = 8) { pageIdx ->
-                        renderer.openPage(pageIdx).use { page ->
-                            val w = (page.width * 2).coerceIn(400, 2048)
-                            val h = (page.height * 2).coerceIn(400, 2800)
-                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            try {
-                                bmp.eraseColor(android.graphics.Color.WHITE)
-                                page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                runMlKitOcr(bmp)
-                            } finally {
-                                bmp.recycle()
+                    for (pageIdx in pages) {
+                        if (pageIdx >= renderer.pageCount) continue
+                        val text = runCatching {
+                            renderer.openPage(pageIdx).use { page ->
+                                val w = (page.width * 2).coerceIn(400, 2048)
+                                val h = (page.height * 2).coerceIn(400, 2800)
+                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                try {
+                                    bmp.eraseColor(android.graphics.Color.WHITE)
+                                    page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    runMlKitOcr(bmp)
+                                } finally {
+                                    bmp.recycle()
+                                }
                             }
-                        }
+                        }.getOrNull()
+                        if (!text.isNullOrBlank()) extracted[pageIdx] = text
                     }
                 }
-            } ?: pdfBoxText
-        }.getOrElse { pdfBoxText }
+            }
+        }
+        return extracted
     }
 
     private const val MAX_PDF_INPUT_BYTES = 16L * 1024 * 1024
     private const val MAX_PDF_TEXT_PAGES = 24
+    private const val MAX_PDF_OCR_PAGES = 8
     private const val MAX_PDF_SCRATCH_BYTES = 64L * 1024 * 1024
 
     private class TextOutputLimit : IOException()
 
-    private fun collectPdfText(doc: PDDocument, limit: Int): Pair<String, Boolean> {
-        val prefix = StringBuilder(minOf(limit + 1, 8192))
+    private fun collectPdfText(doc: PDDocument, limit: Int): Pair<List<String>, Boolean> {
+        val pages = List(minOf(doc.numberOfPages, MAX_PDF_TEXT_PAGES)) { StringBuilder() }
+        var currentPage = -1
+        var capturedChars = 0
         val collector = object : Writer() {
             override fun write(chars: CharArray, offset: Int, length: Int) {
-                val available = limit + 1 - prefix.length
-                val count = minOf(length, available)
-                if (count > 0) prefix.append(chars, offset, count)
-                if (prefix.length > limit) throw TextOutputLimit()
+                val page = pages.getOrNull(currentPage) ?: return
+                val count = minOf(length, limit + 1 - capturedChars)
+                if (count > 0) {
+                    page.append(chars, offset, count)
+                    capturedChars += count
+                }
+                if (capturedChars > limit) throw TextOutputLimit()
             }
 
             override fun flush() = Unit
             override fun close() = Unit
         }
-        var truncated = false
-        try {
-            PDFTextStripper().apply { endPage = MAX_PDF_TEXT_PAGES }.writeText(doc, collector)
-        } catch (_: TextOutputLimit) {
-            truncated = true
+        val stripper = object : PDFTextStripper() {
+            override fun writePage() {
+                currentPage = getCurrentPageNo() - 1
+                super.writePage()
+            }
+        }.apply {
+            endPage = MAX_PDF_TEXT_PAGES
+            pageEnd = ""
         }
-        return prefix.toString() to truncated
+        val truncated = try {
+            stripper.writeText(doc, collector)
+            false
+        } catch (_: TextOutputLimit) {
+            true
+        }
+        return pages.map { it.toString().trim() } to truncated
+    }
+
+    private data class PdfPageText(val text: String, val incompletePages: List<Int>, val clipped: Boolean)
+
+    private fun mergePdfPages(
+        nativePages: List<String>,
+        ocrPages: Map<Int, String>,
+        limit: Int
+    ): PdfPageText {
+        val nativeTextLength = nativePages.filter { it.isNotBlank() }.let { present ->
+            present.sumOf { it.length } + (present.size - 1).coerceAtLeast(0) * 2
+        }
+        // Add OCR in page order, but never consume the space needed for native text.
+        var ocrBudget = (limit - nativeTextLength).coerceAtLeast(0)
+        var clipped = nativeTextLength > limit
+        val incomplete = mutableListOf<Int>()
+        val joined = nativePages.mapIndexedNotNull { index, native ->
+            if (native.isNotBlank()) return@mapIndexedNotNull native
+            val ocr = ocrPages[index]?.trim().orEmpty()
+            val label = "[Page ${index + 1} · OCR]\n"
+            val space = (ocrBudget - label.length - 2).coerceAtLeast(0)
+            if (ocr.isBlank() || space == 0) {
+                incomplete.add(index + 1)
+                if (ocr.isNotBlank()) clipped = true
+                null
+            } else {
+                if (ocr.length > space) {
+                    clipped = true
+                    incomplete.add(index + 1)
+                }
+                val rendered = label + ocr.take(space)
+                ocrBudget -= rendered.length + 2
+                rendered
+            }
+        }.joinToString("\n\n")
+        return PdfPageText(joined, incomplete, clipped)
     }
 
     private fun <T> useAttachmentSnapshot(
@@ -206,7 +264,15 @@ object AttachmentExtractor {
         }
     }
 
-    fun extractDocument(context: Context, uri: Uri, maxChars: Int = 120_000): Result<ChatAttachment> = runCatching {
+    fun extractDocument(context: Context, uri: Uri, maxChars: Int = 120_000): Result<ChatAttachment> =
+        extractDocument(context, uri, maxChars, ::extractScannedPdfOcr)
+
+    internal fun extractDocument(
+        context: Context,
+        uri: Uri,
+        maxChars: Int,
+        scanPages: (File, List<Int>) -> Map<Int, String>
+    ): Result<ChatAttachment> = runCatching {
         val limit = maxChars.coerceIn(1, 120_000)
         val resolver = context.contentResolver
         val (name, size) = queryDisplayNameAndSize(context, uri)
@@ -216,19 +282,25 @@ object AttachmentExtractor {
 
         var pdfPrefixClipped = false
         var pdfPageClipped = false
+        var pdfIncompletePages = emptyList<Int>()
         val rawText = if (isPdf) {
             val limitMessage = "PDF exceeds the 16 MiB input limit"
             require(size <= MAX_PDF_INPUT_BYTES) { limitMessage }
             ensurePdfBox(context)
             useAttachmentSnapshot(context, uri, MAX_PDF_INPUT_BYTES, limitMessage) { snapshot ->
                 val memory = MemoryUsageSetting.setupTempFileOnly(MAX_PDF_SCRATCH_BYTES).setTempDir(context.cacheDir)
-                val pdfText = PDDocument.load(snapshot, memory).use { doc ->
+                val (native, nativeClipped) = PDDocument.load(snapshot, memory).use { doc ->
                     pdfPageClipped = doc.numberOfPages > MAX_PDF_TEXT_PAGES
-                    val (prefix, clipped) = collectPdfText(doc, limit)
-                    pdfPrefixClipped = clipped
-                    prefix
+                    collectPdfText(doc, limit)
                 }
-                if (pdfPrefixClipped) pdfText else extractScannedPdfOcr(context, Uri.fromFile(snapshot), pdfText)
+                val candidates = if (nativeClipped) emptyList() else {
+                    native.indices.filter { native[it].isBlank() }.take(MAX_PDF_OCR_PAGES)
+                }
+                val ocr = if (candidates.isEmpty()) emptyMap() else scanPages(snapshot, candidates)
+                val merged = mergePdfPages(native, ocr, limit)
+                pdfPrefixClipped = nativeClipped || merged.clipped
+                pdfIncompletePages = if (nativeClipped) emptyList() else merged.incompletePages
+                merged.text
             }
         } else {
             resolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
@@ -249,7 +321,12 @@ object AttachmentExtractor {
         val finalText = buildString {
             append(cleaned)
             if (truncated) append("\n\n[Truncated to ${limit} chars to fit context window]")
-            if (pdfPageClipped) append("\n\n[Text extraction limited to the first ${MAX_PDF_TEXT_PAGES} PDF pages]")
+            if (pdfPageClipped && cleaned.isNotEmpty()) append("\n\n[Text extraction limited to the first ${MAX_PDF_TEXT_PAGES} PDF pages]")
+            if (cleaned.isNotEmpty() && pdfIncompletePages.isNotEmpty()) {
+                append("\n\n[Text unavailable or incomplete on PDF pages: ")
+                append(pdfIncompletePages.joinToString())
+                append("]")
+            }
         }
 
         ChatAttachment(
@@ -258,6 +335,7 @@ object AttachmentExtractor {
             mimeType = mime,
             sizeBytes = size,
             extractedText = finalText,
+            extractionError = if (isPdf && cleaned.isBlank()) "No text could be extracted from this PDF" else null,
             uriString = uri.toString()
         )
     }

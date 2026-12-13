@@ -431,7 +431,10 @@ class ChatComposerImeUiTest {
                     state.chatState.composerText = draft
                 }
                 val models = if (arabic) "النماذج" else "Models"
-                val editable = awaitText(inst, context.packageName, draft)
+                val editableLabel = awaitText(inst, context.packageName, draft)
+                val editable = generateSequence(editableLabel) { it.parent }.firstOrNull { it.isEditable }
+                    ?: find { it.isEditable && it.text?.toString() == draft }
+                    ?: error("Synthetic draft was not exposed as an editable field")
                 assertTrue("Navigation should be visible before opening the keyboard",
                     find { it.text?.toString() == models || it.contentDescription?.toString() == models } != null)
                 tap(inst, editable, sync = false)
@@ -439,6 +442,8 @@ class ChatComposerImeUiTest {
                     else listOf("Send", "Voice input", "Attach file or image")
                 val deadline = SystemClock.uptimeMillis() + 12_000
                 var allAbove = false
+                var lastGeometry = ""
+                val minimumTargetPx = 48 * context.resources.displayMetrics.density
                 while (SystemClock.uptimeMillis() < deadline) {
                     val top = keyboardTop()
                     val draftField = find { it.isEditable && it.text?.toString() == draft }
@@ -447,7 +452,12 @@ class ChatComposerImeUiTest {
                     } }
                     val nav = find { it.text?.toString() == models || it.contentDescription?.toString() == models }
                     val controls = buttons + draftField
-                    if (top != null && nav == null && controls.all { node ->
+                    val boundsByControl = controls.map { node -> node?.let { target -> Rect().also(target::getBoundsInScreen) } }
+                    lastGeometry = "keyboardTop=$top navigationVisible=${nav != null} bounds=$boundsByControl"
+                    val targetsLargeEnough = boundsByControl.take(labels.size).all {
+                        it != null && it.width() + 2 >= minimumTargetPx && it.height() + 2 >= minimumTargetPx
+                    }
+                    if (top != null && nav == null && targetsLargeEnough && controls.all { node ->
                             val bounds = Rect()
                             node?.getBoundsInScreen(bounds)
                             node != null && !bounds.isEmpty && bounds.bottom <= top + 2
@@ -457,7 +467,7 @@ class ChatComposerImeUiTest {
                     }
                     SystemClock.sleep(150)
                 }
-                assertTrue("Visible IME must not cover the composer or its buttons (Arabic=$arabic)", allAbove)
+                assertTrue("IME/48dp composer check (Arabic=$arabic): $lastGeometry", allAbove)
                 if (InstrumentationRegistry.getArguments().getString("captureUiEvidence") == "true") {
                     val screenshot = checkNotNull(inst.uiAutomation.takeScreenshot())
                     try {
