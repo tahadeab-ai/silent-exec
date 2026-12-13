@@ -84,41 +84,39 @@ jobs:
           apk="$RUNNER_TEMP/android-candidate-signed.apk"
           test "$("$analyzer" manifest version-name "$apk")" = 6.7.1
           test "$("$analyzer" manifest version-code "$apk")" = 33
-          # Only expose tool version, safe output structure, and record counts.
-          # No certificate subject fields or raw signer output leave this job.
-          "$PREFLIGHT_APKSIGNER" version
-          for mode in terse verbose; do
-            opts=(--print-certs)
-            if [[ "$mode" == verbose ]]; then opts+=(--verbose); fi
-            "$PREFLIGHT_APKSIGNER" verify "${opts[@]}" "$apk" > "$RUNNER_TEMP/android-apksigner-$mode.txt"
-            python3 - "$mode" "$RUNNER_TEMP/android-apksigner-$mode.txt" <<'PY'
+          # Read the certificate bytes only after apksigner verifies the APK.
+          # Compare SHA-256 of exactly one verified X.509 signer, independent of labels.
+          python3 - "$apk" "$PREFLIGHT_APKSIGNER" "$analyzer" <<'PY'
+          import hashlib
+          import json
           from pathlib import Path
           import re
+          import ssl
           import sys
 
-          mode, path = sys.argv[1:]
-          lines = Path(path).read_text(encoding="utf-8").splitlines()
-          signer_counts = [line.strip() for line in lines if re.fullmatch(r"Number of signers: \d+", line.strip())]
-          digests = [line for line in lines if "certificate sha-256 digest:" in line.lower()]
-          widths = [len(re.sub(r"[^0-9a-fA-F]", "", line.split(":", 1)[1])) for line in digests]
-          signer_prefixes = [line.split(" certificate", 1)[0].strip() for line in digests]
-          safe_prefixes = [
-              "numbered" if re.fullmatch(r"Signer #\d+", prefix) else
-              "SDK-scoped" if prefix.startswith("Signer (minSdkVersion=") else
-              "source stamp" if prefix == "Source Stamp Signer" else
-              "<unrecognized certificate record>"
-              for prefix in signer_prefixes
-          ]
-          ascii_layout = all(line == line.lstrip() for line in digests)
-          print(f"apksigner {mode}: signer counts={signer_counts}, certificate record lengths={widths}, "
-                f"labels={safe_prefixes}, unindented={ascii_layout}")
+          sys.path.insert(0, str(Path("android-agent/tools").resolve()))
+          from verify_release_apk import BASELINE_SIGNER, tool_output, verify_abi, verify_manifest
+
+          apk, apksigner, analyzer = sys.argv[1:]
+          report = tool_output(apksigner, ["verify", "--verbose", "--print-certs-pem", apk])
+          counts = re.findall(r"(?m)^Number of signers: ([0-9]+)\s*$", report)
+          certs = re.findall(r"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----", report)
+          if counts != ["1"] or len(certs) != 1 or report.count("-----BEGIN CERTIFICATE-----") != 1:
+              raise SystemExit("Expected one verified APK signer and exactly one PEM certificate")
+          signer = hashlib.sha256(ssl.PEM_cert_to_DER_cert(certs[0])).hexdigest()
+          if signer != BASELINE_SIGNER:
+              raise SystemExit("APK signer differs from the pinned public v6.7.0 Android signer")
+          fields = ("application-id", "version-code", "debuggable")
+          code = verify_manifest(*(tool_output(analyzer, ["manifest", field, apk]) for field in fields))
+          libraries = verify_abi(apk)
+          with open(apk, "rb") as package:
+              digest = hashlib.file_digest(package, "sha256").hexdigest()
+          print(json.dumps({"version_code": code, "signer_matches_published_6_7_0": True,
+                            "abi": "arm64-v8a", "native_library_count": libraries, "apk_sha256": digest}))
           PY
-          done
-          python3 android-agent/tools/verify_release_apk.py "$apk" --apksigner "$PREFLIGHT_APKSIGNER" --apkanalyzer "$analyzer"
           echo "Verified version 6.7.1 (33) built from $(git rev-parse HEAD). No APK uploaded."
       - name: Remove temporary APKs
         if: always()
         shell: bash
         run: |
-          rm -f -- "$RUNNER_TEMP/android-candidate-unsigned.apk" "$RUNNER_TEMP/android-candidate-signed.apk" \
-            "$RUNNER_TEMP/android-apksigner-terse.txt" "$RUNNER_TEMP/android-apksigner-verbose.txt"
+          rm -f -- "$RUNNER_TEMP/android-candidate-unsigned.apk" "$RUNNER_TEMP/android-candidate-signed.apk"
