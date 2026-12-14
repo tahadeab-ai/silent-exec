@@ -118,6 +118,7 @@ jobs:
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
         env:
+          RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') }}
           RUN_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-evidence]') }}
           RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
         shell: bash
@@ -447,6 +448,38 @@ jobs:
             done
           fi
 
+          # Run the same bilingual composer and navigation checks at a second size,
+          # without provisioning another emulator or rebuilding the APK.
+          if [[ "$composer_evidence" == true && "$RUN_WIDE_UI" == true ]]; then
+            previous_size="$(adb shell wm size | tr -d '\r' | sed -n 's/^Override size: //p')"
+            adb shell wm size 480x800
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            adb shell am force-stop com.silentexec.android.debug
+            wide_output="$RUNNER_TEMP/silentexec-composer-wide.txt"
+            wide_exit=0
+            if ! timeout 105 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+              -e composerTheme dark -e class com.silentexec.android.ChatComposerImeUiTest "$instrumentation" \
+              | tr -d '\r' | tee "$wide_output" ||
+              ! grep -Fx 'OK (1 test)' "$wide_output"; then
+              wide_exit=1
+            fi
+            if [[ -n "$previous_size" ]]; then
+              adb shell wm size "$previous_size"
+            else
+              adb shell wm size reset
+            fi
+            if [[ "$original_soft_ime" == null ]]; then
+              adb shell settings delete secure show_ime_with_hard_keyboard
+            else
+              adb shell settings put secure show_ime_with_hard_keyboard "$original_soft_ime"
+            fi
+            test "$wide_exit" -eq 0
+            for stem in {composer-ime,composer-restored,models,settings}-{en,ar}; do
+              timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$stem-dark.png" > "$RUNNER_TEMP/silentexec-ui-evidence/wide-$stem-dark.png"
+            done
+            assert_screen_control_off
+          fi
+
           # Exercise onboarding and primary navigation at an enlarged system text size.
           original_scale="$(adb shell settings get system font_scale | tr -d '\r')"
           adb shell settings put system font_scale 1.30
@@ -472,7 +505,7 @@ jobs:
           for name in permissions-english.png permissions-arabic-130.png agent-preview-en.png agent-running-ar-dark.png models-arabic-130.png settings-arabic-130.png; do
             timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$evidence_dir/$name"
           done
-          python3 - "$evidence_dir" "$composer_evidence" <<'PY'
+          python3 - "$evidence_dir" "$composer_evidence" "$RUN_WIDE_UI" <<'PY'
           from pathlib import Path
           import struct
           import sys
@@ -486,6 +519,10 @@ jobs:
                         for screen in ("composer-ime", "composer-restored", "models", "settings")
                         for locale in ("en", "ar")
                         for suffix in ("", "-dark")]
+          if sys.argv[2:] == ["true", "true"]:
+              names += [f"wide-{screen}-{locale}-dark.png"
+                        for screen in ("composer-ime", "composer-restored", "models", "settings")
+                        for locale in ("en", "ar")]
           for name in names:
               image = (directory / name).read_bytes()
               if len(image) < 33 or image[:8] != b"\x89PNG\r\n\x1a\n" or image[12:16] != b"IHDR":
@@ -493,6 +530,8 @@ jobs:
               width, height = struct.unpack(">II", image[16:24])
               if width < 240 or height < 400:
                   raise SystemExit(f"Unexpected dimensions for {name}: {width}x{height}")
+              if name.startswith("wide-") and (width, height) != (480, 800):
+                  raise SystemExit(f"Unexpected wider emulator dimensions for {name}: {width}x{height}")
               print(f"Captured {name}: {width}x{height}")
           PY
           if [[ "$RUN_LOCAL_MODEL_FIXTURE" == true || "$RUN_LARGER_LOCAL_MODEL_FIXTURE" == true ]]; then
