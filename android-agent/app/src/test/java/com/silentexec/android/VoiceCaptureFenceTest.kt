@@ -50,6 +50,28 @@ class VoiceCaptureFenceTest {
         assertEquals(1, releases)
     }
 
+    @Test fun automaticSpeechDoesNotInterruptCaptureOrWaitingForFinal() {
+        val capture = VoiceCaptureFence()
+        var playbacks = 0
+        assertTrue(capture.runWhenInactive { playbacks++ })
+
+        val token = capture.start()
+        assertFalse(capture.runWhenInactive { playbacks++ })
+        // Finish recording requests the recognizer's result, but keeps its callback token alive.
+        assertTrue(capture.isCurrent(token))
+        assertFalse(capture.runWhenInactive { playbacks++ })
+        assertEquals(1, playbacks)
+        assertTrue(capture.finish(token))
+        assertTrue(capture.runWhenInactive { playbacks++ })
+
+        val cancelled = capture.start()
+        assertFalse(capture.runWhenInactive { playbacks++ })
+        capture.cancel()
+        assertFalse(capture.finish(cancelled))
+        assertTrue(capture.runWhenInactive { playbacks++ })
+        assertEquals(3, playbacks)
+    }
+
     @Test fun latestCaptureAcceptsOnlyOneFinal() {
         val capture = VoiceCaptureFence()
         val previous = capture.start()

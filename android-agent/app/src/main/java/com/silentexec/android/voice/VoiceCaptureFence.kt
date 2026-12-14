@@ -7,6 +7,13 @@ internal class VoiceCaptureFence {
     fun start(): Any = Any().also { active = it }
     fun isCurrent(token: Any): Boolean = active === token
 
+    /** Finishing capture remains active until its final callback or explicit cancellation. */
+    fun runWhenInactive(action: () -> Unit): Boolean {
+        if (active != null) return false
+        action()
+        return true
+    }
+
     fun finish(token: Any, onFinished: () -> Unit = {}): Boolean {
         if (!isCurrent(token)) return false
         cancel()

@@ -171,6 +171,11 @@ class VoiceController(
         state.phase = VoicePhase.PAUSED_GENERATING
     }
 
+    fun speakAutomatically(rawText: String) {
+        // A pending dictation takes precedence over passive reply playback.
+        capture.runWhenInactive { speak(rawText) }
+    }
+
     fun speak(rawText: String) {
         stopListening()
         val clean = stripMarkdownForSpeech(rawText)

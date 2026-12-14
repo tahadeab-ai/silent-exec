@@ -1763,7 +1763,7 @@ class MainActivity : AppCompatActivity() {
                         persistCurrentChatSession()
                         val vc = voiceController
                         if (vc != null && vc.state.isOverlayOpen && vc.state.autoSpeakEnabled && finalAnswer.isNotBlank()) {
-                            vc.speak(finalAnswer)
+                            vc.speakAutomatically(finalAnswer)
                         }
                     },
                     onFailure = { err ->
