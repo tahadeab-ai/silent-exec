@@ -673,6 +673,7 @@ class ChatComposerImeUiTest {
             inst.runOnMainSync { assertEquals(draft, checkNotNull(vm[0]).chatState.composerText) }
             awaitText(inst, context.packageName, draft)
             captureComposerEvidence(inst, arabic, dark, "restored")
+            captureSecondaryScreens(inst, checkNotNull(vm[0]), arabic, dark)
         } finally {
             inst.runOnMainSync {
                 vm[0]?.chatState?.composerText = ""
@@ -681,13 +682,33 @@ class ChatComposerImeUiTest {
         }
     }
 
+    private fun captureSecondaryScreens(
+        inst: Instrumentation,
+        vm: SilentExecSessionViewModel,
+        arabic: Boolean,
+        dark: Boolean
+    ) {
+        if (InstrumentationRegistry.getArguments().getString("captureUiEvidence") != "true") return
+        val packageName = inst.targetContext.packageName
+        inst.runOnMainSync { vm.uiState.activeTab = AgentTab.MODELS }
+        awaitText(inst, packageName, if (arabic) "النماذج المحلية (بدون إنترنت)" else "On-Device Edge Models")
+        captureEvidence(inst, arabic, dark, "models")
+        inst.runOnMainSync { vm.uiState.activeTab = AgentTab.SETTINGS }
+        awaitText(inst, packageName, if (arabic) "النموذج ووضع التشغيل" else "Active Model & Preset")
+        captureEvidence(inst, arabic, dark, "settings")
+    }
+
     private fun captureComposerEvidence(inst: Instrumentation, arabic: Boolean, dark: Boolean, state: String) {
+        captureEvidence(inst, arabic, dark, "composer-$state")
+    }
+
+    private fun captureEvidence(inst: Instrumentation, arabic: Boolean, dark: Boolean, stem: String) {
         if (InstrumentationRegistry.getArguments().getString("captureUiEvidence") != "true") return
         val screenshot = checkNotNull(inst.uiAutomation.takeScreenshot())
         try {
             val language = if (arabic) "ar" else "en"
             val themeSuffix = if (dark) "-dark" else ""
-            File(inst.targetContext.filesDir, "composer-$state-$language$themeSuffix.png").outputStream().use {
+            File(inst.targetContext.filesDir, "$stem-$language$themeSuffix.png").outputStream().use {
                 check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
             }
         } finally {

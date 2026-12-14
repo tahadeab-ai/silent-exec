@@ -434,7 +434,7 @@ jobs:
             assert_screen_control_off
             mkdir -p "$RUNNER_TEMP/silentexec-ui-evidence"
             composer_evidence=true
-            for stem in composer-{ime,restored}-{en,ar}; do
+            for stem in {composer-ime,composer-restored,models,settings}-{en,ar}; do
               for name in "$stem.png" "$stem-dark.png"; do
                 timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$RUNNER_TEMP/silentexec-ui-evidence/$name"
                 test -s "$RUNNER_TEMP/silentexec-ui-evidence/$name"
@@ -475,8 +475,9 @@ jobs:
           directory = Path(sys.argv[1])
           names = ["permissions-english.png", "permissions-arabic-130.png"]
           if sys.argv[2] == "true":
-              names += [f"composer-{state}-{locale}{suffix}.png"
-                        for state in ("ime", "restored") for locale in ("en", "ar")
+              names += [f"{screen}-{locale}{suffix}.png"
+                        for screen in ("composer-ime", "composer-restored", "models", "settings")
+                        for locale in ("en", "ar")
                         for suffix in ("", "-dark")]
           for name in names:
               image = (directory / name).read_bytes()
