@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - 'android-agent/**'
+      - schemas/validate_schemas.py
       - '.github/workflows/android-ci.yml'
   pull_request:
     paths:
       - 'android-agent/**'
+      - schemas/validate_schemas.py
       - '.github/workflows/android-ci.yml'
   workflow_dispatch:
 
