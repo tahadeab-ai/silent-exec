@@ -575,35 +575,36 @@ object MarkdownParser {
      * and Markdown tables (including header + separator across blanks) stay intact in the live tail.
      */
     fun findSafeStreamingSplitIndex(input: String): Int {
-        var searchEnd = input.length
-        while (searchEnd > 0) {
-            val idx = input.lastIndexOf("\n\n", startIndex = (searchEnd - 1).coerceAtLeast(0))
-            if (idx <= 0) return -1
-
-            val prefix = input.substring(0, idx)
-            val suffix = input.substring(idx + 2)
-
-            // 1. Never split inside an unclosed ``` code fence
-            val fenceCount = Regex("```").findAll(prefix).count()
-            if (fenceCount % 2 != 0) {
-                searchEnd = idx
-                continue
+        var latestSafeSplit = -1
+        var insideFence = false
+        var nextFence = input.indexOf("```")
+        // Walk candidate boundaries in order. Each non-overlapping fence token is visited
+        // once, with the same prefix semantics as counting complete tokens before each split.
+        var split = input.indexOf("\n\n", startIndex = 1)
+        while (split >= 0) {
+            while (nextFence >= 0 && nextFence <= split - 3) {
+                insideFence = !insideFence
+                nextFence = input.indexOf("```", startIndex = nextFence + 3)
             }
-
-            // 2. Never split between a table header and its separator, or inside an active trailing table
-            val lastLineBefore = prefix.substringAfterLast('\n').trim()
-            val firstLineAfter = suffix.substringBefore('\n').trim()
-            val beforeLooksLikeTableRow = lastLineBefore.startsWith("|") && lastLineBefore.contains("|")
-            val afterIsTableSeparatorOrRow = TABLE_SEP_REGEX.matches(firstLineAfter) ||
-                (firstLineAfter.startsWith("|") && firstLineAfter.contains("|"))
-            if (beforeLooksLikeTableRow && afterIsTableSeparatorOrRow) {
-                searchEnd = idx
-                continue
+            if (!insideFence) {
+                val lineStart = input.lastIndexOf('\n', startIndex = split - 1) + 1
+                val lastLineBefore = input.substring(lineStart, split).trim()
+                if (!lastLineBefore.startsWith("|")) {
+                    latestSafeSplit = split
+                } else {
+                    val suffixStart = split + 2
+                    val nextLineBreak = input.indexOf('\n', startIndex = suffixStart)
+                    val lineEnd = if (nextLineBreak >= 0) nextLineBreak else input.length
+                    val firstLineAfter = input.substring(suffixStart, lineEnd).trim()
+                    if (!firstLineAfter.startsWith("|") && !TABLE_SEP_REGEX.matches(firstLineAfter)) {
+                        latestSafeSplit = split
+                    }
+                }
             }
-
-            return idx
+            // Consider overlapping blank pairs exactly as the previous reverse search did.
+            split = input.indexOf("\n\n", startIndex = split + 1)
         }
-        return -1
+        return latestSafeSplit
     }
 
     fun splitMarkdownBlocks(input: String): List<MdSegment> {
