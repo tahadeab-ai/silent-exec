@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -1190,7 +1191,7 @@ internal fun EmptyChatStarterGrid(
         Spacer(Modifier.height(20.dp))
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             StarterCard(
@@ -1203,7 +1204,7 @@ internal fun EmptyChatStarterGrid(
                         else "Summarize the key points and action items from my attached document."
                     )
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
             StarterCard(
                 icon = Icons.Default.Image,
@@ -1215,12 +1216,12 @@ internal fun EmptyChatStarterGrid(
                         else "Summarize the extracted text from my attached image. If no text was extracted, tell me."
                     )
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
         }
         Spacer(Modifier.height(10.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             StarterCard(
@@ -1233,7 +1234,7 @@ internal fun EmptyChatStarterGrid(
                         else "Write a clean Python script to parse a CSV and compute summary stats."
                     )
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
             StarterCard(
                 icon = Icons.Default.Psychology,
@@ -1245,7 +1246,7 @@ internal fun EmptyChatStarterGrid(
                         else "Explain how KV cache quantization works in LLMs with a concise example."
                     )
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
         }
     }
@@ -1278,7 +1279,6 @@ private fun StarterCard(
                 text = title,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
-                minLines = 2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1286,7 +1286,6 @@ private fun StarterCard(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                minLines = 2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
