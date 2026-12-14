@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -409,7 +409,7 @@ jobs:
 
           composer_evidence=false
           # Require the same product smoke on main as on the trusted Android integration branch.
-          if [[ "$GITHUB_REF_NAME" == main || "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' ]]; then
+          if [[ "$GITHUB_REF_NAME" == main || "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' || "$GITHUB_REF_NAME" == 'release/android-v6.8.0' ]]; then
             original_soft_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
             adb shell settings put secure show_ime_with_hard_keyboard 1
             composer_exit=0

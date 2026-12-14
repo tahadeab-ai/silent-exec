@@ -50,7 +50,8 @@ jobs:
         if: >-
           github.ref == 'refs/heads/fix/android-product-recovery' ||
           github.event_name == 'workflow_dispatch' ||
-          (github.ref == 'refs/heads/feat/android-v6.8-product-overhaul' &&
+          ((github.ref == 'refs/heads/feat/android-v6.8-product-overhaul' ||
+            github.ref == 'refs/heads/release/android-v6.8.0') &&
            github.event_name == 'push' && contains(github.event.head_commit.message, '[apk-inventory]'))
         working-directory: android-agent
         shell: bash
@@ -75,7 +76,8 @@ jobs:
       - name: Build and inventory an unsigned ARM64 APK (no upload)
         if: >-
           (github.ref == 'refs/heads/fix/android-product-recovery' ||
-           github.ref == 'refs/heads/feat/android-v6.8-product-overhaul') &&
+           github.ref == 'refs/heads/feat/android-v6.8-product-overhaul' ||
+           github.ref == 'refs/heads/release/android-v6.8.0') &&
           (github.event_name == 'workflow_dispatch' ||
            (github.event_name == 'push' && contains(github.event.head_commit.message, '[apk-inventory]')))
         working-directory: android-agent
