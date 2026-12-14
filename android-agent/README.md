@@ -13,7 +13,7 @@ The APK and local model files use separate storage. Leave room for the selected 
 
 ## Interface screenshots
 
-The [Android gallery](../README.md#android-screenshots) shows the chat composer, Arabic model browser, and feature permissions. Captured from the Android v6.8 development branch on a 320 × 640 GitHub Actions emulator, using synthetic input. These are not photos of a physical device or a released v6.8 APK. [Source commit](https://github.com/tahadeab-ai/silent-exec/commit/11c992471f27b74f6eca2f295aab82530389d0cb) · [Emulator run](https://github.com/tahadeab-ai/silent-exec/actions/runs/49326724165).
+The [Android gallery](../README.md#android-screenshots) shows the chat composer, Arabic model browser, and feature permissions. Captured from the Android v6.8 development branch on a 320 × 640 GitHub Actions emulator, using synthetic input. These are not photos of a physical device or a released v6.8 APK. [Source commit](https://github.com/tahadeab-ai/silent-exec/commit/8bc3434c8c5c360d7070d0b3f1bfd6f5a048af05) · [Emulator run](https://github.com/tahadeab-ai/silent-exec/actions/runs/49352707807).
 
 ## Architecture
 
