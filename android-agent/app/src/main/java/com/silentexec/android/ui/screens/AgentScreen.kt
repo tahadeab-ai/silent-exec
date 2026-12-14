@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,7 +61,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -125,88 +123,108 @@ fun AgentScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+        // Top Status Bar: Model Chip + Accessibility & Shizuku Dots + New Session
         Surface(
             color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = if (ar) "الوكيل" else "Agent",
-                        style = MaterialTheme.typography.headlineSmall,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = onNewSession,
-                        modifier = Modifier.size(DesignTokens.MinimumTouchTarget)
+                Surface(
+                    onClick = onOpenModels,
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.AddComment,
-                            contentDescription = if (ar) "جلسة جديدة" else "New Session",
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(DesignTokens.HeaderIconSize)
+                            modifier = Modifier.size(16.dp)
+                        )
+                        LtrTechnicalBanner(
+                            text = state.activeProviderLabel.ifBlank { if (ar) "اختر نموذجًا" else "Choose a model" },
+                            containerColor = Color.Transparent,
+                            contentColor = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
+
+                // Accessibility readiness is not the same as overlay or battery permission.
+                val screenControlsReady = state.accessibilityEnabled
+                val permInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    onClick = onOpenPermissionsHub,
+                    interactionSource = permInteraction,
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .widthIn(max = 120.dp)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .tactilePressScale(permInteraction)
                 ) {
-                    Surface(
-                        onClick = onOpenModels,
-                        shape = DesignTokens.PrimaryButtonShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.weight(1f)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = state.activeProviderLabel.ifBlank { if (ar) "اختر نموذجًا" else "Choose a model" },
-                                style = MaterialTheme.typography.labelMedium.copy(textDirection = TextDirection.Content),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Surface(
-                        onClick = onOpenPermissionsHub,
-                        shape = DesignTokens.PrimaryButtonShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Row(
-                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            StatusDot(active = state.accessibilityEnabled)
-                            Text(
-                                text = if (state.accessibilityEnabled) {
-                                    if (ar) "تحكم الشاشة متاح" else "Screen controls on"
-                                } else {
-                                    if (ar) "تحكم الشاشة متوقف" else "Screen controls off"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                        StatusDot(active = screenControlsReady)
+                        Text(
+                            text = if (screenControlsReady) {
+                                if (ar) "تحكم الشاشة متاح" else "Screen controls on"
+                            } else {
+                                if (ar) "تحكم الشاشة متوقف" else "Screen controls off"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
-                TextButton(
+
+                Surface(
                     onClick = onRequestShizuku,
-                    modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
-                    StatusDot(active = state.shizukuAuthorized)
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (ar) "Shizuku · اختياري" else "Shizuku · Optional")
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        StatusDot(active = state.shizukuAuthorized)
+                        Text(
+                            text = "Shizuku",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onNewSession,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AddComment,
+                        contentDescription = if (ar) "جلسة جديدة" else "New Session",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
@@ -441,7 +459,7 @@ fun AgentScreen(
                         }
                     ),
                     modifier = Modifier
-                        .size(DesignTokens.MinimumTouchTarget)
+                        .size(40.dp)
                         .tactilePressScale(voiceInteraction)
                 ) {
                     Icon(
@@ -487,7 +505,7 @@ fun AgentScreen(
                                 containerColor = SilentExecColors.Error
                             ),
                             modifier = Modifier
-                                .size(DesignTokens.MinimumTouchTarget)
+                                .size(42.dp)
                                 .tactilePressScale(sendInteraction)
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = if (ar) "إيقاف" else "Stop")
@@ -501,7 +519,7 @@ fun AgentScreen(
                                 containerColor = MaterialTheme.colorScheme.primary
                             ),
                             modifier = Modifier
-                                .size(DesignTokens.MinimumTouchTarget)
+                                .size(42.dp)
                                 .tactilePressScale(sendInteraction)
                         ) {
                             Icon(
