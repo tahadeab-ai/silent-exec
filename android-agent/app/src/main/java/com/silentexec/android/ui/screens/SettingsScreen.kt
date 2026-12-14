@@ -118,14 +118,20 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
+            Text(
+                text = if (ar) "الإعدادات" else "Settings",
+                style = MaterialTheme.typography.headlineSmall
+            )
+            Spacer(Modifier.height(8.dp))
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 tierLabels.forEachIndexed { idx, label ->
                     SegmentedButton(
                         selected = selectedTier == idx,
                         onClick = { selectedTier = idx },
-                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = tierLabels.size)
+                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = tierLabels.size),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
-                        Text(label, maxLines = 1)
+                        Text(label)
                     }
                 }
             }
@@ -217,7 +223,7 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = onOpenSkillsManager,
                         shape = DesignTokens.CompactButtonShape,
-                        modifier = Modifier.height(DesignTokens.CompactButtonHeight)
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text(if (ar) "إدارة" else "Manage")
                     }
@@ -694,18 +700,18 @@ fun SettingsScreen(
                             shape = DesignTokens.PrimaryButtonShape,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(DesignTokens.PrimaryButtonHeight)
+                                .heightIn(min = 48.dp)
                         ) {
-                            Text(if (ar) "اختبار سرعة النموذج" else "Run Model Speed Test", maxLines = 1)
+                            Text(if (ar) "اختبار سرعة النموذج" else "Run Model Speed Test")
                         }
                         OutlinedButton(
                             onClick = onRunAgentJsonTest,
                             shape = DesignTokens.PrimaryButtonShape,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(DesignTokens.PrimaryButtonHeight)
+                                .heightIn(min = 48.dp)
                         ) {
-                            Text(if (ar) "اختبار JSON للوكيل" else "Run Agent JSON Test", maxLines = 1)
+                            Text(if (ar) "اختبار JSON للوكيل" else "Run Agent JSON Test")
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -714,7 +720,7 @@ fun SettingsScreen(
                             onClick = onCopyDiagnosticReport,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(DesignTokens.PrimaryButtonHeight),
+                                .heightIn(min = 48.dp),
                             shape = DesignTokens.PrimaryButtonShape
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.width(16.dp))
