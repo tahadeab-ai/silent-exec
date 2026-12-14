@@ -1,7 +1,6 @@
 package com.silentexec.android.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,8 +66,7 @@ fun LiveAgentMissionCard(
 
     Surface(
         shape = DesignTokens.CardShape,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.outline),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -91,24 +90,12 @@ fun LiveAgentMissionCard(
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
-                    Column {
-                        Text(
-                            text = if (ar) "مهمة الوكيل" else "Agent Mission",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        if (goalText.isNotBlank()) {
-                            Text(
-                                text = goalText,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
+                    Text(
+                        text = if (ar) "مهمة الوكيل" else "Agent Mission",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
                 if (agentState.isRunning) {
                     val status = when {
@@ -125,6 +112,14 @@ fun LiveAgentMissionCard(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+            }
+
+            if (goalText.isNotBlank()) {
+                Text(
+                    text = goalText,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
 
             if (agentState.isRunning) {
@@ -228,6 +223,7 @@ fun LiveAgentMissionCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = DesignTokens.MinimumTouchTarget)
                         .clickable { expandedDetails = !expandedDetails },
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically

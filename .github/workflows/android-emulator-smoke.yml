@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -410,7 +410,7 @@ jobs:
 
           composer_evidence=false
           # Require the same product smoke on main as on the trusted Android integration branch.
-          if [[ "$GITHUB_REF_NAME" == main || "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' || "$GITHUB_REF_NAME" == 'release/android-v6.8.0' ]]; then
+          if [[ "$GITHUB_REF_NAME" == main || "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' || "$GITHUB_REF_NAME" == 'release/android-v6.8.0' || "$GITHUB_REF_NAME" == 'ui/android-v68-visual-finish' ]]; then
             original_soft_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
             adb shell settings put secure show_ime_with_hard_keyboard 1
             composer_exit=0
@@ -465,7 +465,7 @@ jobs:
           assert_screen_control_off
           evidence_dir="$RUNNER_TEMP/silentexec-ui-evidence"
           mkdir -p "$evidence_dir"
-          for name in permissions-english.png permissions-arabic-130.png; do
+          for name in permissions-english.png permissions-arabic-130.png agent-preview-en.png agent-running-ar-dark.png; do
             timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$evidence_dir/$name"
           done
           python3 - "$evidence_dir" "$composer_evidence" <<'PY'
@@ -474,7 +474,8 @@ jobs:
           import sys
 
           directory = Path(sys.argv[1])
-          names = ["permissions-english.png", "permissions-arabic-130.png"]
+          names = ["permissions-english.png", "permissions-arabic-130.png",
+                   "agent-preview-en.png", "agent-running-ar-dark.png"]
           if sys.argv[2] == "true":
               names += [f"{screen}-{locale}{suffix}.png"
                         for screen in ("composer-ime", "composer-restored", "models", "settings")

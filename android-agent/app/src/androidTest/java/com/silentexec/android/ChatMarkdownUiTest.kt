@@ -16,6 +16,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -211,20 +212,27 @@ class ChatMarkdownUiTest {
             isArabic = false
             isRunning = true
             executionMode = com.silentexec.android.core.ExecutionMode.DRY_RUN
+            traceItems.add(com.silentexec.android.ui.TraceItem.UserGoal(text = "Open the sample and read its displayed value"))
         }
         try {
             inst.runOnMainSync {
                 activity.setContent {
-                    SilentExecTheme(ThemeMode.DARK, fixture.isArabic) {
-                        com.silentexec.android.ui.components.LiveAgentMissionCard(fixture)
+                    SilentExecTheme(if (fixture.isArabic) ThemeMode.DARK else ThemeMode.LIGHT, fixture.isArabic) {
+                        com.silentexec.android.ui.components.LiveAgentMissionCard(fixture, Modifier.padding(16.dp))
                     }
                 }
             }
             awaitText(inst, context.packageName, "Preview only", waitForIdle = false)
-            inst.runOnMainSync { fixture.isArabic = true }
+            capturePermissionEvidence(inst, "agent-preview-en.png")
+            inst.runOnMainSync {
+                fixture.isArabic = true
+                fixture.traceItems.clear()
+                fixture.traceItems.add(com.silentexec.android.ui.TraceItem.UserGoal(text = "افتح التطبيق التجريبي واقرأ القيمة المعروضة"))
+            }
             awaitText(inst, context.packageName, "معاينة فقط", waitForIdle = false)
             inst.runOnMainSync { fixture.executionMode = com.silentexec.android.core.ExecutionMode.INTERACTIVE }
             awaitText(inst, context.packageName, "قيد التنفيذ", waitForIdle = false)
+            capturePermissionEvidence(inst, "agent-running-ar-dark.png")
             inst.runOnMainSync { fixture.isArabic = false }
             awaitText(inst, context.packageName, "Running", waitForIdle = false)
         } finally {
