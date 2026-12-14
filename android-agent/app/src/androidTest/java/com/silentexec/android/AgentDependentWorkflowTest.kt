@@ -15,7 +15,14 @@ import org.junit.Test
 
 class AgentDependentWorkflowTest {
     @Test
-    fun dependentStepsRecoverFromMissingTargetAndReadFixtureResult() {
+    fun dependentStepsRecoverFromMissingTargetAndReadFixtureResult() =
+        runDependentFixture(stopDuringRecovery = false)
+
+    @Test
+    fun stoppingAfterAMissingTargetSkipsDependentRecoveryAndReply() =
+        runDependentFixture(stopDuringRecovery = true)
+
+    private fun runDependentFixture(stopDuringRecovery: Boolean) {
         var screen = "Start"
         var turn = 0
         val dispatched = mutableListOf<String>()
@@ -76,7 +83,20 @@ class AgentDependentWorkflowTest {
             settleDelayMs = 0L,
             maxSteps = 6
         )
-        agent.run("Open fixture items, recover missing selection, and report the detail marker") { trace.add(it) }
+        agent.run("Open fixture items, recover missing selection, and report the detail marker") { event ->
+            trace.add(event)
+            if (stopDuringRecovery && event is AgentTraceEvent.Acted && event.step == 2 && !event.result.success) {
+                agent.cancel()
+            }
+        }
+        if (stopDuringRecovery) {
+            assertEquals(2, turn)
+            assertEquals(listOf("#1", "#9"), dispatched)
+            assertEquals(listOf(true, false), trace.filterIsInstance<AgentTraceEvent.Acted>().map { it.result.success })
+            assertEquals(AgentTraceEvent.Cancelled, trace.last())
+            assertTrue(trace.none { it is AgentTraceEvent.Finished || it is AgentTraceEvent.Failed })
+            return
+        }
         assertEquals(listOf("#1", "#9", "#2", "GREEN-742"), dispatched)
         assertEquals(listOf(true, false, true, true), trace.filterIsInstance<AgentTraceEvent.Acted>().map { it.result.success })
         val finished = trace.filterIsInstance<AgentTraceEvent.Finished>().single()
