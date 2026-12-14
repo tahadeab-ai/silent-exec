@@ -49,10 +49,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.core.content.ContextCompat
-import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.BuildConfig
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.AttachmentExtractor
@@ -1875,10 +1873,10 @@ private fun SilentExecApp(
             }
         },
         bottomBar = {
+            // Keep Material's content height in addition to the system navigation inset.
             if (!typing) NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp,
-                modifier = Modifier.height(DesignTokens.BottomNavHeight)
+                tonalElevation = 0.dp
             ) {
                 val navItemColors = NavigationBarItemDefaults.colors(
                     selectedIconColor = MaterialTheme.colorScheme.primary,
