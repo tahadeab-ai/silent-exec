@@ -16,7 +16,11 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -218,7 +222,14 @@ class ChatMarkdownUiTest {
             inst.runOnMainSync {
                 activity.setContent {
                     SilentExecTheme(if (fixture.isArabic) ThemeMode.DARK else ThemeMode.LIGHT, fixture.isArabic) {
-                        com.silentexec.android.ui.components.LiveAgentMissionCard(fixture, Modifier.padding(16.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background
+                        ) {
+                            Box(Modifier.statusBarsPadding().padding(16.dp)) {
+                                com.silentexec.android.ui.components.LiveAgentMissionCard(fixture)
+                            }
+                        }
                     }
                 }
             }

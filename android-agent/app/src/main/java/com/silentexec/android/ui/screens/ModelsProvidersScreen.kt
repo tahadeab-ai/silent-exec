@@ -179,7 +179,7 @@ fun ModelsProvidersScreen(
                         selected = selectedRuntimeTab == tab,
                         onClick = { selectedRuntimeTab = tab },
                         label = { Text(if (ar) tab.labelAr else tab.labelEn) },
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                     )
                 }
             }
@@ -216,7 +216,7 @@ fun ModelsProvidersScreen(
                     shape = DesignTokens.PrimaryButtonShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = DesignTokens.MinimumTouchTarget)
                 ) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -230,7 +230,7 @@ fun ModelsProvidersScreen(
                         ?: if (ar) "الكل" else "All"
                     TextButton(
                         onClick = { showRamMenu = true },
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                     ) {
                         Text(if (ar) "الذاكرة: $tierLabel" else "Memory: $tierLabel")
                         Spacer(Modifier.width(6.dp))
@@ -681,17 +681,18 @@ internal fun EdgeModelCard(
                 }
                 Text(
                     text = sizeLabel,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(textDirection = TextDirection.Ltr),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            // Row 2: 1-line summary
+            // Keep short catalog summaries legible on compact screens without letting
+            // unusually long release notes dominate the card.
             Text(
                 text = subtitleText,
                 style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
 
@@ -726,13 +727,13 @@ internal fun EdgeModelCard(
                             onClick = onPause,
                             shape = DesignTokens.CompactButtonShape,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(if (isArabic) "إيقاف" else "Pause", style = MaterialTheme.typography.labelMedium)
                         }
                         TextButton(
                             onClick = onCancel,
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
                         }
@@ -742,13 +743,13 @@ internal fun EdgeModelCard(
                             onClick = onResume,
                             shape = DesignTokens.CompactButtonShape,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(if (isArabic) "استئناف" else "Resume", style = MaterialTheme.typography.labelMedium)
                         }
                         TextButton(
                             onClick = onCancel,
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
                         }
@@ -770,7 +771,7 @@ internal fun EdgeModelCard(
                             enabled = !model.isActive,
                             shape = DesignTokens.CompactButtonShape,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(
                                 text = if (model.isActive) {
@@ -787,7 +788,7 @@ internal fun EdgeModelCard(
                             onClick = onDownload,
                             shape = DesignTokens.CompactButtonShape,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
