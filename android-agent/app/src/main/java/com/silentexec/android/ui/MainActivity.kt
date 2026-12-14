@@ -1763,7 +1763,7 @@ class MainActivity : AppCompatActivity() {
                         persistCurrentChatSession()
                         val vc = voiceController
                         if (vc != null && vc.state.isOverlayOpen && vc.state.autoSpeakEnabled && finalAnswer.isNotBlank()) {
-                            vc.speak(finalAnswer)
+                            vc.speakAutomatically(finalAnswer)
                         }
                     },
                     onFailure = { err ->
@@ -1975,7 +1975,10 @@ private fun SilentExecApp(
                 onSetThinkingMode = onSetThinkingMode,
                 onSetSafeMode = onSetSafeMode,
                 onSetStrictGbnfGrammar = onSetStrictGbnfGrammar,
-                contextWindowSize = chatState.activeEngineContextLimit.takeIf { it > 0 } ?: chatState.contextWindowSize,
+                contextWindowSize = chatState.contextWindowSize,
+                observedLocalContextSize = chatState.activeEngineContextLimit.takeIf {
+                    it > 0 && state.inferenceSource == InferenceSource.OFFLINE
+                },
                 maxOutputTokens = chatState.maxOutputTokens,
                 kvCacheQuant = chatState.kvCacheQuant,
                 onSetContextWindow = onSetContextWindow,

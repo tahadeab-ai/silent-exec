@@ -14,6 +14,11 @@ PACKAGE = "com.silentexec.android"
 BASELINE_CODE = 32
 BASELINE_SIGNER = "440ee7e95d6a0d83ab05346261adf69c057c27561f60fed5b919edae8b38cd49"
 LLAMA_LIBRARY = "lib/arm64-v8a/libllama_jni.so"
+ANDROID_NOTICE_NAMES = (
+    "README.txt", "SilentExec-LICENSE.txt", "llama.cpp-LICENSE.txt",
+    "PDFBox-Android-LICENSE.txt", "PDFBox-Android-NOTICE.txt",
+    "LiteRT-LM-LICENSE.txt", "Shizuku-API-LICENSE.txt", "OpenPhoneUse-LICENSE.txt",
+)
 CERT_PREFIX = re.compile(r"^Signer .+? certificate SHA-256 digest:")
 CERT_LINE = re.compile(
     r"^Signer (?:(#\d+)|\(minSdkVersion=(\d+)(?: \(dev release=true\))?, maxSdkVersion=(\d+)\))"
@@ -80,7 +85,18 @@ def verify_abi(path):
     return len(libraries)
 
 
-def verify(path, apksigner, apkanalyzer):
+def verify_android_notices(path):
+    with zipfile.ZipFile(path) as apk:
+        entries = apk.infolist()
+        for name in ANDROID_NOTICE_NAMES:
+            expected = f"assets/third-party-notices/{name}"
+            matches = [entry for entry in entries if entry.filename == expected]
+            if len(matches) != 1 or matches[0].file_size <= 0:
+                raise ValueError(f"Expected one nonempty packaged Android notice: {name}")
+    return len(ANDROID_NOTICE_NAMES)
+
+
+def verify(path, apksigner, apkanalyzer, *, expected_version_name=None, expected_version_code=None):
     candidate = Path(path).resolve(strict=True)
     if not candidate.is_file():
         raise ValueError("Expected a regular APK file")
@@ -88,7 +104,15 @@ def verify(path, apksigner, apkanalyzer):
     signer = verify_signer(tool_output(apksigner, ["verify", "--verbose", "--print-certs", name]))
     manifest_fields = ("application-id", "version-code", "debuggable")
     code = verify_manifest(*(tool_output(apkanalyzer, ["manifest", field, name]) for field in manifest_fields))
+    if expected_version_code is not None and code != expected_version_code:
+        raise ValueError(f"Expected APK version code {expected_version_code}, found {code}")
+    version_name = None
+    if expected_version_name is not None:
+        version_name = tool_output(apkanalyzer, ["manifest", "version-name", name])
+        if version_name != expected_version_name:
+            raise ValueError("APK version name does not match the intended release")
     native_count = verify_abi(candidate)
+    notice_count = verify_android_notices(candidate)
     digest = hashlib.sha256()
     with candidate.open("rb") as apk:
         for chunk in iter(lambda: apk.read(1024 * 1024), b""):
@@ -96,10 +120,12 @@ def verify(path, apksigner, apkanalyzer):
     return {
         "application_id": PACKAGE,
         "version_code": code,
+        **({"version_name": version_name} if version_name is not None else {}),
         "signer_sha256": signer,
         "apk_sha256": digest.hexdigest(),
         "abi": "arm64-v8a",
         "native_library_count": native_count,
+        "packaged_notice_count": notice_count,
     }
 
 
@@ -108,9 +134,15 @@ def main():
     parser.add_argument("apk", help="Existing signed APK; this command never signs or uploads")
     parser.add_argument("--apksigner", default="apksigner", help="Trusted Android SDK apksigner executable")
     parser.add_argument("--apkanalyzer", default="apkanalyzer", help="Trusted Android SDK apkanalyzer executable")
+    parser.add_argument("--expected-version-name", help="Require the exact intended version name")
+    parser.add_argument("--expected-version-code", type=int, help="Require the exact intended version code")
     args = parser.parse_args()
     try:
-        result = verify(args.apk, args.apksigner, args.apkanalyzer)
+        result = verify(
+            args.apk, args.apksigner, args.apkanalyzer,
+            expected_version_name=args.expected_version_name,
+            expected_version_code=args.expected_version_code,
+        )
     except (OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
         print(f"Android APK preflight failed: {exc}", file=sys.stderr)
         return 1

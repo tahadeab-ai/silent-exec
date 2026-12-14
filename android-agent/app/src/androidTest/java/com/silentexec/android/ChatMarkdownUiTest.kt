@@ -104,6 +104,159 @@ class VoiceOverlayUiTest {
 
 class ChatMarkdownUiTest {
     @Test
+    fun permissionSettingsExplainsScreenControlWithoutImplyingChatRequiresIt() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val arabic = mutableStateOf(false)
+        val openings = java.util.concurrent.atomic.AtomicInteger(0)
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                        com.silentexec.android.ui.screens.SettingsPermissionsCard(arabic.value) { openings.incrementAndGet() }
+                    }
+                }
+            }
+            val cases = listOf(
+                "Regular chat does not require it." to "Manage permissions",
+                "الدردشة العادية لا تحتاج إليه." to "إدارة الأذونات"
+            )
+            val minPixels = (48 * activity.resources.displayMetrics.density).toInt()
+            cases.forEachIndexed { index, (explanation, label) ->
+                inst.runOnMainSync { arabic.value = index == 1 }
+                awaitText(inst, context.packageName, explanation)
+                val named = awaitText(inst, context.packageName, label)
+                val action = generateSequence(named) { it.parent }.firstOrNull {
+                    it.isClickable && it.isEnabled && it.isVisibleToUser
+                } ?: throw AssertionError("No enabled, visible permissions action for $label")
+                val bounds = Rect().also { action.getBoundsInScreen(it) }
+                assertTrue("Permission hub control must be at least 48dp", bounds.width() >= minPixels && bounds.height() >= minPixels)
+                tap(inst, action)
+                assertEquals(index + 1, openings.get())
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
+    fun interruptedTaskDismissHasAccessibleTouchTargetInBothLanguages() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val arabic = mutableStateOf(false)
+        val dismissals = java.util.concurrent.atomic.AtomicInteger(0)
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                        androidx.compose.foundation.layout.Row {
+                            com.silentexec.android.ui.screens.InterruptedTaskControls(
+                                arabic.value, { error("Unexpected task resume") }, { dismissals.incrementAndGet() }
+                            )
+                        }
+                    }
+                }
+            }
+            val minPixels = (48 * activity.resources.displayMetrics.density).toInt()
+            listOf("Dismiss interrupted task", "تجاهل المهمة المتوقفة").forEachIndexed { index, label ->
+                inst.runOnMainSync { arabic.value = index == 1 }
+                val action = awaitAction(inst, context.packageName, label)
+                val bounds = Rect().also { action.getBoundsInScreen(it) }
+                assertTrue("Dismiss action must be at least 48dp", bounds.width() >= minPixels && bounds.height() >= minPixels)
+                tap(inst, action)
+                assertEquals(index + 1, dismissals.get())
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
+    fun imageStarterOffersTextExtractionInBothLanguages() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val arabic = mutableStateOf(false)
+        val draft = java.util.concurrent.atomic.AtomicReference("")
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                        com.silentexec.android.ui.screens.EmptyChatStarterGrid(arabic.value) { draft.set(it) }
+                    }
+                }
+            }
+            tap(inst, awaitText(inst, context.packageName, "Read image text"))
+            assertTrue(draft.get().contains("If no text was extracted"))
+            inst.runOnMainSync { arabic.value = true }
+            tap(inst, awaitText(inst, context.packageName, "قراءة نص صورة"))
+            assertTrue(draft.get().contains("إذا لم يُستخرج نص"))
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
+    fun runningAgentMissionLabelsPreviewSeparatelyFromExecution() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val fixture = com.silentexec.android.ui.AgentUiState().apply {
+            isArabic = false
+            isRunning = true
+            executionMode = com.silentexec.android.core.ExecutionMode.DRY_RUN
+        }
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, fixture.isArabic) {
+                        com.silentexec.android.ui.components.LiveAgentMissionCard(fixture)
+                    }
+                }
+            }
+            awaitText(inst, context.packageName, "Preview only", waitForIdle = false)
+            inst.runOnMainSync { fixture.isArabic = true }
+            awaitText(inst, context.packageName, "معاينة فقط", waitForIdle = false)
+            inst.runOnMainSync { fixture.executionMode = com.silentexec.android.core.ExecutionMode.INTERACTIVE }
+            awaitText(inst, context.packageName, "قيد التنفيذ", waitForIdle = false)
+            inst.runOnMainSync { fixture.isArabic = false }
+            awaitText(inst, context.packageName, "Running", waitForIdle = false)
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
+    fun settingsDistinguishesRequestedAndObservedLocalContext() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        try {
+            inst.runOnMainSync {
+                val vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.SETTINGS
+                vm.uiState.isArabic = false
+                vm.uiState.inferenceSource = InferenceSource.OFFLINE
+                vm.chatState.contextWindowSize = 32768
+                vm.chatState.activeEngineContextLimit = 4096
+            }
+            // A clamp in the runtime must not replace the user's requested setting.
+            awaitText(inst, context.packageName, "Requested context: 32768 tokens")
+            awaitText(inst, context.packageName, "Last observed local context: 4096 tokens")
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
     fun historyDeleteControlsIdentifyEachConversationInBothLanguages() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
@@ -240,6 +393,7 @@ class ChatMarkdownUiTest {
                 ))
             }
             awaitText(inst, context.packageName, "No text was extracted from the images.")
+            awaitText(inst, context.packageName, "On-device OCR reads Latin script, not Arabic script.")
             inst.runOnMainSync {
                 val image = vm.chatState.pendingAttachments.single()
                 vm.chatState.pendingAttachments[0] = image.copy(extractedText = "Synthetic OCR")
@@ -251,6 +405,7 @@ class ChatMarkdownUiTest {
                 vm.chatState.pendingAttachments[0] = image.copy(extractedText = null)
             }
             awaitText(inst, context.packageName, "لم يُستخرج نص من الصور.")
+            awaitText(inst, context.packageName, "التعرّف على النصوص على الجهاز يدعم الحروف اللاتينية، لا العربية.")
         } finally {
             inst.runOnMainSync { activity.finish() }
         }
@@ -386,6 +541,191 @@ class ChatMarkdownUiTest {
 
 }
 
+class ChatComposerImeUiTest {
+    @Test
+    fun composerControlsStayAboveVisibleKeyboardAndDraftSurvivesDismissal() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val prefs = context.getSharedPreferences(AppSettings.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        val savedLanguage = prefs.getString(AppSettings.KEY_LANGUAGE, null)
+        val savedLocales = AppCompatDelegate.getApplicationLocales()
+        val dark = InstrumentationRegistry.getArguments().getString("composerTheme") == "dark"
+        try {
+            for (arabic in listOf(false, true)) {
+                val language = if (arabic) "ar" else "en"
+                assertTrue(prefs.edit().putString(AppSettings.KEY_LANGUAGE, language).commit())
+                inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(language)) }
+                verifyLocale(inst, arabic, dark)
+            }
+        } finally {
+            val restore = prefs.edit()
+            if (savedLanguage == null) restore.remove(AppSettings.KEY_LANGUAGE)
+            else restore.putString(AppSettings.KEY_LANGUAGE, savedLanguage)
+            assertTrue(restore.commit())
+            inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(savedLocales) }
+        }
+    }
+
+    private fun verifyLocale(inst: Instrumentation, arabic: Boolean, dark: Boolean) {
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val draft = "IME fixture 68"
+        val vm = arrayOfNulls<SilentExecSessionViewModel>(1)
+        fun keyboardTop(): Int? {
+            var top: Int? = null
+            inst.runOnMainSync {
+                val ime = androidx.core.view.WindowInsetsCompat.Type.ime()
+                val insets = androidx.core.view.ViewCompat.getRootWindowInsets(activity.window.decorView)
+                val bottom = insets?.getInsets(ime)?.bottom ?: 0
+                if (insets?.isVisible(ime) == true && bottom > 0) {
+                    top = activity.windowManager.currentWindowMetrics.bounds.bottom - bottom
+                }
+            }
+            return top
+        }
+        fun find(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            inst.uiAutomation.rootInActiveWindow?.let(queue::add)
+            inst.uiAutomation.windows.mapNotNull { it.root }.forEach(queue::add)
+            while (queue.isNotEmpty()) {
+                val node = queue.removeFirst()
+                if (node.packageName?.toString() == context.packageName &&
+                    node.isVisibleToUser && predicate(node)) return node
+                for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+            }
+            return null
+        }
+        try {
+            inst.runOnMainSync {
+                val state = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                vm[0] = state
+                state.uiState.showPermissionsHub = false
+                state.uiState.activeTab = AgentTab.CHAT
+                state.uiState.themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT
+                assertEquals("Persisted fixture locale must drive UI state", arabic, state.uiState.isArabic)
+                state.chatState.isAgentMode = false
+                state.chatState.composerText = draft
+            }
+            val models = if (arabic) "النماذج" else "Models"
+            val modelTabVisible = {
+                find { it.text?.toString() == models || it.contentDescription?.toString() == models } != null
+            }
+            // Start each language with a closed keyboard. Let the localized navigation
+            // and its accessibility nodes settle before looking up the composer.
+            inst.runOnMainSync {
+                androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                    .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+            }
+            val baselineDeadline = SystemClock.uptimeMillis() + 10_000
+            while ((keyboardTop() != null || !modelTabVisible()) &&
+                SystemClock.uptimeMillis() < baselineDeadline) SystemClock.sleep(120)
+            assertTrue("Pre-IME baseline (Arabic=$arabic, keyboardTop=${keyboardTop()}): navigation must be visible",
+                keyboardTop() == null && modelTabVisible())
+            Log.i("ComposerImeFixture", "Baseline ready (Arabic=$arabic)")
+            val editableLabel = awaitText(inst, context.packageName, draft)
+            val editable = generateSequence(editableLabel) { it.parent }.firstOrNull { it.isEditable }
+                ?: find { it.isEditable && it.text?.toString() == draft }
+                ?: error("Synthetic draft was not exposed as an editable field")
+            tap(inst, editable, sync = false)
+            val labels = if (arabic) listOf("إرسال", "إدخال صوتي", "إرفاق ملف أو صورة")
+                else listOf("Send", "Voice input", "Attach file or image")
+            val deadline = SystemClock.uptimeMillis() + 12_000
+            var allAbove = false
+            var lastGeometry = ""
+            val minimumTargetPx = 48 * context.resources.displayMetrics.density
+            while (SystemClock.uptimeMillis() < deadline) {
+                val top = keyboardTop()
+                val draftField = find { it.isEditable && it.text?.toString() == draft }
+                val buttons = labels.map { label ->
+                    val named = find { it.contentDescription?.toString() == label }
+                    generateSequence(named) { it.parent }.firstOrNull {
+                        it.packageName?.toString() == context.packageName && it.isVisibleToUser &&
+                            it.isEnabled && it.isClickable
+                    }
+                }
+                val nav = find { it.text?.toString() == models || it.contentDescription?.toString() == models }
+                val controls = buttons + draftField
+                val boundsByControl = controls.map { node -> node?.let { target -> Rect().also(target::getBoundsInScreen) } }
+                lastGeometry = "keyboardTop=$top navigationVisible=${nav != null} bounds=$boundsByControl"
+                val targetsLargeEnough = boundsByControl.take(labels.size).all {
+                    it != null && it.width() + 2 >= minimumTargetPx && it.height() + 2 >= minimumTargetPx
+                }
+                if (top != null && nav == null && targetsLargeEnough && controls.all { node ->
+                        val bounds = Rect()
+                        node?.getBoundsInScreen(bounds)
+                        node != null && !bounds.isEmpty && bounds.bottom <= top + 2
+                    }) {
+                    allAbove = true
+                    break
+                }
+                SystemClock.sleep(150)
+            }
+            assertTrue("IME/48dp composer check (Arabic=$arabic): $lastGeometry", allAbove)
+            Log.i("ComposerImeFixture", "Keyboard and composer verified (Arabic=$arabic): $lastGeometry")
+            captureComposerEvidence(inst, arabic, dark, "ime")
+            assertTrue(inst.uiAutomation.performGlobalAction(
+                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+            val hideDeadline = SystemClock.uptimeMillis() + 8_000
+            while (keyboardTop() != null && SystemClock.uptimeMillis() < hideDeadline) SystemClock.sleep(100)
+            assertEquals("Back should dismiss the keyboard", null, keyboardTop())
+            awaitText(inst, context.packageName, models)
+            inst.runOnMainSync { assertEquals(draft, checkNotNull(vm[0]).chatState.composerText) }
+            awaitText(inst, context.packageName, draft)
+            captureComposerEvidence(inst, arabic, dark, "restored")
+            captureSecondaryScreens(inst, checkNotNull(vm[0]), arabic, dark)
+        } finally {
+            inst.runOnMainSync {
+                vm[0]?.chatState?.composerText = ""
+                activity.finish()
+            }
+        }
+    }
+
+    private fun captureSecondaryScreens(
+        inst: Instrumentation,
+        vm: SilentExecSessionViewModel,
+        arabic: Boolean,
+        dark: Boolean
+    ) {
+        if (InstrumentationRegistry.getArguments().getString("captureUiEvidence") != "true") return
+        val packageName = inst.targetContext.packageName
+        inst.runOnMainSync { vm.uiState.activeTab = AgentTab.MODELS }
+        awaitText(inst, packageName, if (arabic) "النماذج المحلية (بدون إنترنت)" else "On-Device Edge Models")
+        captureEvidence(inst, arabic, dark, "models")
+        val memoryAll = if (arabic) "الذاكرة: الكل" else "Memory: All"
+        val tier = com.silentexec.android.core.RamTier.ULTRA_LIGHT
+        val tierLabel = if (arabic) tier.labelAr else tier.labelEn
+        val memoryFiltered = if (arabic) "الذاكرة: $tierLabel" else "Memory: $tierLabel"
+        tap(inst, awaitText(inst, packageName, memoryAll), sync = false)
+        tap(inst, awaitText(inst, packageName, tierLabel), sync = false)
+        tap(inst, awaitText(inst, packageName, memoryFiltered), sync = false)
+        tap(inst, awaitText(inst, packageName, if (arabic) "كل فئات الذاكرة" else "All memory tiers"), sync = false)
+        awaitText(inst, packageName, memoryAll)
+        inst.runOnMainSync { vm.uiState.activeTab = AgentTab.SETTINGS }
+        awaitText(inst, packageName, if (arabic) "النموذج ووضع التشغيل" else "Active Model & Preset")
+        captureEvidence(inst, arabic, dark, "settings")
+    }
+
+    private fun captureComposerEvidence(inst: Instrumentation, arabic: Boolean, dark: Boolean, state: String) {
+        captureEvidence(inst, arabic, dark, "composer-$state")
+    }
+
+    private fun captureEvidence(inst: Instrumentation, arabic: Boolean, dark: Boolean, stem: String) {
+        if (InstrumentationRegistry.getArguments().getString("captureUiEvidence") != "true") return
+        val screenshot = checkNotNull(inst.uiAutomation.takeScreenshot())
+        try {
+            val language = if (arabic) "ar" else "en"
+            val themeSuffix = if (dark) "-dark" else ""
+            File(inst.targetContext.filesDir, "$stem-$language$themeSuffix.png").outputStream().use {
+                check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally {
+            screenshot.recycle()
+        }
+    }
+}
+
 class ChatPermissionScaledUiTest {
     @Test
     fun arabicPermissionSetupCanBeSkippedWithLargerText() {
@@ -493,15 +833,16 @@ private fun awaitText(
     inst: Instrumentation,
     packageName: String,
     expected: String,
-    exactAction: Boolean = false
+    exactAction: Boolean = false,
+    waitForIdle: Boolean = !exactAction
 ): AccessibilityNodeInfo {
     val ui = inst.uiAutomation
     val until = SystemClock.uptimeMillis() + 12_000L
     var activePackage = "<no active window>"
     var matchingNode = false
     var inAppNodes = 0
-    // Exact voice checks poll for the desired control, not global UI idle during animation.
-    if (!exactAction) inst.waitForIdleSync()
+    // Animated fixtures poll the visible target rather than waiting for global UI idle.
+    if (waitForIdle) inst.waitForIdleSync()
     while (SystemClock.uptimeMillis() < until) {
         val root = ui.rootInActiveWindow
         if (root != null) {

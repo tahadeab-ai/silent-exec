@@ -23,6 +23,79 @@ import org.junit.Test
 
 class AgentCompletionSourceTest {
     @Test
+    fun cancellingDuringScreenObservationSkipsPlanningAndDispatch() {
+        val events = mutableListOf<AgentTraceEvent>()
+        lateinit var agent: AgentOrchestrator
+        agent = AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+            observer = ScreenObserver {
+                agent.cancel()
+                ScreenObservation("fixture", emptyList())
+            },
+            verifiedPerformer = { _, _ -> error("A cancelled task must not dispatch") },
+            customDecider = { error("A cancelled task must not plan") },
+            settleDelayMs = 0L
+        )
+        agent.run("Inspect the synthetic fixture") { events.add(it) }
+        assertTrue(events.last() is AgentTraceEvent.Cancelled)
+        assertTrue(events.none { it is AgentTraceEvent.Thinking || it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+    }
+
+    @Test
+    fun cancellationAfterAnActionPreventsFurtherObservationOrCompletion() {
+        val events = mutableListOf<AgentTraceEvent>()
+        var observations = 0
+        var actions = 0
+        lateinit var agent: AgentOrchestrator
+        agent = AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+            observer = ScreenObserver {
+                observations++
+                ScreenObservation("fixture", emptyList())
+            },
+            verifiedPerformer = { _, _ ->
+                actions++
+                agent.cancel()
+                ActionExecutionResult.Success("Synthetic launch accepted", verified = true)
+            },
+            customDecider = { """{"action":"open_android_app","target":"com.example.fixture","platform":"android","confidence":1.0}""" },
+            settleDelayMs = 0L
+        )
+        agent.run("Open the synthetic fixture") { events.add(it) }
+        assertEquals(1, observations)
+        assertEquals(1, actions)
+        assertTrue(events.any { it is AgentTraceEvent.Acted })
+        assertTrue(events.last() is AgentTraceEvent.Cancelled)
+        assertTrue(events.none { it is AgentTraceEvent.Finished })
+    }
+
+    @Test
+    fun stalledScreenRecoveryDoesNotDispatchImplicitNavigation() {
+        val screen = ScreenObservation("fixture", listOf("4:Details(btn)"),
+            indexedTargets = setOf(4), clickableTargets = setOf(4))
+        val events = mutableListOf<AgentTraceEvent>()
+        val dispatched = mutableListOf<ActionType>()
+        var proposals = 0
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+            observer = ScreenObserver { screen },
+            verifiedPerformer = { command, _ ->
+                dispatched.add(command.action)
+                ActionExecutionResult.Success("accepted by fixture, screen unchanged", verified = false)
+            },
+            customDecider = {
+                proposals++
+                """{"action":"tap","id":4}"""
+            },
+            settleDelayMs = 0L
+        ).run("Open the fixture details") { events.add(it) }
+        assertEquals(listOf(ActionType.UI_CLICK), dispatched)
+        assertTrue("Recovery reconsults the planner", proposals > 2)
+        assertTrue(events.last() is AgentTraceEvent.Failed)
+        assertTrue(events.none { it is AgentTraceEvent.Finished })
+    }
+
+    @Test
     fun whatsappSearchStaysInAppAndNeverSendsOrGoesBack() {
         for (missingField in listOf(false, true)) {
             val events = mutableListOf<AgentTraceEvent>()
@@ -91,6 +164,60 @@ class AgentCompletionSourceTest {
         ).run("افتح التطبيق و اقرأ النتيجة") { events.add(it) }
         assertTrue(events.last() is AgentTraceEvent.Failed)
         assertTrue(events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+    }
+
+    @Test
+    fun realReplyDeliveryDoesNotVerifyScreenEvidence() {
+        val payload = """{"action":"reply","target":"fallback","args":{"text":"FIXTURE-99"}}"""
+        var dispatches = 0
+        val events = runReplyFixture(payload, ExecutionMode.INTERACTIVE) {
+            dispatches++
+            ActionExecutionResult.Success("FIXTURE-99", verified = true)
+        }
+        assertEquals(1, dispatches)
+        val finished = events.filterIsInstance<AgentTraceEvent.Finished>().single()
+        assertEquals("FIXTURE-99", finished.summary)
+        assertEquals(AgentCompletionSource.MODEL_REPORTED, finished.source)
+    }
+
+    @Test
+    fun matchingPreviewReplyRemainsExplicitlySimulated() {
+        val events = runReplyFixture(
+            """{"action":"reply","target":"FIXTURE-72"}""",
+            ExecutionMode.DRY_RUN
+        ) { ActionExecutionResult.Success("fixture reply delivered", verified = true) }
+        val finished = events.last() as AgentTraceEvent.Finished
+        assertEquals("FIXTURE-72", finished.summary)
+        assertEquals(AgentCompletionSource.SIMULATED_REPLY, finished.source)
+    }
+
+    @Test
+    fun invalidEffectiveReplyTextNeverDispatches() {
+        for (args in listOf("""{"text":" VALUE READ FROM THE UI "}""", """{"text":" "}""", """{"text":null}""")) {
+            val events = runReplyFixture(
+                """{"action":"reply","target":"plausible fallback","args":$args}""",
+                ExecutionMode.INTERACTIVE
+            ) { error("Invalid reply must never dispatch") }
+            assertTrue(events.last() is AgentTraceEvent.Failed)
+            assertTrue(events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+        }
+    }
+
+    private fun runReplyFixture(
+        payload: String,
+        mode: ExecutionMode,
+        performer: () -> ActionExecutionResult
+    ): List<AgentTraceEvent> {
+        val events = mutableListOf<AgentTraceEvent>()
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = mode },
+            observer = ScreenObserver { ScreenObservation("fixture", listOf("4:FIXTURE-72(txt)")) },
+            verifiedPerformer = { _, _ -> performer() },
+            customDecider = { payload },
+            maxSteps = 1,
+            settleDelayMs = 0L
+        ).run("Read the result from the isolated sample") { events.add(it) }
+        return events
     }
 
     @Test

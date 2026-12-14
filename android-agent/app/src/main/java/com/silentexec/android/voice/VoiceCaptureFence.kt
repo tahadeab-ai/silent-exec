@@ -7,9 +7,27 @@ internal class VoiceCaptureFence {
     fun start(): Any = Any().also { active = it }
     fun isCurrent(token: Any): Boolean = active === token
 
-    fun finish(token: Any): Boolean {
+    fun launch(startPlatformCapture: (Any) -> Unit, onStartFailure: () -> Unit) {
+        val token = start()
+        try {
+            startPlatformCapture(token)
+        } catch (_: RuntimeException) {
+            // Do not clean up a replacement capture or deliver two terminal callbacks.
+            finish(token, onStartFailure)
+        }
+    }
+
+    /** Finishing capture remains active until its final callback or explicit cancellation. */
+    fun runWhenInactive(action: () -> Unit): Boolean {
+        if (active != null) return false
+        action()
+        return true
+    }
+
+    fun finish(token: Any, onFinished: () -> Unit = {}): Boolean {
         if (!isCurrent(token)) return false
         cancel()
+        onFinished()
         return true
     }
 

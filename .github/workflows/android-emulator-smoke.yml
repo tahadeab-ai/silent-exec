@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [fix/android-product-recovery]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -34,6 +34,9 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/android-v6.8-product-overhaul' }}
       - name: Prepare Android SDK emulator image
         shell: bash
         run: |
@@ -85,7 +88,21 @@ jobs:
         shell: bash
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
           apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
           test -n "$apk"
           unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
@@ -195,7 +212,9 @@ jobs:
           done
           if [[ "$hierarchy_ready" != 1 ]]; then
             echo 'No labelled SilentExec control was exposed'
-            adb shell dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp' || true
+            adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true
+            adb shell pidof com.silentexec.android.debug || true
+            timeout 10 "$adb_bin" -s emulator-5554 logcat -d -b crash -t 180 || true
             exit 1
           fi
           adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F 'com.silentexec.android.debug'
@@ -360,10 +379,10 @@ jobs:
           instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
           adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
           timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
-            -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest,com.silentexec.android.LauncherIconTest "$instrumentation" \
+            -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest,com.silentexec.android.ModelRemovalUiTest,com.silentexec.android.LauncherIconTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
-          grep -Fx 'OK (32 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
-          for test_name in reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess visibleStopCancelsAnIsolatedInFlightFakeAction activeFixtureReturnsFromHomeAndCanStillBeStopped activityRecreationStopsTaskWithoutReplayingTheNextStep dependentStepsRecoverFromMissingTargetAndReadFixtureResult textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl permissionsExplainScreenControlAndCanBeSkipped voiceTranscriptJoinsAnEditableDraftWithoutSending engineSetupShowsMissingModelsWithoutSelectingAProvider sampledImageAttachmentRespectsOutputDimensions oversizedImageStreamIsRejectedBeforeDecode pdfExtractionBoundsTextAndReportsPageLimit oversizedPdfIsRejectedBeforeParsing historyDeleteControlsIdentifyEachConversationInBothLanguages launcherIconsExposeAdaptiveLayers; do
+          grep -Fx 'OK (39 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
+          for test_name in reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess visibleStopCancelsAnIsolatedInFlightFakeAction activeFixtureReturnsFromHomeAndCanStillBeStopped activityRecreationStopsTaskWithoutReplayingTheNextStep dependentStepsRecoverFromMissingTargetAndReadFixtureResult textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl permissionsExplainScreenControlAndCanBeSkipped voiceTranscriptJoinsAnEditableDraftWithoutSending engineSetupShowsMissingModelsWithoutSelectingAProvider sampledImageAttachmentRespectsOutputDimensions oversizedImageStreamIsRejectedBeforeDecode pdfExtractionBoundsTextAndReportsPageLimit mixedPdfOcrPreservesNativeTextAndReportsPagesWithoutText oversizedPdfIsRejectedBeforeParsing historyDeleteControlsIdentifyEachConversationInBothLanguages modelRemovalRequiresExplicitConfirmationInBothLanguages settingsDistinguishesRequestedAndObservedLocalContext runningAgentMissionLabelsPreviewSeparatelyFromExecution imageStarterOffersTextExtractionInBothLanguages interruptedTaskDismissHasAccessibleTouchTargetInBothLanguages permissionSettingsExplainsScreenControlWithoutImplyingChatRequiresIt launcherIconsExposeAdaptiveLayers; do
             grep -Fx "INSTRUMENTATION_STATUS: test=$test_name" "$RUNNER_TEMP/silentexec-instrumentation.txt"
           done
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
@@ -387,6 +406,41 @@ jobs:
             exit 1
           fi
           assert_screen_control_off
+
+          composer_evidence=false
+          # Require the same product smoke on main as on the trusted Android integration branch.
+          if [[ "$GITHUB_REF_NAME" == main || "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' ]]; then
+            original_soft_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            composer_exit=0
+            for theme in light dark; do
+              adb shell am force-stop com.silentexec.android.debug
+              composer_output="$RUNNER_TEMP/silentexec-composer-ime-$theme.txt"
+              if ! timeout 85 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+                -e composerTheme "$theme" -e class com.silentexec.android.ChatComposerImeUiTest "$instrumentation" \
+                | tr -d '\r' | tee "$composer_output" ||
+                ! grep -Fx 'OK (1 test)' "$composer_output" ||
+                ! grep -Fx 'INSTRUMENTATION_STATUS: test=composerControlsStayAboveVisibleKeyboardAndDraftSurvivesDismissal' "$composer_output"; then
+                composer_exit=1
+                break
+              fi
+            done
+            if [[ "$original_soft_ime" == null ]]; then
+              adb shell settings delete secure show_ime_with_hard_keyboard
+            else
+              adb shell settings put secure show_ime_with_hard_keyboard "$original_soft_ime"
+            fi
+            test "$composer_exit" -eq 0
+            assert_screen_control_off
+            mkdir -p "$RUNNER_TEMP/silentexec-ui-evidence"
+            composer_evidence=true
+            for stem in {composer-ime,composer-restored,models,settings}-{en,ar}; do
+              for name in "$stem.png" "$stem-dark.png"; do
+                timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$RUNNER_TEMP/silentexec-ui-evidence/$name"
+                test -s "$RUNNER_TEMP/silentexec-ui-evidence/$name"
+              done
+            done
+          fi
 
           # Exercise one isolated onboarding case at an enlarged system text size.
           original_scale="$(adb shell settings get system font_scale | tr -d '\r')"
@@ -413,13 +467,19 @@ jobs:
           for name in permissions-english.png permissions-arabic-130.png; do
             timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$evidence_dir/$name"
           done
-          python3 - "$evidence_dir" <<'PY'
+          python3 - "$evidence_dir" "$composer_evidence" <<'PY'
           from pathlib import Path
           import struct
           import sys
 
           directory = Path(sys.argv[1])
-          for name in ("permissions-english.png", "permissions-arabic-130.png"):
+          names = ["permissions-english.png", "permissions-arabic-130.png"]
+          if sys.argv[2] == "true":
+              names += [f"{screen}-{locale}{suffix}.png"
+                        for screen in ("composer-ime", "composer-restored", "models", "settings")
+                        for locale in ("en", "ar")
+                        for suffix in ("", "-dark")]
+          for name in names:
               image = (directory / name).read_bytes()
               if len(image) < 33 or image[:8] != b"\x89PNG\r\n\x1a\n" or image[12:16] != b"IHDR":
                   raise SystemExit(f"Missing or invalid emulator screenshot: {name}")
@@ -495,7 +555,7 @@ jobs:
           print("No before/after, production, time-to-full-display, or model latency claim.")
           PY
 
-      - name: Attach synthetic permission UI screenshots
+      - name: Attach synthetic Android UI screenshots
         uses: actions/upload-artifact@v4
         with:
           name: android-permission-ui-evidence

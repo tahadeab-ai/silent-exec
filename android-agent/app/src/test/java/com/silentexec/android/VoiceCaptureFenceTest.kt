@@ -35,6 +35,58 @@ class VoiceCaptureFenceTest {
         assertFalse(capture.finish(old))
     }
 
+    @Test fun onlyTheCurrentCaptureCanReleaseTheRecognizerOnce() {
+        val capture = VoiceCaptureFence()
+        val stale = capture.start()
+        val current = capture.start()
+        var releases = 0
+        assertFalse(capture.finish(stale) { releases++ })
+        assertTrue(capture.isCurrent(current))
+        assertTrue(capture.finish(current) {
+            assertFalse(capture.isCurrent(current))
+            releases++
+        })
+        assertFalse(capture.finish(current) { releases++ })
+        assertEquals(1, releases)
+    }
+
+    @Test fun failedPlatformCaptureClearsTokenAndAllowsRetry() {
+        val capture = VoiceCaptureFence()
+        lateinit var failed: Any
+        var failures = 0
+        capture.launch(startPlatformCapture = { token ->
+            failed = token
+            throw SecurityException("Synthetic permission change")
+        }, onStartFailure = { failures++ })
+        assertEquals(1, failures)
+        assertFalse(capture.isCurrent(failed))
+        val retry = capture.start()
+        assertFalse(capture.finish(failed))
+        assertTrue(capture.finish(retry))
+    }
+
+    @Test fun automaticSpeechDoesNotInterruptCaptureOrWaitingForFinal() {
+        val capture = VoiceCaptureFence()
+        var playbacks = 0
+        assertTrue(capture.runWhenInactive { playbacks++ })
+
+        val token = capture.start()
+        assertFalse(capture.runWhenInactive { playbacks++ })
+        // Finish recording requests the recognizer's result, but keeps its callback token alive.
+        assertTrue(capture.isCurrent(token))
+        assertFalse(capture.runWhenInactive { playbacks++ })
+        assertEquals(1, playbacks)
+        assertTrue(capture.finish(token))
+        assertTrue(capture.runWhenInactive { playbacks++ })
+
+        val cancelled = capture.start()
+        assertFalse(capture.runWhenInactive { playbacks++ })
+        capture.cancel()
+        assertFalse(capture.finish(cancelled))
+        assertTrue(capture.runWhenInactive { playbacks++ })
+        assertEquals(3, playbacks)
+    }
+
     @Test fun latestCaptureAcceptsOnlyOneFinal() {
         val capture = VoiceCaptureFence()
         val previous = capture.start()

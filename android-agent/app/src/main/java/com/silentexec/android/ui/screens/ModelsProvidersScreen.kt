@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,15 +29,19 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -120,6 +126,7 @@ fun ModelsProvidersScreen(
     var discoverError by remember { mutableStateOf<String?>(null) }
 
     var selectedTier by remember { mutableStateOf<RamTier?>(null) }
+    var showRamMenu by remember { mutableStateOf(false) }
     var selectedRuntimeTab by remember { mutableStateOf(ModelRuntimeFilterTab.ALL) }
     var hfQuery by remember { mutableStateOf("") }
     var hfSearching by remember { mutableStateOf(false) }
@@ -155,34 +162,25 @@ fun ModelsProvidersScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 4-Tab Runtime Filter Bar: All | GGUF | LiteRT-LM | Cloud & LAN
         item {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
+            Text(
+                text = if (ar) "النماذج" else "Models",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 ModelRuntimeFilterTab.entries.forEach { tab ->
-                    val selected = selectedRuntimeTab == tab
-                    Surface(
+                    FilterChip(
+                        selected = selectedRuntimeTab == tab,
                         onClick = { selectedRuntimeTab = tab },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(
-                            DesignTokens.HairlineBorder,
-                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = if (ar) tab.labelAr else tab.labelEn,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 9.dp)
-                        )
-                    }
+                        label = { Text(if (ar) tab.labelAr else tab.labelEn) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
                 }
             }
         }
@@ -206,7 +204,10 @@ fun ModelsProvidersScreen(
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onRefreshModels) {
-                        Icon(Icons.Default.Refresh, contentDescription = null)
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = if (ar) "تحديث قائمة النماذج" else "Refresh model list"
+                        )
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -215,7 +216,7 @@ fun ModelsProvidersScreen(
                     shape = DesignTokens.PrimaryButtonShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(DesignTokens.PrimaryButtonHeight)
+                        .heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -224,22 +225,28 @@ fun ModelsProvidersScreen(
                         else "Local File Import (.gguf / .litertlm)"
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    FilterChip(
-                        selected = selectedTier == null,
-                        onClick = { selectedTier = null },
-                        label = { Text(if (ar) "الكل" else "All") }
-                    )
-                    RamTier.entries.forEach { tier ->
-                        FilterChip(
-                            selected = selectedTier == tier,
-                            onClick = { selectedTier = tier },
-                            label = { Text(if (ar) tier.labelAr else tier.labelEn) }
+                Box {
+                    val tierLabel = selectedTier?.let { if (ar) it.labelAr else it.labelEn }
+                        ?: if (ar) "الكل" else "All"
+                    TextButton(
+                        onClick = { showRamMenu = true },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(if (ar) "الذاكرة: $tierLabel" else "Memory: $tierLabel")
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    DropdownMenu(expanded = showRamMenu, onDismissRequest = { showRamMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (ar) "كل فئات الذاكرة" else "All memory tiers") },
+                            onClick = { selectedTier = null; showRamMenu = false }
                         )
+                        RamTier.entries.forEach { tier ->
+                            DropdownMenuItem(
+                                text = { Text(if (ar) tier.labelAr else tier.labelEn) },
+                                onClick = { selectedTier = tier; showRamMenu = false }
+                            )
+                        }
                     }
                 }
             }
@@ -593,8 +600,9 @@ fun ModelsProvidersScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EdgeModelCard(
+internal fun EdgeModelCard(
     model: ModelCardState,
     activeEngine: String,
     isArabic: Boolean,
@@ -610,6 +618,7 @@ private fun EdgeModelCard(
     val runtime = ModelRuntimeType.fromFilename(filename)
     val runtimeTag = if (runtime == ModelRuntimeType.LITERT_LM) "LiteRT-LM" else "GGUF"
     val displayName = catalogEntry?.displayName ?: filename
+    var confirmRemoval by remember(filename) { mutableStateOf(false) }
     val sizeMb = model.release.sizeBytes / (1024.0 * 1024.0)
     val sizeLabel = if (sizeMb >= 1000.0) {
         String.format(Locale.US, "%.2f GB", sizeMb / 1024.0)
@@ -639,21 +648,17 @@ private fun EdgeModelCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Row 1: Name + single Runtime tag + Size
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            Text(
+                text = displayName,
+                style = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Content),
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = if (runtime == ModelRuntimeType.LITERT_LM) {
@@ -704,102 +709,114 @@ private fun EdgeModelCard(
                 LtrCodeBlock(text = err, borderColor = SilentExecColors.Error)
             }
 
-            // Row 3: Subtle metadata on left + sleek right-aligned action button (36.dp)
-            Row(
+            Text(
+                text = metaLine,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            // Let controls wrap instead of compressing their touch targets on compact displays.
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = metaLine,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(8.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    when {
-                        model.status == DownloadStatus.DOWNLOADING -> {
-                            OutlinedButton(
-                                onClick = onPause,
-                                shape = DesignTokens.CompactButtonShape,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Text(if (isArabic) "إيقاف" else "Pause", style = MaterialTheme.typography.labelMedium)
-                            }
-                            TextButton(
-                                onClick = onCancel,
-                                modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
-                            }
+                when {
+                    model.status == DownloadStatus.DOWNLOADING -> {
+                        OutlinedButton(
+                            onClick = onPause,
+                            shape = DesignTokens.CompactButtonShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(if (isArabic) "إيقاف" else "Pause", style = MaterialTheme.typography.labelMedium)
                         }
-                        model.status == DownloadStatus.PAUSED -> {
-                            Button(
-                                onClick = onResume,
-                                shape = DesignTokens.CompactButtonShape,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Text(if (isArabic) "استئناف" else "Resume", style = MaterialTheme.typography.labelMedium)
-                            }
-                            TextButton(
-                                onClick = onCancel,
-                                modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
-                            }
+                        TextButton(
+                            onClick = onCancel,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
                         }
-                        model.isDownloaded -> {
-                            IconButton(
-                                onClick = onDelete,
-                                modifier = Modifier.size(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Delete,
-                                    contentDescription = if (isArabic) "حذف" else "Delete",
-                                    tint = SilentExecColors.Error,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Button(
-                                onClick = onActivate,
-                                enabled = !model.isActive,
-                                shape = DesignTokens.CompactButtonShape,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Text(
-                                    text = if (model.isActive) {
-                                        if (isArabic) "نشط ✓" else "Active ✓"
-                                    } else {
-                                        if (isArabic) "تحميل" else "Load"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            }
+                    }
+                    model.status == DownloadStatus.PAUSED -> {
+                        Button(
+                            onClick = onResume,
+                            shape = DesignTokens.CompactButtonShape,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(if (isArabic) "استئناف" else "Resume", style = MaterialTheme.typography.labelMedium)
                         }
-                        else -> {
-                            Button(
-                                onClick = onDownload,
-                                shape = DesignTokens.CompactButtonShape,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(if (isArabic) "تنزيل" else "Download", style = MaterialTheme.typography.labelMedium)
-                            }
+                        TextButton(
+                            onClick = onCancel,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
+                        }
+                    }
+                    model.isDownloaded -> {
+                        IconButton(
+                            onClick = { confirmRemoval = true },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = if (isArabic) "حذف النموذج: $displayName" else "Delete model: $displayName",
+                                tint = SilentExecColors.Error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Button(
+                            onClick = onActivate,
+                            enabled = !model.isActive,
+                            shape = DesignTokens.CompactButtonShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(
+                                text = if (model.isActive) {
+                                    if (isArabic) "نشط ✓" else "Active ✓"
+                                } else {
+                                    if (isArabic) "تحميل" else "Load"
+                                },
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                    else -> {
+                        Button(
+                            onClick = onDownload,
+                            shape = DesignTokens.CompactButtonShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(if (isArabic) "تنزيل" else "Download", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
             }
         }
+    }
+
+    if (confirmRemoval && model.isDownloaded) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoval = false },
+            title = { Text(if (isArabic) "حذف النموذج من الجهاز؟" else "Remove model from this device?") },
+            text = { Text(displayName) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemoval = false
+                    onDelete()
+                }) {
+                    Text(if (isArabic) "حذف النموذج" else "Remove model", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoval = false }) {
+                    Text(if (isArabic) "إلغاء" else "Cancel")
+                }
+            }
+        )
     }
 }
