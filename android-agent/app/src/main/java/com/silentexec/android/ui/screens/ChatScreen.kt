@@ -127,7 +127,6 @@ import com.silentexec.android.ui.SmartScrollLatch
 import com.silentexec.android.ui.components.ChatParametersSheet
 import com.silentexec.android.ui.components.ContextUsageBar
 import com.silentexec.android.ui.components.LiveAgentMissionCard
-import com.silentexec.android.ui.components.LtrTechnicalBanner
 import com.silentexec.android.ui.components.ProChatMessageItem
 import com.silentexec.android.ui.components.springPressScale
 import com.silentexec.android.ui.theme.DesignTokens
@@ -473,21 +472,16 @@ fun ChatScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(15.dp)
+                                Text(
+                                    text = agentState.activeProviderLabel.ifBlank {
+                                        if (ar) "اختر نموذجًا" else "Choose model"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(textDirection = TextDirection.Content),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                Box(modifier = Modifier.weight(1f)) {
-                                    LtrTechnicalBanner(
-                                        text = agentState.activeProviderLabel.ifBlank {
-                                            if (ar) "اختر نموذجًا" else "Choose model"
-                                        },
-                                        containerColor = Color.Transparent,
-                                        contentColor = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
                                 Icon(
                                     imageVector = Icons.Default.ExpandMore,
                                     contentDescription = null,

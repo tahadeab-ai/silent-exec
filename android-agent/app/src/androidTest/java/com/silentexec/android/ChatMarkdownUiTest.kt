@@ -693,6 +693,15 @@ class ChatComposerImeUiTest {
         inst.runOnMainSync { vm.uiState.activeTab = AgentTab.MODELS }
         awaitText(inst, packageName, if (arabic) "النماذج المحلية (بدون إنترنت)" else "On-Device Edge Models")
         captureEvidence(inst, arabic, dark, "models")
+        val memoryAll = if (arabic) "الذاكرة: الكل" else "Memory: All"
+        val tier = com.silentexec.android.core.RamTier.ULTRA_LIGHT
+        val tierLabel = if (arabic) tier.labelAr else tier.labelEn
+        val memoryFiltered = if (arabic) "الذاكرة: $tierLabel" else "Memory: $tierLabel"
+        tap(inst, awaitText(inst, packageName, memoryAll), sync = false)
+        tap(inst, awaitText(inst, packageName, tierLabel), sync = false)
+        tap(inst, awaitText(inst, packageName, memoryFiltered), sync = false)
+        tap(inst, awaitText(inst, packageName, if (arabic) "كل فئات الذاكرة" else "All memory tiers"), sync = false)
+        awaitText(inst, packageName, memoryAll)
         inst.runOnMainSync { vm.uiState.activeTab = AgentTab.SETTINGS }
         awaitText(inst, packageName, if (arabic) "النموذج ووضع التشغيل" else "Active Model & Preset")
         captureEvidence(inst, arabic, dark, "settings")
