@@ -47,7 +47,11 @@ jobs:
         run: python3 -m unittest discover -s android-agent/tools -p 'test_*.py' -v
 
       - name: Resolve Android release runtime dependencies (no signing)
-        if: github.ref == 'refs/heads/fix/android-product-recovery' || github.event_name == 'workflow_dispatch'
+        if: >-
+          github.ref == 'refs/heads/fix/android-product-recovery' ||
+          github.event_name == 'workflow_dispatch' ||
+          (github.ref == 'refs/heads/feat/android-v6.8-product-overhaul' &&
+           github.event_name == 'push' && contains(github.event.head_commit.message, '[apk-inventory]'))
         working-directory: android-agent
         shell: bash
         run: |
@@ -69,7 +73,11 @@ jobs:
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Build and inventory an unsigned ARM64 APK (no upload)
-        if: github.ref == 'refs/heads/fix/android-product-recovery' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[apk-inventory]'))
+        if: >-
+          (github.ref == 'refs/heads/fix/android-product-recovery' ||
+           github.ref == 'refs/heads/feat/android-v6.8-product-overhaul') &&
+          (github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'push' && contains(github.event.head_commit.message, '[apk-inventory]')))
         working-directory: android-agent
         shell: bash
         run: |
@@ -86,6 +94,7 @@ jobs:
           fi
           python3 - "$apk" <<'PY'
           from pathlib import Path
+          import hashlib
           import sys
           import zipfile
 
@@ -95,6 +104,15 @@ jobs:
               names = [entry.filename for entry in entries]
               if len(names) != len(set(names)):
                   raise SystemExit("Duplicate archive entries")
+              required_notices = {
+                  "README.txt", "SilentExec-LICENSE.txt", "llama.cpp-LICENSE.txt",
+                  "PDFBox-Android-LICENSE.txt", "PDFBox-Android-NOTICE.txt",
+                  "LiteRT-LM-LICENSE.txt", "Shizuku-API-LICENSE.txt", "OpenPhoneUse-LICENSE.txt",
+              }
+              missing = sorted(n for n in required_notices if f"assets/third-party-notices/{n}" not in names)
+              if missing:
+                  raise SystemExit(f"Missing packaged Android notices: {missing}")
+              print(f"Packaged notices present: {len(required_notices)}")
               libraries = [name for name in names if name.startswith("lib/") and name.endswith(".so")]
               if "lib/arm64-v8a/libllama_jni.so" not in libraries:
                   raise SystemExit("Missing ARM64 llama JNI")
@@ -105,7 +123,11 @@ jobs:
               print(f"Native libraries: {len(libraries)}")
               for entry in sorted(entries, key=lambda item: item.filename):
                   if entry.filename in libraries or entry.filename.lower().endswith(suffixes):
-                      print(f"{entry.filename!r}: {entry.file_size} bytes")
+                      digest = hashlib.sha256()
+                      with apk.open(entry) as stream:
+                          for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                              digest.update(chunk)
+                      print(f"{entry.filename!r}: {entry.file_size} bytes sha256={digest.hexdigest()}")
           PY
 
       - name: Verify Built APK and Native Shared Library
