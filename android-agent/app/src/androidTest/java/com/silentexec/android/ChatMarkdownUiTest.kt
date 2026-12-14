@@ -393,6 +393,7 @@ class ChatMarkdownUiTest {
                 ))
             }
             awaitText(inst, context.packageName, "No text was extracted from the images.")
+            awaitText(inst, context.packageName, "On-device OCR reads Latin script, not Arabic script.")
             inst.runOnMainSync {
                 val image = vm.chatState.pendingAttachments.single()
                 vm.chatState.pendingAttachments[0] = image.copy(extractedText = "Synthetic OCR")
@@ -404,6 +405,7 @@ class ChatMarkdownUiTest {
                 vm.chatState.pendingAttachments[0] = image.copy(extractedText = null)
             }
             awaitText(inst, context.packageName, "لم يُستخرج نص من الصور.")
+            awaitText(inst, context.packageName, "التعرّف على النصوص على الجهاز يدعم الحروف اللاتينية، لا العربية.")
         } finally {
             inst.runOnMainSync { activity.finish() }
         }

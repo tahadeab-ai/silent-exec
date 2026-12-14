@@ -818,8 +818,8 @@ fun ChatScreen(
                         text = when {
                             hasExtractedImageText && ar -> "النموذج الحالي يقرأ النص المستخرج فقط. اضغط لاختيار نموذج يدعم تحليل الصور."
                             hasExtractedImageText -> "The current model can read extracted text only. Tap to choose a vision-capable model."
-                            ar -> "لم يُستخرج نص من الصور. اضغط لاختيار نموذج يدعم تحليل الصور."
-                            else -> "No text was extracted from the images. Tap to choose a vision-capable model."
+                            ar -> "لم يُستخرج نص من الصور. التعرّف على النصوص على الجهاز يدعم الحروف اللاتينية، لا العربية. اضغط لاختيار نموذج يدعم تحليل الصور."
+                            else -> "No text was extracted from the images. On-device OCR reads Latin script, not Arabic script. Tap to choose a vision-capable model."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = SilentExecColors.Warning,
