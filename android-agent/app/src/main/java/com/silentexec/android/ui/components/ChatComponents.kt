@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -452,12 +454,14 @@ fun ProChatMessageItem(
                                 RichMarkdownContent(
                                     markdown = committedParagraphs,
                                     cacheKey = MarkdownParser.buildMemoKey("${message.id}_committed", committedParagraphs, isComplete = true),
+                                    isArabic = isArabic,
                                     onCopyCode = onCopy
                                 )
                                 if (liveTailParagraph.isNotBlank()) {
                                     RichMarkdownContent(
                                         markdown = liveTailParagraph,
                                         cacheKey = MarkdownParser.buildMemoKey("${message.id}_tail", liveTailParagraph, isComplete = false),
+                                        isArabic = isArabic,
                                         onCopyCode = onCopy
                                     )
                                 }
@@ -466,6 +470,7 @@ fun ProChatMessageItem(
                             RichMarkdownContent(
                                 markdown = displayText,
                                 cacheKey = MarkdownParser.buildMemoKey(message.id, displayText, isComplete = false),
+                                isArabic = isArabic,
                                 onCopyCode = onCopy
                             )
                         }
@@ -473,6 +478,7 @@ fun ProChatMessageItem(
                         RichMarkdownContent(
                             markdown = displayText,
                             cacheKey = MarkdownParser.buildMemoKey(message.id, displayText, isComplete = true),
+                            isArabic = isArabic,
                             onCopyCode = onCopy
                         )
                     }
@@ -569,35 +575,36 @@ object MarkdownParser {
      * and Markdown tables (including header + separator across blanks) stay intact in the live tail.
      */
     fun findSafeStreamingSplitIndex(input: String): Int {
-        var searchEnd = input.length
-        while (searchEnd > 0) {
-            val idx = input.lastIndexOf("\n\n", startIndex = (searchEnd - 1).coerceAtLeast(0))
-            if (idx <= 0) return -1
-
-            val prefix = input.substring(0, idx)
-            val suffix = input.substring(idx + 2)
-
-            // 1. Never split inside an unclosed ``` code fence
-            val fenceCount = Regex("```").findAll(prefix).count()
-            if (fenceCount % 2 != 0) {
-                searchEnd = idx
-                continue
+        var latestSafeSplit = -1
+        var insideFence = false
+        var nextFence = input.indexOf("```")
+        // Walk candidate boundaries in order. Each non-overlapping fence token is visited
+        // once, with the same prefix semantics as counting complete tokens before each split.
+        var split = input.indexOf("\n\n", startIndex = 1)
+        while (split >= 0) {
+            while (nextFence >= 0 && nextFence <= split - 3) {
+                insideFence = !insideFence
+                nextFence = input.indexOf("```", startIndex = nextFence + 3)
             }
-
-            // 2. Never split between a table header and its separator, or inside an active trailing table
-            val lastLineBefore = prefix.substringAfterLast('\n').trim()
-            val firstLineAfter = suffix.substringBefore('\n').trim()
-            val beforeLooksLikeTableRow = lastLineBefore.startsWith("|") && lastLineBefore.contains("|")
-            val afterIsTableSeparatorOrRow = TABLE_SEP_REGEX.matches(firstLineAfter) ||
-                (firstLineAfter.startsWith("|") && firstLineAfter.contains("|"))
-            if (beforeLooksLikeTableRow && afterIsTableSeparatorOrRow) {
-                searchEnd = idx
-                continue
+            if (!insideFence) {
+                val lineStart = input.lastIndexOf('\n', startIndex = split - 1) + 1
+                val lastLineBefore = input.substring(lineStart, split).trim()
+                if (!lastLineBefore.startsWith("|")) {
+                    latestSafeSplit = split
+                } else {
+                    val suffixStart = split + 2
+                    val nextLineBreak = input.indexOf('\n', startIndex = suffixStart)
+                    val lineEnd = if (nextLineBreak >= 0) nextLineBreak else input.length
+                    val firstLineAfter = input.substring(suffixStart, lineEnd).trim()
+                    if (!firstLineAfter.startsWith("|") && !TABLE_SEP_REGEX.matches(firstLineAfter)) {
+                        latestSafeSplit = split
+                    }
+                }
             }
-
-            return idx
+            // Consider overlapping blank pairs exactly as the previous reverse search did.
+            split = input.indexOf("\n\n", startIndex = split + 1)
         }
-        return -1
+        return latestSafeSplit
     }
 
     fun splitMarkdownBlocks(input: String): List<MdSegment> {
@@ -759,7 +766,7 @@ object MarkdownParser {
     }
 }
 
-private fun formatRichInline(text: String, linkColor: Color): AnnotatedString {
+internal fun formatRichInline(text: String, linkColor: Color, isArabic: Boolean): AnnotatedString {
     val lines = text.lines()
     return buildAnnotatedString {
         lines.forEachIndexed { idx, rawLine ->
@@ -767,17 +774,17 @@ private fun formatRichInline(text: String, linkColor: Color): AnnotatedString {
             when {
                 trimmed.startsWith("### ") -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 15.sp)) {
-                        appendInlineSpans(trimmed.removePrefix("### "), linkColor)
+                        appendInlineSpans(trimmed.removePrefix("### "), linkColor, isArabic)
                     }
                 }
                 trimmed.startsWith("## ") -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 16.sp)) {
-                        appendInlineSpans(trimmed.removePrefix("## "), linkColor)
+                        appendInlineSpans(trimmed.removePrefix("## "), linkColor, isArabic)
                     }
                 }
                 trimmed.startsWith("# ") -> {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 18.sp)) {
-                        appendInlineSpans(trimmed.removePrefix("# "), linkColor)
+                        appendInlineSpans(trimmed.removePrefix("# "), linkColor, isArabic)
                     }
                 }
                 else -> {
@@ -791,16 +798,16 @@ private fun formatRichInline(text: String, linkColor: Color): AnnotatedString {
                         }
                         append(indent)
                         append(bullet)
-                        appendInlineSpans(listItem.content, linkColor)
+                        appendInlineSpans(listItem.content, linkColor, isArabic)
                     } else {
                         val numMatch = MarkdownParser.matchNumberedList(trimmed)
                         if (numMatch != null) {
                             withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
                                 append(numMatch.groupValues[1])
                             }
-                            appendInlineSpans(numMatch.groupValues[2], linkColor)
+                            appendInlineSpans(numMatch.groupValues[2], linkColor, isArabic)
                         } else {
-                            appendInlineSpans(rawLine, linkColor)
+                            appendInlineSpans(rawLine, linkColor, isArabic)
                         }
                     }
                 }
@@ -810,10 +817,11 @@ private fun formatRichInline(text: String, linkColor: Color): AnnotatedString {
     }
 }
 
-private fun AnnotatedString.Builder.appendInlineSpans(line: String, linkColor: Color) {
-    val tokenRegex = Regex("(\\*\\*[^*]+\\*\\*|~~[^~]+~~|\\[[^\\]]+]\\([^)]+\\)|`[^`]+`|(?<!\\*)\\*(?!\\s)[^*\\n]+?(?<!\\s)\\*(?!\\*))")
+private val RICH_INLINE_TOKEN_REGEX = Regex("(\\*\\*[^*]+\\*\\*|~~[^~]+~~|!\\[[^\\]\\r\\n]{0,160}]\\([^\\s()]{1,2048}\\)|(?<!!)\\[[^\\]]+]\\([^)]+\\)|`[^`]+`|(?<!\\*)\\*(?!\\s)[^*\\n]+?(?<!\\s)\\*(?!\\*))")
+
+private fun AnnotatedString.Builder.appendInlineSpans(line: String, linkColor: Color, isArabic: Boolean) {
     var pos = 0
-    for (m in tokenRegex.findAll(line)) {
+    for (m in RICH_INLINE_TOKEN_REGEX.findAll(line)) {
         if (m.range.first > pos) {
             append(MarkdownParser.isolateBidiRuns(line.substring(pos, m.range.first)))
         }
@@ -829,6 +837,18 @@ private fun AnnotatedString.Builder.appendInlineSpans(line: String, linkColor: C
                 val inner = tok.substring(2, tok.length - 2)
                 withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
                     appendInlineCodeAndText(inner)
+                }
+            }
+            tok.startsWith("![") -> {
+                // Model-supplied image destinations are not fetched or exposed as links.
+                val description = tok.substring(2, tok.indexOf("](")).trim()
+                val placeholder = if (isArabic) "لم تُحمّل الصورة" else "Image not loaded"
+                withStyle(SpanStyle(color = linkColor, fontStyle = FontStyle.Italic)) {
+                    append(placeholder)
+                    if (description.isNotEmpty()) {
+                        append(": ")
+                        append(MarkdownParser.isolateBidiRuns(description))
+                    }
                 }
             }
             tok.startsWith("[") && tok.contains("](") && tok.endsWith(")") -> {
@@ -969,6 +989,7 @@ private fun highlightCodeSyntax(code: String, language: String): AnnotatedString
 fun RichMarkdownContent(
     markdown: String,
     cacheKey: Any = markdown,
+    isArabic: Boolean = false,
     onCopyCode: (String) -> Unit
 ) {
     val segments = remember(cacheKey, markdown.hashCode(), markdown.length) {
@@ -986,7 +1007,7 @@ fun RichMarkdownContent(
                                 is MathSegment.Prose -> {
                                     val isRtlParagraph = ArabicCharRegex.containsMatchIn(mSeg.text)
                                     Text(
-                                        text = formatRichInline(mSeg.text, linkColor),
+                                        text = formatRichInline(mSeg.text, linkColor, isArabic),
                                         style = MaterialTheme.typography.bodyMedium.copy(
                                             textDirection = if (isRtlParagraph) TextDirection.ContentOrRtl else TextDirection.Ltr,
                                             lineHeight = 22.sp
@@ -1036,7 +1057,7 @@ fun RichMarkdownContent(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = formatRichInline(seg.text, linkColor),
+                                text = formatRichInline(seg.text, linkColor, isArabic),
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontStyle = FontStyle.Italic,
                                     lineHeight = 22.sp
@@ -1069,7 +1090,7 @@ fun RichMarkdownContent(
                                 ) {
                                     seg.headers.forEachIndexed { cIdx, header ->
                                         Text(
-                                            text = formatRichInline(header, linkColor),
+                                            text = formatRichInline(header, linkColor, isArabic),
                                             style = MaterialTheme.typography.labelMedium.copy(
                                                 textDirection = TextDirection.ContentOrRtl
                                             ),
@@ -1093,7 +1114,7 @@ fun RichMarkdownContent(
                                         for (cIdx in seg.headers.indices) {
                                             val cell = row.getOrElse(cIdx) { "" }
                                             Text(
-                                                text = formatRichInline(cell, linkColor),
+                                                text = formatRichInline(cell, linkColor, isArabic),
                                                 style = MaterialTheme.typography.bodySmall.copy(
                                                     textDirection = TextDirection.ContentOrRtl
                                                 ),
@@ -1157,8 +1178,9 @@ fun RichMarkdownContent(
                                         }
                                         Row(
                                             modifier = Modifier
+                                                .heightIn(min = 48.dp)
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .clickable {
+                                                .clickable(role = Role.Button) {
                                                     onCopyCode(seg.code)
                                                     copiedCode = true
                                                 }
@@ -1173,7 +1195,11 @@ fun RichMarkdownContent(
                                                 modifier = Modifier.size(13.dp)
                                             )
                                             Text(
-                                                text = if (copiedCode) "Copied ✓" else "Copy",
+                                                text = if (isArabic) {
+                                                    if (copiedCode) "تم النسخ" else "نسخ الكود"
+                                                } else {
+                                                    if (copiedCode) "Copied" else "Copy code"
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = if (copiedCode) SilentExecColors.Success else copyIdleColor
                                             )

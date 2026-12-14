@@ -20,7 +20,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChatBubbleOutline
@@ -162,7 +170,6 @@ class MainActivity : AppCompatActivity() {
             ChatHistoryStore.saveSessions(applicationContext, snapshot)
         }
     }
-    private var voiceInputHelper: VoiceInputHelper? = null
 
     private val shizukuPermissionListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == 1002) {
@@ -187,7 +194,7 @@ class MainActivity : AppCompatActivity() {
     ) { granted ->
         uiState.microphoneEnabled = granted
         if (granted) {
-            startVoiceListening()
+            onVoiceButtonClicked()
         } else {
             uiState.traceItems.add(
                 TraceItem.Error(
@@ -201,6 +208,13 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         uiState.notificationsEnabled = granted
+    }
+
+    /** A final recognition result is draft input, never a chat submission or a task command. */
+    internal fun acceptVoiceTranscript(transcript: String) {
+        chatState.composerText = com.silentexec.android.voice.appendVoiceDraft(chatState.composerText, transcript)
+        uiState.activeTab = AgentTab.CHAT
+        voiceController?.state?.isOverlayOpen = false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -218,15 +232,7 @@ class MainActivity : AppCompatActivity() {
         modelDownloader = ModelDownloader(this)
         appUpdater = AppUpdater(this, releaseClient)
         overlayController = LiveOverlayController(this)
-        voiceController = VoiceController(this) { transcript ->
-            mainHandler.post {
-                if (chatState.isAgentMode) {
-                    runAgentGoal(transcript)
-                } else {
-                    sendChatMessage(transcript)
-                }
-            }
-        }
+        voiceController = VoiceController(this, onFinalTranscript = ::acceptVoiceTranscript)
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
 
         syncStateFromSettings()
@@ -441,6 +447,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        voiceController?.let { controller ->
+            if (controller.state.isOverlayOpen) {
+                controller.cancelListening()
+                controller.stopSpeaking()
+                controller.state.isOverlayOpen = false
+            }
+        }
         overlayController.setAppForeground(false)
         FloatingBubbleService.setAppForeground(false)
     }
@@ -456,12 +469,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (isChangingConfigurations && activeEngine != null) {
+            val reason = if (uiState.isArabic) "أُوقفت المهمة عند إعادة إنشاء الشاشة. راجع ما تم قبل إعادة المحاولة."
+                else "Task stopped when the screen was recreated. Review the completed steps before retrying."
+            stopAgent(reason)
+        }
         super.onDestroy()
         if (activeInstance === this) {
             activeInstance = null
         }
         runCatching { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
-        voiceInputHelper?.destroy()
         voiceController?.destroy()
         if (!isChangingConfigurations) {
             overlayController.hide()
@@ -569,6 +586,15 @@ class MainActivity : AppCompatActivity() {
     private fun runAgentGoal(goal: String) {
         val clean = goal.trim()
         if (clean.isEmpty()) return
+        if (chatState.pendingAttachments.isNotEmpty()) {
+            val notice = if (uiState.isArabic) {
+                "المرفقات لم تُرسل. استخدم وضع المحادثة لتحليلها، أو أزلها قبل تشغيل الوكيل."
+            } else {
+                "Attachments were not sent. Use Chat to analyze them, or remove them before starting the agent."
+            }
+            Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
+            return
+        }
         if (uiState.isRunning) {
             val busyMsg = if (uiState.isArabic) {
                 "الوكيل قيد التنفيذ حالياً. أوقفه أولاً أو انتظر انتهاء المهمة."
@@ -589,22 +615,17 @@ class MainActivity : AppCompatActivity() {
         uiState.planSteps.clear()
         uiState.traceItems.add(TraceItem.UserGoal(text = clean))
 
-        overlayController.show(
-            initialText = if (uiState.isArabic) "SilentExec: جارٍ التنفيذ..." else "SilentExec: Running...",
-            onCancel = { stopAgent() }
-        )
-
         val currentRuntime = activeRuntimeEngine()
         val engine = AgentOrchestrator(
             settings = settings,
-            verifiedPerformer = { cmd, mode ->
+            approvalAwarePerformer = { cmd, mode, explicitlyApproved ->
                 if (mode == ExecutionMode.DRY_RUN) {
                     ActionExecutionResult.Success(
                         detail = "DRY_RUN simulated: ${cmd.action.wireName}(${cmd.target ?: ""})",
                         verified = true
                     )
                 } else {
-                    executor.executeVerified(cmd, confirmed = (mode == ExecutionMode.SILENT))
+                    executor.executeVerified(cmd, confirmed = (mode == ExecutionMode.SILENT && explicitlyApproved))
                 }
             },
             llamaEngine = llamaEngine,
@@ -612,28 +633,51 @@ class MainActivity : AppCompatActivity() {
             context = this
         )
         activeEngine = engine
+        overlayController.show(
+            initialText = if (uiState.isArabic) "SilentExec: جارٍ التنفيذ..." else "SilentExec: Running...",
+            onCancel = { if (activeEngine === engine) stopAgent() }
+        )
         activeAgentJob?.cancel()
+        val usesLocalModel = settings.inferenceSource == InferenceSource.OFFLINE
         activeAgentJob = lifecycleScope.launch(Dispatchers.IO) {
+            var agentStarted = false
+            val reportUnavailable = {
+                mainHandler.post {
+                    val message = if (uiState.isArabic) {
+                        "تعذّر تحميل النموذج المحلي. اختر نموذجًا متوافقًا من تبويب النماذج."
+                    } else {
+                        "The local model could not be loaded. Choose a compatible model in Models."
+                    }
+                    handleAgentEvent(engine, AgentTraceEvent.Failed(message))
+                }
+            }
             try {
-                if (settings.inferenceSource == InferenceSource.OFFLINE) {
-                    val future = modelLoadExecutor.submit<Boolean> { ensureLocalModelLoadedBlocking() }
-                    runCatching { future.get() }
-                }
-                engine.run(clean) { event ->
-                    mainHandler.post { handleAgentEvent(event) }
-                }
+                val ran = runAgentWhenModelIsReady(
+                    prepare = { !usesLocalModel || awaitAgentModelLoad(modelLoadExecutor, ::ensureLocalModelLoadedBlocking) },
+                    run = {
+                        agentStarted = true
+                        engine.run(clean) { event ->
+                            mainHandler.post { handleAgentEvent(engine, event) }
+                        }
+                    }
+                )
+                if (!ran) reportUnavailable()
             } finally {
-                if (settings.inferenceSource == InferenceSource.OFFLINE) {
+                if (usesLocalModel && agentStarted) {
                     llamaEngine.restoreChatContextAfterAgent()
                     mainHandler.post {
-                        chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
+                        if (activeEngine == null || activeEngine === engine) {
+                            chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
+                        }
                     }
                 }
             }
         }
     }
 
-    private fun handleAgentEvent(event: AgentTraceEvent) {
+    private fun handleAgentEvent(engine: AgentOrchestrator, event: AgentTraceEvent) {
+        // Callbacks queued before Stop must not reopen prompts or finish a later run.
+        if (activeEngine !== engine) return
         when (event) {
             is AgentTraceEvent.Started -> {
                 overlayController.updateStatus(
@@ -641,7 +685,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             is AgentTraceEvent.Observed -> {
-                CrashDiagnosticStore.updateRuntimeSnapshot(lastStep = "Step ${event.step}: Observed ${event.packageName} (${event.elementCount} nodes)")
+                CrashDiagnosticStore.updateRuntimeSnapshot(lastStep = "Step ${event.step}: Observation complete (${event.elementCount} nodes)")
                 uiState.traceItems.add(
                     TraceItem.Observation(
                         step = event.step,
@@ -685,7 +729,7 @@ class MainActivity : AppCompatActivity() {
                 val resolvedOnce = java.util.concurrent.atomic.AtomicBoolean(false)
                 lateinit var confirmItem: TraceItem.Confirmation
                 val resolveDecision: (Boolean) -> Unit = { approved ->
-                    if (resolvedOnce.compareAndSet(false, true)) {
+                    if (activeEngine === engine && resolvedOnce.compareAndSet(false, true)) {
                         uiState.activeTakeOverPrompt = null
                         val idx = uiState.traceItems.indexOfFirst { it.id == confirmItem.id }
                         if (idx >= 0) {
@@ -709,8 +753,10 @@ class MainActivity : AppCompatActivity() {
                     reason = "${event.command.action.wireName}: ${event.command.target ?: event.reason}",
                     onApprove = { resolveDecision(true) },
                     onTakeOver = {
-                        resolveDecision(false)
-                        stopAgent()
+                        if (activeEngine === engine) {
+                            resolveDecision(false)
+                            stopAgent()
+                        }
                     },
                     onCancel = { resolveDecision(false) }
                 )
@@ -748,34 +794,29 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             is AgentTraceEvent.Finished -> {
+                activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
-                for (i in uiState.planSteps.indices) {
-                    if (uiState.planSteps[i].status != com.silentexec.android.exec.PlanStepStatus.DONE) {
-                        uiState.planSteps[i] = uiState.planSteps[i].copy(status = com.silentexec.android.exec.PlanStepStatus.DONE)
-                    }
-                }
-                overlayController.updateStatus(if (uiState.isArabic) "تم" else "Done")
+                overlayController.updateStatus(event.source.displayLabel(uiState.isArabic))
                 overlayController.hide()
-                uiState.traceItems.add(TraceItem.Summary(text = event.summary, stepsTaken = event.stepsTaken))
+                uiState.traceItems.add(
+                    TraceItem.Summary(text = event.summary, stepsTaken = event.stepsTaken, source = event.source)
+                )
             }
             is AgentTraceEvent.Failed -> {
+                activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
-                CrashDiagnosticStore.recordEvent("AGENT_ERR", event.message)
-                overlayController.updateStatus(if (uiState.isArabic) "خطأ: ${event.message}" else "Error: ${event.message}")
+                CrashDiagnosticStore.recordEvent("AGENT_ERR", "Agent task failed")
+                overlayController.updateStatus(if (uiState.isArabic) "تعذّر إكمال المهمة" else "Agent task failed")
                 overlayController.hide()
-                val rawSnippet = event.rawOutput?.takeIf { it.isNotBlank() }?.let { raw ->
-                    "Raw LLM Output:\n${raw.take(600)}"
-                }
-                val diagTail = CrashDiagnosticStore.getEvents().takeLast(5).joinToString("\n") { it.formatLine() }
-                val details = listOfNotNull(rawSnippet, diagTail.takeIf { it.isNotBlank() }).joinToString("\n\n")
+                val details = CrashDiagnosticStore.getEvents().takeLast(5).joinToString("\n") { it.formatLine() }
                 uiState.traceItems.add(
                     TraceItem.Error(
                         message = event.message,
@@ -785,6 +826,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             AgentTraceEvent.Cancelled -> {
+                activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
                 uiState.activeTakeOverPrompt = null
@@ -806,15 +848,29 @@ class MainActivity : AppCompatActivity() {
         mainHandler.post { runAgentGoal(command) }
     }
 
-    private fun stopAgent() {
+    private fun stopAgent(reason: String? = null) {
+        val engine = activeEngine ?: return
+        activeEngine = null
+        engine.cancel()
         activeAgentJob?.cancel()
         activeAgentJob = null
-        activeEngine?.cancel()
         llamaEngine.cancel()
+        stopThinkingTicker()
         uiState.activeTakeOverPrompt = null
         uiState.isRunning = false
         uiState.runningSessionId = null
+        for (index in uiState.traceItems.indices) {
+            val item = uiState.traceItems[index]
+            if (item is TraceItem.Confirmation && !item.resolved) {
+                uiState.traceItems[index] = item.copy(resolved = true, approved = false)
+            }
+        }
+        overlayController.hideConfirmation()
+        FloatingBubbleService.hideConfirmation()
         overlayController.hide()
+        uiState.traceItems.add(
+            TraceItem.Error(message = reason ?: if (uiState.isArabic) "تم إيقاف المهمة" else "Task cancelled")
+        )
     }
 
     private fun onVoiceButtonClicked() {
@@ -825,38 +881,7 @@ class MainActivity : AppCompatActivity() {
         voiceController?.let { vc ->
             vc.state.isOverlayOpen = true
             vc.startListening(uiState.isArabic)
-        } ?: startVoiceListening()
-    }
-
-    private fun startVoiceListening() {
-        if (voiceInputHelper == null) {
-            voiceInputHelper = VoiceInputHelper(
-                context = this,
-                onResult = { text ->
-                    mainHandler.post {
-                        uiState.isListening = false
-                        if (uiState.activeTab == AgentTab.CHAT) {
-                            chatState.composerText = if (chatState.composerText.isBlank()) {
-                                text
-                            } else {
-                                "${chatState.composerText.trimEnd()} $text"
-                            }
-                        } else {
-                            uiState.composerText = text
-                            runAgentGoal(text)
-                        }
-                    }
-                },
-                onError = { err ->
-                    mainHandler.post {
-                        uiState.isListening = false
-                        uiState.traceItems.add(TraceItem.Error(message = err))
-                    }
-                }
-            )
         }
-        uiState.isListening = true
-        voiceInputHelper?.startListening(preferArabic = uiState.isArabic)
     }
 
     private fun selectPreset(preset: ProviderPreset) {
@@ -1453,6 +1478,16 @@ class MainActivity : AppCompatActivity() {
         val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
         if (idx <= 0) return
         val prevUser = chatState.messages.subList(0, idx).lastOrNull { it.role == ChatRole.USER } ?: return
+        // History retains names only. Do not replace an answer with a retry that silently drops files.
+        if (prevUser.attachmentNames.isNotEmpty()) {
+            val message = if (uiState.isArabic) {
+                "أعد إرفاق الملفات وأرسل الرسالة من جديد."
+            } else {
+                "Attach the files again and send a new message."
+            }
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            return
+        }
         while (chatState.messages.size > idx) {
             chatState.messages.removeAt(chatState.messages.lastIndex)
         }
@@ -1728,12 +1763,12 @@ class MainActivity : AppCompatActivity() {
                         persistCurrentChatSession()
                         val vc = voiceController
                         if (vc != null && vc.state.isOverlayOpen && vc.state.autoSpeakEnabled && finalAnswer.isNotBlank()) {
-                            vc.speak(finalAnswer)
+                            vc.speakAutomatically(finalAnswer)
                         }
                     },
                     onFailure = { err ->
                         val errMsg = err.message ?: "Chat inference failed"
-                        CrashDiagnosticStore.recordEvent("CHAT_ERR", errMsg)
+                        CrashDiagnosticStore.recordEvent("CHAT_ERR", "Chat inference failed")
                         if (idx >= 0) {
                             chatState.messages[idx] = ChatMessage(
                                 id = assistantMsgId,
@@ -1826,9 +1861,21 @@ private fun SilentExecApp(
         }
     }
     androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
+    val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Scaffold(
+        modifier = Modifier.imePadding(),
+        topBar = {
+            if (state.isRunning) {
+                FilledTonalButton(
+                    onClick = onStop,
+                    modifier = Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp)
+                ) {
+                    Text(if (ar) "إيقاف مهمة الوكيل" else "Stop agent task")
+                }
+            }
+        },
         bottomBar = {
-            NavigationBar(
+            if (!typing) NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface,
                 tonalElevation = 0.dp,
                 modifier = Modifier.height(DesignTokens.BottomNavHeight)
@@ -1928,7 +1975,10 @@ private fun SilentExecApp(
                 onSetThinkingMode = onSetThinkingMode,
                 onSetSafeMode = onSetSafeMode,
                 onSetStrictGbnfGrammar = onSetStrictGbnfGrammar,
-                contextWindowSize = chatState.activeEngineContextLimit.takeIf { it > 0 } ?: chatState.contextWindowSize,
+                contextWindowSize = chatState.contextWindowSize,
+                observedLocalContextSize = chatState.activeEngineContextLimit.takeIf {
+                    it > 0 && state.inferenceSource == InferenceSource.OFFLINE
+                },
                 maxOutputTokens = chatState.maxOutputTokens,
                 kvCacheQuant = chatState.kvCacheQuant,
                 onSetContextWindow = onSetContextWindow,

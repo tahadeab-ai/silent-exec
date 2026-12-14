@@ -5,6 +5,21 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val emulatorSmoke = providers.gradleProperty("silentexecEmulatorSmoke").orNull == "true"
+if (emulatorSmoke) {
+    require(gradle.startParameter.taskNames in listOf(
+        listOf(":app:assembleDebug"),
+        listOf(":app:assembleDebug", ":app:assembleDebugAndroidTest")
+    )) {
+        "The emulator ABI is restricted to explicit debug app and test assembly"
+    }
+}
+
+val unsignedReleaseInventory = providers.gradleProperty("silentexecUnsignedInventory").orNull == "true"
+check(!unsignedReleaseInventory || System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()) {
+    "Release verification inventory must not use a signing keystore"
+}
+
 android {
     namespace = "com.silentexec.android"
     compileSdk = 35
@@ -14,14 +29,14 @@ android {
         applicationId = "com.silentexec.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 32
-        versionName = "6.7.0"
+        versionCode = 34
+        versionName = "6.8.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CACTUS_TELEMETRY", "\"0\"")
 
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters += if (emulatorSmoke) "x86_64" else "arm64-v8a"
         }
         externalNativeBuild {
             cmake {
@@ -46,7 +61,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (unsignedReleaseInventory) null else signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -104,6 +119,9 @@ dependencies {
     implementation("com.google.mlkit:text-recognition:16.0.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("junit:junit:4.13.2")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")

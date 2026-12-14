@@ -1,12 +1,15 @@
 package com.silentexec.android.ui.screens
 
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
@@ -16,13 +19,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.items
@@ -49,6 +55,8 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
@@ -84,41 +92,52 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.ChatUiState
 import com.silentexec.android.ui.SmartScrollLatch
-import com.silentexec.android.ui.components.AmbientRadialGlow
 import com.silentexec.android.ui.components.ChatParametersSheet
 import com.silentexec.android.ui.components.ContextUsageBar
 import com.silentexec.android.ui.components.LiveAgentMissionCard
-import com.silentexec.android.ui.components.LtrTechnicalBanner
 import com.silentexec.android.ui.components.ProChatMessageItem
 import com.silentexec.android.ui.components.springPressScale
 import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.ui.theme.SilentExecColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
+
+private val ChatActionSize = 48.dp
+private val ChatActionIconSize = 20.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -158,6 +177,7 @@ fun ChatScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var showAttachMenu by remember { mutableStateOf(false) }
+    var showChatActions by remember { mutableStateOf(false) }
     var drawerSearch by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var savedDraft by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(chatState.composerText) }
     LaunchedEffect(chatState.composerText) {
@@ -396,7 +416,7 @@ fun ChatScreen(
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.DeleteOutline,
-                                                    contentDescription = if (ar) "حذف" else "Delete",
+                                                    contentDescription = if (ar) "حذف المحادثة: ${session.title}" else "Delete conversation: ${session.title}",
                                                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                                     modifier = Modifier.size(16.dp)
                                                 )
@@ -416,11 +436,9 @@ fun ChatScreen(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            // Clean Top Bar: [☰ Drawer] — [Model Selector Pill ▾] — [⚙ Params] — [+ New Chat]
+            // Keep history, model selection, and new chat directly accessible.
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
@@ -433,13 +451,13 @@ fun ChatScreen(
                     ) {
                         IconButton(
                             onClick = { scope.launch { drawerState.open() } },
-                            modifier = Modifier.size(DesignTokens.HeaderButtonSize)
+                            modifier = Modifier.size(ChatActionSize)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Menu,
                                 contentDescription = if (ar) "سجل المحادثات" else "Chat History",
                                 tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
+                                modifier = Modifier.size(ChatActionIconSize)
                             )
                         }
 
@@ -447,27 +465,23 @@ fun ChatScreen(
                             onClick = onOpenEngineSwitcher,
                             shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).heightIn(min = ChatActionSize)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                modifier = Modifier.heightIn(min = ChatActionSize).padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(15.dp)
+                                Text(
+                                    text = agentState.activeProviderLabel.ifBlank {
+                                        if (ar) "اختر نموذجًا" else "Choose model"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(textDirection = TextDirection.Content),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                Box(modifier = Modifier.weight(1f)) {
-                                    LtrTechnicalBanner(
-                                        text = agentState.activeProviderLabel.ifBlank { "Local / Cloud" },
-                                        containerColor = Color.Transparent,
-                                        contentColor = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
                                 Icon(
                                     imageVector = Icons.Default.ExpandMore,
                                     contentDescription = null,
@@ -477,39 +491,63 @@ fun ChatScreen(
                             }
                         }
 
-                        IconButton(
-                            onClick = onOpenSkillsManager,
-                            modifier = Modifier.size(DesignTokens.HeaderButtonSize)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Extension,
-                                contentDescription = if (ar) "المهارات" else "Skills",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { chatState.showParametersSheet = true },
-                            modifier = Modifier.size(DesignTokens.HeaderButtonSize)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = if (ar) "إعدادات السياق" else "Chat Parameters",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
-                            )
+                        Box {
+                            IconButton(
+                                onClick = { showChatActions = true },
+                                modifier = Modifier.size(ChatActionSize)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = if (ar) "المزيد من خيارات المحادثة" else "More chat options",
+                                    modifier = Modifier.size(ChatActionIconSize)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showChatActions,
+                                onDismissRequest = { showChatActions = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(if (ar) "المهارات" else "Skills") },
+                                    leadingIcon = { Icon(Icons.Rounded.Extension, contentDescription = null) },
+                                    onClick = {
+                                        showChatActions = false
+                                        onOpenSkillsManager()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (ar) "إعدادات السياق" else "Chat Parameters") },
+                                    leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                                    onClick = {
+                                        showChatActions = false
+                                        chatState.showParametersSheet = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (ar) "وضع التفكير" else "Thinking mode") },
+                                    leadingIcon = { Icon(Icons.Default.Psychology, contentDescription = null) },
+                                    trailingIcon = {
+                                        if (agentState.thinkingModeEnabled) Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = if (ar) "مفعّل" else "On"
+                                        )
+                                    },
+                                    onClick = {
+                                        showChatActions = false
+                                        onSetThinkingMode(!agentState.thinkingModeEnabled)
+                                    }
+                                )
+                            }
                         }
 
                         IconButton(
                             onClick = onNewChat,
-                            modifier = Modifier.size(DesignTokens.HeaderButtonSize)
+                            modifier = Modifier.size(ChatActionSize)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.EditNote,
                                 contentDescription = if (ar) "محادثة جديدة" else "New Chat",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
+                                modifier = Modifier.size(ChatActionIconSize)
                             )
                         }
                     }
@@ -560,34 +598,47 @@ fun ChatScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    OutlinedButton(
-                        onClick = onResumeInterruptedTask,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(if (ar) "استئناف" else "Resume", style = MaterialTheme.typography.labelSmall)
-                    }
-                    IconButton(
-                        onClick = onDismissResumableTask,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = if (ar) "تجاهل" else "Dismiss", modifier = Modifier.size(16.dp))
-                    }
+                    InterruptedTaskControls(
+                        isArabic = ar,
+                        onResume = onResumeInterruptedTask,
+                        onDismiss = onDismissResumableTask
+                    )
                 }
             }
         }
 
+        if (chatState.isAgentMode) {
+            val preview = agentState.executionMode == com.silentexec.android.core.ExecutionMode.DRY_RUN
+            Text(
+                text = when {
+                    preview && ar -> "محاكاة فقط · لتغيير الوضع افتح الإعدادات ← متقدم"
+                    preview -> "Simulation only · Change in Settings → Advanced"
+                    ar -> "تحكم فعلي بالجهاز · ${agentState.executionMode.name}"
+                    else -> "Device control · ${agentState.executionMode.name}"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (preview) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+        }
+        if (chatState.isAgentMode && !agentState.accessibilityEnabled) {
+            Text(
+                text = if (ar) "التحكم بالشاشة غير مفعّل" else "Screen control is off",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        }
+
         // Message Stream or 4-Card Empty Starter Grid
         Box(modifier = Modifier.weight(1f)) {
-            // Keep static subtle glow during streaming/agent runs so 60fps animation does not steal CPU/GPU from llama.cpp
-            AmbientRadialGlow(
-                isActive = false
-            )
             val isRunningForThisSession = agentState.isRunning &&
                 (agentState.runningSessionId == null || agentState.runningSessionId == chatState.activeSessionId)
             val hasAgentCard = isRunningForThisSession || agentState.traceItems.isNotEmpty()
             if (chatState.messages.isEmpty() && !hasAgentCard) {
                 EmptyChatStarterGrid(
                     isArabic = ar,
+                    modifier = Modifier.align(Alignment.TopCenter),
                     onPickStarter = { prompt ->
                         if (!chatState.isStreaming && !agentState.isRunning) {
                             if (chatState.isAgentMode) onSendAgentGoal(prompt) else onSendMessage(prompt)
@@ -616,10 +667,7 @@ fun ChatScreen(
                     }
                     if (hasAgentCard) {
                         item(key = "live_agent_mission_card") {
-                            LiveAgentMissionCard(
-                                agentState = agentState,
-                                onStopAgent = onStopAgent
-                            )
+                            LiveAgentMissionCard(agentState = agentState)
                         }
                     }
                 }
@@ -688,15 +736,25 @@ fun ChatScreen(
         }
 
         // Attachment Preview Chips + Vision Notice
+        val attachmentsBlockAgent = chatState.isAgentMode && chatState.pendingAttachments.isNotEmpty()
         if (chatState.pendingAttachments.isNotEmpty()) {
             val hasImage = chatState.pendingAttachments.any { it.kind == AttachmentKind.IMAGE }
-            val isLocalTextOnly = agentState.inferenceSource == InferenceSource.OFFLINE
+            val isLocalTextOnly = agentState.inferenceSource == InferenceSource.OFFLINE &&
+                ModelRuntimeType.fromFilename(agentState.activeModelFile) == ModelRuntimeType.LLAMA_CPP
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
+                if (attachmentsBlockAgent) {
+                    Text(
+                        text = if (ar) "انتقل إلى المحادثة لتحليل المرفقات، أو أزلها لتشغيل الوكيل."
+                            else "Switch to Chat to analyze attachments, or remove them to run the agent.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -705,44 +763,53 @@ fun ChatScreen(
                 ) {
                     chatState.pendingAttachments.forEach { att ->
                         val supportsVision = !isLocalTextOnly
-                        InputChip(
-                            selected = true,
-                            onClick = {
-                                if (att.needsVisionModelFallback(supportsVision)) {
-                                    onOpenEngineSwitcher()
-                                }
-                            },
-                            leadingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            InputChip(
+                                selected = true,
+                                onClick = {
+                                    if (att.needsVisionModelFallback(supportsVision)) {
+                                        onOpenEngineSwitcher()
+                                    }
+                                },
+                                leadingIcon = {
+                                    if (att.kind == AttachmentKind.IMAGE) {
+                                        LocalAttachmentThumbnail(att.imageBytes, att.displayName, ar)
+                                    } else {
+                                        Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = att.formattedSummary(supportsVision),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.widthIn(max = 200.dp)
+                            )
+                            IconButton(
+                                onClick = { onRemoveAttachment(att.id) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
                                 Icon(
-                                    imageVector = if (att.kind == AttachmentKind.IMAGE) Icons.Default.Image else Icons.Default.Description,
-                                    contentDescription = null,
+                                    Icons.Default.Close,
+                                    contentDescription = if (ar) "إزالة ${att.displayName}" else "Remove ${att.displayName}",
                                     modifier = Modifier.size(16.dp)
                                 )
-                            },
-                            label = {
-                                Text(
-                                    text = att.formattedSummary(supportsVision),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            trailingIcon = {
-                                IconButton(
-                                    onClick = { onRemoveAttachment(att.id) },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(16.dp))
-                                }
                             }
-                        )
+                        }
                     }
                 }
                 if (hasImage && isLocalTextOnly) {
+                    val hasExtractedImageText = chatState.pendingAttachments.any {
+                        it.kind == AttachmentKind.IMAGE && !it.extractedText.isNullOrBlank()
+                    }
                     Text(
-                        text = if (ar) {
-                            "تم استخراج النص عبر OCR للنموذج المحلي؛ اضغط هنا للتبديل إلى Cloud/LiteRT-LM Vision لتحليل الصورة بصرياً."
-                        } else {
-                            "On-device OCR extracted text for local GGUF; tap to switch to Cloud/LiteRT-LM Vision."
+                        text = when {
+                            hasExtractedImageText && ar -> "النموذج الحالي يقرأ النص المستخرج فقط. اضغط لاختيار نموذج يدعم تحليل الصور."
+                            hasExtractedImageText -> "The current model can read extracted text only. Tap to choose a vision-capable model."
+                            ar -> "لم يُستخرج نص من الصور. التعرّف على النصوص على الجهاز يدعم الحروف اللاتينية، لا العربية. اضغط لاختيار نموذج يدعم تحليل الصور."
+                            else -> "No text was extracted from the images. On-device OCR reads Latin script, not Arabic script. Tap to choose a vision-capable model."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = SilentExecColors.Warning,
@@ -792,7 +859,9 @@ fun ChatScreen(
                                 onSend = {
                                     val text = chatState.composerText.trim()
                                     val busy = chatState.isStreaming || agentState.isRunning
-                                    if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) && !busy) {
+                                    if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) &&
+                                        !busy && !attachmentsBlockAgent
+                                    ) {
                                         chatState.composerText = ""
                                         if (chatState.isAgentMode) {
                                             onSendAgentGoal(text)
@@ -828,9 +897,10 @@ fun ChatScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -838,12 +908,15 @@ fun ChatScreen(
                                 IconButton(
                                     onClick = { showAttachMenu = true },
                                     enabled = !chatState.isStreaming,
-                                    modifier = Modifier.size(48.dp)
+                                    modifier = Modifier.size(ChatActionSize).semantics {
+                                        contentDescription = if (ar) "إرفاق ملف أو صورة" else "Attach file or image"
+                                    }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
-                                        contentDescription = if (ar) "إرفاق ملف أو صورة" else "Attach file or image",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(ChatActionIconSize)
                                     )
                                 }
                                 DropdownMenu(
@@ -871,38 +944,14 @@ fun ChatScreen(
                                 }
                             }
 
-                            val thinkActive = agentState.thinkingModeEnabled
-                            Surface(
-                                onClick = { onSetThinkingMode(!thinkActive) },
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (thinkActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(
-                                    DesignTokens.HairlineBorder,
-                                    if (thinkActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-                                ),
-                                modifier = Modifier.springPressScale()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Psychology,
-                                        contentDescription = null,
-                                        tint = if (thinkActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = if (ar) "تفكير" else "Think",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (thinkActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            // Chat <-> Agent mode toggle pill
+                            // Give the mode switch a different accessible label from the Chat tab.
                             val agentActive = chatState.isAgentMode
+                            val switchLabel = when {
+                                agentActive && ar -> "التبديل إلى وضع المحادثة"
+                                agentActive -> "Switch to Chat mode"
+                                ar -> "التبديل إلى وضع الوكيل"
+                                else -> "Switch to Agent mode"
+                            }
                             Surface(
                                 onClick = { chatState.isAgentMode = !agentActive },
                                 shape = RoundedCornerShape(16.dp),
@@ -911,10 +960,15 @@ fun ChatScreen(
                                     DesignTokens.HairlineBorder,
                                     if (agentActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
                                 ),
-                                modifier = Modifier.springPressScale()
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .widthIn(min = ChatActionSize)
+                                    .heightIn(min = ChatActionSize)
+                                    .semantics { contentDescription = switchLabel }
+                                    .springPressScale()
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    modifier = Modifier.heightIn(min = ChatActionSize).padding(horizontal = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -945,17 +999,20 @@ fun ChatScreen(
                             IconButton(
                                 onClick = onVoiceClick,
                                 enabled = !chatState.isStreaming,
-                                modifier = Modifier.size(48.dp)
+                                modifier = Modifier.size(ChatActionSize).semantics {
+                                    contentDescription = if (ar) "إدخال صوتي" else "Voice input"
+                                }
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Mic,
-                                    contentDescription = if (ar) "إدخال صوتي" else "Voice input",
+                                    contentDescription = null,
                                     tint = if (agentState.isListening) SilentExecColors.Error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(ChatActionIconSize)
                                 )
                             }
 
-                            val canSend = chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty()
+                            val canSend = !attachmentsBlockAgent &&
+                                (chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty())
                             val isBusy = chatState.isStreaming || agentState.isRunning
                             if (isBusy) {
                                 FilledIconButton(
@@ -967,14 +1024,15 @@ fun ChatScreen(
                                     ),
                                     shape = CircleShape,
                                     modifier = Modifier
-                                        .size(48.dp)
+                                        .size(ChatActionSize)
+                                        .semantics { contentDescription = if (ar) "إيقاف" else "Stop" }
                                         .springPressScale()
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Stop,
-                                        contentDescription = if (ar) "إيقاف" else "Stop",
+                                        contentDescription = null,
                                         tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(ChatActionIconSize)
                                     )
                                 }
                             } else {
@@ -993,13 +1051,14 @@ fun ChatScreen(
                                     enabled = canSend,
                                     shape = CircleShape,
                                     modifier = Modifier
-                                        .size(48.dp)
+                                        .size(ChatActionSize)
+                                        .semantics { contentDescription = if (ar) "إرسال" else "Send" }
                                         .springPressScale()
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.Send,
-                                        contentDescription = if (ar) "إرسال" else "Send",
-                                        modifier = Modifier.size(18.dp)
+                                        contentDescription = null,
+                                        modifier = Modifier.size(ChatActionIconSize)
                                     )
                                 }
                             }
@@ -1065,43 +1124,73 @@ private fun groupSessionsByDate(
 }
 
 @Composable
-private fun EmptyChatStarterGrid(
+internal fun InterruptedTaskControls(isArabic: Boolean, onResume: () -> Unit, onDismiss: () -> Unit) {
+    OutlinedButton(
+        onClick = onResume,
+        modifier = Modifier.heightIn(min = ChatActionSize),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Text(if (isArabic) "استئناف" else "Resume", style = MaterialTheme.typography.labelSmall)
+    }
+    IconButton(
+        onClick = onDismiss,
+        modifier = Modifier.size(ChatActionSize).semantics {
+            contentDescription = if (isArabic) "تجاهل المهمة المتوقفة" else "Dismiss interrupted task"
+        }
+    ) {
+        Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(ChatActionIconSize))
+    }
+}
+
+@Composable
+internal fun EmptyChatStarterGrid(
     isArabic: Boolean,
+    modifier: Modifier = Modifier,
     onPickStarter: (String) -> Unit
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(20.dp),
+        modifier = modifier
+            .widthIn(max = 520.dp)
+            .fillMaxHeight()
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = Icons.Default.AutoAwesome,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(40.dp)
-        )
-        Spacer(Modifier.height(10.dp))
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.primaryContainer
+        ) {
+            Icon(
+                imageVector = Icons.Default.AutoAwesome,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(12.dp).size(24.dp)
+            )
+        }
+        Spacer(Modifier.height(12.dp))
         Text(
             text = if (isArabic) "محادثة SilentExec" else "SilentExec Chat",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(4.dp))
         Text(
             text = if (isArabic) {
-                "ذاكرة متعددة الأدوار، سياق حتى 256K، ودعم الملفات والرموز البرمجية"
+                "اطرح سؤالًا أو أرفق ملفًا للبدء."
             } else {
-                "Multi-turn memory, up to 256K context, PDF/code attachments & live streaming"
+                "Ask a question or attach a file to get started."
             },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(18.dp))
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             StarterCard(
@@ -1114,24 +1203,24 @@ private fun EmptyChatStarterGrid(
                         else "Summarize the key points and action items from my attached document."
                     )
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
             StarterCard(
                 icon = Icons.Default.Image,
-                title = if (isArabic) "تحليل صورة" else "Analyze an image",
-                subtitle = if (isArabic) "قراءة النصوص والمحتوى" else "OCR & visual insights",
+                title = if (isArabic) "قراءة نص صورة" else "Read image text",
+                subtitle = if (isArabic) "استخراج النص الظاهر" else "Extract visible text",
                 onClick = {
                     onPickStarter(
-                        if (isArabic) "اقرأ النص والمحتوى في الصورة المرفقة واشرحه بوضوح."
-                        else "Extract and explain all text and details from the attached image."
+                        if (isArabic) "لخّص النص المستخرج من الصورة المرفقة. إذا لم يُستخرج نص، أخبرني."
+                        else "Summarize the extracted text from my attached image. If no text was extracted, tell me."
                     )
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
         }
         Spacer(Modifier.height(10.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             StarterCard(
@@ -1144,7 +1233,7 @@ private fun EmptyChatStarterGrid(
                         else "Write a clean Python script to parse a CSV and compute summary stats."
                     )
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
             StarterCard(
                 icon = Icons.Default.Psychology,
@@ -1156,7 +1245,7 @@ private fun EmptyChatStarterGrid(
                         else "Explain how KV cache quantization works in LLMs with a concise example."
                     )
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
         }
     }
@@ -1173,9 +1262,8 @@ private fun StarterCard(
     Card(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = modifier.heightIn(min = ChatActionSize)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Icon(
@@ -1189,16 +1277,47 @@ private fun StarterCard(
                 text = title,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+
+/** Preview only the image bytes already processed by the local attachment picker. */
+@Composable
+private fun LocalAttachmentThumbnail(bytes: ByteArray?, displayName: String, arabic: Boolean) {
+    val thumbnail by produceState<ImageBitmap?>(initialValue = null, key1 = bytes) {
+        value = null
+        if (bytes == null || bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return@produceState
+        value = withContext(Dispatchers.Default) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || longest > 1280) return@withContext null
+            var sample = 1
+            while (longest / sample > 96) sample *= 2
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+        }
+    }
+    val bitmap = thumbnail
+    if (bitmap == null) {
+        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+    } else {
+        Image(
+            bitmap = bitmap,
+            contentDescription = if (arabic) "معاينة ${displayName}" else "Preview of ${displayName}",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(5.dp))
+        )
     }
 }

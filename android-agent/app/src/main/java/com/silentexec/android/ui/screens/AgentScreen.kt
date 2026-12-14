@@ -17,12 +17,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -78,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.TraceItem
+import com.silentexec.android.ui.displayLabel
 import com.silentexec.android.ui.components.ApprovalBanner
 import com.silentexec.android.ui.components.LtrCodeBlock
 import com.silentexec.android.ui.components.LtrTechnicalBanner
@@ -153,47 +156,43 @@ fun AgentScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         LtrTechnicalBanner(
-                            text = state.activeProviderLabel.ifBlank { "Qwen3.5-2B" },
+                            text = state.activeProviderLabel.ifBlank { if (ar) "اختر نموذجًا" else "Choose a model" },
                             containerColor = Color.Transparent,
                             contentColor = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
 
-                // Readiness Badge -> opens PermissionsHubSheet
-                val coreReadyCount = listOf(
-                    state.accessibilityEnabled,
-                    state.overlayEnabled,
-                    state.batteryUnrestricted
-                ).count { it }
-                val allCoreReady = coreReadyCount == 3
+                // Accessibility readiness is not the same as overlay or battery permission.
+                val screenControlsReady = state.accessibilityEnabled
                 val permInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = onOpenPermissionsHub,
                     interactionSource = permInteraction,
                     shape = RoundedCornerShape(12.dp),
-                    color = if (allCoreReady) {
-                        SilentExecColors.Success.copy(alpha = 0.14f)
-                    } else {
-                        SilentExecColors.Warning.copy(alpha = 0.14f)
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (allCoreReady) SilentExecColors.Success.copy(alpha = 0.45f) else SilentExecColors.Warning.copy(alpha = 0.45f)
-                    ),
-                    modifier = Modifier.tactilePressScale(permInteraction)
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .widthIn(max = 120.dp)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .tactilePressScale(permInteraction)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        StatusDot(active = allCoreReady)
+                        StatusDot(active = screenControlsReady)
                         Text(
-                            text = if (allCoreReady) (if (ar) "جاهز ✓" else "Ready ✓") else "$coreReadyCount/3",
+                            text = if (screenControlsReady) {
+                                if (ar) "تحكم الشاشة متاح" else "Screen controls on"
+                            } else {
+                                if (ar) "تحكم الشاشة متوقف" else "Screen controls off"
+                            },
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (allCoreReady) SilentExecColors.Success else SilentExecColors.Warning
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -227,6 +226,24 @@ fun AgentScreen(
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
+            }
+        }
+
+        if (state.isRunning) {
+            Button(
+                onClick = onStop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .defaultMinSize(minHeight = 48.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                )
+            ) {
+                Icon(Icons.Default.Stop, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (ar) "إيقاف المهمة" else "Stop task")
             }
         }
 
@@ -384,7 +401,7 @@ fun AgentScreen(
                                     )
                                 }
                             }
-                            is TraceItem.Summary -> SummaryCard(item.text, item.stepsTaken, ar)
+                            is TraceItem.Summary -> SummaryCard(item, ar)
                             is TraceItem.Error -> ErrorAccordionCard(item.step, item.message, item.technicalDetails, ar)
                         }
                     }
@@ -702,11 +719,11 @@ private fun ObservationPill(item: TraceItem.Observation, isArabic: Boolean) {
 }
 
 @Composable
-private fun SummaryCard(text: String, stepsTaken: Int, isArabic: Boolean) {
+private fun SummaryCard(item: TraceItem.Summary, isArabic: Boolean) {
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-        border = BorderStroke(1.dp, SilentExecColors.Success.copy(alpha = 0.5f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -715,19 +732,19 @@ private fun SummaryCard(text: String, stepsTaken: Int, isArabic: Boolean) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.CheckCircle,
+                    imageVector = Icons.Default.Visibility,
                     contentDescription = null,
-                    tint = SilentExecColors.Success
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer
                 )
                 Text(
-                    text = if (isArabic) "اكتملت المهمة ($stepsTaken خطوات)" else "Task Completed ($stepsTaken steps)",
+                    text = item.source.displayLabel(isArabic),
                     style = MaterialTheme.typography.titleMedium,
-                    color = SilentExecColors.Success
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = text,
+                text = item.text,
                 style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
                 color = MaterialTheme.colorScheme.onSecondaryContainer
             )

@@ -68,7 +68,7 @@ object PerformanceMetrics {
         if (modelName.isNotBlank()) {
             lastLoadedModelName = modelName
         }
-        CrashDiagnosticStore.recordEvent("PERF_MODEL_LOAD", "modelLoadMs=${modelLoadMs}ms model=$lastLoadedModelName")
+        CrashDiagnosticStore.recordEvent("PERF_MODEL_LOAD", "modelLoadMs=${modelLoadMs}ms")
     }
 
     fun recordFirstTokenMs(ms: Long, engineLabel: String = "") {
@@ -78,7 +78,7 @@ object PerformanceMetrics {
             if (firstTokenSamples.size >= 50) firstTokenSamples.removeAt(0)
             firstTokenSamples.add(clamped)
         }
-        CrashDiagnosticStore.recordEvent("PERF_TTFT", "firstTokenMs=${clamped}ms engine=$engineLabel")
+        CrashDiagnosticStore.recordEvent("PERF_TTFT", "firstTokenMs=${clamped}ms")
     }
 
     fun recordAgentStep(
@@ -142,7 +142,8 @@ object PerformanceMetrics {
 
     fun formatSummary(
         contextSize: Int = 4096,
-        kvQuant: KvCacheQuant = KvCacheQuant.Q8_0
+        kvQuant: KvCacheQuant = KvCacheQuant.Q8_0,
+        includeModelName: Boolean = true
     ): String {
         val effectiveCtx = contextSize.coerceIn(512, 262144)
         val lastStep = lastAgentStep()
@@ -155,7 +156,7 @@ object PerformanceMetrics {
         val kvMb = String.format(Locale.US, "%.1f", estimateKvCacheMb(effectiveCtx, kvQuant))
         return buildString {
             appendLine("appStartupMs: ${appStartupMs}ms")
-            appendLine("modelLoadMs: ${modelLoadMs}ms${if (lastLoadedModelName.isNotBlank()) " ($lastLoadedModelName)" else ""}")
+            appendLine("modelLoadMs: ${modelLoadMs}ms${if (includeModelName && lastLoadedModelName.isNotBlank()) " ($lastLoadedModelName)" else ""}")
             appendLine("firstTokenMs: last=${lastFirstTokenMs}ms avg=${avgFirstTokenMs()}ms")
             appendLine("agentStepMs: last=$stepStr avg=${avgAgentStepMs()}ms")
             appendLine("nativeHeapMb: ${nativeMb}MB | kvCacheEstMb: ${kvMb}MB (${kvQuant.name} @ ${effectiveCtx})")

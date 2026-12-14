@@ -178,7 +178,7 @@ class AgentLoopRunner(
                             }
                         }
                     } else {
-                        event.respond(true)
+                        event.respond(false)
                     }
                 }
                 is AgentTraceEvent.Acted -> {
@@ -203,94 +203,104 @@ class AgentLoopRunner(
         onConfirmStep: ((step: ActionCommand, index: Int, total: Int, callback: (StepDecision) -> Unit) -> Unit)?
     ) {
         onUpdate(AgentStepUpdate.PlanResolved(steps.size, steps))
+        var completedCount = 0
         for ((idx, cmd) in steps.withIndex()) {
             if (isCancelled) {
                 onUpdate(AgentStepUpdate.Aborted("Cancelled by user"))
                 return
             }
             val stepNum = idx + 1
-            when (val decision = SafetyGate.evaluate(cmd)) {
+            val confirmationReason = when (val decision = SafetyGate.evaluate(cmd)) {
                 is SafetyDecision.Block -> {
                     onUpdate(AgentStepUpdate.StepFailed(stepNum, steps.size, "Blocked: ${decision.reason}"))
                     onUpdate(AgentStepUpdate.Aborted(decision.reason))
                     return
                 }
-                is SafetyDecision.RequireConfirm -> {
-                    if (settings.executionMode == ExecutionMode.DRY_RUN) {
-                        onUpdate(AgentStepUpdate.DryRunValidated(stepNum, steps.size, cmd, "Dry-run validated (Tier 2: ${decision.reason})"))
-                        continue
-                    }
-                    if (onConfirmStep != null) {
-                        val latch = CountDownLatch(1)
-                        var dec = StepDecision.STOP
-                        onUpdate(AgentStepUpdate.AwaitingConfirmation(stepNum, steps.size, cmd, decision.reason))
-                        onConfirmStep(cmd, stepNum, steps.size) { d ->
-                            dec = d
-                            latch.countDown()
-                        }
-                        latch.await(120, TimeUnit.SECONDS)
-                        when (dec) {
-                            StepDecision.RUN -> Unit
-                            StepDecision.SKIP -> {
-                                onUpdate(AgentStepUpdate.StepSkipped(stepNum, steps.size))
-                                continue
-                            }
-                            StepDecision.STOP -> {
-                                onUpdate(AgentStepUpdate.Aborted("Stopped by user at step $stepNum"))
-                                return
-                            }
-                        }
-                    }
-                }
-                is SafetyDecision.AllowSilent -> {
-                    if (settings.executionMode == ExecutionMode.DRY_RUN) {
-                        onUpdate(AgentStepUpdate.DryRunValidated(stepNum, steps.size, cmd, "Dry-run validated (Tier 1: AllowSilent)"))
-                        continue
-                    }
-                    if (settings.executionMode == ExecutionMode.INTERACTIVE && onConfirmStep != null) {
-                        val latch = CountDownLatch(1)
-                        var dec = StepDecision.STOP
-                        onUpdate(AgentStepUpdate.AwaitingConfirmation(stepNum, steps.size, cmd, "Interactive mode confirmation"))
-                        onConfirmStep(cmd, stepNum, steps.size) { d ->
-                            dec = d
-                            latch.countDown()
-                        }
-                        latch.await(120, TimeUnit.SECONDS)
-                        when (dec) {
-                            StepDecision.RUN -> Unit
-                            StepDecision.SKIP -> {
-                                onUpdate(AgentStepUpdate.StepSkipped(stepNum, steps.size))
-                                continue
-                            }
-                            StepDecision.STOP -> {
-                                onUpdate(AgentStepUpdate.Aborted("Stopped by user at step $stepNum"))
-                                return
-                            }
-                        }
-                    }
-                }
+                is SafetyDecision.RequireConfirm -> decision.reason
+                is SafetyDecision.AllowSilent ->
+                    if (settings.executionMode == ExecutionMode.INTERACTIVE) "Interactive mode confirmation" else null
             }
             if (settings.executionMode == ExecutionMode.DRY_RUN) {
-                onUpdate(AgentStepUpdate.DryRunValidated(stepNum, steps.size, cmd, "Dry-run validated (Tier 1)"))
+                onUpdate(AgentStepUpdate.DryRunValidated(
+                    stepNum, steps.size, cmd, confirmationReason ?: "Dry-run validated (Tier 1)"
+                ))
                 continue
             }
+
+            if (confirmationReason != null) {
+                if (onConfirmStep == null) {
+                    val reason = "Confirmation unavailable for step $stepNum"
+                    onUpdate(AgentStepUpdate.StepFailed(stepNum, steps.size, reason))
+                    onUpdate(AgentStepUpdate.Aborted(reason))
+                    return
+                }
+                onUpdate(AgentStepUpdate.AwaitingConfirmation(stepNum, steps.size, cmd, confirmationReason))
+                val latch = CountDownLatch(1)
+                val decision = java.util.concurrent.atomic.AtomicReference<StepDecision?>(null)
+                onConfirmStep(cmd, stepNum, steps.size) { choice ->
+                    if (decision.compareAndSet(null, choice)) latch.countDown()
+                }
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120)
+                try {
+                    while (!isCancelled && decision.get() == null && System.nanoTime() < deadline) {
+                        latch.await(100, TimeUnit.MILLISECONDS)
+                    }
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    onUpdate(AgentStepUpdate.Aborted("Interrupted while waiting for confirmation"))
+                    return
+                }
+                if (isCancelled) {
+                    onUpdate(AgentStepUpdate.Aborted("Cancelled by user"))
+                    return
+                }
+                if (System.nanoTime() >= deadline) {
+                    onUpdate(AgentStepUpdate.Aborted("Confirmation timed out at step $stepNum"))
+                    return
+                }
+                when (decision.get()) {
+                    StepDecision.RUN -> Unit
+                    StepDecision.SKIP -> {
+                        onUpdate(AgentStepUpdate.StepSkipped(stepNum, steps.size))
+                        continue
+                    }
+                    StepDecision.STOP -> {
+                        onUpdate(AgentStepUpdate.Aborted("Stopped by user at step $stepNum"))
+                        return
+                    }
+                    null -> {
+                        onUpdate(AgentStepUpdate.Aborted("Confirmation timed out at step $stepNum"))
+                        return
+                    }
+                }
+            }
+
             onUpdate(AgentStepUpdate.StepStarted(stepNum, steps.size, cmd))
-            when (val res = executor.executeVerified(cmd, confirmed = true)) {
-                is ActionExecutionResult.Success ->
-                    onUpdate(AgentStepUpdate.StepCompleted(stepNum, steps.size, res.detail))
-                is ActionExecutionResult.TargetNotFound ->
-                    onUpdate(AgentStepUpdate.StepFailed(stepNum, steps.size, "TargetNotFound: ${res.target}"))
-                is ActionExecutionResult.ExecutionFailed ->
-                    onUpdate(AgentStepUpdate.StepFailed(stepNum, steps.size, res.reason))
-                is ActionExecutionResult.VerificationFailed ->
-                    onUpdate(AgentStepUpdate.StepFailed(stepNum, steps.size, res.reason))
-                is ActionExecutionResult.Blocked ->
-                    onUpdate(AgentStepUpdate.StepFailed(stepNum, steps.size, "Blocked: ${res.reason}"))
-                is ActionExecutionResult.NotImplemented ->
-                    onUpdate(AgentStepUpdate.StepFailed(stepNum, steps.size, "NotImplemented: ${res.reason}"))
+            if (isCancelled) {
+                onUpdate(AgentStepUpdate.Aborted("Cancelled by user"))
+                return
+            }
+            val failure = when (val result = executor.executeVerified(cmd, confirmed = confirmationReason != null)) {
+                is ActionExecutionResult.Success -> {
+                    if (result.verified) {
+                        completedCount++
+                        onUpdate(AgentStepUpdate.StepCompleted(stepNum, steps.size, result.detail))
+                        null
+                    } else "Action completion could not be verified"
+                }
+                is ActionExecutionResult.TargetNotFound -> "TargetNotFound: ${result.target}"
+                is ActionExecutionResult.ExecutionFailed -> result.reason
+                is ActionExecutionResult.VerificationFailed -> result.reason
+                is ActionExecutionResult.Blocked -> "Blocked: ${result.reason}"
+                is ActionExecutionResult.NotImplemented -> "NotImplemented: ${result.reason}"
+            }
+            if (failure != null) {
+                onUpdate(AgentStepUpdate.StepFailed(stepNum, steps.size, failure))
+                onUpdate(AgentStepUpdate.Aborted("Stopped after $completedCount verified step(s): $failure"))
+                return
             }
         }
-        onUpdate(AgentStepUpdate.AllCompleted(steps.size))
+        onUpdate(AgentStepUpdate.AllCompleted(completedCount))
     }
 
     companion object {

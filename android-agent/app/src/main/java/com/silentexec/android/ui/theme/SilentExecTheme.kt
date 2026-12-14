@@ -39,12 +39,12 @@ object SilentExecColors {
 }
 
 private val DarkColors = darkColorScheme(
-    primary = SilentExecColors.PrimaryAccent,
-    onPrimary = Color(0xFFFFFFFF),
+    primary = Color(0xFFA5B4FC),
+    onPrimary = Color(0xFF12182D),
     primaryContainer = Color(0xFF1E1F3A),
     onPrimaryContainer = Color(0xFFE0E7FF),
-    secondary = SilentExecColors.PrimaryAccentBright,
-    onSecondary = Color(0xFFFFFFFF),
+    secondary = Color(0xFF7DDEDA),
+    onSecondary = Color(0xFF12182D),
     secondaryContainer = Color(0xFF161B28),
     onSecondaryContainer = Color(0xFFE0E7FF),
     tertiary = SilentExecColors.Warning,
@@ -56,8 +56,8 @@ private val DarkColors = darkColorScheme(
     surfaceVariant = SilentExecColors.SurfacePillDark,
     onSurfaceVariant = SilentExecColors.TextSecondaryDark,
     outline = SilentExecColors.SubtleBorderDark,
-    error = SilentExecColors.Error,
-    onError = Color(0xFFFFFFFF),
+    error = Color(0xFFFFB4AB),
+    onError = Color(0xFF12182D),
     errorContainer = Color(0xFF2B1217),
     onErrorContainer = Color(0xFFFCA5A5)
 )
@@ -67,7 +67,7 @@ private val LightColors = lightColorScheme(
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFE0E7FF),
     onPrimaryContainer = Color(0xFF1E1B4B),
-    secondary = Color(0xFF6366F1),
+    secondary = Color(0xFF0F766E),
     onSecondary = Color(0xFFFFFFFF),
     secondaryContainer = Color(0xFFEEF2FF),
     onSecondaryContainer = Color(0xFF312E81),

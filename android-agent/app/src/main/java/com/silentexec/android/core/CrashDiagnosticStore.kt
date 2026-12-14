@@ -4,8 +4,6 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -29,6 +27,7 @@ object CrashDiagnosticStore {
 
     const val MAX_EVENTS = 100
     const val CRASH_LOG_FILE = "last_crash.log"
+    private const val SAFE_CRASH_HEADER = "=== SilentExec Crash Report (metadata only, v2) ==="
 
     private val lock = Any()
     private val ringBuffer = ArrayDeque<DiagnosticEvent>(MAX_EVENTS)
@@ -44,7 +43,7 @@ object CrashDiagnosticStore {
 
     fun updateRuntimeSnapshot(activeModel: String? = null, lastStep: String? = null) {
         if (activeModel != null) {
-            snapshotActiveModel = activeModel.ifBlank { "none" }
+            snapshotActiveModel = modelState(activeModel)
         }
         if (lastStep != null) {
             snapshotLastStep = lastStep.ifBlank { "none" }
@@ -102,26 +101,38 @@ object CrashDiagnosticStore {
         }
     }
 
+    private fun modelState(value: String): String = if (value.isBlank()) "none" else "configured"
+
+    // Exception messages may contain model responses, paths, and provider errors.
+    internal fun formatDiagnosticStack(throwable: Throwable): String = buildString {
+        generateSequence(throwable) { it.cause }.take(6).forEachIndexed { index, cause ->
+            if (index > 0) append("Caused by: ")
+            appendLine(cause.javaClass.name)
+            cause.stackTrace.take(30).forEach { frame ->
+                appendLine("  at ${frame.className}.${frame.methodName}:${frame.lineNumber}")
+            }
+        }
+    }.trimEnd()
+
     fun writeCrashLog(context: Context, thread: Thread, throwable: Throwable) {
         val file = File(context.filesDir, CRASH_LOG_FILE)
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US).format(Date())
         val ram = getDeviceRamInfo(context)
         val ramStr = if (ram != null) "${ram.first} MB free / ${ram.second} MB total" else "unknown"
-        val sw = StringWriter()
-        throwable.printStackTrace(PrintWriter(sw))
+        val safeStack = formatDiagnosticStack(throwable)
         val eventsTail = getEvents().takeLast(25).joinToString("\n") { it.formatLine() }
 
         val content = buildString {
-            appendLine("=== SilentExec Crash Report ===")
+            appendLine(SAFE_CRASH_HEADER)
             appendLine("Timestamp: $ts")
-            appendLine("Thread: ${thread.name} (id=${thread.id})")
+            appendLine("Thread ID: ${thread.id}")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})")
             appendLine("RAM: $ramStr")
             appendLine("Active Model: $snapshotActiveModel")
             appendLine("Last Agent Step: $snapshotLastStep")
             appendLine()
             appendLine("--- Stacktrace ---")
-            appendLine(sw.toString().trim())
+            appendLine(safeStack)
             if (eventsTail.isNotBlank()) {
                 appendLine()
                 appendLine("--- Recent Diagnostic Events ---")
@@ -161,6 +172,7 @@ object CrashDiagnosticStore {
         val ram = getDeviceRamInfo(context)
         val ramStr = if (ram != null) "${ram.first} MB free / ${ram.second} MB total" else "unknown"
         val crash = readLastCrashLog(context)
+        val safeCrash = crash?.takeIf { it.lineSequence().firstOrNull() == SAFE_CRASH_HEADER }
         val events = getEvents()
         return buildString {
             appendLine("=== SilentExec Diagnostic Report ===")
@@ -168,11 +180,11 @@ object CrashDiagnosticStore {
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})")
             appendLine("RAM: $ramStr")
             appendLine("Inference Source: $inferenceSource")
-            appendLine("Active Model: ${activeModel.ifBlank { snapshotActiveModel }}")
+            appendLine("Active Model: ${if (activeModel.isBlank()) snapshotActiveModel else modelState(activeModel)}")
             appendLine("Last Agent Step: $snapshotLastStep")
             appendLine()
             appendLine("--- Performance Telemetry ---")
-            appendLine(PerformanceMetrics.formatSummary())
+            appendLine(PerformanceMetrics.formatSummary(includeModelName = false))
             appendLine()
             appendLine("--- Event Ring Buffer (${events.size}/$MAX_EVENTS) ---")
             if (events.isEmpty()) {
@@ -180,10 +192,12 @@ object CrashDiagnosticStore {
             } else {
                 events.forEach { appendLine(it.formatLine()) }
             }
-            if (!crash.isNullOrBlank()) {
+            if (!safeCrash.isNullOrBlank()) {
                 appendLine()
                 appendLine("--- Last Crash Log ---")
-                appendLine(crash.trim())
+                appendLine(safeCrash.trim())
+            } else if (!crash.isNullOrBlank()) {
+                appendLine("An older local crash log was omitted from export.")
             }
         }
     }

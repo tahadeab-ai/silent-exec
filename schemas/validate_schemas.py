@@ -31,7 +31,7 @@ def main() -> int:
 
     schema_validator = jsonschema.Draft202012Validator(action_schema)
 
-    # 2. Check 25 actions alignment (24 actions + 'done')
+    # 2. Check action alignment against the existing policy and expected inventory.
     if "$defs" in action_schema and "ActionCommand" in action_schema["$defs"]:
         schema_actions = set(action_schema["$defs"]["ActionCommand"]["properties"]["action"]["enum"])
     else:
@@ -45,11 +45,11 @@ def main() -> int:
         f"Mismatch between schema actions ({schema_actions}) "
         f"and safety policy actions ({policy_actions})"
     )
-    assert len(schema_actions) == 26, f"Expected 26 actions (including 'done' and 'batch_actions'), found {len(schema_actions)}"
+    assert len(schema_actions) == 28, f"Expected 28 actions (including 'done' and 'batch_actions'), found {len(schema_actions)}"
     assert "done" in tier1_actions, "'done' action must be Tier 1 Silent"
     assert "batch_actions" in tier1_actions, "'batch_actions' action must be Tier 1 Silent"
     assert tier1_actions.isdisjoint(tier2_actions), "Overlap found between Tier 1 and Tier 2"
-    print("✓ All 26 actions (25 tools + done) verified and aligned across schema and policy.")
+    print("✓ All 28 actions verified and aligned across schema and policy.")
 
     # 3. Test valid payloads
     valid_payloads = [

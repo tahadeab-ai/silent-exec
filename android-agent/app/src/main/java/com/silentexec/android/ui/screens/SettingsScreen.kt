@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -79,6 +80,7 @@ fun SettingsScreen(
     onSetSafeMode: (Boolean) -> Unit,
     onSetStrictGbnfGrammar: (Boolean) -> Unit = {},
     contextWindowSize: Int = AppSettings.DEFAULT_CONTEXT_WINDOW_SIZE,
+    observedLocalContextSize: Int? = null,
     maxOutputTokens: Int = AppSettings.DEFAULT_MAX_OUTPUT_TOKENS,
     kvCacheQuant: String = AppSettings.DEFAULT_KV_CACHE_QUANT,
     onSetContextWindow: (Int) -> Unit = {},
@@ -116,14 +118,20 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
+            Text(
+                text = if (ar) "الإعدادات" else "Settings",
+                style = MaterialTheme.typography.headlineSmall
+            )
+            Spacer(Modifier.height(8.dp))
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 tierLabels.forEachIndexed { idx, label ->
                     SegmentedButton(
                         selected = selectedTier == idx,
                         onClick = { selectedTier = idx },
-                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = tierLabels.size)
+                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = tierLabels.size),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
-                        Text(label, maxLines = 1)
+                        Text(label)
                     }
                 }
             }
@@ -150,16 +158,27 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (ar) "السياق المطلوب: $contextWindowSize رمز" else "Requested context: $contextWindowSize tokens",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        observedLocalContextSize?.let { observed ->
+                            Text(
+                                text = if (ar) "آخر سياق محلي مقاس: $observed رمز" else "Last observed local context: $observed tokens",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
-                                selected = contextWindowSize <= 4096,
+                                selected = contextWindowSize == 4096,
                                 onClick = { onSetContextWindow(4096) },
                                 label = { Text(if (ar) "السرعة (4K)" else "Speed (4K)") }
                             )
                             FilterChip(
-                                selected = contextWindowSize >= 8192,
+                                selected = contextWindowSize == 8192,
                                 onClick = { onSetContextWindow(8192) },
-                                label = { Text(if (ar) "الدقة (8K+)" else "Accuracy (8K+)") }
+                                label = { Text(if (ar) "سياق أوسع (8K)" else "Larger context (8K)") }
                             )
                         }
                     }
@@ -168,51 +187,7 @@ fun SettingsScreen(
         }
 
         if (selectedTier == 0) {
-        // 0. Permissions & System Readiness Hub Card
-        item {
-            val grantedCount = listOf(
-                state.accessibilityEnabled,
-                state.overlayEnabled,
-                state.batteryUnrestricted,
-                state.notificationsEnabled,
-                state.microphoneEnabled,
-                state.shizukuAuthorized
-            ).count { it }
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (ar) "مركز الصلاحيات والجاهزية ($grantedCount/6)" else "Permissions & System Readiness ($grantedCount/6)",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = if (ar) "إمكانية الوصول، الظهور، البطارية، الإشعارات، Shizuku" else "A11y, Overlay, Battery, Notifications, Mic & Shizuku",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Button(
-                        onClick = onOpenPermissionsHub,
-                        shape = DesignTokens.PrimaryButtonShape,
-                        modifier = Modifier.height(DesignTokens.CompactButtonHeight)
-                    ) {
-                        Text(if (ar) "فتح" else "Open")
-                    }
-                }
-            }
-        }
+        item { SettingsPermissionsCard(ar, onOpenPermissionsHub) }
 
         // 0.5. Skills Manager Card
         item {
@@ -248,7 +223,7 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = onOpenSkillsManager,
                         shape = DesignTokens.CompactButtonShape,
-                        modifier = Modifier.height(DesignTokens.CompactButtonHeight)
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text(if (ar) "إدارة" else "Manage")
                     }
@@ -340,19 +315,21 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.height(12.dp))
                     val ctxPresets = AppSettings.CONTEXT_PRESETS
-                    val ctxIdx = ctxPresets.indexOf(contextWindowSize).let { if (it >= 0) it else 1 }
+                    val ctxIdx = ctxPresets.indices.minByOrNull { index ->
+                        kotlin.math.abs(ctxPresets[index].toLong() - contextWindowSize.toLong())
+                    } ?: 0
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (ar) "نافذة السياق (n_ctx)" else "Context Window (n_ctx)",
+                            text = if (ar) "نافذة السياق المطلوبة" else "Requested context window",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = formatCompactTokens(ctxPresets[ctxIdx]),
+                            text = formatCompactTokens(contextWindowSize),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -671,7 +648,7 @@ fun SettingsScreen(
                     )
                     LtrCodeBlock(
                         text = PerformanceMetrics.formatSummary(
-                            contextSize = contextWindowSize,
+                            contextSize = observedLocalContextSize ?: contextWindowSize,
                             kvQuant = com.silentexec.android.nlp.KvCacheQuant.fromString(kvCacheQuant)
                         )
                     )
@@ -723,18 +700,18 @@ fun SettingsScreen(
                             shape = DesignTokens.PrimaryButtonShape,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(DesignTokens.PrimaryButtonHeight)
+                                .heightIn(min = 48.dp)
                         ) {
-                            Text(if (ar) "اختبار سرعة النموذج" else "Run Model Speed Test", maxLines = 1)
+                            Text(if (ar) "اختبار سرعة النموذج" else "Run Model Speed Test")
                         }
                         OutlinedButton(
                             onClick = onRunAgentJsonTest,
                             shape = DesignTokens.PrimaryButtonShape,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(DesignTokens.PrimaryButtonHeight)
+                                .heightIn(min = 48.dp)
                         ) {
-                            Text(if (ar) "اختبار JSON للوكيل" else "Run Agent JSON Test", maxLines = 1)
+                            Text(if (ar) "اختبار JSON للوكيل" else "Run Agent JSON Test")
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -743,7 +720,7 @@ fun SettingsScreen(
                             onClick = onCopyDiagnosticReport,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(DesignTokens.PrimaryButtonHeight),
+                                .heightIn(min = 48.dp),
                             shape = DesignTokens.PrimaryButtonShape
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.width(16.dp))
@@ -769,5 +746,48 @@ fun SettingsScreen(
             }
         }
         } // end Developer tier
+    }
+}
+
+@Composable
+internal fun SettingsPermissionsCard(isArabic: Boolean, onOpen: () -> Unit) {
+    val openLabel = if (isArabic) "إدارة الأذونات" else "Manage permissions"
+    Card(
+        shape = DesignTokens.CardShape,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = if (isArabic) "أذونات الميزات" else "Feature permissions",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
+            Text(
+                text = if (isArabic) {
+                    "التحكم بالشاشة مطلوب فقط لمهام الوكيل التي تتفاعل مع الشاشة. الدردشة العادية لا تحتاج إليه."
+                } else {
+                    "Screen control is only needed for agent tasks that interact with the screen. Regular chat does not require it."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Button(
+                onClick = onOpen,
+                shape = DesignTokens.PrimaryButtonShape,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text(openLabel)
+            }
+        }
     }
 }

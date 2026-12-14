@@ -85,7 +85,7 @@ class AgentAcceptanceSuiteTest {
             },
             customDecider = {
                 turn++
-                if (turn == 1) """{"action":"open_android_app","target":"YouTube","platform":"android","confidence":0.98}"""
+                if (turn == 1) """{"action":"open_android_app","target":"com.google.android.youtube","platform":"android","confidence":0.98}"""
                 else """{"action":"done","target":"Opened YouTube","platform":"android","confidence":1.0}"""
             },
             settleDelayMs = 0L
@@ -128,7 +128,7 @@ class AgentAcceptanceSuiteTest {
             customDecider = {
                 turn++
                 when (turn) {
-                    1 -> """{"action":"open_android_app","target":"YouTube","platform":"android","confidence":0.95}"""
+                    1 -> """{"action":"open_android_app","target":"com.google.android.youtube","platform":"android","confidence":0.95}"""
                     2 -> """{"action":"ui_click","target":"#1","platform":"android","confidence":0.95}"""
                     3 -> """{"action":"ui_type","target":"NLP tutorials","args":{"enter":true},"platform":"android","confidence":0.95}"""
                     else -> """{"action":"done","target":"Search results ready","platform":"android","confidence":1.0}"""

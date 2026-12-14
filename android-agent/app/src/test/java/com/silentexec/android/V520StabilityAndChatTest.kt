@@ -50,7 +50,8 @@ class V520StabilityAndChatTest {
             inferenceSource = "OFFLINE"
         )
         assertTrue(report.contains("App Version: 5.2.0 (17)"))
-        assertTrue(report.contains("Active Model: qwen3.5-2b.gguf"))
+        assertTrue(report.contains("Active Model: configured"))
+        assertFalse("Diagnostic exports must omit model filenames", report.contains("qwen3.5-2b.gguf"))
         assertTrue(report.contains("Last Agent Step: Step 1: Thinking"))
         assertTrue(report.contains("Event Ring Buffer (100/100)"))
         assertTrue(report.contains("[TEST] event_120"))

@@ -108,6 +108,9 @@ sealed class AndroidExecutionResult {
     ) : AndroidExecutionResult()
 }
 
+internal fun foregroundMatchesResolvedPackage(activePackage: String, resolvedPackage: String): Boolean =
+    resolvedPackage.isNotBlank() && activePackage == resolvedPackage
+
 class AndroidActionExecutor(
     private val context: Context? = null,
     private val uiDriverProvider: () -> UiActionDriver? = {
@@ -151,7 +154,7 @@ class AndroidActionExecutor(
                 ActionType.UI_BACK -> handleUiBackVerified()
                 ActionType.OPEN_ANDROID_APP, ActionType.LAUNCH_APP ->
                     handleOpenAppVerified(cmd.target ?: "", cmd.args)
-                ActionType.BATCH_ACTIONS -> handleBatchActionsVerified(cmd.actions.orEmpty(), confirmed)
+                ActionType.BATCH_ACTIONS -> handleBatchActionsVerified(cmd.effectiveBatchActions().orEmpty(), confirmed)
                 else -> when (val res = execute(cmd, confirmed)) {
                     is AndroidExecutionResult.Success -> ActionExecutionResult.Success(res.details, verified = true)
                     is AndroidExecutionResult.Blocked -> ActionExecutionResult.Blocked(res.reason)
@@ -196,7 +199,7 @@ class AndroidActionExecutor(
             NativeIntentExecutors.executeNative(context, cmd)?.let { return it }
             when (cmd.action) {
                 ActionType.BATCH_ACTIONS -> {
-                    handleBatchActions(cmd.actions.orEmpty(), confirmed)
+                    handleBatchActions(cmd.effectiveBatchActions().orEmpty(), confirmed)
                 }
                 ActionType.OPEN_ANDROID_APP, ActionType.LAUNCH_APP -> {
                     handleOpenApp(cmd.target ?: "", cmd.args)
@@ -237,14 +240,8 @@ class AndroidActionExecutor(
                 ActionType.UI_TYPE -> {
                     handleUiType(cmd)
                 }
-                ActionType.WAIT -> {
-                    try { Thread.sleep(1200L) } catch (_: InterruptedException) {}
-                    AndroidExecutionResult.Success(
-                        action = "wait",
-                        details = "Waited for UI to settle",
-                        targetResolved = null
-                    )
-                }
+                ActionType.WAIT, ActionType.WEB_FETCH ->
+                    AndroidExecutionResult.Blocked(actionName, "Action is disabled on Android")
                 ActionType.REPLY -> {
                     val replyText = when {
                         cmd.args is JsonObject && (cmd.args as JsonObject)["text"] != null -> {
@@ -272,9 +269,6 @@ class AndroidActionExecutor(
                 }
                 ActionType.MEMORY_SAVE -> {
                     handleMemorySave(cmd.target, cmd.args)
-                }
-                ActionType.WEB_FETCH -> {
-                    handleWebFetch(cmd.target ?: "")
                 }
                 ActionType.DONE -> {
                     AndroidExecutionResult.Success(
@@ -358,8 +352,8 @@ class AndroidActionExecutor(
             ctx.startActivity(intent)
             AndroidExecutionResult.Success(
                 action = "launch_app",
-                details = "Launched YouTube search for '$query'",
-                targetResolved = query
+                details = "Dispatched YouTube search",
+                targetResolved = intent.`package`
             )
         } catch (_: Exception) {
             val webIntent = Intent(
@@ -371,8 +365,8 @@ class AndroidActionExecutor(
             ctx.startActivity(webIntent)
             AndroidExecutionResult.Success(
                 action = "open_url",
-                details = "Launched YouTube web search for '$query'",
-                targetResolved = query
+                details = "Opened YouTube web search in a browser",
+                targetResolved = null
             )
         }
     }
@@ -413,10 +407,8 @@ class AndroidActionExecutor(
 
         // 1. Try exact package name
         var launchIntent = pm.getLaunchIntentForPackage(target.trim())
-        var resolvedName = target
-
         // 2. Fuzzy match application label
-        if (launchIntent == null) {
+        if (launchIntent == null && targetNorm != "com.whatsapp") {
             val match = resolveInfos.firstOrNull { ri ->
                 val label = ri.loadLabel(pm).toString().lowercase()
                 label == targetNorm || label.contains(targetNorm) || targetNorm.contains(label)
@@ -424,18 +416,21 @@ class AndroidActionExecutor(
 
             if (match != null) {
                 val pkgName = match.activityInfo.packageName
-                resolvedName = match.loadLabel(pm).toString()
                 launchIntent = pm.getLaunchIntentForPackage(pkgName)
             }
         }
 
         return if (launchIntent != null) {
+            val expectedPackage = launchIntent.component?.packageName ?: launchIntent.`package`
+            if (expectedPackage.isNullOrBlank()) {
+                return AndroidExecutionResult.Error("open_android_app", "Launch intent did not resolve to an explicit package")
+            }
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ctx.startActivity(launchIntent)
             AndroidExecutionResult.Success(
                 action = "open_android_app",
                 details = "Launched application successfully",
-                targetResolved = resolvedName
+                targetResolved = expectedPackage
             )
         } else {
             AndroidExecutionResult.Error(
@@ -549,54 +544,6 @@ class AndroidActionExecutor(
             )
         } catch (e: Exception) {
             AndroidExecutionResult.Error("write_file", "Failed to write file: ${e.message}")
-        }
-    }
-
-    private fun handleWebFetch(target: String): AndroidExecutionResult {
-        val trimmed = target.trim()
-        if (trimmed.isEmpty()) {
-            return AndroidExecutionResult.Error("web_fetch", "Target URL or query is empty")
-        }
-        val urlStr = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-            trimmed
-        } else {
-            "https://duckduckgo.com/html/?q=${Uri.encode(trimmed)}"
-        }
-        if (context == null) {
-            return AndroidExecutionResult.Success(
-                action = "web_fetch",
-                details = "Simulated web fetch: $urlStr",
-                targetResolved = urlStr
-            )
-        }
-        return try {
-            val conn = (java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10000
-                readTimeout = 10000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "SilentExec/3.1 (Android)")
-            }
-            val code = conn.responseCode
-            val raw = if (code in 200..299) {
-                conn.inputStream.bufferedReader().use { it.readText() }
-            } else {
-                conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "HTTP $code"
-            }
-            val plain = raw
-                .replace(Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("<[^>]+>"), " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
-                .take(4096)
-            AndroidExecutionResult.Success(
-                action = "web_fetch",
-                details = plain.ifBlank { "Fetched $urlStr (HTTP $code)" },
-                targetResolved = urlStr
-            )
-        } catch (e: Exception) {
-            AndroidExecutionResult.Error("web_fetch", "Web fetch failed: ${e.message}")
         }
     }
 
@@ -822,13 +769,16 @@ class AndroidActionExecutor(
                 ActionExecutionResult.VerificationFailed("Cannot verify openApp('$target'): accessibility service not connected")
             }
 
-        val resolvedTarget = (launchRes.targetResolved ?: target).trim()
+        val resolvedPackage = launchRes.targetResolved
+            ?: return ActionExecutionResult.VerificationFailed(
+                "No explicit app package was resolved; foreground app could not be verified"
+            )
         val deadline = System.currentTimeMillis() + 2000L
         while (System.currentTimeMillis() < deadline) {
             val activePkg = driver.activePackageName()
-            if (packageMatchesTarget(activePkg, target, resolvedTarget)) {
+            if (foregroundMatchesResolvedPackage(activePkg, resolvedPackage)) {
                 return ActionExecutionResult.Success(
-                    detail = "Launched '$resolvedTarget' (active=$activePkg)",
+                    detail = "Foreground package verified: $resolvedPackage",
                     verified = true
                 )
             }
@@ -838,17 +788,6 @@ class AndroidActionExecutor(
         return ActionExecutionResult.VerificationFailed(
             "openApp('$target') did not bring target package to foreground within timeout (active=$actualPkg)"
         )
-    }
-
-    private fun packageMatchesTarget(activePkg: String, target: String, resolvedTarget: String): Boolean {
-        if (activePkg.isBlank()) return false
-        val pkgLower = activePkg.lowercase()
-        val t1 = target.trim().lowercase()
-        val t2 = resolvedTarget.trim().lowercase()
-        if (pkgLower == t1 || pkgLower == t2) return true
-        if (t1.length >= 3 && pkgLower.contains(t1)) return true
-        if (t2.length >= 3 && pkgLower.contains(t2)) return true
-        return false
     }
 
     private fun handleUiBackVerified(): ActionExecutionResult {

@@ -219,7 +219,7 @@ class AgentLoopAndThemeTest {
               "steps": [
                 {
                   "action": "open_android_app",
-                  "target": "WhatsApp",
+                  "target": "com.whatsapp",
                   "platform": "android",
                   "confidence": 1.0
                 },
@@ -565,7 +565,7 @@ class AgentLoopAndThemeTest {
               "steps": [
                 {
                   "action": "open_android_app",
-                  "target": "Chrome",
+                  "target": "com.android.chrome",
                   "platform": "android",
                   "confidence": 1.0
                 },

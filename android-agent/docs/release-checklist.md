@@ -1,0 +1,50 @@
+# SilentExec Android release checklist
+
+This checklist governs the Android APK only. Do not use a shared desktop release tag. The application ID is `com.silentexec.android`; the current source baseline specifies version `6.7.0`, version code `32`, minimum API 26 and an ARM64 release build. The x86_64 debug APK is an isolated emulator fixture, not an upgrade.
+
+## Evidence and upgrade compatibility
+
+- [ARM64 build and JVM tests](https://github.com/tahadeab-ai/silent-exec/actions/runs/48627981780) ran at `6e9d429772456928c20c8fce4740ff4e1b69c7b2`.
+- [Offline emulator launch](https://github.com/tahadeab-ai/silent-exec/actions/runs/48630868888) verified install, foreground activity and a labelled control at `d0071794f81b837649f2a149c7d12db3c1011b43`. That successor changes the emulator test only. Neither workflow verifies a signed candidate or real task acceptance.
+- Use the previous public `v6.7.0-android` APK as the upgrade baseline. [The read-only GitHub job](https://github.com/tahadeab-ai/silent-exec/actions/runs/48636275002) confirmed the pinned APK hash, signature validation, package ID, version code 32, non-debuggable manifest and ARM64 llama JNI library. The overall job was red because it did not extract the certificate line from the tool output. Independently, read-only inspection of the same hash-pinned APK's v2 signing block found public certificate SHA-256 `440ee7e95d6a0d83ab05346261adf69c057c27561f60fed5b919edae8b38cd49`. The APK was not installed. This does not establish the signer of a new build.
+- Require a reviewed candidate SHA, a higher version code, a non-debuggable ARM64 APK and the same package ID. Require successful [signature verification](https://developer.android.com/tools/apksigner) and a matching signer set from the verified baseline. A mismatch blocks distribution as an update. Compare release bytes and checksums before any publication.
+- Separate verification from publication. The current build-and-publish workflow is not a preflight: it does not compare signer continuity and it may proceed if no `apksigner` binary is found. Do not invoke it merely to check signing, and do not publish if a gate is missing.
+- Verify onboarding, approval and Stop flows, Android restricted-settings behavior, Arabic RTL, TalkBack and recovery on appropriate isolated fixtures before describing these behaviors as validated. Report startup/inference performance only if measured with a reproducible comparison.
+
+## Read-only candidate verification
+
+Run the preflight against an existing signed APK, with the official [APK Analyzer](https://developer.android.com/tools/apkanalyzer) and [APK Signer](https://developer.android.com/tools/apksigner) on the path (or supply paths explicitly):
+
+```sh
+python3 android-agent/tools/verify_release_apk.py /path/to/signed-candidate.apk
+```
+
+Success prints the checked application ID, version code, certificate fingerprint, native ABI and file SHA-256. This command does not sign, install, upload, or publish anything. It cannot attest source-commit provenance, UX, dependencies or redistribution rights; independently confirm those before publishing. Android CI checks the verifier policy with synthetic fixtures; the CI debug APK is not a signed candidate.
+
+## Android package and rights inventory
+
+| Item | Source or scope | Before redistribution |
+| --- | --- | --- |
+| SilentExec-owned code and resources | Repository MIT license; review adaptive launcher assets and bundled `assets/skills/builtin_skills.json` | Preserve the repository notice and confirm provenance of shipped assets. |
+| Native llama.cpp and ggml | The Android CMake build links the libraries from [llama.cpp v1.1.1](https://github.com/ggml-org/llama.cpp/tree/v1.1.1) into the Android build. | Record the resolved upstream commit and include the corresponding notices in the distribution. |
+| Android libraries and native dependencies | Gradle pulls Compose, Material, Shizuku, PDFBox Android, LiteRT-LM, ML Kit and transitives. | Resolve the exact release classpath and final package inventory; check upstream redistribution terms and required notices for each shipped component. |
+| Model weights | The source tree does not establish rights to any separately downloaded model. Gradle dependencies can contribute packaged assets independently of this tree. | Inspect the final APK and sidecars. Do not redistribute model files without documented rights for the exact version. |
+
+On the Android recovery branch, the regular Android CI run logs the resolved Gradle `releaseRuntimeClasspath` without signing, assembling, or uploading a release APK. Use that output for the exact source revision when reviewing dependency versions. The graph is not a package inventory, a model provenance record, or a license determination.
+
+For a targeted recovery-branch run marked `[apk-inventory]`, Android CI also builds an unsigned release APK and logs the names and sizes of its native libraries and recognized model-file types. That APK is not uploaded or suitable for installation as an update. The inventory is preliminary, not redistribution clearance. See [verification guide](recovery-verification.md) for test requirements and known limits.
+
+Reference package inventory: the hash-pinned public APK contains four ML Kit OCR `.tflite` files and eight ARM64 shared libraries. No `.gguf`, `.onnx`, or `.litertlm` entry was observed. The previous package is not evidence of rights for, or contents of, the candidate. Review the exact candidate and confirm the governing terms and notices for the OCR assets and native dependencies.
+
+### Recovery candidate inventory
+
+[Android CI run 49024986335](https://github.com/tahadeab-ai/silent-exec/actions/runs/49024986335) built and inspected an **unsigned** ARM64 release archive at `1ec6ce28bfae874783d9e9188c8e16cb7270f70a` without uploading it. The archive was 52,004,476 bytes. The inventory found:
+
+- Eight ARM64 shared libraries: AndroidX graphics path, four llama.cpp/ggml libraries, the SilentExec llama JNI adapter, LiteRT-LM JNI, and the ML Kit OCR pipeline.
+- Four bundled ML Kit OCR `.tflite` assets. No `.gguf`, `.onnx`, `.litertlm`, or `.task` entry was reported by the suffix-based scan. It does not exclude embedded resources or cover every asset type.
+
+Start the notice review with the [tagged LiteRT-LM license](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.18.0/LICENSE), [PDFBox Android license and notices](https://github.com/TomRoush/PdfBox-Android/blob/master/LICENSE.txt), and the [Shizuku API license](https://github.com/RikkaApps/Shizuku-API/blob/master/LICENSE). Map each license and notice to the exact delivered artifact; a source-repository license alone does not cover every transitive library or data asset. Recheck the actual signed candidate before distribution.
+
+### Google ML Kit OCR
+
+The Android app declares `com.google.mlkit:text-recognition:16.0.1`. Google's [Android integration guide](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) describes bundling this library with the application. That integration is distinct from licensing the extracted OCR model files as independent downloads. The [ML Kit terms](https://developers.google.com/ml-kit/terms) cover the models as related software; do not distribute them separately or label them MIT. Verify the exact release dependency graph and notices; record the applicable terms for the shipped artifact before publication.

@@ -2,6 +2,7 @@ package com.silentexec.android.nlp
 
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -34,12 +35,11 @@ class CloudApiClient(
         useToolCalling: Boolean = true
     ): Result<String> = runCatching {
         val endpoint = buildChatCompletionsUrl(baseUrl)
-        val url = URL(endpoint)
-        val conn = url.openConnection() as HttpURLConnection
+        val conn = openProviderConnection(endpoint)
         conn.requestMethod = "POST"
         conn.connectTimeout = connectTimeoutMs
         conn.readTimeout = readTimeoutMs
-        conn.instanceFollowRedirects = true
+
         conn.setRequestProperty("Content-Type", "application/json")
 
         if (apiKey.isNotBlank()) {
@@ -86,12 +86,11 @@ class CloudApiClient(
         isCancelled: () -> Boolean = { false }
     ): Result<String> = runCatching {
         val endpoint = buildChatCompletionsUrl(baseUrl)
-        val url = URL(endpoint)
-        val conn = url.openConnection() as HttpURLConnection
+        val conn = openProviderConnection(endpoint)
         conn.requestMethod = "POST"
         conn.connectTimeout = connectTimeoutMs
         conn.readTimeout = 60_000
-        conn.instanceFollowRedirects = true
+
         conn.setRequestProperty("Content-Type", "application/json")
         conn.setRequestProperty("Accept", "text/event-stream")
 
@@ -99,51 +98,7 @@ class CloudApiClient(
             conn.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
         }
 
-        val lastUserIdx = messages.indexOfLast { it.first.equals("user", ignoreCase = true) }
-        val msgArray = buildJsonArray {
-            if (systemPrompt.isNotBlank()) {
-                add(buildJsonObject {
-                    put("role", "system")
-                    put("content", systemPrompt)
-                })
-            }
-            messages.forEachIndexed { idx, (role, content) ->
-                if (idx == lastUserIdx && imageDataUrls.isNotEmpty()) {
-                    add(buildJsonObject {
-                        put("role", role)
-                        put("content", buildJsonArray {
-                            add(buildJsonObject {
-                                put("type", "text")
-                                put("text", content)
-                            })
-                            for (dataUrl in imageDataUrls) {
-                                add(buildJsonObject {
-                                    put("type", "image_url")
-                                    put("image_url", buildJsonObject {
-                                        put("url", dataUrl)
-                                    })
-                                })
-                            }
-                        })
-                    })
-                } else {
-                    add(buildJsonObject {
-                        put("role", role)
-                        put("content", content)
-                    })
-                }
-            }
-        }
-
-        val body = buildJsonObject {
-            put("model", model)
-            put("messages", msgArray)
-            put("temperature", temperature.coerceIn(0.0f, 1.5f).toDouble())
-            if (maxTokens > 0) {
-                put("max_tokens", maxTokens)
-            }
-            put("stream", true)
-        }
+        val body = buildStreamingChatBody(messages, systemPrompt, temperature, maxTokens, imageDataUrls)
 
         conn.doOutput = true
         OutputStreamWriter(conn.outputStream).use { writer ->
@@ -196,11 +151,10 @@ class CloudApiClient(
     fun fetchModels(): Result<List<String>> = runCatching {
         val trimmed = baseUrl.trim().trimEnd('/')
         val endpoint = if (trimmed.endsWith("/models")) trimmed else "$trimmed/models"
-        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+        val conn = openProviderConnection(endpoint).apply {
             requestMethod = "GET"
             connectTimeout = connectTimeoutMs
             readTimeout = 10_000
-            instanceFollowRedirects = true
             setRequestProperty("Accept", "application/json")
             if (apiKey.isNotBlank()) {
                 setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
@@ -219,7 +173,83 @@ class CloudApiClient(
         }.distinct()
     }
 
+    /** Builds exactly the payload sent by the streaming request, without opening a connection. */
+    internal fun buildStreamingChatBody(
+        messages: List<Pair<String, String>>,
+        systemPrompt: String,
+        temperature: Float,
+        maxTokens: Int,
+        imageDataUrls: List<String>
+    ): JsonObject {
+        val lastUserIdx = messages.indexOfLast { it.first.equals("user", ignoreCase = true) }
+        val msgArray = buildJsonArray {
+            if (systemPrompt.isNotBlank()) {
+                add(buildJsonObject {
+                    put("role", "system")
+                    put("content", systemPrompt)
+                })
+            }
+            messages.forEachIndexed { idx, (role, content) ->
+                if (idx == lastUserIdx && imageDataUrls.isNotEmpty()) {
+                    add(buildJsonObject {
+                        put("role", role)
+                        put("content", buildJsonArray {
+                            add(buildJsonObject {
+                                put("type", "text")
+                                put("text", content)
+                            })
+                            for (dataUrl in imageDataUrls) {
+                                add(buildJsonObject {
+                                    put("type", "image_url")
+                                    put("image_url", buildJsonObject {
+                                        put("url", dataUrl)
+                                    })
+                                })
+                            }
+                        })
+                    })
+                } else {
+                    add(buildJsonObject {
+                        put("role", role)
+                        put("content", content)
+                    })
+                }
+            }
+        }
+
+        return buildJsonObject {
+            put("model", model)
+            put("messages", msgArray)
+            put("temperature", temperature.coerceIn(0.0f, 1.5f).toDouble())
+            if (maxTokens > 0) {
+                put("max_tokens", maxTokens)
+            }
+            put("stream", true)
+        }
+    }
+
+    private fun openProviderConnection(endpoint: String): HttpURLConnection =
+        (validateProviderEndpoint(endpoint, hasApiKey = apiKey.isNotBlank()).openConnection() as HttpURLConnection).apply {
+            // Resolve redirects in configuration, never by resending secrets or prompts to another URL.
+            instanceFollowRedirects = false
+        }
+
     companion object {
+        internal fun validateProviderEndpoint(endpoint: String, hasApiKey: Boolean): URL {
+            val parsed = runCatching { URI(endpoint) }.getOrNull()
+            require(parsed != null && parsed.host != null && parsed.userInfo == null && parsed.fragment == null) {
+                "Enter a valid provider URL without embedded credentials or a fragment"
+            }
+            val host = parsed.host.lowercase().removeSurrounding("[", "]")
+            val loopback = host in setOf("localhost", "127.0.0.1", "::1")
+            val secure = parsed.scheme.equals("https", ignoreCase = true)
+            val local = parsed.scheme.equals("http", ignoreCase = true) && loopback && !hasApiKey
+            require(secure || local) {
+                "Provider requests require HTTPS, except unauthenticated local loopback servers"
+            }
+            return parsed.toURL()
+        }
+
         private val json = Json { ignoreUnknownKeys = true }
 
         fun buildChatCompletionsUrl(baseUrl: String): String {

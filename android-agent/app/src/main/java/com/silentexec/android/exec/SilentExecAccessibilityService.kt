@@ -690,6 +690,31 @@ class SilentExecAccessibilityService : AccessibilityService() {
 
         var targetNode: AccessibilityNodeInfo? = null
 
+        // Never fall through to focused input, first editable field, Enter or shell input.
+        if (targetField == "whatsapp:search-only") {
+            if (root.packageName?.toString() != "com.whatsapp" || pressEnter) return UiTypeOutcome.Failed("Search unavailable")
+            val fields = mutableListOf<AccessibilityNodeInfo>()
+            fun collectSearch(node: AccessibilityNodeInfo, depth: Int) {
+                if (depth > 40 || fields.size > 1) return
+                if (node.isVisibleToUser && node.isEditable && node.isEnabled && !node.isPassword &&
+                    node.packageName?.toString() == "com.whatsapp" &&
+                    node.viewIdResourceName?.substringAfterLast('/') in setOf("search_src_text", "search_input", "search_field", "search_edit_text")) {
+                    fields.add(node)
+                }
+                for (i in 0 until node.childCount) node.getChild(i)?.let { collectSearch(it, depth + 1) }
+            }
+            collectSearch(root, 0)
+            val field = fields.singleOrNull() ?: return UiTypeOutcome.TargetNotFound("WhatsApp search field")
+            if (!field.refresh() || !field.isVisibleToUser || rootInActiveWindow?.packageName?.toString() != "com.whatsapp")
+                return UiTypeOutcome.Failed("WhatsApp search changed")
+            val inputArgs = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, inputArgs) || !field.refresh() || field.text?.toString() != text)
+                return UiTypeOutcome.Failed("Search input could not be verified")
+            return UiTypeOutcome.Typed(actualText = text, detail = "WhatsApp search input verified")
+        }
+
         // 1. If targetField index provided ("#2", "[2]", "2")
         if (!targetField.isNullOrBlank()) {
             val indexMatch = Regex("""^\[?#?(\d+)]?$""").matchEntire(targetField.trim())

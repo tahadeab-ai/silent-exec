@@ -74,21 +74,24 @@ class V650Queue1FixesTest {
     }
 
     @Test
-    fun universalLoopBreaker_uiClickUnchanged_recoversProgrammaticallyWithoutReAskingLlm() {
+    fun universalLoopBreaker_uiClickUnchanged_replansWithoutUnrequestedNavigation() {
         var llmCalls = 0
         var scrollCalls = 0
         var backCalls = 0
         var observeCalls = 0
+        var clickCalls = 0
         val events = mutableListOf<AgentTraceEvent>()
 
         val orchestrator = AgentOrchestrator(
             settings = baseSettings(),
             observer = ScreenObserver {
                 observeCalls++
-                ScreenObservation("com.example.app", listOf("[1] b:Settings", "[2] b:Search"))
+                ScreenObservation("com.example.app", listOf("[1] b:Settings", "[2] b:Search"),
+                    indexedTargets = setOf(1, 2), clickableTargets = setOf(1, 2))
             },
             verifiedPerformer = { cmd, _ ->
                 when (cmd.action) {
+                    ActionType.UI_CLICK -> clickCalls++
                     ActionType.UI_SCROLL -> scrollCalls++
                     ActionType.UI_BACK -> backCalls++
                     else -> {}
@@ -105,15 +108,16 @@ class V650Queue1FixesTest {
 
         orchestrator.run("Open Settings", onEvent = { events.add(it) })
 
-        // Step 1 asks LLM -> UI_CLICK(1).
-        // Step 2 asks LLM -> UI_CLICK(1) again (identical fingerprint + unchanged hash) -> Recovery 1 (deeper re-observe).
-        // Steps 3, 4, 5 MUST NOT ask LLM again: Recovery 2 (scroll down), Recovery 3 (press back), Recovery 4 (clean stop).
-        assertEquals("LLM should only be called twice before programmatic recovery takes over", 2, llmCalls)
-        assertTrue("Programmatic recovery should scroll down", scrollCalls >= 1)
-        assertTrue("Programmatic recovery should press back", backCalls >= 1)
-        assertTrue("Programmatic recovery should do deeper re-observe", observeCalls >= 3)
-        val finished = events.filterIsInstance<AgentTraceEvent.Finished>().lastOrNull()
-        assertTrue("Loop breaker must finish cleanly with honest summary", finished != null)
+        // Still enforce termination, bounded planning and fresh observations on a stable screen.
+        // The old fixture demanded implicit Scroll and Back, which could move away from the goal.
+        assertEquals("The first click is never replayed on the same screen", 1, clickCalls)
+        assertEquals("No autonomous recovery scroll", 0, scrollCalls)
+        assertEquals("No autonomous recovery Back", 0, backCalls)
+        assertTrue("Recovery is model-led and bounded", llmCalls in 3..6)
+        assertTrue("Recovery must observe a fresh screen before replanning", observeCalls > llmCalls)
+        assertTrue(events.none { it is AgentTraceEvent.Finished })
+        val failure = events.filterIsInstance<AgentTraceEvent.Failed>().single()
+        assertTrue(failure.message.contains("bounded recovery"))
     }
 
     @Test

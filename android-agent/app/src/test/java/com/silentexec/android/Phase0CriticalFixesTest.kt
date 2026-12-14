@@ -365,8 +365,10 @@ class Phase0CriticalFixesTest {
         // 1 initial malformed + 1 repair retry (step 1) + 3 more retries (steps 2, 3, 4) = 5 decider calls total
         assertEquals(5, deciderPrompts.size)
         assertTrue("Repair prompt must be issued on malformed JSON", deciderPrompts[1].contains("Fix malformed JSON"))
-        val finished = events.filterIsInstance<AgentTraceEvent.Finished>().lastOrNull()
-        assertTrue("Should pause cleanly after 4 recovery retries, events=$events", finished != null && finished.stepsTaken == 4)
+        assertTrue(events.none { it is AgentTraceEvent.Finished })
+        val failure = events.filterIsInstance<AgentTraceEvent.Failed>().single()
+        assertEquals(4, failure.step)
+        assertTrue(failure.message.contains("after 4 recovery retries"))
     }
 
     // =========================================================================

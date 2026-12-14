@@ -13,6 +13,35 @@ import org.junit.Test
 class PromptFormatterTest {
 
     @Test
+    fun compactPromptDemonstratesReplyWithoutAdvertisingExcludedActions() {
+        val policy = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT
+        assertFalse(policy.contains("value read from the UI"))
+        assertTrue(policy.contains("action reply"))
+        assertTrue(policy.contains("open_app"))
+        assertFalse(policy.contains("\"action\":\"wait\""))
+        assertFalse(policy.contains("\"action\":\"web_fetch\""))
+        assertTrue(policy.contains("latest UI"))
+    }
+
+    @Test
+    fun compactPromptSeparatesClickableIdsFromReadOnlyResults() {
+        fun prompt(ids: Set<Int>?) = PromptFormatter.buildCompactAgentPrompt(
+            userGoal = "Read the status",
+            foregroundPkg = "test.fixture",
+            compactScreen = "2:Status ready(txt) 7:Details(btn)",
+            clickableElementIds = ids
+        )
+
+        assertTrue(prompt(setOf(7)).contains("Current clickable IDs: 7."))
+        assertFalse(prompt(setOf(7)).contains("Current clickable IDs: 2"))
+        assertTrue(prompt(emptySet()).contains("Current screen has no clickable elements. Do not tap."))
+        assertTrue(prompt(emptySet()).contains("If the requested answer is visible, reply with that answer."))
+        assertTrue(prompt(emptySet()).contains("2:Status ready(txt)"))
+        assertFalse(prompt(null).contains("Current clickable IDs:"))
+        assertFalse(prompt(null).contains("Current screen has no clickable elements"))
+    }
+
+    @Test
     fun testJsonWrappedInProseAndMarkdownFences() {
         val raw = """
             <think>User wants to open YouTube and search NLP.</think>
