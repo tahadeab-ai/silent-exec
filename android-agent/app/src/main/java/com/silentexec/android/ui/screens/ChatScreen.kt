@@ -114,6 +114,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.core.AttachmentKind
@@ -123,7 +124,6 @@ import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.ChatUiState
 import com.silentexec.android.ui.SmartScrollLatch
-import com.silentexec.android.ui.components.AmbientRadialGlow
 import com.silentexec.android.ui.components.ChatParametersSheet
 import com.silentexec.android.ui.components.ContextUsageBar
 import com.silentexec.android.ui.components.LiveAgentMissionCard
@@ -440,8 +440,6 @@ fun ChatScreen(
             // Keep history, model selection, and new chat directly accessible.
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
@@ -640,16 +638,13 @@ fun ChatScreen(
 
         // Message Stream or 4-Card Empty Starter Grid
         Box(modifier = Modifier.weight(1f)) {
-            // Keep static subtle glow during streaming/agent runs so 60fps animation does not steal CPU/GPU from llama.cpp
-            AmbientRadialGlow(
-                isActive = false
-            )
             val isRunningForThisSession = agentState.isRunning &&
                 (agentState.runningSessionId == null || agentState.runningSessionId == chatState.activeSessionId)
             val hasAgentCard = isRunningForThisSession || agentState.traceItems.isNotEmpty()
             if (chatState.messages.isEmpty() && !hasAgentCard) {
                 EmptyChatStarterGrid(
                     isArabic = ar,
+                    modifier = Modifier.align(Alignment.TopCenter),
                     onPickStarter = { prompt ->
                         if (!chatState.isStreaming && !agentState.isRunning) {
                             if (chatState.isAgentMode) onSendAgentGoal(prompt) else onSendMessage(prompt)
@@ -1156,27 +1151,36 @@ internal fun InterruptedTaskControls(isArabic: Boolean, onResume: () -> Unit, on
 @Composable
 internal fun EmptyChatStarterGrid(
     isArabic: Boolean,
-    onPickStarter: (String) -> Unit
+    onPickStarter: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
+        modifier = modifier
+            .widthIn(max = 520.dp)
+            .fillMaxHeight()
+            .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(
-            imageVector = Icons.Default.AutoAwesome,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(40.dp)
-        )
-        Spacer(Modifier.height(10.dp))
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.primaryContainer
+        ) {
+            Icon(
+                imageVector = Icons.Default.AutoAwesome,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(12.dp).size(24.dp)
+            )
+        }
+        Spacer(Modifier.height(12.dp))
         Text(
             text = if (isArabic) "محادثة SilentExec" else "SilentExec Chat",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(4.dp))
         Text(
@@ -1185,10 +1189,11 @@ internal fun EmptyChatStarterGrid(
             } else {
                 "Ask a question or attach a file to get started."
             },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(18.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
@@ -1263,9 +1268,8 @@ private fun StarterCard(
     Card(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = modifier.heightIn(min = ChatActionSize)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Icon(
