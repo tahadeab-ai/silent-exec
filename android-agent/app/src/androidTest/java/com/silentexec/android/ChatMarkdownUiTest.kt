@@ -789,13 +789,36 @@ class ChatPermissionScaledUiTest {
             android.os.ParcelFileDescriptor.AutoCloseInputStream(
                 inst.uiAutomation.executeShellCommand("input swipe $x $startY $x $endY 420")
             ).use { it.readBytes() }
-            val permissionsLabel = awaitText(inst, context.packageName, "إدارة الأذونات")
-            val permissionsButton = checkNotNull(generateSequence(permissionsLabel) { it.parent }
-                .firstOrNull { it.isClickable && it.isEnabled })
-            val buttonBounds = Rect().also { permissionsButton.getBoundsInScreen(it) }
+            fun findPermissionsButton(): AccessibilityNodeInfo {
+                val label = awaitText(inst, context.packageName, "إدارة الأذونات")
+                return checkNotNull(generateSequence(label) { it.parent }.firstOrNull {
+                    it.packageName?.toString() == context.packageName && it.isClickable &&
+                        it.isEnabled && it.isVisibleToUser
+                }) { "No visible permission button after scrolling" }
+            }
+
+            // A completed input swipe can leave LazyColumn flinging briefly.
+            // Resolve the hit target again until its screen coordinates settle.
+            var permissionsButton = findPermissionsButton()
+            var buttonBounds = Rect().also { permissionsButton.getBoundsInScreen(it) }
+            var stableSamples = 0
+            val scrollDeadline = SystemClock.uptimeMillis() + 3_000L
+            while (stableSamples < 3 && SystemClock.uptimeMillis() < scrollDeadline) {
+                SystemClock.sleep(120)
+                permissionsButton = findPermissionsButton()
+                val freshBounds = Rect().also { permissionsButton.getBoundsInScreen(it) }
+                stableSamples = if (freshBounds == buttonBounds) stableSamples + 1 else 0
+                buttonBounds = freshBounds
+            }
+            assertTrue("Permission button position did not settle after scrolling", stableSamples == 3)
             val minTarget = 48 * context.resources.displayMetrics.density
             assertTrue("Permission button must scroll fully into view", buttonBounds.height() >= minTarget - 1f)
-            tap(inst, permissionsButton, sync = false)
+            tap(inst, permissionsButton)
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                assertTrue("Tapping permissions did not open the hub", vm.uiState.showPermissionsHub)
+            }
+            awaitText(inst, context.packageName, "مركز الصلاحيات والجاهزية")
             awaitText(inst, context.packageName, "مطلوب للتحكم بالشاشة")
             tapPermissionSkip(inst, context.packageName, "ليس الآن", vm)
         } finally {
