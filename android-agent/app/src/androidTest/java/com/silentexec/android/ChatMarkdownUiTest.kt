@@ -770,6 +770,14 @@ class ChatPermissionScaledUiTest {
             awaitText(inst, context.packageName, "ليس الآن")
             capturePermissionEvidence(inst, "permissions-arabic-130.png")
             tapPermissionSkip(inst, context.packageName, "ليس الآن", vm)
+
+            // Exercise the visible navigation controls at the same system text scale.
+            tap(inst, awaitText(inst, context.packageName, "النماذج"), sync = false)
+            awaitText(inst, context.packageName, "النماذج المحلية (بدون إنترنت)")
+            capturePermissionEvidence(inst, "models-arabic-130.png")
+            tap(inst, awaitText(inst, context.packageName, "الإعدادات"), sync = false)
+            awaitText(inst, context.packageName, "النموذج ووضع التشغيل")
+            capturePermissionEvidence(inst, "settings-arabic-130.png")
         } finally {
             inst.runOnMainSync { activity?.finish() }
             if (savedLanguage == null) {

@@ -443,7 +443,7 @@ jobs:
             done
           fi
 
-          # Exercise one isolated onboarding case at an enlarged system text size.
+          # Exercise onboarding and primary navigation at an enlarged system text size.
           original_scale="$(adb shell settings get system font_scale | tr -d '\r')"
           adb shell settings put system font_scale 1.30
           scaled_output="$RUNNER_TEMP/silentexec-scaled-permissions.txt"
@@ -465,7 +465,7 @@ jobs:
           assert_screen_control_off
           evidence_dir="$RUNNER_TEMP/silentexec-ui-evidence"
           mkdir -p "$evidence_dir"
-          for name in permissions-english.png permissions-arabic-130.png agent-preview-en.png agent-running-ar-dark.png; do
+          for name in permissions-english.png permissions-arabic-130.png agent-preview-en.png agent-running-ar-dark.png models-arabic-130.png settings-arabic-130.png; do
             timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$evidence_dir/$name"
           done
           python3 - "$evidence_dir" "$composer_evidence" <<'PY'
@@ -475,7 +475,8 @@ jobs:
 
           directory = Path(sys.argv[1])
           names = ["permissions-english.png", "permissions-arabic-130.png",
-                   "agent-preview-en.png", "agent-running-ar-dark.png"]
+                   "agent-preview-en.png", "agent-running-ar-dark.png",
+                   "models-arabic-130.png", "settings-arabic-130.png"]
           if sys.argv[2] == "true":
               names += [f"{screen}-{locale}{suffix}.png"
                         for screen in ("composer-ime", "composer-restored", "models", "settings")
