@@ -50,6 +50,21 @@ class VoiceCaptureFenceTest {
         assertEquals(1, releases)
     }
 
+    @Test fun failedPlatformCaptureClearsTokenAndAllowsRetry() {
+        val capture = VoiceCaptureFence()
+        lateinit var failed: Any
+        var failures = 0
+        capture.launch(startPlatformCapture = { token ->
+            failed = token
+            throw SecurityException("Synthetic permission change")
+        }, onStartFailure = { failures++ })
+        assertEquals(1, failures)
+        assertFalse(capture.isCurrent(failed))
+        val retry = capture.start()
+        assertFalse(capture.finish(failed))
+        assertTrue(capture.finish(retry))
+    }
+
     @Test fun automaticSpeechDoesNotInterruptCaptureOrWaitingForFinal() {
         val capture = VoiceCaptureFence()
         var playbacks = 0

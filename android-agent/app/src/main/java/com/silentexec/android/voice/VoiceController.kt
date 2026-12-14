@@ -79,15 +79,26 @@ class VoiceController(
             return
         }
         stopSpeaking()
-        destroyRecognizer()
+        cancelListening()
         state.errorMessage = null
         state.liveTranscript = ""
         state.rmsAmplitude = 0f
         state.phase = VoicePhase.LISTENING
 
+
+        capture.launch(
+            startPlatformCapture = { token -> startPlatformListening(preferArabic, token) },
+            onStartFailure = {
+                cancelListening()
+                state.errorMessage = if (preferArabic) "تعذّر بدء الإملاء. تحقّق من إذن الميكروفون وحاول مجددًا."
+                    else "Could not start dictation. Check microphone permission and try again."
+            },
+        )
+    }
+
+    private fun startPlatformListening(preferArabic: Boolean, captureToken: Any) {
         val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
         speechRecognizer = recognizer
-        val captureToken = capture.start()
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
