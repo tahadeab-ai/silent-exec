@@ -34,6 +34,9 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/android-v6.8-product-overhaul' }}
       - name: Prepare Android SDK emulator image
         shell: bash
         run: |
@@ -85,7 +88,21 @@ jobs:
         shell: bash
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
           apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
           test -n "$apk"
           unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
