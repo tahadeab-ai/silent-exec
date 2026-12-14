@@ -661,17 +661,7 @@ class ChatComposerImeUiTest {
             }
             assertTrue("IME/48dp composer check (Arabic=$arabic): $lastGeometry", allAbove)
             Log.i("ComposerImeFixture", "Keyboard and composer verified (Arabic=$arabic): $lastGeometry")
-            if (InstrumentationRegistry.getArguments().getString("captureUiEvidence") == "true") {
-                val screenshot = checkNotNull(inst.uiAutomation.takeScreenshot())
-                try {
-                    val name = if (arabic) "composer-ime-ar.png" else "composer-ime-en.png"
-                    File(context.filesDir, name).outputStream().use {
-                        check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
-                    }
-                } finally {
-                    screenshot.recycle()
-                }
-            }
+            captureComposerEvidence(inst, arabic, "ime")
             assertTrue(inst.uiAutomation.performGlobalAction(
                 android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
             val hideDeadline = SystemClock.uptimeMillis() + 8_000
@@ -679,11 +669,26 @@ class ChatComposerImeUiTest {
             assertEquals("Back should dismiss the keyboard", null, keyboardTop())
             awaitText(inst, context.packageName, models)
             inst.runOnMainSync { assertEquals(draft, checkNotNull(vm[0]).chatState.composerText) }
+            awaitText(inst, context.packageName, draft)
+            captureComposerEvidence(inst, arabic, "restored")
         } finally {
             inst.runOnMainSync {
                 vm[0]?.chatState?.composerText = ""
                 activity.finish()
             }
+        }
+    }
+
+    private fun captureComposerEvidence(inst: Instrumentation, arabic: Boolean, state: String) {
+        if (InstrumentationRegistry.getArguments().getString("captureUiEvidence") != "true") return
+        val screenshot = checkNotNull(inst.uiAutomation.takeScreenshot())
+        try {
+            val language = if (arabic) "ar" else "en"
+            File(inst.targetContext.filesDir, "composer-$state-$language.png").outputStream().use {
+                check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally {
+            screenshot.recycle()
         }
     }
 }

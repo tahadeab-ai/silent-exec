@@ -390,6 +390,7 @@ jobs:
           fi
           assert_screen_control_off
 
+          composer_evidence=false
           # Use the emulator's real soft keyboard, without any model or provider.
           if [[ "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' ]]; then
             original_soft_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
@@ -410,7 +411,8 @@ jobs:
             grep -Fx 'INSTRUMENTATION_STATUS: test=composerControlsStayAboveVisibleKeyboardAndDraftSurvivesDismissal' "$composer_output"
             assert_screen_control_off
             mkdir -p "$RUNNER_TEMP/silentexec-ui-evidence"
-            for name in composer-ime-en.png composer-ime-ar.png; do
+            composer_evidence=true
+            for name in composer-ime-en.png composer-ime-ar.png composer-restored-en.png composer-restored-ar.png; do
               timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$RUNNER_TEMP/silentexec-ui-evidence/$name"
               test -s "$RUNNER_TEMP/silentexec-ui-evidence/$name"
             done
@@ -441,13 +443,17 @@ jobs:
           for name in permissions-english.png permissions-arabic-130.png; do
             timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$evidence_dir/$name"
           done
-          python3 - "$evidence_dir" <<'PY'
+          python3 - "$evidence_dir" "$composer_evidence" <<'PY'
           from pathlib import Path
           import struct
           import sys
 
           directory = Path(sys.argv[1])
-          for name in ("permissions-english.png", "permissions-arabic-130.png"):
+          names = ["permissions-english.png", "permissions-arabic-130.png"]
+          if sys.argv[2] == "true":
+              names += [f"composer-{state}-{locale}.png"
+                        for state in ("ime", "restored") for locale in ("en", "ar")]
+          for name in names:
               image = (directory / name).read_bytes()
               if len(image) < 33 or image[:8] != b"\x89PNG\r\n\x1a\n" or image[12:16] != b"IHDR":
                   raise SystemExit(f"Missing or invalid emulator screenshot: {name}")
