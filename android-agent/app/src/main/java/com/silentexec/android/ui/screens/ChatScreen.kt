@@ -1151,8 +1151,8 @@ internal fun InterruptedTaskControls(isArabic: Boolean, onResume: () -> Unit, on
 @Composable
 internal fun EmptyChatStarterGrid(
     isArabic: Boolean,
-    onPickStarter: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onPickStarter: (String) -> Unit
 ) {
     Column(
         modifier = modifier

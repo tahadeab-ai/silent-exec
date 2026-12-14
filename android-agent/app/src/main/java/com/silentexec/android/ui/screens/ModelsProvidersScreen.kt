@@ -157,34 +157,25 @@ fun ModelsProvidersScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 4-Tab Runtime Filter Bar: All | GGUF | LiteRT-LM | Cloud & LAN
         item {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
+            Text(
+                text = if (ar) "النماذج" else "Models",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 ModelRuntimeFilterTab.entries.forEach { tab ->
-                    val selected = selectedRuntimeTab == tab
-                    Surface(
+                    FilterChip(
+                        selected = selectedRuntimeTab == tab,
                         onClick = { selectedRuntimeTab = tab },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(
-                            DesignTokens.HairlineBorder,
-                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = if (ar) tab.labelAr else tab.labelEn,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 9.dp)
-                        )
-                    }
+                        label = { Text(if (ar) tab.labelAr else tab.labelEn) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
                 }
             }
         }
@@ -208,7 +199,10 @@ fun ModelsProvidersScreen(
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onRefreshModels) {
-                        Icon(Icons.Default.Refresh, contentDescription = null)
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = if (ar) "تحديث قائمة النماذج" else "Refresh model list"
+                        )
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -217,7 +211,7 @@ fun ModelsProvidersScreen(
                     shape = DesignTokens.PrimaryButtonShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(DesignTokens.PrimaryButtonHeight)
+                        .heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -643,21 +637,17 @@ internal fun EdgeModelCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Row 1: Name + single Runtime tag + Size
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            Text(
+                text = displayName,
+                style = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Content),
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = if (runtime == ModelRuntimeType.LITERT_LM) {
