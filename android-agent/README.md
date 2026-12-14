@@ -26,6 +26,8 @@ flowchart LR
 
 Screen content, attachments, and model output are input data, not sources of authority. Cloud inference sends request data to the provider you configure. See [permissions and privacy](docs/recovery-verification.md#permissions-and-privacy) before using sensitive material.
 
+**Arabic attachments:** Selectable Arabic text in a PDF and a scanned page are different inputs. The bundled on-device OCR uses [ML Kit’s Latin-script recognizer](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) for images and scanned PDF pages. Do not rely on it to read Arabic script from a screenshot or scan. Prefer a PDF with selectable text or a text export. If you choose an external vision provider, use only files you are authorized to send and review that provider’s privacy terms.
+
 For attachment turns, chat history retains attachment names, not the original files for replay. **Regenerate** does not resend a turn with missing attachments or replace the previous answer. Attach the files again and send a new message to retry.
 
 ## Build and test
