@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -38,6 +40,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -122,6 +126,7 @@ fun ModelsProvidersScreen(
     var discoverError by remember { mutableStateOf<String?>(null) }
 
     var selectedTier by remember { mutableStateOf<RamTier?>(null) }
+    var showRamMenu by remember { mutableStateOf(false) }
     var selectedRuntimeTab by remember { mutableStateOf(ModelRuntimeFilterTab.ALL) }
     var hfQuery by remember { mutableStateOf("") }
     var hfSearching by remember { mutableStateOf(false) }
@@ -220,22 +225,28 @@ fun ModelsProvidersScreen(
                         else "Local File Import (.gguf / .litertlm)"
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    FilterChip(
-                        selected = selectedTier == null,
-                        onClick = { selectedTier = null },
-                        label = { Text(if (ar) "الكل" else "All") }
-                    )
-                    RamTier.entries.forEach { tier ->
-                        FilterChip(
-                            selected = selectedTier == tier,
-                            onClick = { selectedTier = tier },
-                            label = { Text(if (ar) tier.labelAr else tier.labelEn) }
+                Box {
+                    val tierLabel = selectedTier?.let { if (ar) it.labelAr else it.labelEn }
+                        ?: if (ar) "الكل" else "All"
+                    TextButton(
+                        onClick = { showRamMenu = true },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(if (ar) "الذاكرة: $tierLabel" else "Memory: $tierLabel")
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    DropdownMenu(expanded = showRamMenu, onDismissRequest = { showRamMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (ar) "كل فئات الذاكرة" else "All memory tiers") },
+                            onClick = { selectedTier = null; showRamMenu = false }
                         )
+                        RamTier.entries.forEach { tier ->
+                            DropdownMenuItem(
+                                text = { Text(if (ar) tier.labelAr else tier.labelEn) },
+                                onClick = { selectedTier = tier; showRamMenu = false }
+                            )
+                        }
                     }
                 }
             }
