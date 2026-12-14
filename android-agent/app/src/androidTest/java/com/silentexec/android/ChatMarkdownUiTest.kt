@@ -778,6 +778,26 @@ class ChatPermissionScaledUiTest {
             tap(inst, awaitText(inst, context.packageName, "الإعدادات"), sync = false)
             awaitText(inst, context.packageName, "النموذج ووضع التشغيل")
             capturePermissionEvidence(inst, "settings-arabic-130.png")
+
+            // The permission button sits below the fold at this size. A real
+            // touch scroll must make it accessible without switching tabs.
+            val screen = Rect()
+            checkNotNull(inst.uiAutomation.rootInActiveWindow).getBoundsInScreen(screen)
+            val x = screen.centerX()
+            val startY = screen.top + screen.height() * 78 / 100
+            val endY = screen.top + screen.height() * 49 / 100
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                inst.uiAutomation.executeShellCommand("input swipe $x $startY $x $endY 420")
+            ).use { it.readBytes() }
+            val permissionsLabel = awaitText(inst, context.packageName, "إدارة الأذونات")
+            val permissionsButton = checkNotNull(generateSequence(permissionsLabel) { it.parent }
+                .firstOrNull { it.isClickable && it.isEnabled })
+            val buttonBounds = Rect().also { permissionsButton.getBoundsInScreen(it) }
+            val minTarget = 48 * context.resources.displayMetrics.density
+            assertTrue("Permission button must scroll fully into view", buttonBounds.height() >= minTarget - 1f)
+            tap(inst, permissionsButton, sync = false)
+            awaitText(inst, context.packageName, "مطلوب للتحكم بالشاشة")
+            tapPermissionSkip(inst, context.packageName, "ليس الآن", vm)
         } finally {
             inst.runOnMainSync { activity?.finish() }
             if (savedLanguage == null) {
