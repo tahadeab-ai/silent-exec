@@ -408,8 +408,8 @@ jobs:
           assert_screen_control_off
 
           composer_evidence=false
-          # Use the emulator's real soft keyboard, without any model or provider.
-          if [[ "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' ]]; then
+          # Require the same product smoke on main as on the trusted Android integration branch.
+          if [[ "$GITHUB_REF_NAME" == main || "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' ]]; then
             original_soft_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
             adb shell settings put secure show_ime_with_hard_keyboard 1
             composer_exit=0
