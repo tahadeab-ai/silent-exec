@@ -412,26 +412,33 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' ]]; then
             original_soft_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
             adb shell settings put secure show_ime_with_hard_keyboard 1
-            adb shell am force-stop com.silentexec.android.debug
-            composer_output="$RUNNER_TEMP/silentexec-composer-ime.txt"
             composer_exit=0
-            timeout 85 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
-              -e class com.silentexec.android.ChatComposerImeUiTest "$instrumentation" \
-              | tr -d '\r' | tee "$composer_output" || composer_exit=$?
+            for theme in light dark; do
+              adb shell am force-stop com.silentexec.android.debug
+              composer_output="$RUNNER_TEMP/silentexec-composer-ime-$theme.txt"
+              if ! timeout 85 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+                -e composerTheme "$theme" -e class com.silentexec.android.ChatComposerImeUiTest "$instrumentation" \
+                | tr -d '\r' | tee "$composer_output" ||
+                ! grep -Fx 'OK (1 test)' "$composer_output" ||
+                ! grep -Fx 'INSTRUMENTATION_STATUS: test=composerControlsStayAboveVisibleKeyboardAndDraftSurvivesDismissal' "$composer_output"; then
+                composer_exit=1
+                break
+              fi
+            done
             if [[ "$original_soft_ime" == null ]]; then
               adb shell settings delete secure show_ime_with_hard_keyboard
             else
               adb shell settings put secure show_ime_with_hard_keyboard "$original_soft_ime"
             fi
             test "$composer_exit" -eq 0
-            grep -Fx 'OK (1 test)' "$composer_output"
-            grep -Fx 'INSTRUMENTATION_STATUS: test=composerControlsStayAboveVisibleKeyboardAndDraftSurvivesDismissal' "$composer_output"
             assert_screen_control_off
             mkdir -p "$RUNNER_TEMP/silentexec-ui-evidence"
             composer_evidence=true
-            for name in composer-ime-en.png composer-ime-ar.png composer-restored-en.png composer-restored-ar.png; do
-              timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$RUNNER_TEMP/silentexec-ui-evidence/$name"
-              test -s "$RUNNER_TEMP/silentexec-ui-evidence/$name"
+            for stem in composer-{ime,restored}-{en,ar}; do
+              for name in "$stem.png" "$stem-dark.png"; do
+                timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$RUNNER_TEMP/silentexec-ui-evidence/$name"
+                test -s "$RUNNER_TEMP/silentexec-ui-evidence/$name"
+              done
             done
           fi
 
@@ -468,8 +475,9 @@ jobs:
           directory = Path(sys.argv[1])
           names = ["permissions-english.png", "permissions-arabic-130.png"]
           if sys.argv[2] == "true":
-              names += [f"composer-{state}-{locale}.png"
-                        for state in ("ime", "restored") for locale in ("en", "ar")]
+              names += [f"composer-{state}-{locale}{suffix}.png"
+                        for state in ("ime", "restored") for locale in ("en", "ar")
+                        for suffix in ("", "-dark")]
           for name in names:
               image = (directory / name).read_bytes()
               if len(image) < 33 or image[:8] != b"\x89PNG\r\n\x1a\n" or image[12:16] != b"IHDR":

@@ -549,12 +549,13 @@ class ChatComposerImeUiTest {
         val prefs = context.getSharedPreferences(AppSettings.PREFS_NAME, android.content.Context.MODE_PRIVATE)
         val savedLanguage = prefs.getString(AppSettings.KEY_LANGUAGE, null)
         val savedLocales = AppCompatDelegate.getApplicationLocales()
+        val dark = InstrumentationRegistry.getArguments().getString("composerTheme") == "dark"
         try {
             for (arabic in listOf(false, true)) {
                 val language = if (arabic) "ar" else "en"
                 assertTrue(prefs.edit().putString(AppSettings.KEY_LANGUAGE, language).commit())
                 inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(language)) }
-                verifyLocale(inst, arabic)
+                verifyLocale(inst, arabic, dark)
             }
         } finally {
             val restore = prefs.edit()
@@ -565,7 +566,7 @@ class ChatComposerImeUiTest {
         }
     }
 
-    private fun verifyLocale(inst: Instrumentation, arabic: Boolean) {
+    private fun verifyLocale(inst: Instrumentation, arabic: Boolean, dark: Boolean) {
         val context = inst.targetContext
         val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
@@ -601,6 +602,7 @@ class ChatComposerImeUiTest {
                 vm[0] = state
                 state.uiState.showPermissionsHub = false
                 state.uiState.activeTab = AgentTab.CHAT
+                state.uiState.themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT
                 assertEquals("Persisted fixture locale must drive UI state", arabic, state.uiState.isArabic)
                 state.chatState.isAgentMode = false
                 state.chatState.composerText = draft
@@ -661,7 +663,7 @@ class ChatComposerImeUiTest {
             }
             assertTrue("IME/48dp composer check (Arabic=$arabic): $lastGeometry", allAbove)
             Log.i("ComposerImeFixture", "Keyboard and composer verified (Arabic=$arabic): $lastGeometry")
-            captureComposerEvidence(inst, arabic, "ime")
+            captureComposerEvidence(inst, arabic, dark, "ime")
             assertTrue(inst.uiAutomation.performGlobalAction(
                 android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
             val hideDeadline = SystemClock.uptimeMillis() + 8_000
@@ -670,7 +672,7 @@ class ChatComposerImeUiTest {
             awaitText(inst, context.packageName, models)
             inst.runOnMainSync { assertEquals(draft, checkNotNull(vm[0]).chatState.composerText) }
             awaitText(inst, context.packageName, draft)
-            captureComposerEvidence(inst, arabic, "restored")
+            captureComposerEvidence(inst, arabic, dark, "restored")
         } finally {
             inst.runOnMainSync {
                 vm[0]?.chatState?.composerText = ""
@@ -679,12 +681,13 @@ class ChatComposerImeUiTest {
         }
     }
 
-    private fun captureComposerEvidence(inst: Instrumentation, arabic: Boolean, state: String) {
+    private fun captureComposerEvidence(inst: Instrumentation, arabic: Boolean, dark: Boolean, state: String) {
         if (InstrumentationRegistry.getArguments().getString("captureUiEvidence") != "true") return
         val screenshot = checkNotNull(inst.uiAutomation.takeScreenshot())
         try {
             val language = if (arabic) "ar" else "en"
-            File(inst.targetContext.filesDir, "composer-$state-$language.png").outputStream().use {
+            val themeSuffix = if (dark) "-dark" else ""
+            File(inst.targetContext.filesDir, "composer-$state-$language$themeSuffix.png").outputStream().use {
                 check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
             }
         } finally {
