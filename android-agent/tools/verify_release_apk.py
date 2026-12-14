@@ -14,6 +14,11 @@ PACKAGE = "com.silentexec.android"
 BASELINE_CODE = 32
 BASELINE_SIGNER = "440ee7e95d6a0d83ab05346261adf69c057c27561f60fed5b919edae8b38cd49"
 LLAMA_LIBRARY = "lib/arm64-v8a/libllama_jni.so"
+ANDROID_NOTICE_NAMES = (
+    "README.txt", "SilentExec-LICENSE.txt", "llama.cpp-LICENSE.txt",
+    "PDFBox-Android-LICENSE.txt", "PDFBox-Android-NOTICE.txt",
+    "LiteRT-LM-LICENSE.txt", "Shizuku-API-LICENSE.txt", "OpenPhoneUse-LICENSE.txt",
+)
 CERT_PREFIX = re.compile(r"^Signer .+? certificate SHA-256 digest:")
 CERT_LINE = re.compile(
     r"^Signer (?:(#\d+)|\(minSdkVersion=(\d+)(?: \(dev release=true\))?, maxSdkVersion=(\d+)\))"
@@ -80,6 +85,17 @@ def verify_abi(path):
     return len(libraries)
 
 
+def verify_android_notices(path):
+    with zipfile.ZipFile(path) as apk:
+        entries = apk.infolist()
+        for name in ANDROID_NOTICE_NAMES:
+            expected = f"assets/third-party-notices/{name}"
+            matches = [entry for entry in entries if entry.filename == expected]
+            if len(matches) != 1 or matches[0].file_size <= 0:
+                raise ValueError(f"Expected one nonempty packaged Android notice: {name}")
+    return len(ANDROID_NOTICE_NAMES)
+
+
 def verify(path, apksigner, apkanalyzer, *, expected_version_name=None, expected_version_code=None):
     candidate = Path(path).resolve(strict=True)
     if not candidate.is_file():
@@ -96,6 +112,7 @@ def verify(path, apksigner, apkanalyzer, *, expected_version_name=None, expected
         if version_name != expected_version_name:
             raise ValueError("APK version name does not match the intended release")
     native_count = verify_abi(candidate)
+    notice_count = verify_android_notices(candidate)
     digest = hashlib.sha256()
     with candidate.open("rb") as apk:
         for chunk in iter(lambda: apk.read(1024 * 1024), b""):
@@ -108,6 +125,7 @@ def verify(path, apksigner, apkanalyzer, *, expected_version_name=None, expected
         "apk_sha256": digest.hexdigest(),
         "abi": "arm64-v8a",
         "native_library_count": native_count,
+        "packaged_notice_count": notice_count,
     }
 
 
