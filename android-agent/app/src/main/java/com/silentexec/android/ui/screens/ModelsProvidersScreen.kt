@@ -629,7 +629,11 @@ internal fun EdgeModelCard(
         ?: model.release.description
         ?: filename
     val metaLine = catalogEntry?.badges
-        ?.filter { !it.contains("GGUF", true) && !it.contains("LiteRT", true) }
+        ?.filterNot { badge ->
+            badge.contains("GGUF", ignoreCase = true) ||
+                badge.contains("LiteRT", ignoreCase = true) ||
+                badge.endsWith(" Context", ignoreCase = true)
+        }
         ?.take(3)
         ?.joinToString(" · ")
         ?.ifBlank { sizeLabel }
@@ -715,6 +719,14 @@ internal fun EdgeModelCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            catalogEntry?.contextLength?.takeIf { it > 0 }?.let { catalogContext ->
+                val count = String.format(Locale.US, "%,d", catalogContext)
+                Text(
+                    text = if (isArabic) "السياق حسب الكتالوج: $count رمز" else "Catalog context: $count tokens",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             // Let controls wrap instead of compressing their touch targets on compact displays.
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
