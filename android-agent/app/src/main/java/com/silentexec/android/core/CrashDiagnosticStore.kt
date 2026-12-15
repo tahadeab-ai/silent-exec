@@ -132,7 +132,6 @@ object CrashDiagnosticStore {
             appendLine("RAM: $ramStr")
             appendLine("Active Model: $snapshotActiveModel")
             appendLine("Last Agent Step: $snapshotLastStep")
-            previousProcessExit(context)?.let { appendLine("Previous Android process exit: $it") }
             appendLine()
             appendLine("--- Stacktrace ---")
             appendLine(safeStack)
@@ -215,6 +214,7 @@ object CrashDiagnosticStore {
             appendLine("Inference Source: $inferenceSource")
             appendLine("Active Model: ${if (activeModel.isBlank()) snapshotActiveModel else modelState(activeModel)}")
             appendLine("Last Agent Step: $snapshotLastStep")
+            previousProcessExit(context)?.let { appendLine("Previous Android process exit: $it") }
             appendLine()
             appendLine("--- Performance Telemetry ---")
             appendLine(PerformanceMetrics.formatSummary(includeModelName = false))
