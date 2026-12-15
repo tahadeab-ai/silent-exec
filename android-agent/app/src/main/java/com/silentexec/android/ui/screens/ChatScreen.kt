@@ -103,6 +103,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -120,6 +121,8 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.silentexec.android.R
+import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.nlp.ModelRuntimeType
@@ -616,14 +619,16 @@ fun ChatScreen(
         }
 
         if (chatState.isAgentMode) {
-            val preview = agentState.executionMode == com.silentexec.android.core.ExecutionMode.DRY_RUN
+            val mode = agentState.executionMode
+            val preview = mode == ExecutionMode.DRY_RUN
             Text(
-                text = when {
-                    preview && ar -> "محاكاة فقط · لتغيير الوضع افتح الإعدادات ← متقدم"
-                    preview -> "Simulation only · Change in Settings → Advanced"
-                    ar -> "تحكم فعلي بالجهاز · ${agentState.executionMode.name}"
-                    else -> "Device control · ${agentState.executionMode.name}"
-                },
+                text = stringResource(
+                    when (mode) {
+                        ExecutionMode.DRY_RUN -> R.string.agent_mode_preview_status
+                        ExecutionMode.INTERACTIVE -> R.string.agent_mode_interactive_status
+                        ExecutionMode.SILENT -> R.string.agent_mode_automatic_status
+                    }
+                ),
                 style = MaterialTheme.typography.labelMedium,
                 color = if (preview) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)

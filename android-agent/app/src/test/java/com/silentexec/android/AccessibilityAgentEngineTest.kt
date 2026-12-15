@@ -24,6 +24,56 @@ import org.junit.Test
 class AccessibilityAgentEngineTest {
 
     @Test
+    fun noLauncherOrHostBackForUnrelatedRequestEvenInsideBatch() {
+        val proposals = listOf(
+            """{"action":"ui_home","platform":"android","confidence":0.99}""",
+            """{"action":"ui_back","platform":"android","confidence":0.99}""",
+            """{"action":"batch_actions","actions":[{"action":"ui_home","platform":"android","confidence":0.99}],"platform":"android","confidence":0.99}""",
+            """{"action":"batch_actions","actions":[{"action":"ui_back","platform":"android","confidence":0.99}],"platform":"android","confidence":0.99}"""
+        )
+        for (proposal in proposals) {
+            var turns = 0
+            val dispatched = mutableListOf<ActionType>()
+            val engine = AccessibilityAgentEngine(
+                settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+                observer = ScreenObserver { ScreenObservation("com.silentexec.android", emptyList()) },
+                performer = ActionPerformer { command, _ ->
+                    dispatched.add(command.action)
+                    AgentActionResult(true, "Synthetic dispatch")
+                },
+                customDecider = {
+                    if (turns++ == 0) proposal else
+                        """{"action":"open_android_app","target":"YouTube","platform":"android","confidence":0.99}"""
+                },
+                settleDelayMs = 0L,
+                maxSteps = 2
+            )
+            engine.run("افتح اليوتيوب") {}
+            assertEquals(proposal, listOf(ActionType.OPEN_ANDROID_APP), dispatched)
+        }
+    }
+
+    @Test
+    fun directHomeRequestStillAllowsModelToProposeHome() {
+        for (goal in listOf("Go to the home screen", "اذهب إلى الشاشة الرئيسية")) {
+            val dispatched = mutableListOf<ActionType>()
+            val engine = AccessibilityAgentEngine(
+                settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+                observer = ScreenObserver { ScreenObservation("com.silentexec.android", emptyList()) },
+                performer = ActionPerformer { command, _ ->
+                    dispatched.add(command.action)
+                    AgentActionResult(true, "Synthetic dispatch")
+                },
+                customDecider = { """{"action":"ui_home","platform":"android","confidence":0.99}""" },
+                settleDelayMs = 0L,
+                maxSteps = 1
+            )
+            engine.run(goal) {}
+            assertEquals(goal, listOf(ActionType.UI_HOME), dispatched)
+        }
+    }
+
+    @Test
     fun test01_observeReasonActVerifyScreenChangedUntilDone() {
         val settings = AppSettings().apply {
             fastRouterEnabled = false

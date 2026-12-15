@@ -227,4 +227,18 @@
     <string name="perm_hub_badge_required">مطلوب للتحكم بالشاشة</string>
     <string name="perm_hub_badge_optional">اختياري</string>
     <string name="perm_hub_dismiss">ليس الآن</string>
+
+    <string name="agent_mode_title">وضع الوكيل</string>
+    <string name="agent_mode_summary">اختر ما يمكن للوكيل فعله قبل بدء المهمة.</string>
+    <string name="agent_mode_preview">محاكاة فقط</string>
+    <string name="agent_mode_preview_description">يعاين الخطوات دون التحكم في الهاتف.</string>
+    <string name="agent_mode_interactive">تنفيذ تفاعلي</string>
+    <string name="agent_mode_interactive_description">يتحكم في الهاتف. اختر هذا الوضع لتجاربك الأولى.</string>
+    <string name="agent_mode_automatic">تنفيذ تلقائي</string>
+    <string name="agent_mode_automatic_description">يتحكم في الهاتف بمقاطعات أقل. الإجراءات الحساسة لا تزال تتطلب تأكيدًا.</string>
+    <string name="agent_safe_mode_title">الوضع الآمن</string>
+    <string name="agent_safe_mode_description">حماية إضافية على الشاشات الحساسة. اتركه مفعّلًا.</string>
+    <string name="agent_mode_preview_status">محاكاة فقط · غيّر الوضع من قسم وضع الوكيل في الإعدادات</string>
+    <string name="agent_mode_interactive_status">تحكم فعلي بالجهاز · تنفيذ تفاعلي</string>
+    <string name="agent_mode_automatic_status">تحكم فعلي بالجهاز · تنفيذ تلقائي</string>
 </resources>

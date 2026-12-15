@@ -227,4 +227,18 @@
     <string name="perm_hub_badge_required">For screen control</string>
     <string name="perm_hub_badge_optional">Optional</string>
     <string name="perm_hub_dismiss">Not now</string>
+
+    <string name="agent_mode_title">Agent mode</string>
+    <string name="agent_mode_summary">Choose what the agent can do before starting a task.</string>
+    <string name="agent_mode_preview">Simulation only</string>
+    <string name="agent_mode_preview_description">Previews actions without controlling your phone.</string>
+    <string name="agent_mode_interactive">Interactive execution</string>
+    <string name="agent_mode_interactive_description">Controls your phone. Keep this mode for your first tasks.</string>
+    <string name="agent_mode_automatic">Automatic execution</string>
+    <string name="agent_mode_automatic_description">Controls your phone with fewer interruptions. Sensitive actions still need confirmation.</string>
+    <string name="agent_safe_mode_title">Safe mode</string>
+    <string name="agent_safe_mode_description">Extra protection on sensitive screens. Keep it on.</string>
+    <string name="agent_mode_preview_status">Simulation only · Change in Settings under Agent mode</string>
+    <string name="agent_mode_interactive_status">Device control · Interactive execution</string>
+    <string name="agent_mode_automatic_status">Device control · Automatic execution</string>
 </resources>
