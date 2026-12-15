@@ -1549,14 +1549,15 @@ class MainActivity : AppCompatActivity() {
             )
         )
         persistCurrentChatSession()
-        streamAssistantReply(effectiveUserText + skillContextNote, imageUrls, imageBytes, usedSkills)
+        streamAssistantReply(effectiveUserText + skillContextNote, imageUrls, imageBytes, usedSkills, activeRuntime)
     }
 
     private fun streamAssistantReply(
         userText: String,
         imageDataUrls: List<String> = emptyList(),
         imageBytesList: List<ByteArray> = emptyList(),
-        usedSkills: List<String> = emptyList()
+        usedSkills: List<String> = emptyList(),
+        activeRuntime: ModelRuntimeEngine = activeRuntimeEngine()
     ) {
         chatCancelled.set(false)
         chatState.isStreaming = true
@@ -1588,9 +1589,17 @@ class MainActivity : AppCompatActivity() {
         val maxOut = settings.maxOutputTokens
         val temperature = settings.chatTemperature
 
+        // Bind this request to the provider selected when it was sent. Do not
+        // read mutable provider settings on the IO thread after accepting attachments.
+        val useCloud = activeRuntime.runtimeType == ModelRuntimeType.REMOTE_OPENAI
+        val cloudBaseUrl = settings.openAiApiBase
+        val cloudModel = settings.openAiApiModel
+        val cloudApiKey = settings.openAiApiKey
+        val providerPreset = uiState.selectedPresetId
+
         activeChatJob?.cancel()
         activeChatJob = lifecycleScope.launch(Dispatchers.IO) {
-            if (settings.inferenceSource == InferenceSource.OFFLINE) {
+            if (!useCloud) {
                 mainHandler.post { chatState.isModelLoading = true }
                 try {
                     if (!chatCancelled.get()) {
@@ -1612,10 +1621,8 @@ class MainActivity : AppCompatActivity() {
             val rawBuffer = StringBuilder()
             val thinkParser = ThinkStreamParser(stripUntaggedMonologue = !settings.thinkingModeEnabled)
 
-            val activeRuntime = activeRuntimeEngine()
-            val useCloud = activeRuntime.runtimeType == ModelRuntimeType.REMOTE_OPENAI
             val engineLabel = when (activeRuntime.runtimeType) {
-                ModelRuntimeType.REMOTE_OPENAI -> "Cloud (${uiState.selectedPresetId})"
+                ModelRuntimeType.REMOTE_OPENAI -> "Cloud ($providerPreset)"
                 ModelRuntimeType.LITERT_LM -> "Local (LiteRT-LM)"
                 ModelRuntimeType.LLAMA_CPP -> "Local (llama.cpp)"
             }
@@ -1683,9 +1690,9 @@ class MainActivity : AppCompatActivity() {
                 )
                 val cloudMessages = trimmedHistory + ("user" to userText)
                 val client = CloudApiClient(
-                    baseUrl = settings.openAiApiBase,
-                    model = settings.openAiApiModel,
-                    apiKey = settings.openAiApiKey
+                    baseUrl = cloudBaseUrl,
+                    model = cloudModel,
+                    apiKey = cloudApiKey
                 )
                 client.generateChatStream(
                     messages = cloudMessages,
