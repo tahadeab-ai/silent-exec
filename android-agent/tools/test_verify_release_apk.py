@@ -29,6 +29,27 @@ class ReleasePreflightTest(unittest.TestCase):
             with self.subTest(output=output), self.assertRaises(ValueError):
                 preflight.verify_signer(output)
 
+    def test_build_tools_37_reports_scheme_before_signer(self):
+        line = f"V2 Signer: certificate SHA-256 digest: {preflight.BASELINE_SIGNER}"
+        count = "Number of signers: 1\n"
+        self.assertEqual(preflight.BASELINE_SIGNER, preflight.verify_signer(count + line))
+        self.assertEqual(
+            preflight.BASELINE_SIGNER,
+            preflight.verify_signer(count + line + "\n" + line.replace("V2", "V1")),
+        )
+        for output in (
+            line,
+            count.replace("1", "2") + line,
+            count + line + "\n" + line,
+            count + line + "\n" + line.replace("V2", "V3.1"),
+            count + line + "\n" + line.replace("Signer:", "Signer #2:"),
+            count + line + "\n" + line.replace("V2", "V1").replace(preflight.BASELINE_SIGNER, "ab" * 32),
+            count + line + "\n" + cert_line(),
+            count + "Source Stamp " + cert_line(),
+        ):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                preflight.verify_signer(output)
+
     def test_sdk_scoped_signers_must_all_match_the_pin(self):
         first = f"Signer (minSdkVersion=26, maxSdkVersion=32) certificate SHA-256 digest: {preflight.BASELINE_SIGNER}"
         second = f"Signer (minSdkVersion=33 (dev release=true), maxSdkVersion=2147483647) certificate SHA-256 digest: {preflight.BASELINE_SIGNER.upper()}"

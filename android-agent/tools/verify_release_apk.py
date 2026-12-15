@@ -19,7 +19,13 @@ ANDROID_NOTICE_NAMES = (
     "PDFBox-Android-LICENSE.txt", "PDFBox-Android-NOTICE.txt",
     "LiteRT-LM-LICENSE.txt", "Shizuku-API-LICENSE.txt", "OpenPhoneUse-LICENSE.txt",
 )
-CERT_PREFIX = re.compile(r"^Signer .+? certificate SHA-256 digest:")
+CERT_PREFIX = re.compile(
+    r"^(?:Signer\b|V[0-9][0-9.]* [^:]*\bSigner\b).*? certificate SHA-256 digest:"
+)
+SCHEME_CERT_LINE = re.compile(
+    r"^(V1|V2|V3\.0) Signer(?: #1)?: certificate SHA-256 digest:\s*"
+    r"([0-9a-fA-F]{64}|[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){31})$"
+)
 CERT_LINE = re.compile(
     r"^Signer (?:(#\d+)|\(minSdkVersion=(\d+)(?: \(dev release=true\))?, maxSdkVersion=(\d+)\))"
     r" certificate SHA-256 digest:\s*([0-9a-fA-F]{64}|[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){31})$"
@@ -38,9 +44,22 @@ def tool_output(tool, args):
 
 def verify_signer(output):
     signers = []
+    schemes = set()
+    signer_counts = []
     for raw in output.splitlines():
         line = raw.strip()
+        if line.startswith("Number of signers:"):
+            signer_counts.append(line.partition(":")[2].strip())
         if not CERT_PREFIX.match(line):
+            continue
+        scheme_match = SCHEME_CERT_LINE.fullmatch(line)
+        if scheme_match:
+            scheme, digest = scheme_match.groups()
+            if digest.replace(":", "").lower() != BASELINE_SIGNER:
+                raise ValueError("APK signer differs from the pinned public v6.7.0 Android signer")
+            if scheme in schemes:
+                raise ValueError("Duplicate APK scheme signer certificate records")
+            schemes.add(scheme)
             continue
         match = CERT_LINE.fullmatch(line)
         if match is None:
@@ -51,6 +70,14 @@ def verify_signer(output):
         if min_sdk is not None and int(min_sdk) > int(max_sdk):
             raise ValueError("Invalid APK signer SDK range")
         signers.append((number, min_sdk, max_sdk))
+    # Android Build Tools 37 groups the same signer by signature scheme.
+    # Do not accept rotation, unknown records, mixed formats, or extra signers.
+    if schemes:
+        if signers or signer_counts != ["1"]:
+            raise ValueError("Expected one pinned APK signer across the reported schemes")
+        return BASELINE_SIGNER
+    if signer_counts and signer_counts != ["1"]:
+        raise ValueError("Expected one pinned APK signer")
     # Classic output must contain exactly one numbered signer. SDK-scoped output
     # may repeat the pinned certificate on separate, distinct ranges.
     if not signers or (any(number for number, _, _ in signers) and len(signers) != 1):
