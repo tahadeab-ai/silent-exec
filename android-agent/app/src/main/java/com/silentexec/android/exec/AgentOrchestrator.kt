@@ -541,9 +541,9 @@ class AgentOrchestrator(
                     lastScreenChanged = screenChanged
                     val reason = when {
                         screenChanged -> "The screen changed before dispatch."
-                        noClickableTarget -> "No visible element can be tapped."
                         isUnknownId -> "That element ID is not in the current observation."
-                        else -> "That ID is not a clickable element. Read visible text without tapping it."
+                        isReadOnlyTarget -> "That ID is not a clickable element. Read visible text without tapping it."
+                        else -> "No visible element can be tapped."
                     }
                     recoveryDirective = if (noClickableTarget && !screenChanged) {
                         "$reason If the requested answer is visible, reply with the observed answer without tapping."
