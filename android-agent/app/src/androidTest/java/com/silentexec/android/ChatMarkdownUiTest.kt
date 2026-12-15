@@ -378,9 +378,11 @@ class ChatMarkdownUiTest {
                 vm.chatState.contextWindowSize = 32768
                 vm.chatState.activeEngineContextLimit = 4096
             }
-            // A clamp in the runtime must not replace the user's requested setting.
-            awaitText(inst, context.packageName, "Requested context: 32768 tokens")
-            awaitText(inst, context.packageName, "Last observed local context: 4096 tokens")
+            // Mode selection sits above model settings. Verify it is immediately discoverable,
+            // then reach the runtime readouts with the same scrolling action as a user.
+            awaitText(inst, context.packageName, "Agent mode")
+            awaitText(inst, context.packageName, "Requested context: 32768 tokens", scrollForward = true)
+            awaitText(inst, context.packageName, "Last observed local context: 4096 tokens", scrollForward = true)
         } finally {
             inst.runOnMainSync { activity.finish() }
         }
@@ -833,7 +835,7 @@ class ChatComposerImeUiTest {
         tap(inst, awaitText(inst, packageName, if (arabic) "كل فئات الذاكرة" else "All memory tiers"), sync = false)
         awaitText(inst, packageName, memoryAll)
         inst.runOnMainSync { vm.uiState.activeTab = AgentTab.SETTINGS }
-        awaitText(inst, packageName, if (arabic) "النموذج ووضع التشغيل" else "Active Model & Preset")
+        awaitText(inst, packageName, if (arabic) "وضع الوكيل" else "Agent mode")
         captureEvidence(inst, arabic, dark, "settings")
     }
 
@@ -887,21 +889,13 @@ class ChatPermissionScaledUiTest {
             awaitText(inst, context.packageName, "النماذج المحلية (بدون إنترنت)")
             capturePermissionEvidence(inst, "models-arabic-130.png")
             tap(inst, awaitText(inst, context.packageName, "الإعدادات"), sync = false)
-            awaitText(inst, context.packageName, "النموذج ووضع التشغيل")
+            awaitText(inst, context.packageName, "وضع الوكيل")
             capturePermissionEvidence(inst, "settings-arabic-130.png")
 
             // The permission button sits below the fold at this size. A real
             // touch scroll must make it accessible without switching tabs.
-            val screen = Rect()
-            checkNotNull(inst.uiAutomation.rootInActiveWindow).getBoundsInScreen(screen)
-            val x = screen.centerX()
-            val startY = screen.top + screen.height() * 78 / 100
-            val endY = screen.top + screen.height() * 49 / 100
-            android.os.ParcelFileDescriptor.AutoCloseInputStream(
-                inst.uiAutomation.executeShellCommand("input swipe $x $startY $x $endY 420")
-            ).use { it.readBytes() }
-            fun findPermissionsButton(): AccessibilityNodeInfo {
-                val label = awaitText(inst, context.packageName, "إدارة الأذونات")
+            fun findPermissionsButton(scrollForward: Boolean = false): AccessibilityNodeInfo {
+                val label = awaitText(inst, context.packageName, "إدارة الأذونات", scrollForward = scrollForward)
                 return checkNotNull(generateSequence(label) { it.parent }.firstOrNull {
                     it.packageName?.toString() == context.packageName && it.isClickable &&
                         it.isEnabled && it.isVisibleToUser
@@ -910,7 +904,7 @@ class ChatPermissionScaledUiTest {
 
             // A completed input swipe can leave LazyColumn flinging briefly.
             // Resolve the hit target again until its screen coordinates settle.
-            var permissionsButton = findPermissionsButton()
+            var permissionsButton = findPermissionsButton(scrollForward = true)
             var buttonBounds = Rect().also { permissionsButton.getBoundsInScreen(it) }
             var stableSamples = 0
             val scrollDeadline = SystemClock.uptimeMillis() + 3_000L
@@ -1015,13 +1009,16 @@ private fun awaitText(
     packageName: String,
     expected: String,
     exactAction: Boolean = false,
-    waitForIdle: Boolean = !exactAction
+    waitForIdle: Boolean = !exactAction,
+    scrollForward: Boolean = false
 ): AccessibilityNodeInfo {
     val ui = inst.uiAutomation
     val until = SystemClock.uptimeMillis() + 12_000L
     var activePackage = "<no active window>"
     var matchingNode = false
     var inAppNodes = 0
+    var nextScroll = SystemClock.uptimeMillis() + 600L
+    var remainingScrolls = if (scrollForward) 5 else 0
     // Animated fixtures poll the visible target rather than waiting for global UI idle.
     if (waitForIdle) inst.waitForIdleSync()
     while (SystemClock.uptimeMillis() < until) {
@@ -1049,6 +1046,21 @@ private fun awaitText(
                 for (index in 0 until node.childCount) node.getChild(index)?.let(nodes::add)
             }
             inAppNodes = maxOf(inAppNodes, observed)
+            if (remainingScrolls > 0 && activePackage == packageName &&
+                SystemClock.uptimeMillis() >= nextScroll
+            ) {
+                val bounds = Rect()
+                root.getBoundsInScreen(bounds)
+                check(!bounds.isEmpty) { "Cannot scroll a window with empty bounds" }
+                val x = bounds.centerX()
+                val startY = bounds.top + bounds.height() * 78 / 100
+                val endY = bounds.top + bounds.height() * 53 / 100
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                    ui.executeShellCommand("input swipe $x $startY $x $endY 420")
+                ).use { it.readBytes() }
+                remainingScrolls--
+                nextScroll = SystemClock.uptimeMillis() + 650L
+            }
         }
         SystemClock.sleep(180)
     }
