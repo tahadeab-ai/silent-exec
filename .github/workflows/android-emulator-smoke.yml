@@ -146,7 +146,7 @@ jobs:
           RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
           RUN_SCALED_COMPOSER: ${{ contains(github.event.head_commit.message, '[android-scaled-composer-evidence]') || inputs.scaled_composer == true }}
           RUN_LOCAL_MODEL_FIXTURE: ${{ github.event_name == 'pull_request' || inputs.local_model_fixture == true || contains(github.event.head_commit.message, '[android-model-evidence]') }}
-          RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
+          RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
         shell: bash
         run: |
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -624,7 +624,7 @@ jobs:
             if [[ "$RUN_LARGER_LOCAL_MODEL_FIXTURE" == true ]]; then
               # Compare against the publisher's 360M Q8_0 artifact without changing the test.
               model_sha="48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201"
-              model_url="https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/2633ada/smollm2-360m-instruct-q8_0.gguf"
+              model_url="https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/smollm2-360m-instruct-q8_0.gguf"
               model_max_bytes=390000000
               echo 'Fixture model: SmolLM2-360M-Instruct Q8_0'
             else
@@ -641,13 +641,13 @@ jobs:
             timeout 240 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e offlineModelFixture true \
               -e class com.silentexec.android.LocalModelAgentFixtureTest "$instrumentation" \
               | tr -d '\r' | tee "$local_report"
+            # Preserve successful native phase timings as well as the failure diagnostics.
+            timeout 8 "$adb_bin" -s emulator-5554 logcat -d -s SilentExecLlama:I \
+              | grep -E 'JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$' || true
             grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=native_model_loaded' "$local_report"
             grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=dependent_fixture_verified' "$local_report"
             grep -Fx 'OK (1 test)' "$local_report"
             assert_screen_control_off
-            # Preserve successful native phase timings as well as the failure diagnostics.
-            timeout 8 "$adb_bin" -s emulator-5554 logcat -d -s SilentExecLlama:I \
-              | grep -E 'JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$' || true
             rm -f "$fixture"
           fi
           # Diagnostic current-build sample only: stop the process, preserve its local data.
