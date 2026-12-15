@@ -60,6 +60,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -155,6 +156,36 @@ fun ModelsProvidersScreen(
         }
     }
 
+    val configuration = LocalConfiguration.current
+    val inlineMemoryFilter = configuration.screenWidthDp >= 520 &&
+        configuration.screenHeightDp in 1..400
+    val memoryFilter: @Composable () -> Unit = {
+        Box {
+            val tierLabel = selectedTier?.let { if (ar) it.labelAr else it.labelEn }
+                ?: if (ar) "الكل" else "All"
+            TextButton(
+                onClick = { showRamMenu = true },
+                modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+            ) {
+                Text(if (ar) "الذاكرة: $tierLabel" else "Memory: $tierLabel")
+                Spacer(Modifier.width(6.dp))
+                Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
+            }
+            DropdownMenu(expanded = showRamMenu, onDismissRequest = { showRamMenu = false }) {
+                DropdownMenuItem(
+                    text = { Text(if (ar) "كل فئات الذاكرة" else "All memory tiers") },
+                    onClick = { selectedTier = null; showRamMenu = false }
+                )
+                RamTier.entries.forEach { tier ->
+                    DropdownMenuItem(
+                        text = { Text(if (ar) tier.labelAr else tier.labelEn) },
+                        onClick = { selectedTier = tier; showRamMenu = false }
+                    )
+                }
+            }
+        }
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -203,6 +234,7 @@ fun ModelsProvidersScreen(
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f)
                     )
+                    if (inlineMemoryFilter) memoryFilter()
                     IconButton(onClick = onRefreshModels) {
                         Icon(
                             Icons.Default.Refresh,
@@ -225,30 +257,7 @@ fun ModelsProvidersScreen(
                         else "Local File Import (.gguf / .litertlm)"
                     )
                 }
-                Box {
-                    val tierLabel = selectedTier?.let { if (ar) it.labelAr else it.labelEn }
-                        ?: if (ar) "الكل" else "All"
-                    TextButton(
-                        onClick = { showRamMenu = true },
-                        modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
-                    ) {
-                        Text(if (ar) "الذاكرة: $tierLabel" else "Memory: $tierLabel")
-                        Spacer(Modifier.width(6.dp))
-                        Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                    DropdownMenu(expanded = showRamMenu, onDismissRequest = { showRamMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(if (ar) "كل فئات الذاكرة" else "All memory tiers") },
-                            onClick = { selectedTier = null; showRamMenu = false }
-                        )
-                        RamTier.entries.forEach { tier ->
-                            DropdownMenuItem(
-                                text = { Text(if (ar) tier.labelAr else tier.labelEn) },
-                                onClick = { selectedTier = tier; showRamMenu = false }
-                            )
-                        }
-                    }
-                }
+                if (!inlineMemoryFilter) memoryFilter()
             }
         }
 
