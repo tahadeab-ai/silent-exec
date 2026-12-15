@@ -13,6 +13,10 @@ on:
       - android-agent/gradle.properties
       - 'android-agent/gradle/**'
       - android-agent/gradlew
+  pull_request:
+    branches: [main]
+    paths:
+      - android-agent/app/src/androidTest/java/com/silentexec/android/LocalModelAgentFixtureTest.kt
   workflow_dispatch:
     inputs:
       local_model_fixture:
@@ -41,12 +45,15 @@ concurrency:
 
 jobs:
   launch:
+    # Fork PRs may use the regular unit checks; the native fixture runs on repository-owned branches.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -138,7 +145,7 @@ jobs:
           RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
           RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
           RUN_SCALED_COMPOSER: ${{ contains(github.event.head_commit.message, '[android-scaled-composer-evidence]') || inputs.scaled_composer == true }}
-          RUN_LOCAL_MODEL_FIXTURE: ${{ inputs.local_model_fixture == true || contains(github.event.head_commit.message, '[android-model-evidence]') }}
+          RUN_LOCAL_MODEL_FIXTURE: ${{ github.event_name == 'pull_request' || inputs.local_model_fixture == true || contains(github.event.head_commit.message, '[android-model-evidence]') }}
           RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
         shell: bash
         run: |
