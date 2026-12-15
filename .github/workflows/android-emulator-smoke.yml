@@ -406,9 +406,21 @@ jobs:
           adb install --no-streaming "$SMOKE_TEST_APK"
           instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
           adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
-          timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+          # The 42-test suite can approach 90s on a cold hosted runner, before native inference starts.
+          # Keep the suite bounded independently of the later GGUF fixture.
+          if timeout 150 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
             -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest,com.silentexec.android.ModelRemovalUiTest,com.silentexec.android.LauncherIconTest "$instrumentation" \
-            | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
+            | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
+            :
+          else
+            suite_exit=$?
+            if [[ "$suite_exit" == 124 ]]; then
+              echo "::error::The 42-test instrumentation phase exhausted its 150-second budget before the local model fixture."
+            else
+              echo "::error::The 42-test instrumentation phase exited with status $suite_exit."
+            fi
+            exit "$suite_exit"
+          fi
           # Keep the exact suite size and named regression coverage checked.
           if ! grep -Fx 'OK (42 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
             echo "::error::Expected all 42 Android instrumentation tests to complete and pass."
