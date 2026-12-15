@@ -119,6 +119,7 @@ jobs:
       - name: Verify initial activity on a fresh offline emulator
         env:
           RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') }}
+          RUN_SCALED_COMPOSER: ${{ contains(github.event.head_commit.message, '[android-scaled-composer-evidence]') }}
           RUN_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-evidence]') }}
           RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
         shell: bash
@@ -480,6 +481,43 @@ jobs:
             assert_screen_control_off
           fi
 
+          # Opt in to the full bilingual keyboard test at 130% system text.
+          if [[ "$RUN_SCALED_COMPOSER" == true ]]; then
+            test "$composer_evidence" = true
+            original_scale="$(adb shell settings get system font_scale | tr -d '\r')"
+            adb shell settings put system font_scale 1.30
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            adb shell am force-stop com.silentexec.android.debug
+            for stem in {composer-ime,composer-restored}-{en,ar}; do
+              adb shell run-as com.silentexec.android.debug rm -f "files/$stem-dark.png"
+            done
+            scaled_composer_output="$RUNNER_TEMP/silentexec-scaled-composer.txt"
+            scaled_composer_exit=0
+            timeout 105 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+              -e composerTheme dark -e class com.silentexec.android.ChatComposerImeUiTest "$instrumentation" \
+              | tr -d '\r' | tee "$scaled_composer_output" || scaled_composer_exit=$?
+            if [[ "$original_scale" == null ]]; then
+              adb shell settings delete system font_scale
+            else
+              adb shell settings put system font_scale "$original_scale"
+            fi
+            if [[ "$original_soft_ime" == null ]]; then
+              adb shell settings delete secure show_ime_with_hard_keyboard
+            else
+              adb shell settings put secure show_ime_with_hard_keyboard "$original_soft_ime"
+            fi
+            test "$scaled_composer_exit" -eq 0
+            grep -Fx 'OK (1 test)' "$scaled_composer_output"
+            grep -Fx 'INSTRUMENTATION_STATUS: test=composerControlsStayAboveVisibleKeyboardAndDraftSurvivesDismissal' "$scaled_composer_output"
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$scaled_composer_output"; then
+              exit 1
+            fi
+            for stem in {composer-ime,composer-restored}-{en,ar}; do
+              timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$stem-dark.png" > "$RUNNER_TEMP/silentexec-ui-evidence/scaled-$stem-dark.png"
+            done
+            assert_screen_control_off
+          fi
+
           # Exercise onboarding and primary navigation at an enlarged system text size.
           original_scale="$(adb shell settings get system font_scale | tr -d '\r')"
           adb shell settings put system font_scale 1.30
@@ -505,7 +543,7 @@ jobs:
           for name in permissions-english.png permissions-arabic-130.png agent-preview-en.png agent-running-ar-dark.png models-arabic-130.png settings-arabic-130.png; do
             timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$evidence_dir/$name"
           done
-          python3 - "$evidence_dir" "$composer_evidence" "$RUN_WIDE_UI" <<'PY'
+          python3 - "$evidence_dir" "$composer_evidence" "$RUN_WIDE_UI" "$RUN_SCALED_COMPOSER" <<'PY'
           from pathlib import Path
           import struct
           import sys
@@ -519,9 +557,13 @@ jobs:
                         for screen in ("composer-ime", "composer-restored", "models", "settings")
                         for locale in ("en", "ar")
                         for suffix in ("", "-dark")]
-          if sys.argv[2:] == ["true", "true"]:
+          if sys.argv[2:4] == ["true", "true"]:
               names += [f"wide-{screen}-{locale}-dark.png"
                         for screen in ("composer-ime", "composer-restored", "models", "settings")
+                        for locale in ("en", "ar")]
+          if sys.argv[4] == "true":
+              names += [f"scaled-{screen}-{locale}-dark.png"
+                        for screen in ("composer-ime", "composer-restored")
                         for locale in ("en", "ar")]
           for name in names:
               image = (directory / name).read_bytes()
