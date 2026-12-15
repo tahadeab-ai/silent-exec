@@ -1,6 +1,8 @@
 package com.silentexec.android.core
 
 import android.app.ActivityManager
+import android.app.Application
+import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import java.io.File
@@ -130,6 +132,7 @@ object CrashDiagnosticStore {
             appendLine("RAM: $ramStr")
             appendLine("Active Model: $snapshotActiveModel")
             appendLine("Last Agent Step: $snapshotLastStep")
+            previousProcessExit(context)?.let { appendLine("Previous Android process exit: $it") }
             appendLine()
             appendLine("--- Stacktrace ---")
             appendLine(safeStack)
@@ -161,6 +164,36 @@ object CrashDiagnosticStore {
             val file = File(context.filesDir, CRASH_LOG_FILE)
             if (file.exists()) file.delete()
         }
+    }
+
+    // Only our main process and an allowlisted reason. Never read the framework trace,
+    // description, process name or memory dump into a user-shareable report.
+    private fun previousProcessExit(context: Context?): String? {
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return runCatching {
+            val manager = context.getSystemService(ActivityManager::class.java) ?: return@runCatching null
+            if (Application.getProcessName() != context.packageName) return@runCatching null
+            val exit = manager.getHistoricalProcessExitReasons(context.packageName, 0, 8)
+                .filter { it.processName == context.packageName && it.timestamp > 0 }
+                .maxByOrNull { it.timestamp } ?: return@runCatching null
+            formatPreviousProcessExit(exit.reason, exit.status, exit.timestamp)
+        }.getOrNull()
+    }
+
+    internal fun formatPreviousProcessExit(reason: Int, status: Int, timestampMs: Long): String {
+        val label = when (reason) {
+            ApplicationExitInfo.REASON_CRASH -> "Java exception"
+            ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native crash"
+            ApplicationExitInfo.REASON_LOW_MEMORY -> "System reported low memory"
+            ApplicationExitInfo.REASON_ANR -> "App not responding"
+            ApplicationExitInfo.REASON_SIGNALED -> "Process signal ${status.coerceIn(0, 255)}"
+            ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "Initialization failure"
+            ApplicationExitInfo.REASON_USER_REQUESTED -> "User-requested exit"
+            ApplicationExitInfo.REASON_EXIT_SELF -> "App exited"
+            else -> "Other or unknown (code $reason)"
+        }
+        val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(timestampMs))
+        return "$label at $timestamp (device time)"
     }
 
     fun buildDiagnosticReport(
