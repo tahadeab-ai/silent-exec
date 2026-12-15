@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -110,6 +112,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -204,6 +207,11 @@ fun ChatScreen(
 
     val density = androidx.compose.ui.platform.LocalDensity.current
     val bottomThresholdPx = with(density) { 80.dp.roundToPx() }
+    // On short windows the keyboard leaves too little room for the toolbar and
+    // composer together. Keep the full touch targets and restore the toolbar
+    // as soon as the keyboard is dismissed. The activity-level Stop stays available.
+    val compactIme = LocalConfiguration.current.screenHeightDp in 1..400 &&
+        WindowInsets.ime.getBottom(density) > 0
     val scrollLatch = remember { SmartScrollLatch() }
     var autoScrollEngaged by remember { mutableStateOf(true) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
@@ -436,8 +444,8 @@ fun ChatScreen(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            // Keep history, model selection, and new chat directly accessible.
-            Surface(
+            // Keep history, model selection, and new chat directly accessible outside compact typing.
+            if (!compactIme) Surface(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
