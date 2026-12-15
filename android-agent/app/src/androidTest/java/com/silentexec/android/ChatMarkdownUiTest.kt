@@ -109,6 +109,67 @@ class VoiceOverlayUiTest {
 
 class ChatMarkdownUiTest {
     @Test
+    fun cancellingRemoteAttachmentApprovalKeepsDraftAndAttachment() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val settings = AppSettings(context)
+        val oldSource = settings.inferenceSource
+        val oldBase = settings.openAiApiBase
+        val oldModel = settings.openAiApiModel
+        var activity: MainActivity? = null
+        try {
+            // A synthetic provider bound to loopback only. The test never approves sending.
+            settings.openAiApiBase = "http://127.0.0.1:1"
+            settings.openAiApiModel = "synthetic-privacy-fixture"
+            settings.inferenceSource = InferenceSource.OPENAI_COMPAT
+            val launched = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            activity = launched
+            val draft = "Review fixture note"
+            val fixture = ChatAttachment(
+                kind = AttachmentKind.DOCUMENT,
+                displayName = "synthetic-note.txt",
+                mimeType = "text/plain",
+                sizeBytes = 9,
+                extractedText = "test only"
+            )
+            lateinit var vm: SilentExecSessionViewModel
+            var messageCount = 0
+            inst.runOnMainSync {
+                vm = ViewModelProvider(launched)[SilentExecSessionViewModel::class.java]
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.isArabic = false
+                vm.chatState.isAgentMode = false
+                vm.chatState.composerText = draft
+                vm.chatState.pendingAttachments.clear()
+                vm.chatState.pendingAttachments.add(fixture)
+                messageCount = vm.chatState.messages.size
+            }
+            tap(inst, awaitAction(inst, context.packageName, "Send"), sync = false)
+            awaitText(inst, context.packageName, "Send attachments to an external provider?")
+            inst.runOnMainSync {
+                assertEquals(messageCount, vm.chatState.messages.size)
+                assertTrue(!vm.chatState.isStreaming)
+            }
+            tap(inst, awaitText(inst, context.packageName, "Cancel"), sync = false)
+            awaitText(inst, context.packageName, draft)
+            inst.runOnMainSync {
+                assertEquals(draft, vm.chatState.composerText)
+                assertEquals(listOf(fixture), vm.chatState.pendingAttachments.toList())
+                assertEquals(messageCount, vm.chatState.messages.size)
+                assertTrue(!vm.chatState.isStreaming)
+            }
+        } finally {
+            inst.runOnMainSync { activity?.finish() }
+            settings.inferenceSource = oldSource
+            settings.openAiApiBase = oldBase
+            settings.openAiApiModel = oldModel
+        }
+    }
+
+
+    @Test
     fun permissionSettingsExplainsScreenControlWithoutImplyingChatRequiresIt() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
