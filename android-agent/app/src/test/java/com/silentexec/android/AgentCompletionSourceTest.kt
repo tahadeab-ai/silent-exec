@@ -70,6 +70,41 @@ class AgentCompletionSourceTest {
     }
 
     @Test
+    fun readOnlyScreenRejectsLabelTapAndReplansWithoutGuessingAnswer() {
+        val actions = mutableListOf<ActionType>()
+        val events = mutableListOf<AgentTraceEvent>()
+        val code = "SAMPLE-419"
+        var proposals = 0
+        val screen = ScreenObservation(
+            "fixture", listOf("2:Status $code(txt)"),
+            indexedTargets = setOf(2), clickableTargets = emptySet()
+        )
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            observer = ScreenObserver { screen },
+            verifiedPerformer = { cmd, _ ->
+                actions.add(cmd.action)
+                assertEquals(code, cmd.target)
+                ActionExecutionResult.Success(code, verified = true)
+            },
+            customDecider = { prompt ->
+                proposals++
+                if (proposals == 1) {
+                    """{"action":"ui_click","target":"Status"}"""
+                } else {
+                    assertTrue(prompt.contains("No visible element can be tapped."))
+                    assertTrue(prompt.contains(code))
+                    """{"action":"reply","target":"$code"}"""
+                }
+            },
+            settleDelayMs = 0L
+        ).run("Read the displayed status code") { events.add(it) }
+        assertEquals(2, proposals)
+        assertEquals(listOf(ActionType.REPLY), actions)
+        assertEquals(code, events.filterIsInstance<AgentTraceEvent.Finished>().single().summary)
+    }
+
+    @Test
     fun stalledScreenRecoveryDoesNotDispatchImplicitNavigation() {
         val screen = ScreenObservation("fixture", listOf("4:Details(btn)"),
             indexedTargets = setOf(4), clickableTargets = setOf(4))

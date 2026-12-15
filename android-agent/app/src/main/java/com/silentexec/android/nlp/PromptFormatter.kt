@@ -434,10 +434,16 @@ object PromptFormatter {
                 }
             }.orEmpty()
         val systemPrompt = COMPACT_AGENT_SYSTEM_PROMPT + currentActionRule
-        val overhead = systemPrompt.length + header.length + 75 // ChatML tags + "\nUI: "
+        // Keep the trusted system rule and remind small models after stale history and current UI data.
+        val decisionCue = if (clickableElementIds?.isEmpty() == true) {
+            "\nNext action: no tap. Use reply if the current UI contains the requested answer."
+        } else {
+            ""
+        }
+        val overhead = systemPrompt.length + header.length + decisionCue.length + 75 // ChatML tags + "\nUI: "
         val uiBudget = (maxTotalChars - overhead).coerceIn(120, 1400)
         val uiText = compactScreen.trim().ifBlank { "none" }.take(uiBudget)
-        val userQuery = "$header\nUI: $uiText"
+        val userQuery = "$header\nUI: $uiText$decisionCue"
         return buildChatMLPrompt(
             systemPrompt = systemPrompt,
             userQuery = userQuery,

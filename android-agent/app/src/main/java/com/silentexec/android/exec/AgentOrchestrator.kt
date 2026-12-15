@@ -520,27 +520,36 @@ class AgentOrchestrator(
             } else {
                 null
             }
-            if (indexedTarget != null) {
+            // With a known read-only observation, a label is not a fallback click target.
+            val noClickableTarget = cmd.action == ActionType.UI_CLICK &&
+                beforeObs.clickableTargets?.isEmpty() == true
+            if (indexedTarget != null || noClickableTarget) {
                 val dispatchObs = observer.observe()
                 if (isCancelled) {
                     onEvent(AgentTraceEvent.Cancelled)
                     return
                 }
-                val id = indexedTarget.groupValues[1].toIntOrNull()
+                val id = indexedTarget?.groupValues?.get(1)?.toIntOrNull()
                 val screenChanged = !dispatchObs.hasSamePlanningTargets(beforeObs)
-                val isUnknownId = id == null || beforeObs.indexedTargets?.contains(id) == false
+                val isUnknownId = indexedTarget != null &&
+                    (id == null || beforeObs.indexedTargets?.contains(id) == false)
                 val isReadOnlyTarget = id != null && cmd.action == ActionType.UI_CLICK &&
                     beforeObs.clickableTargets?.contains(id) == false
-                if (screenChanged || isUnknownId || isReadOnlyTarget) {
+                if (screenChanged || isUnknownId || isReadOnlyTarget || noClickableTarget) {
                     pendingPlanQueue.clear()
                     consecutiveRecoveryTurns++
                     lastScreenChanged = screenChanged
                     val reason = when {
                         screenChanged -> "The screen changed before dispatch."
+                        noClickableTarget -> "No visible element can be tapped."
                         isUnknownId -> "That element ID is not in the current observation."
                         else -> "That ID is not a clickable element. Read visible text without tapping it."
                     }
-                    recoveryDirective = "$reason Choose a fresh target from the latest UI."
+                    recoveryDirective = if (noClickableTarget && !screenChanged) {
+                        "$reason If the requested answer is visible, reply with the observed answer without tapping."
+                    } else {
+                        "$reason Choose a fresh target from the latest UI."
+                    }
                     stepHistory.add("Step $step: discarded invalid UI target before dispatch")
                     if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
                         onEvent(AgentTraceEvent.Failed("No current UI target could be safely used; no invalid action was dispatched.", step = step))

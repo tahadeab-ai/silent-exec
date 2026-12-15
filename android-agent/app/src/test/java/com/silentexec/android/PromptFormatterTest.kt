@@ -36,7 +36,11 @@ class PromptFormatterTest {
         assertFalse(prompt(setOf(7)).contains("Current clickable IDs: 2"))
         assertTrue(prompt(emptySet()).contains("Current screen has no clickable elements. Do not tap."))
         assertTrue(prompt(emptySet()).contains("If the requested answer is visible, reply with that answer."))
-        assertTrue(prompt(emptySet()).contains("2:Status ready(txt)"))
+        val readOnly = prompt(emptySet())
+        val uiPosition = readOnly.indexOf("2:Status ready(txt)")
+        assertTrue(uiPosition >= 0)
+        assertTrue(readOnly.indexOf("Next action: no tap.", uiPosition) > uiPosition)
+        assertFalse(prompt(setOf(7)).contains("Next action: no tap."))
         assertFalse(prompt(null).contains("Current clickable IDs:"))
         assertFalse(prompt(null).contains("Current screen has no clickable elements"))
     }
