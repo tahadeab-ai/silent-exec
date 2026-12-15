@@ -16,6 +16,11 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -103,6 +108,117 @@ class VoiceOverlayUiTest {
 }
 
 class ChatMarkdownUiTest {
+    @Test
+    fun cancellingRemoteAttachmentApprovalKeepsDraftAndAttachment() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val settings = AppSettings(context)
+        val oldSource = settings.inferenceSource
+        val oldBase = settings.openAiApiBase
+        val oldModel = settings.openAiApiModel
+        val oldKey = settings.openAiApiKey
+        val listener = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val accepted = java.util.concurrent.atomic.AtomicBoolean(false)
+        val replyMarker = "Synthetic approval received"
+        val exchange = java.util.concurrent.FutureTask(java.util.concurrent.Callable {
+            listener.soTimeout = 20_000
+            listener.accept().use { socket ->
+                accepted.set(true)
+                socket.soTimeout = 5_000
+                val input = java.io.DataInputStream(socket.getInputStream().buffered())
+                @Suppress("DEPRECATION")
+                fun headerLine() = input.readLine() ?: error("Unexpected end of request")
+                check(headerLine().startsWith("POST /v1/chat/completions "))
+                var length = -1
+                while (true) {
+                    val line = headerLine()
+                    if (line.isEmpty()) break
+                    if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                        length = line.substringAfter(':').trim().toInt()
+                    }
+                    check(!line.startsWith("Authorization:", ignoreCase = true))
+                }
+                check(length in 1..65_536)
+                val body = ByteArray(length)
+                input.readFully(body)
+                val response = "data: {\"choices\":[{\"delta\":{\"content\":\"$replyMarker\"}}]}\n\ndata: [DONE]\n\n"
+                val bytes = response.toByteArray(Charsets.UTF_8)
+                socket.getOutputStream().apply {
+                    write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+                        "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                    write(bytes)
+                    flush()
+                }
+                body.toString(Charsets.UTF_8)
+            }
+        })
+        Thread(exchange, "synthetic-chat-loopback").apply { isDaemon = true; start() }
+        var activity: MainActivity? = null
+        try {
+            // No real provider or credentials are used by the fixture.
+            settings.openAiApiBase = "http://127.0.0.1:${listener.localPort}/v1"
+            settings.openAiApiKey = ""
+            settings.openAiApiModel = "synthetic-privacy-fixture"
+            settings.inferenceSource = InferenceSource.OPENAI_COMPAT
+            val launched = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            activity = launched
+            val draft = "Review fixture note"
+            val fixture = ChatAttachment(
+                kind = AttachmentKind.DOCUMENT,
+                displayName = "synthetic-note.txt",
+                mimeType = "text/plain",
+                sizeBytes = 9,
+                extractedText = "test only"
+            )
+            lateinit var vm: SilentExecSessionViewModel
+            var messageCount = 0
+            inst.runOnMainSync {
+                vm = ViewModelProvider(launched)[SilentExecSessionViewModel::class.java]
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.isArabic = false
+                vm.chatState.isAgentMode = false
+                vm.chatState.composerText = draft
+                vm.chatState.pendingAttachments.clear()
+                vm.chatState.pendingAttachments.add(fixture)
+                messageCount = vm.chatState.messages.size
+            }
+            tap(inst, awaitAction(inst, context.packageName, "Send"), sync = false)
+            awaitText(inst, context.packageName, "Send attachments to an external provider?")
+            inst.runOnMainSync {
+                assertEquals(messageCount, vm.chatState.messages.size)
+                assertTrue(!vm.chatState.isStreaming)
+            }
+            tap(inst, awaitText(inst, context.packageName, "Cancel"), sync = false)
+            awaitText(inst, context.packageName, draft)
+            inst.runOnMainSync {
+                assertEquals(draft, vm.chatState.composerText)
+                assertEquals(listOf(fixture), vm.chatState.pendingAttachments.toList())
+                assertEquals(messageCount, vm.chatState.messages.size)
+                assertTrue(!vm.chatState.isStreaming)
+            }
+            assertTrue("Cancel must not reach the mock provider", !accepted.get())
+            tap(inst, awaitAction(inst, context.packageName, "Send"), sync = false)
+            awaitText(inst, context.packageName, "Send attachments to an external provider?")
+            assertTrue("Preview must not reach the mock provider", !accepted.get())
+            tap(inst, awaitText(inst, context.packageName, "Send to provider"), sync = false)
+            val body = exchange.get(8, java.util.concurrent.TimeUnit.SECONDS)
+            assertTrue("The confirmed request must contain the draft", body.contains(draft))
+            assertTrue("The confirmed request must contain the synthetic extracted text", body.contains("test only"))
+            awaitText(inst, context.packageName, replyMarker)
+        } finally {
+            listener.close()
+            exchange.cancel(true)
+            inst.runOnMainSync { activity?.finish() }
+            settings.inferenceSource = oldSource
+            settings.openAiApiBase = oldBase
+            settings.openAiApiModel = oldModel
+            settings.openAiApiKey = oldKey
+        }
+    }
+
+
     @Test
     fun permissionSettingsExplainsScreenControlWithoutImplyingChatRequiresIt() {
         val inst = InstrumentationRegistry.getInstrumentation()
@@ -211,20 +327,34 @@ class ChatMarkdownUiTest {
             isArabic = false
             isRunning = true
             executionMode = com.silentexec.android.core.ExecutionMode.DRY_RUN
+            traceItems.add(com.silentexec.android.ui.TraceItem.UserGoal(text = "Open the sample and read its displayed value"))
         }
         try {
             inst.runOnMainSync {
                 activity.setContent {
-                    SilentExecTheme(ThemeMode.DARK, fixture.isArabic) {
-                        com.silentexec.android.ui.components.LiveAgentMissionCard(fixture)
+                    SilentExecTheme(if (fixture.isArabic) ThemeMode.DARK else ThemeMode.LIGHT, fixture.isArabic) {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background
+                        ) {
+                            Box(Modifier.statusBarsPadding().padding(16.dp)) {
+                                com.silentexec.android.ui.components.LiveAgentMissionCard(fixture)
+                            }
+                        }
                     }
                 }
             }
             awaitText(inst, context.packageName, "Preview only", waitForIdle = false)
-            inst.runOnMainSync { fixture.isArabic = true }
+            capturePermissionEvidence(inst, "agent-preview-en.png")
+            inst.runOnMainSync {
+                fixture.isArabic = true
+                fixture.traceItems.clear()
+                fixture.traceItems.add(com.silentexec.android.ui.TraceItem.UserGoal(text = "افتح التطبيق التجريبي واقرأ القيمة المعروضة"))
+            }
             awaitText(inst, context.packageName, "معاينة فقط", waitForIdle = false)
             inst.runOnMainSync { fixture.executionMode = com.silentexec.android.core.ExecutionMode.INTERACTIVE }
             awaitText(inst, context.packageName, "قيد التنفيذ", waitForIdle = false)
+            capturePermissionEvidence(inst, "agent-running-ar-dark.png")
             inst.runOnMainSync { fixture.isArabic = false }
             awaitText(inst, context.packageName, "Running", waitForIdle = false)
         } finally {
@@ -750,6 +880,57 @@ class ChatPermissionScaledUiTest {
             awaitText(inst, context.packageName, "مطلوب للتحكم بالشاشة")
             awaitText(inst, context.packageName, "ليس الآن")
             capturePermissionEvidence(inst, "permissions-arabic-130.png")
+            tapPermissionSkip(inst, context.packageName, "ليس الآن", vm)
+
+            // Exercise the visible navigation controls at the same system text scale.
+            tap(inst, awaitText(inst, context.packageName, "النماذج"), sync = false)
+            awaitText(inst, context.packageName, "النماذج المحلية (بدون إنترنت)")
+            capturePermissionEvidence(inst, "models-arabic-130.png")
+            tap(inst, awaitText(inst, context.packageName, "الإعدادات"), sync = false)
+            awaitText(inst, context.packageName, "النموذج ووضع التشغيل")
+            capturePermissionEvidence(inst, "settings-arabic-130.png")
+
+            // The permission button sits below the fold at this size. A real
+            // touch scroll must make it accessible without switching tabs.
+            val screen = Rect()
+            checkNotNull(inst.uiAutomation.rootInActiveWindow).getBoundsInScreen(screen)
+            val x = screen.centerX()
+            val startY = screen.top + screen.height() * 78 / 100
+            val endY = screen.top + screen.height() * 49 / 100
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                inst.uiAutomation.executeShellCommand("input swipe $x $startY $x $endY 420")
+            ).use { it.readBytes() }
+            fun findPermissionsButton(): AccessibilityNodeInfo {
+                val label = awaitText(inst, context.packageName, "إدارة الأذونات")
+                return checkNotNull(generateSequence(label) { it.parent }.firstOrNull {
+                    it.packageName?.toString() == context.packageName && it.isClickable &&
+                        it.isEnabled && it.isVisibleToUser
+                }) { "No visible permission button after scrolling" }
+            }
+
+            // A completed input swipe can leave LazyColumn flinging briefly.
+            // Resolve the hit target again until its screen coordinates settle.
+            var permissionsButton = findPermissionsButton()
+            var buttonBounds = Rect().also { permissionsButton.getBoundsInScreen(it) }
+            var stableSamples = 0
+            val scrollDeadline = SystemClock.uptimeMillis() + 3_000L
+            while (stableSamples < 3 && SystemClock.uptimeMillis() < scrollDeadline) {
+                SystemClock.sleep(120)
+                permissionsButton = findPermissionsButton()
+                val freshBounds = Rect().also { permissionsButton.getBoundsInScreen(it) }
+                stableSamples = if (freshBounds == buttonBounds) stableSamples + 1 else 0
+                buttonBounds = freshBounds
+            }
+            assertTrue("Permission button position did not settle after scrolling", stableSamples == 3)
+            val minTarget = 48 * context.resources.displayMetrics.density
+            assertTrue("Permission button must scroll fully into view", buttonBounds.height() >= minTarget - 1f)
+            tap(inst, permissionsButton)
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                assertTrue("Tapping permissions did not open the hub", vm.uiState.showPermissionsHub)
+            }
+            awaitText(inst, context.packageName, "مركز الصلاحيات والجاهزية")
+            awaitText(inst, context.packageName, "مطلوب للتحكم بالشاشة")
             tapPermissionSkip(inst, context.packageName, "ليس الآن", vm)
         } finally {
             inst.runOnMainSync { activity?.finish() }

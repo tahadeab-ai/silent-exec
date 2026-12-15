@@ -11,6 +11,10 @@ SilentExec is a Kotlin and Jetpack Compose assistant. **Chat** accepts text, voi
 
 The APK and local model files use separate storage. Leave room for the selected model and temporary download/import data. Requirements vary by model. A debug APK is not an upgrade for a signed release installation.
 
+## Interface screenshots
+
+The [Android gallery](../README.md#android-screenshots) shows the chat composer, Arabic model browser, and feature permissions. Captured from the Android v6.8 development branch on a 320 × 640 GitHub Actions emulator, using synthetic input. These are not photos of a physical device or a released v6.8 APK. [Source commit](https://github.com/tahadeab-ai/silent-exec/commit/b514b451d6e0aa9656663aefdbaf8d2524338233) · [Emulator run](https://github.com/tahadeab-ai/silent-exec/actions/runs/49413081387).
+
 ## Architecture
 
 ```mermaid
@@ -43,6 +47,6 @@ On Windows, use the Gradle wrapper batch file. The Android emulator workflow use
 
 ## What is verified
 
-Emulator evidence covers bilingual onboarding, Arabic permission setup at 130% text size, an editable synthetic voice draft, local attachment and Markdown fixtures, and Stop on a synthetic in-flight task after returning from Home. These checks do not prove live-model task success, microphone quality, TalkBack coverage, a performance improvement, or a new signed APK. This development branch still declares `6.7.1` (33); it does not publish a v6.8 update.
+Emulator evidence covers bilingual onboarding, Arabic permission setup at 130% text size, an editable synthetic voice draft, local attachment and Markdown fixtures, and Stop on a synthetic in-flight task after returning from Home. These checks do not prove live-model task success, microphone quality, TalkBack coverage, a performance improvement, or a new signed APK. The Android source targets `6.8.0` (34). A source version is not a published or signed update; use [Releases](https://github.com/tahadeab-ai/silent-exec/releases) for installable artifacts.
 
 See the [Android security policy](SECURITY.md), [contribution guide](CONTRIBUTING.md), and repository [MIT license](../LICENSE). Bundled dependencies and model files have separate rights and notice requirements.

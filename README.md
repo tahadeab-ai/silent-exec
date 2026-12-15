@@ -1,29 +1,37 @@
-# SilentExec v6.3.0 (Android-First Edition)
+# SilentExec
 
 [![CI](https://github.com/tahadeab-ai/silent-exec/actions/workflows/ci.yml/badge.svg)](https://github.com/tahadeab-ai/silent-exec/actions/workflows/ci.yml)
 [![Android CI](https://github.com/tahadeab-ai/silent-exec/actions/workflows/android-ci.yml/badge.svg)](https://github.com/tahadeab-ai/silent-exec/actions/workflows/android-ci.yml)
-[![Android Release](https://img.shields.io/badge/Android_Release-v6.3.0--android-indigo.svg)](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.3.0-android)
+[![Android Release](https://img.shields.io/badge/Android-Release-indigo.svg)](https://github.com/tahadeab-ai/silent-exec/releases/latest)
 [![PC Release (Frozen)](https://img.shields.io/badge/PC_Release_(Frozen)-v5.0.0-slate.svg)](https://github.com/tahadeab-ai/silent-exec/releases/tag/v5.0.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**SilentExec v6.3.0** is an **Android-First**, bilingual (Arabic RTL & English LTR) on-device AI assistant and autonomous GUI execution agent (`arm64-v8a`), combining a unified **Chat-First** interface, **Verified Device Automation**, **Full-Duplex Voice Mode**, and **Multi-Runtime Local + Cloud Inference**.
+SilentExec is a bilingual Android AI assistant for chat, supported documents, and user-authorized device tasks. It supports Arabic and English, on-device model runtimes, and configurable remote providers. See the [Android guide](android-agent/README.md) for setup, permissions, and verification limits.
 
 > [!NOTE]
-> The Windows/Linux Desktop client (`v5.0.0`) is frozen; all active development and releases (`v5.7.0` → `v6.3.0`) target `android-agent/`.
+> The Windows/Linux desktop client is frozen. Active development targets `android-agent/`.
 
 ---
 
-## ✨ Key Capabilities in v6.3.0
+## Android screenshots
+
+| Chat · English, light | Models · Arabic, dark | Settings · English, light |
+| :---: | :---: | :---: |
+| ![Chat starter cards and a restored synthetic draft](android-agent/docs/screenshots/chat-en.webp) | ![Arabic models screen with runtime filters and a model catalog card](android-agent/docs/screenshots/models-ar.webp) | ![Settings showing feature permissions and the active model preset](android-agent/docs/screenshots/settings-en.webp) |
+
+Captured from the Android v6.8 development branch on a 320 × 640 GitHub Actions emulator, using synthetic input. These are not photos of a physical device or a released v6.8 APK. [Source commit](https://github.com/tahadeab-ai/silent-exec/commit/b514b451d6e0aa9656663aefdbaf8d2524338233) · [Emulator run](https://github.com/tahadeab-ai/silent-exec/actions/runs/49413081387).
+
+## Key capabilities
 
 - **Unified Chat-First + Autonomous Agent UI (`ChatScreen`)**:
   - 3-tab OLED Obsidian (`#05070B`) + Electric Indigo (`#6366F1`) interface: **`Chat`** (with inline `Chat ↔ Agent` mode toggle), **`Models`**, and **`Settings`**.
   - Inline **Live Agent Mission Card** with real-time progress bar, step-by-step verification table, and expandable reasoning details.
   - Dismissible **Resume Interrupted Task** banner backed by `TaskStateStore`.
 - **Verified Agent Execution (`AgentOrchestrator` + `AndroidActionExecutor`)**:
-  - Closed-loop **`Observe → Plan → Act → Verify → Recover → Continue`** architecture with typed `ActionExecutionResult` (`Success`, `TargetNotFound`, `ExecutionFailed`, `VerificationFailed`, `Blocked`) — zero false-success reporting.
+  - Closed-loop **`Observe → Plan → Act → Verify → Recover → Continue`** architecture with typed `ActionExecutionResult` (`Success`, `TargetNotFound`, `ExecutionFailed`, `VerificationFailed`, `Blocked`); outcomes can also remain unverified.
   - Enforces `ensureAgentContext4K()` (`n_ctx = 4096`) with automatic Chat `n_ctx` restoration, `TreeCompressor.compressForAgent()` (`<= 40` nodes), `PromptFormatter.buildCompactAgentPrompt()` (`<= 2400` chars), `maxTokens = 320`, `MAX_RECOVERY_RETRIES = 4` with rotating strategies + in-loop JSON repair, `SensitiveScreenGuard`, `ScreenJournal`, and event-driven `IdleWaiter` (`250ms` quiet settle, `1500ms` ceiling).
 - **Multi-Runtime Inference**:
-  - **Local GGUF (`llama.cpp` JNI)** with lazy on-demand loading (`"Loading model..."` pill) so cold startup stays instant.
+  - **Local GGUF (`llama.cpp` JNI)** with lazy on-demand loading (`"Loading model..."` pill).
   - **Google `LiteRT-LM`** (`.litertlm` / `.task`) for local text and multimodal vision.
   - **Cloud / LAN API** (OpenAI-compatible Gemini, Groq, OpenRouter, Ollama).
 - **Smooth Streaming & Smart Scroll**:
@@ -40,9 +48,9 @@
 
 ## ⚡ Quick Start (Android `arm64-v8a`)
 
-1. Download the APK from [**`v6.3.0-android`**](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.3.0-android).
+1. Download the latest published Android APK from [GitHub Releases](https://github.com/tahadeab-ai/silent-exec/releases). The development screenshots above are not an APK download.
 2. In the **Models** tab, download a local GGUF/LiteRT-LM model (e.g., `Qwen3.5-2B-Q4_K_M.gguf`) or configure a Cloud/LAN endpoint.
-3. Grant **Accessibility Service** (and optionally **Shizuku** / **Microphone**) in **Settings → Simple → Permissions**.
+3. Start in **Chat**; it does not require screen control. Enable **Accessibility Service** only for supported Agent tasks that need it. Microphone access is separate.
 
 ---
 

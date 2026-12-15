@@ -86,6 +86,42 @@ class AgentStopBoundaryTest {
     }
 
     @Test
+    fun foregroundSwitchRejectsAnIdenticalElementInAnotherApp() {
+        val actions = mutableListOf<ActionType>()
+        val events = mutableListOf<AgentTraceEvent>()
+        var foreground = "fixture.intended"
+        var decisions = 0
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            observer = ScreenObserver { ScreenObservation(foreground, listOf("[1] b:Continue")) },
+            verifiedPerformer = { command, _ ->
+                actions.add(command.action)
+                ActionExecutionResult.Success("fixture reply", verified = true)
+            },
+            customDecider = { prompt ->
+                when (++decisions) {
+                    1 -> {
+                        // A foreground change during planning can reuse the same label and ID.
+                        foreground = "fixture.unrelated"
+                        """{"action":"tap","id":1}"""
+                    }
+                    2 -> {
+                        assertTrue(prompt.contains("Choose a fresh target from the latest UI"))
+                        """{"action":"reply","target":"The foreground app changed"}"""
+                    }
+                    else -> error("Unexpected extra planning step")
+                }
+            },
+            maxSteps = 3,
+            settleDelayMs = 0L
+        ).run("Select Continue in the intended fixture") { events.add(it) }
+        assertEquals(2, decisions)
+        assertEquals(listOf(ActionType.REPLY), actions)
+        val terminal = events.last()
+        assertTrue(terminal is AgentTraceEvent.Finished && terminal.source == AgentCompletionSource.SIMULATED_REPLY)
+    }
+
+    @Test
     fun absentIdOnUnchangedScreenIsNotDispatched() {
         val actions = mutableListOf<ActionType>()
         val events = mutableListOf<AgentTraceEvent>()

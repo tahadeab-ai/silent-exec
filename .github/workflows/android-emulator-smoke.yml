@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -14,6 +14,19 @@ on:
       - 'android-agent/gradle/**'
       - android-agent/gradlew
   workflow_dispatch:
+    inputs:
+      wide_ui:
+        description: Capture a wider portrait layout
+        type: boolean
+        default: false
+      landscape_ui:
+        description: Capture a compact landscape-sized layout (instead of wider portrait)
+        type: boolean
+        default: false
+      scaled_composer:
+        description: Check the bilingual composer at 130% font scale
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -118,6 +131,9 @@ jobs:
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
         env:
+          RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
+          RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
+          RUN_SCALED_COMPOSER: ${{ contains(github.event.head_commit.message, '[android-scaled-composer-evidence]') || inputs.scaled_composer == true }}
           RUN_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-evidence]') }}
           RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
         shell: bash
@@ -382,8 +398,12 @@ jobs:
           timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
             -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest,com.silentexec.android.ModelRemovalUiTest,com.silentexec.android.LauncherIconTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
-          grep -Fx 'OK (39 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"
-          for test_name in reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess visibleStopCancelsAnIsolatedInFlightFakeAction activeFixtureReturnsFromHomeAndCanStillBeStopped activityRecreationStopsTaskWithoutReplayingTheNextStep dependentStepsRecoverFromMissingTargetAndReadFixtureResult textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl permissionsExplainScreenControlAndCanBeSkipped voiceTranscriptJoinsAnEditableDraftWithoutSending engineSetupShowsMissingModelsWithoutSelectingAProvider sampledImageAttachmentRespectsOutputDimensions oversizedImageStreamIsRejectedBeforeDecode pdfExtractionBoundsTextAndReportsPageLimit mixedPdfOcrPreservesNativeTextAndReportsPagesWithoutText oversizedPdfIsRejectedBeforeParsing historyDeleteControlsIdentifyEachConversationInBothLanguages modelRemovalRequiresExplicitConfirmationInBothLanguages settingsDistinguishesRequestedAndObservedLocalContext runningAgentMissionLabelsPreviewSeparatelyFromExecution imageStarterOffersTextExtractionInBothLanguages interruptedTaskDismissHasAccessibleTouchTargetInBothLanguages permissionSettingsExplainsScreenControlWithoutImplyingChatRequiresIt launcherIconsExposeAdaptiveLayers; do
+          # Keep the exact suite size and named regression coverage checked.
+          if ! grep -Fx 'OK (42 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
+            echo "::error::Expected all 42 Android instrumentation tests to complete and pass."
+            exit 1
+          fi
+          for test_name in cancellingRemoteAttachmentApprovalKeepsDraftAndAttachment reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess foregroundSwitchRejectsAnIdenticalElementInAnotherApp visibleStopCancelsAnIsolatedInFlightFakeAction activeFixtureReturnsFromHomeAndCanStillBeStopped activityRecreationStopsTaskWithoutReplayingTheNextStep dependentStepsRecoverFromMissingTargetAndReadFixtureResult stoppingAfterAMissingTargetSkipsDependentRecoveryAndReply textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl permissionsExplainScreenControlAndCanBeSkipped voiceTranscriptJoinsAnEditableDraftWithoutSending engineSetupShowsMissingModelsWithoutSelectingAProvider sampledImageAttachmentRespectsOutputDimensions oversizedImageStreamIsRejectedBeforeDecode pdfExtractionBoundsTextAndReportsPageLimit mixedPdfOcrPreservesNativeTextAndReportsPagesWithoutText oversizedPdfIsRejectedBeforeParsing historyDeleteControlsIdentifyEachConversationInBothLanguages modelRemovalRequiresExplicitConfirmationInBothLanguages settingsDistinguishesRequestedAndObservedLocalContext runningAgentMissionLabelsPreviewSeparatelyFromExecution imageStarterOffersTextExtractionInBothLanguages interruptedTaskDismissHasAccessibleTouchTargetInBothLanguages permissionSettingsExplainsScreenControlWithoutImplyingChatRequiresIt launcherIconsExposeAdaptiveLayers; do
             grep -Fx "INSTRUMENTATION_STATUS: test=$test_name" "$RUNNER_TEMP/silentexec-instrumentation.txt"
           done
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
@@ -410,7 +430,7 @@ jobs:
 
           composer_evidence=false
           # Require the same product smoke on main as on the trusted Android integration branch.
-          if [[ "$GITHUB_REF_NAME" == main || "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' || "$GITHUB_REF_NAME" == 'release/android-v6.8.0' ]]; then
+          if [[ "$GITHUB_REF_NAME" == main || "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' || "$GITHUB_REF_NAME" == 'release/android-v6.8.0' || "$GITHUB_REF_NAME" == 'ui/android-v68-visual-finish' ]]; then
             original_soft_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
             adb shell settings put secure show_ime_with_hard_keyboard 1
             composer_exit=0
@@ -443,7 +463,84 @@ jobs:
             done
           fi
 
-          # Exercise one isolated onboarding case at an enlarged system text size.
+          # Run the same bilingual composer and navigation checks at a second size,
+          # without provisioning another emulator or rebuilding the APK.
+          if [[ "$RUN_WIDE_UI" == true || "$RUN_LANDSCAPE_UI" == true ]]; then
+            test "$composer_evidence" = true
+            test "$RUN_WIDE_UI" != "$RUN_LANDSCAPE_UI"
+            evidence_prefix=wide
+            evidence_size=480x800
+            if [[ "$RUN_LANDSCAPE_UI" == true ]]; then
+              evidence_prefix=landscape
+              evidence_size=640x360
+            fi
+            previous_size="$(adb shell wm size | tr -d '\r' | sed -n 's/^Override size: //p')"
+            adb shell wm size "$evidence_size"
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            adb shell am force-stop com.silentexec.android.debug
+            wide_output="$RUNNER_TEMP/silentexec-composer-wide.txt"
+            wide_exit=0
+            if ! timeout 105 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+              -e composerTheme dark -e class com.silentexec.android.ChatComposerImeUiTest "$instrumentation" \
+              | tr -d '\r' | tee "$wide_output" ||
+              ! grep -Fx 'OK (1 test)' "$wide_output"; then
+              wide_exit=1
+            fi
+            if [[ -n "$previous_size" ]]; then
+              adb shell wm size "$previous_size"
+            else
+              adb shell wm size reset
+            fi
+            if [[ "$original_soft_ime" == null ]]; then
+              adb shell settings delete secure show_ime_with_hard_keyboard
+            else
+              adb shell settings put secure show_ime_with_hard_keyboard "$original_soft_ime"
+            fi
+            test "$wide_exit" -eq 0
+            for stem in {composer-ime,composer-restored,models,settings}-{en,ar}; do
+              timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$stem-dark.png" > "$RUNNER_TEMP/silentexec-ui-evidence/$evidence_prefix-$stem-dark.png"
+            done
+            assert_screen_control_off
+          fi
+
+          # Opt in to the full bilingual keyboard test at 130% system text.
+          if [[ "$RUN_SCALED_COMPOSER" == true ]]; then
+            test "$composer_evidence" = true
+            original_scale="$(adb shell settings get system font_scale | tr -d '\r')"
+            adb shell settings put system font_scale 1.30
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            adb shell am force-stop com.silentexec.android.debug
+            for stem in {composer-ime,composer-restored}-{en,ar}; do
+              adb shell run-as com.silentexec.android.debug rm -f "files/$stem-dark.png"
+            done
+            scaled_composer_output="$RUNNER_TEMP/silentexec-scaled-composer.txt"
+            scaled_composer_exit=0
+            timeout 105 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+              -e composerTheme dark -e class com.silentexec.android.ChatComposerImeUiTest "$instrumentation" \
+              | tr -d '\r' | tee "$scaled_composer_output" || scaled_composer_exit=$?
+            if [[ "$original_scale" == null ]]; then
+              adb shell settings delete system font_scale
+            else
+              adb shell settings put system font_scale "$original_scale"
+            fi
+            if [[ "$original_soft_ime" == null ]]; then
+              adb shell settings delete secure show_ime_with_hard_keyboard
+            else
+              adb shell settings put secure show_ime_with_hard_keyboard "$original_soft_ime"
+            fi
+            test "$scaled_composer_exit" -eq 0
+            grep -Fx 'OK (1 test)' "$scaled_composer_output"
+            grep -Fx 'INSTRUMENTATION_STATUS: test=composerControlsStayAboveVisibleKeyboardAndDraftSurvivesDismissal' "$scaled_composer_output"
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$scaled_composer_output"; then
+              exit 1
+            fi
+            for stem in {composer-ime,composer-restored}-{en,ar}; do
+              timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$stem-dark.png" > "$RUNNER_TEMP/silentexec-ui-evidence/scaled-$stem-dark.png"
+            done
+            assert_screen_control_off
+          fi
+
+          # Exercise onboarding and primary navigation at an enlarged system text size.
           original_scale="$(adb shell settings get system font_scale | tr -d '\r')"
           adb shell settings put system font_scale 1.30
           scaled_output="$RUNNER_TEMP/silentexec-scaled-permissions.txt"
@@ -465,28 +562,46 @@ jobs:
           assert_screen_control_off
           evidence_dir="$RUNNER_TEMP/silentexec-ui-evidence"
           mkdir -p "$evidence_dir"
-          for name in permissions-english.png permissions-arabic-130.png; do
+          for name in permissions-english.png permissions-arabic-130.png agent-preview-en.png agent-running-ar-dark.png models-arabic-130.png settings-arabic-130.png; do
             timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$evidence_dir/$name"
           done
-          python3 - "$evidence_dir" "$composer_evidence" <<'PY'
+          python3 - "$evidence_dir" "$composer_evidence" "$RUN_WIDE_UI" "$RUN_SCALED_COMPOSER" "$RUN_LANDSCAPE_UI" <<'PY'
           from pathlib import Path
           import struct
           import sys
 
           directory = Path(sys.argv[1])
-          names = ["permissions-english.png", "permissions-arabic-130.png"]
+          names = ["permissions-english.png", "permissions-arabic-130.png",
+                   "agent-preview-en.png", "agent-running-ar-dark.png",
+                   "models-arabic-130.png", "settings-arabic-130.png"]
           if sys.argv[2] == "true":
               names += [f"{screen}-{locale}{suffix}.png"
                         for screen in ("composer-ime", "composer-restored", "models", "settings")
                         for locale in ("en", "ar")
                         for suffix in ("", "-dark")]
+          if sys.argv[2:4] == ["true", "true"]:
+              names += [f"wide-{screen}-{locale}-dark.png"
+                        for screen in ("composer-ime", "composer-restored", "models", "settings")
+                        for locale in ("en", "ar")]
+          if sys.argv[4] == "true":
+              names += [f"scaled-{screen}-{locale}-dark.png"
+                        for screen in ("composer-ime", "composer-restored")
+                        for locale in ("en", "ar")]
+          if sys.argv[5] == "true":
+              names += [f"landscape-{screen}-{locale}-dark.png"
+                        for screen in ("composer-ime", "composer-restored", "models", "settings")
+                        for locale in ("en", "ar")]
           for name in names:
               image = (directory / name).read_bytes()
               if len(image) < 33 or image[:8] != b"\x89PNG\r\n\x1a\n" or image[12:16] != b"IHDR":
                   raise SystemExit(f"Missing or invalid emulator screenshot: {name}")
               width, height = struct.unpack(">II", image[16:24])
-              if width < 240 or height < 400:
+              if width < 240 or height < (320 if name.startswith("landscape-") else 400):
                   raise SystemExit(f"Unexpected dimensions for {name}: {width}x{height}")
+              if name.startswith("wide-") and (width, height) != (480, 800):
+                  raise SystemExit(f"Unexpected wider emulator dimensions for {name}: {width}x{height}")
+              if name.startswith("landscape-") and (width, height) != (640, 360):
+                  raise SystemExit(f"Unexpected landscape emulator dimensions for {name}: {width}x{height}")
               print(f"Captured {name}: {width}x{height}")
           PY
           if [[ "$RUN_LOCAL_MODEL_FIXTURE" == true || "$RUN_LARGER_LOCAL_MODEL_FIXTURE" == true ]]; then

@@ -18,6 +18,7 @@ import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.layout.imePadding
@@ -49,10 +50,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.core.content.ContextCompat
-import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.BuildConfig
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.AttachmentExtractor
@@ -138,6 +137,7 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val modelLoadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var voiceController: VoiceController? = null
+    private var cloudAttachmentConfirmation: AlertDialog? = null
 
     private fun activeRuntimeEngine(): ModelRuntimeEngine {
         return when {
@@ -469,6 +469,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cloudAttachmentConfirmation?.dismiss()
         if (isChangingConfigurations && activeEngine != null) {
             val reason = if (uiState.isArabic) "أُوقفت المهمة عند إعادة إنشاء الشاشة. راجع ما تم قبل إعادة المحاولة."
                 else "Task stopped when the screen was recreated. Review the completed steps before retrying."
@@ -1494,7 +1495,7 @@ class MainActivity : AppCompatActivity() {
         streamAssistantReply(prevUser.content)
     }
 
-    private fun sendChatMessage(userText: String) {
+    private fun sendChatMessage(userText: String, confirmedCloudAttachments: Boolean = false) {
         val clean = userText.trim()
         if (clean.isEmpty() && chatState.pendingAttachments.isEmpty()) return
         if (chatState.isAgentMode) {
@@ -1515,8 +1516,44 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val attachmentsSnapshot = chatState.pendingAttachments.toList()
-        chatState.pendingAttachments.clear()
         val activeRuntime = activeRuntimeEngine()
+        if (attachmentsSnapshot.isNotEmpty() &&
+            activeRuntime.runtimeType == ModelRuntimeType.REMOTE_OPENAI && !confirmedCloudAttachments
+        ) {
+            // The composer normally clears on Send. Keep the draft while approval is pending.
+            if (chatState.composerText.isEmpty()) chatState.composerText = userText
+            if (cloudAttachmentConfirmation?.isShowing == true) return
+            val baseUrl = settings.openAiApiBase
+            val model = settings.openAiApiModel
+            val host = android.net.Uri.parse(baseUrl).host.orEmpty()
+            val ar = uiState.isArabic
+            val provider = host.ifBlank { if (ar) "المزود المحدد" else "the selected provider" }
+            val dialog = AlertDialog.Builder(this)
+                .setTitle(if (ar) "إرسال المرفقات إلى مزود خارجي؟" else "Send attachments to an external provider?")
+                .setMessage(
+                    if (ar) "سيُرسل هذا الطلب ومحتوى المرفقات المتاح إلى $provider."
+                    else "This request and available attachment content will be sent to $provider."
+                )
+                .setNegativeButton(if (ar) "إلغاء" else "Cancel", null)
+                .setPositiveButton(if (ar) "إرسال إلى المزود" else "Send to provider") { _, _ ->
+                    val destinationUnchanged = settings.inferenceSource == InferenceSource.OPENAI_COMPAT &&
+                        settings.openAiApiBase == baseUrl && settings.openAiApiModel == model
+                    val draftUnchanged = chatState.composerText.trim() == clean &&
+                        chatState.pendingAttachments.toList() == attachmentsSnapshot
+                    if (destinationUnchanged && draftUnchanged &&
+                        !chatState.isAgentMode && !chatState.isStreaming
+                    ) {
+                        chatState.composerText = ""
+                        sendChatMessage(userText, confirmedCloudAttachments = true)
+                    }
+                }
+                .create()
+            cloudAttachmentConfirmation = dialog
+            dialog.setOnDismissListener { cloudAttachmentConfirmation = null }
+            dialog.show()
+            return
+        }
+        chatState.pendingAttachments.clear()
         val effectiveUserText = AttachmentExtractor.buildPromptWithDocuments(
             userText = clean.ifEmpty { "Analyze the attached file." },
             attachments = attachmentsSnapshot,
@@ -1551,14 +1588,15 @@ class MainActivity : AppCompatActivity() {
             )
         )
         persistCurrentChatSession()
-        streamAssistantReply(effectiveUserText + skillContextNote, imageUrls, imageBytes, usedSkills)
+        streamAssistantReply(effectiveUserText + skillContextNote, imageUrls, imageBytes, usedSkills, activeRuntime)
     }
 
     private fun streamAssistantReply(
         userText: String,
         imageDataUrls: List<String> = emptyList(),
         imageBytesList: List<ByteArray> = emptyList(),
-        usedSkills: List<String> = emptyList()
+        usedSkills: List<String> = emptyList(),
+        activeRuntime: ModelRuntimeEngine = activeRuntimeEngine()
     ) {
         chatCancelled.set(false)
         chatState.isStreaming = true
@@ -1590,9 +1628,17 @@ class MainActivity : AppCompatActivity() {
         val maxOut = settings.maxOutputTokens
         val temperature = settings.chatTemperature
 
+        // Bind this request to the provider selected when it was sent. Do not
+        // read mutable provider settings on the IO thread after accepting attachments.
+        val useCloud = activeRuntime.runtimeType == ModelRuntimeType.REMOTE_OPENAI
+        val cloudBaseUrl = settings.openAiApiBase
+        val cloudModel = settings.openAiApiModel
+        val cloudApiKey = settings.openAiApiKey
+        val providerPreset = uiState.selectedPresetId
+
         activeChatJob?.cancel()
         activeChatJob = lifecycleScope.launch(Dispatchers.IO) {
-            if (settings.inferenceSource == InferenceSource.OFFLINE) {
+            if (!useCloud) {
                 mainHandler.post { chatState.isModelLoading = true }
                 try {
                     if (!chatCancelled.get()) {
@@ -1614,10 +1660,8 @@ class MainActivity : AppCompatActivity() {
             val rawBuffer = StringBuilder()
             val thinkParser = ThinkStreamParser(stripUntaggedMonologue = !settings.thinkingModeEnabled)
 
-            val activeRuntime = activeRuntimeEngine()
-            val useCloud = activeRuntime.runtimeType == ModelRuntimeType.REMOTE_OPENAI
             val engineLabel = when (activeRuntime.runtimeType) {
-                ModelRuntimeType.REMOTE_OPENAI -> "Cloud (${uiState.selectedPresetId})"
+                ModelRuntimeType.REMOTE_OPENAI -> "Cloud ($providerPreset)"
                 ModelRuntimeType.LITERT_LM -> "Local (LiteRT-LM)"
                 ModelRuntimeType.LLAMA_CPP -> "Local (llama.cpp)"
             }
@@ -1685,9 +1729,9 @@ class MainActivity : AppCompatActivity() {
                 )
                 val cloudMessages = trimmedHistory + ("user" to userText)
                 val client = CloudApiClient(
-                    baseUrl = settings.openAiApiBase,
-                    model = settings.openAiApiModel,
-                    apiKey = settings.openAiApiKey
+                    baseUrl = cloudBaseUrl,
+                    model = cloudModel,
+                    apiKey = cloudApiKey
                 )
                 client.generateChatStream(
                     messages = cloudMessages,
@@ -1875,10 +1919,10 @@ private fun SilentExecApp(
             }
         },
         bottomBar = {
+            // Keep Material's content height in addition to the system navigation inset.
             if (!typing) NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp,
-                modifier = Modifier.height(DesignTokens.BottomNavHeight)
+                tonalElevation = 0.dp
             ) {
                 val navItemColors = NavigationBarItemDefaults.colors(
                     selectedIconColor = MaterialTheme.colorScheme.primary,

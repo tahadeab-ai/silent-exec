@@ -60,6 +60,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -155,6 +156,36 @@ fun ModelsProvidersScreen(
         }
     }
 
+    val configuration = LocalConfiguration.current
+    val inlineMemoryFilter = configuration.screenWidthDp >= 520 &&
+        configuration.screenHeightDp in 1..400
+    val memoryFilter: @Composable () -> Unit = {
+        Box {
+            val tierLabel = selectedTier?.let { if (ar) it.labelAr else it.labelEn }
+                ?: if (ar) "الكل" else "All"
+            TextButton(
+                onClick = { showRamMenu = true },
+                modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+            ) {
+                Text(if (ar) "الذاكرة: $tierLabel" else "Memory: $tierLabel")
+                Spacer(Modifier.width(6.dp))
+                Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
+            }
+            DropdownMenu(expanded = showRamMenu, onDismissRequest = { showRamMenu = false }) {
+                DropdownMenuItem(
+                    text = { Text(if (ar) "كل فئات الذاكرة" else "All memory tiers") },
+                    onClick = { selectedTier = null; showRamMenu = false }
+                )
+                RamTier.entries.forEach { tier ->
+                    DropdownMenuItem(
+                        text = { Text(if (ar) tier.labelAr else tier.labelEn) },
+                        onClick = { selectedTier = tier; showRamMenu = false }
+                    )
+                }
+            }
+        }
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -179,7 +210,7 @@ fun ModelsProvidersScreen(
                         selected = selectedRuntimeTab == tab,
                         onClick = { selectedRuntimeTab = tab },
                         label = { Text(if (ar) tab.labelAr else tab.labelEn) },
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                     )
                 }
             }
@@ -203,6 +234,7 @@ fun ModelsProvidersScreen(
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f)
                     )
+                    if (inlineMemoryFilter) memoryFilter()
                     IconButton(onClick = onRefreshModels) {
                         Icon(
                             Icons.Default.Refresh,
@@ -216,7 +248,7 @@ fun ModelsProvidersScreen(
                     shape = DesignTokens.PrimaryButtonShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = DesignTokens.MinimumTouchTarget)
                 ) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -225,30 +257,7 @@ fun ModelsProvidersScreen(
                         else "Local File Import (.gguf / .litertlm)"
                     )
                 }
-                Box {
-                    val tierLabel = selectedTier?.let { if (ar) it.labelAr else it.labelEn }
-                        ?: if (ar) "الكل" else "All"
-                    TextButton(
-                        onClick = { showRamMenu = true },
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text(if (ar) "الذاكرة: $tierLabel" else "Memory: $tierLabel")
-                        Spacer(Modifier.width(6.dp))
-                        Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                    DropdownMenu(expanded = showRamMenu, onDismissRequest = { showRamMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(if (ar) "كل فئات الذاكرة" else "All memory tiers") },
-                            onClick = { selectedTier = null; showRamMenu = false }
-                        )
-                        RamTier.entries.forEach { tier ->
-                            DropdownMenuItem(
-                                text = { Text(if (ar) tier.labelAr else tier.labelEn) },
-                                onClick = { selectedTier = tier; showRamMenu = false }
-                            )
-                        }
-                    }
-                }
+                if (!inlineMemoryFilter) memoryFilter()
             }
         }
 
@@ -629,7 +638,11 @@ internal fun EdgeModelCard(
         ?: model.release.description
         ?: filename
     val metaLine = catalogEntry?.badges
-        ?.filter { !it.contains("GGUF", true) && !it.contains("LiteRT", true) }
+        ?.filterNot { badge ->
+            badge.contains("GGUF", ignoreCase = true) ||
+                badge.contains("LiteRT", ignoreCase = true) ||
+                badge.endsWith(" Context", ignoreCase = true)
+        }
         ?.take(3)
         ?.joinToString(" · ")
         ?.ifBlank { sizeLabel }
@@ -681,17 +694,18 @@ internal fun EdgeModelCard(
                 }
                 Text(
                     text = sizeLabel,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(textDirection = TextDirection.Ltr),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            // Row 2: 1-line summary
+            // Keep short catalog summaries legible on compact screens without letting
+            // unusually long release notes dominate the card.
             Text(
                 text = subtitleText,
                 style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
 
@@ -714,6 +728,14 @@ internal fun EdgeModelCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            catalogEntry?.contextLength?.takeIf { it > 0 }?.let { catalogContext ->
+                val count = String.format(Locale.US, "%,d", catalogContext)
+                Text(
+                    text = if (isArabic) "السياق حسب الكتالوج: $count رمز" else "Catalog context: $count tokens",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             // Let controls wrap instead of compressing their touch targets on compact displays.
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -726,13 +748,13 @@ internal fun EdgeModelCard(
                             onClick = onPause,
                             shape = DesignTokens.CompactButtonShape,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(if (isArabic) "إيقاف" else "Pause", style = MaterialTheme.typography.labelMedium)
                         }
                         TextButton(
                             onClick = onCancel,
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
                         }
@@ -742,13 +764,13 @@ internal fun EdgeModelCard(
                             onClick = onResume,
                             shape = DesignTokens.CompactButtonShape,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(if (isArabic) "استئناف" else "Resume", style = MaterialTheme.typography.labelMedium)
                         }
                         TextButton(
                             onClick = onCancel,
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
                         }
@@ -770,7 +792,7 @@ internal fun EdgeModelCard(
                             enabled = !model.isActive,
                             shape = DesignTokens.CompactButtonShape,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(
                                 text = if (model.isActive) {
@@ -787,7 +809,7 @@ internal fun EdgeModelCard(
                             onClick = onDownload,
                             shape = DesignTokens.CompactButtonShape,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
