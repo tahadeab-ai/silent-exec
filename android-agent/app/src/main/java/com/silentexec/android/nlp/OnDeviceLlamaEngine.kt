@@ -199,6 +199,10 @@ class OnDeviceLlamaEngine(
     private var savedChatContextBeforeAgent: Int? = null
 
     @Volatile
+    var needsChatContextRestore: Boolean = false
+        private set
+
+    @Volatile
     private var cachedModelKvMeta: GgufKvMetadata? = null
 
     @Volatile
@@ -369,11 +373,13 @@ class OnDeviceLlamaEngine(
         val activeFile = configuredModelFile
         if (activeFile == null) {
             activeRuntimeCtx = safeCtx
+            needsChatContextRestore = false
             return@runCatching (safeCtx to warning)
         }
         if (isLoaded()) {
             if (shouldSkipReload(true, configuredModelFile, activeFile, getActiveContextSize(), safeCtx, configuredKvQuant, kvQuant)) {
                 activeRuntimeCtx = safeCtx
+                needsChatContextRestore = false
                 return@runCatching (safeCtx to warning)
             }
             activeRuntimeCtx = safeCtx
@@ -385,7 +391,23 @@ class OnDeviceLlamaEngine(
         } else {
             activeRuntimeCtx = safeCtx
         }
+        needsChatContextRestore = false
         safeCtx to warning
+    }
+
+    /**
+     * Load a cold agent directly at its bounded context without overwriting Chat's request.
+     * The caller runs this on a worker, never on the UI thread.
+     */
+    @Synchronized
+    fun loadColdAgentModel(modelFile: File, threads: Int = 4): Boolean {
+        if (isLoaded()) return true // Warm models are handled before the first agent step.
+        val requested = configuredContextSize
+        val agentCtx = requested.coerceIn(512, 4096)
+        needsChatContextRestore = agentCtx != requested
+        val loaded = loadModel(modelFile, threads, agentCtx, configuredKvQuant, preserveRequestedContext = true)
+        if (!loaded) needsChatContextRestore = false
+        return loaded
     }
 
     /**
@@ -416,7 +438,9 @@ class OnDeviceLlamaEngine(
     fun restoreChatContextAfterAgent() {
         val targetChatCtx = savedChatContextBeforeAgent ?: configuredContextSize
         savedChatContextBeforeAgent = null
-        if (activeRuntimeCtx != targetChatCtx || (isLoaded() && getActiveContextSize() != targetChatCtx)) {
+        if (needsChatContextRestore || activeRuntimeCtx != targetChatCtx ||
+            (isLoaded() && getActiveContextSize() != targetChatCtx)
+        ) {
             reloadContextConfig(targetChatCtx, configuredKvQuant)
         }
     }
@@ -430,7 +454,8 @@ class OnDeviceLlamaEngine(
         modelFile: File,
         threads: Int = 4,
         nCtx: Int = configuredContextSize,
-        kvQuant: KvCacheQuant = configuredKvQuant
+        kvQuant: KvCacheQuant = configuredKvQuant,
+        preserveRequestedContext: Boolean = false
     ): Boolean {
         if (!isNativeLoaded) {
             CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Native library libllama_jni.so not loaded")
@@ -448,7 +473,7 @@ class OnDeviceLlamaEngine(
         }
         configuredModelFile = modelFile
         configuredThreads = threads
-        configuredContextSize = safeCtx
+        if (!preserveRequestedContext) configuredContextSize = safeCtx
         activeRuntimeCtx = safeCtx
         configuredKvQuant = kvQuant
         CrashDiagnosticStore.updateRuntimeSnapshot(activeModel = modelFile.name)
@@ -509,6 +534,7 @@ class OnDeviceLlamaEngine(
     @Synchronized
     override fun unload() {
         cachedLoaded = false
+        needsChatContextRestore = false
         if (isNativeLoaded) {
             try {
                 nativeUnload()

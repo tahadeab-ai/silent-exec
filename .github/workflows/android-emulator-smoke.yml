@@ -15,6 +15,10 @@ on:
       - android-agent/gradlew
   workflow_dispatch:
     inputs:
+      local_model_fixture:
+        description: Run the pinned offline GGUF fixture and report its cold load
+        type: boolean
+        default: false
       wide_ui:
         description: Capture a wider portrait layout
         type: boolean
@@ -134,7 +138,7 @@ jobs:
           RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
           RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
           RUN_SCALED_COMPOSER: ${{ contains(github.event.head_commit.message, '[android-scaled-composer-evidence]') || inputs.scaled_composer == true }}
-          RUN_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-evidence]') }}
+          RUN_LOCAL_MODEL_FIXTURE: ${{ inputs.local_model_fixture == true || contains(github.event.head_commit.message, '[android-model-evidence]') }}
           RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
         shell: bash
         run: |

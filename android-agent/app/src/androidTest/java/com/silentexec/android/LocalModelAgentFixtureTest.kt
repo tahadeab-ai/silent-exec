@@ -41,9 +41,17 @@ class LocalModelAgentFixtureTest {
 
         try {
             runtime.strictGbnfGrammar = true
-            assertTrue("Actual native GGUF load failed", runtime.loadModel(modelFile, threads = 2, nCtx = 2048))
+            runtime.configuredContextSize = 8192
+            val loadedAt = SystemClock.elapsedRealtime()
+            assertTrue("Actual native cold GGUF load failed", runtime.loadColdAgentModel(modelFile, threads = 2))
+            val loadElapsedMs = SystemClock.elapsedRealtime() - loadedAt
             assertTrue("Native GGUF did not report readiness", runtime.isLoaded())
+            val activeContext = runtime.getActiveContextSize()
+            assertTrue("Expected measured native context between 1 and 4096: $activeContext", activeContext in 1..4096)
+            assertEquals("Cold agent must preserve Chat's requested context", 8192, runtime.configuredContextSize)
+            assertTrue("Chat context restoration should be pending", runtime.needsChatContextRestore)
             evidence("native_model_loaded")
+            evidence("native_cold_load_ms=${loadElapsedMs};n_ctx=$activeContext")
             val agent = AgentOrchestrator(
                 settings = AppSettings().apply {
                     inferenceSource = InferenceSource.OFFLINE
