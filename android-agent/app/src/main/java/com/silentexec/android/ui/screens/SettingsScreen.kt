@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
@@ -38,6 +40,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -52,9 +55,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.BuildConfig
+import com.silentexec.android.R
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.PerformanceMetrics
@@ -132,6 +138,84 @@ fun SettingsScreen(
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text(label)
+                    }
+                }
+            }
+        }
+
+        if (selectedTier != 2) {
+            item {
+                Card(
+                    shape = DesignTokens.CardShape,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp).selectableGroup(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.agent_mode_title),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = stringResource(R.string.agent_mode_summary),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        listOf(ExecutionMode.DRY_RUN, ExecutionMode.INTERACTIVE, ExecutionMode.SILENT).forEach { mode ->
+                            val (label, description) = when (mode) {
+                                ExecutionMode.DRY_RUN -> R.string.agent_mode_preview to R.string.agent_mode_preview_description
+                                ExecutionMode.INTERACTIVE -> R.string.agent_mode_interactive to R.string.agent_mode_interactive_description
+                                ExecutionMode.SILENT -> R.string.agent_mode_automatic to R.string.agent_mode_automatic_description
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    .selectable(
+                                        selected = state.executionMode == mode,
+                                        enabled = !state.isRunning,
+                                        role = Role.RadioButton,
+                                        onClick = { onSetExecutionMode(mode) }
+                                    )
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                RadioButton(
+                                    selected = state.executionMode == mode,
+                                    enabled = !state.isRunning,
+                                    onClick = null
+                                )
+                                Column(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
+                                    Text(stringResource(label), style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        stringResource(description),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    stringResource(R.string.agent_safe_mode_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    stringResource(R.string.agent_safe_mode_description),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = state.safeModeEnabled,
+                                onCheckedChange = onSetSafeMode
+                            )
+                        }
                     }
                 }
             }
@@ -390,59 +474,6 @@ fun SettingsScreen(
                                 label = { Text(quant) }
                             )
                         }
-                    }
-                }
-            }
-        }
-
-        // 2. Safe Mode & Execution Mode Card
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Security, contentDescription = null, tint = SilentExecColors.Success)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (ar) "الأمان ووضع التنفيذ" else "Safety & Execution Mode",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ExecutionMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = state.executionMode == mode,
-                                onClick = { onSetExecutionMode(mode) },
-                                label = { Text(mode.name) }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (ar) "الوضع الآمن (تأكيد الشاشات الحساسة)" else "Safe Mode (Confirm Sensitive Screens)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = if (ar) "يوقف الوكيل تلقائياً عند كلمات المرور والدفع" else "Pauses on passwords, FLAG_SECURE & payments",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = state.safeModeEnabled,
-                            onCheckedChange = onSetSafeMode
-                        )
                     }
                 }
             }

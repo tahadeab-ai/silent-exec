@@ -475,14 +475,26 @@ class AgentOrchestrator(
                 continue
             }
 
-            // A stalled action is not permission to leave the user's current screen.
+            // A model suggestion (including one inside a batch) is not permission
+            // to send the user to the launcher or close our own task.
+            val proposedActions = listOf(cmd.action) +
+                cmd.effectiveBatchActions().orEmpty().map { it.action }
+            val homeWithoutRequest = ActionType.UI_HOME in proposedActions &&
+                (cmd.action != ActionType.UI_HOME || !EXPLICIT_HOME_GOAL.matches(cleanGoal))
+            val backWouldLeaveHost = ActionType.UI_BACK in proposedActions &&
+                beforeObs.packageName == (context?.packageName ?: "com.silentexec.android") &&
+                (cmd.action != ActionType.UI_BACK || !EXPLICIT_BACK_GOAL.matches(cleanGoal))
             val navigationDuringRecovery = recoveryDirective != null &&
-                cmd.action in setOf(ActionType.UI_BACK, ActionType.UI_HOME)
-            if (sameFingerprintInLast3 || navigationDuringRecovery) {
+                proposedActions.any { it == ActionType.UI_BACK || it == ActionType.UI_HOME }
+            if (sameFingerprintInLast3 || navigationDuringRecovery || homeWithoutRequest || backWouldLeaveHost) {
                 pendingPlanQueue.clear()
                 consecutiveRecoveryTurns++
-                val reason = if (navigationDuringRecovery) "Back or Home was proposed during recovery."
-                    else "The previous action already ran on the unchanged screen."
+                val reason = when {
+                    homeWithoutRequest -> "The user did not explicitly request the home screen."
+                    backWouldLeaveHost -> "Back from SilentExec could exit the task."
+                    navigationDuringRecovery -> "Back or Home was proposed during recovery."
+                    else -> "The previous action already ran on the unchanged screen."
+                }
                 stepHistory.add("Step $step: blocked unsafe recovery proposal")
                 if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
                     onEvent(AgentTraceEvent.Failed(
@@ -921,6 +933,15 @@ class AgentOrchestrator(
             val doubled = (measuredAvgInferMs.coerceAtLeast(0L)) * 2L
             return maxOf(DEFAULT_STEP_TIMEOUT_MS, doubled).coerceAtMost(MAX_STEP_TIMEOUT_MS)
         }
+
+        private val EXPLICIT_HOME_GOAL = Regex(
+            """(?:(?:go|return)(?: back)? (?:to )?(?:the )?home(?: screen)?|(?:press|tap) (?:the )?home button|(?:ارجع|عد|اذهب|انتقل) (?:إلى |الى )?(?:الشاشة الرئيسية|الصفحة الرئيسية)|اضغط (?:على )?زر (?:الرئيسية|الصفحة الرئيسية))[.!؟]?""",
+            RegexOption.IGNORE_CASE
+        )
+        private val EXPLICIT_BACK_GOAL = Regex(
+            """(?:go back|(?:press|tap) (?:the )?back button|ارجع|ارجع للخلف|عد للخلف|اضغط (?:على )?زر الرجوع)[.!؟]?""",
+            RegexOption.IGNORE_CASE
+        )
 
         private val RECOVERY_STRATEGIES = listOf(
             "Recovery 1 (ACTION_CLICK): Pick an exact clickable node [id] from UI.",
