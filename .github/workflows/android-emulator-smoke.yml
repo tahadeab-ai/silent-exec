@@ -14,6 +14,19 @@ on:
       - 'android-agent/gradle/**'
       - android-agent/gradlew
   workflow_dispatch:
+    inputs:
+      wide_ui:
+        description: Capture a wider portrait layout
+        type: boolean
+        default: false
+      landscape_ui:
+        description: Capture a compact landscape-sized layout (instead of wider portrait)
+        type: boolean
+        default: false
+      scaled_composer:
+        description: Check the bilingual composer at 130% font scale
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -118,9 +131,9 @@ jobs:
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
         env:
-          RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') }}
-          RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') }}
-          RUN_SCALED_COMPOSER: ${{ contains(github.event.head_commit.message, '[android-scaled-composer-evidence]') }}
+          RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
+          RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
+          RUN_SCALED_COMPOSER: ${{ contains(github.event.head_commit.message, '[android-scaled-composer-evidence]') || inputs.scaled_composer == true }}
           RUN_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-evidence]') }}
           RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
         shell: bash
