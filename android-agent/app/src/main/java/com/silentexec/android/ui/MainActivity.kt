@@ -664,7 +664,7 @@ class MainActivity : AppCompatActivity() {
         )
         activeAgentJob?.cancel()
         val usesLocalModel = settings.inferenceSource == InferenceSource.OFFLINE
-        activeAgentJob = lifecycleScope.launch(Dispatchers.IO) {
+        val agentJob = lifecycleScope.launch(Dispatchers.IO) {
             var agentStarted = false
             val reportUnavailable = {
                 mainHandler.post {
@@ -698,6 +698,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        sessionVm.agentModelWork.track(agentJob)
+        activeAgentJob = agentJob
     }
 
     private fun handleAgentEvent(engine: AgentOrchestrator, event: AgentTraceEvent) {
@@ -1029,7 +1031,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun warnIfAgentBlocksAraReason(filename: String): Boolean {
+        if (!sessionVm.agentModelWork.blocksAraReasonSelection(filename, uiState.isRunning)) return false
+        val message = if (uiState.isArabic) {
+            "انتظر حتى ينتهي الوكيل أو يكتمل إيقافه قبل تحميل Ara-Reason."
+        } else {
+            "Wait for Agent to finish or stop before loading Ara-Reason."
+        }
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        return true
+    }
+
     private fun activateLocalModel(model: ModelCardState) {
+        if (warnIfAgentBlocksAraReason(model.release.filename)) return
         val file = modelDownloader.getModelFile(model.release.filename)
         settings.providerPreset = "LOCAL_GGUF"
         settings.inferenceSource = InferenceSource.OFFLINE
@@ -1140,6 +1154,10 @@ class MainActivity : AppCompatActivity() {
             }
             mainHandler.post {
                 res.onSuccess { dest ->
+                    if (warnIfAgentBlocksAraReason(dest.name)) {
+                        refreshModelsList()
+                        return@onSuccess
+                    }
                     settings.providerPreset = "LOCAL_GGUF"
                     settings.inferenceSource = InferenceSource.OFFLINE
                     settings.activeModelFile = dest.name
