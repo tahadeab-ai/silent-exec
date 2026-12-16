@@ -17,6 +17,8 @@ class PromptFormatterTest {
         val policy = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT
         assertFalse(policy.contains("value read from the UI"))
         assertTrue(policy.contains("action reply"))
+        assertTrue(policy.contains("read, report, or answer"))
+        assertFalse(policy.contains("only for a question"))
         assertTrue(policy.contains("open_app"))
         assertFalse(policy.contains("\"action\":\"wait\""))
         assertFalse(policy.contains("\"action\":\"web_fetch\""))
@@ -37,6 +39,9 @@ class PromptFormatterTest {
         assertTrue(prompt(emptySet()).contains("Current screen has no clickable elements. Do not tap."))
         assertTrue(prompt(emptySet()).contains("If the requested answer is visible, reply with that answer."))
         val readOnly = prompt(emptySet())
+        assertTrue(readOnly.contains("the JSON key \"target\" to the exact visible answer"))
+        assertFalse(readOnly.contains("\"action\":\"tap\""))
+        assertTrue(prompt(setOf(7)).contains("\"action\":\"tap\""))
         val uiPosition = readOnly.indexOf("2:Status ready(txt)")
         assertTrue(uiPosition >= 0)
         assertTrue(readOnly.indexOf("Next action: no tap.", uiPosition) > uiPosition)
