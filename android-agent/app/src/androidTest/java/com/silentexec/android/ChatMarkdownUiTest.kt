@@ -276,8 +276,10 @@ class ChatMarkdownUiTest {
             settings.inferenceSource = InferenceSource.OFFLINE
             settings.activeModelFile = missingModel
             TaskStateStore.save(context, saved)
+            assertEquals("Fixture must be saved before launching", saved, TaskStateStore.load(context))
+            // Start a fresh activity, not the emulator smoke activity or a prior test's task.
             val started = inst.startActivitySync(Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
             activity = started
             lateinit var vm: SilentExecSessionViewModel
             inst.runOnMainSync {
@@ -286,7 +288,10 @@ class ChatMarkdownUiTest {
                 vm.uiState.activeTab = AgentTab.CHAT
                 vm.uiState.isArabic = false
                 vm.chatState.isAgentMode = false
+                assertEquals("MainActivity must load the saved checkpoint", saved, vm.uiState.resumableTask)
+                assertTrue("The agent must be idle before Resume", !vm.uiState.isRunning)
             }
+            awaitText(inst, context.packageName, goal, waitForIdle = false)
             tap(inst, awaitTextButton(inst, context.packageName, "Resume"), sync = false)
             val deadline = SystemClock.uptimeMillis() + 10_000
             var sawMissingModel = false
@@ -1055,9 +1060,13 @@ private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo, sync: Boolea
     }
 }
 
-// Compose text buttons expose their label as text, not a content description.
-private fun awaitTextButton(inst: Instrumentation, packageName: String, label: String): AccessibilityNodeInfo =
-    awaitText(inst, packageName, label, exactAction = true, exactActionUsesText = true)
+// A text label can be on a child of the clickable Compose semantics node.
+private fun awaitTextButton(inst: Instrumentation, packageName: String, label: String): AccessibilityNodeInfo {
+    val named = awaitText(inst, packageName, label, waitForIdle = false, exactLabel = true)
+    return generateSequence(named) { it.parent }.firstOrNull {
+        it.packageName?.toString() == packageName && it.isClickable && it.isEnabled && it.isVisibleToUser
+    } ?: throw AssertionError("No enabled, visible button for $label")
+}
 
 private fun awaitAction(inst: Instrumentation, packageName: String, label: String): AccessibilityNodeInfo =
     awaitText(inst, packageName, label, exactAction = true)
@@ -1069,7 +1078,7 @@ private fun awaitText(
     exactAction: Boolean = false,
     waitForIdle: Boolean = !exactAction,
     scrollForward: Boolean = false,
-    exactActionUsesText: Boolean = false
+    exactLabel: Boolean = false
 ): AccessibilityNodeInfo {
     val ui = inst.uiAutomation
     val until = SystemClock.uptimeMillis() + 12_000L
@@ -1093,8 +1102,9 @@ private fun awaitText(
                     observed++
                     val description = node.contentDescription?.toString()
                     val matches = if (exactAction) {
-                        node.isClickable && node.isEnabled &&
-                            (description == expected || (exactActionUsesText && node.text?.toString() == expected))
+                        node.isClickable && node.isEnabled && description == expected
+                    } else if (exactLabel) {
+                        node.text?.toString() == expected || description == expected
                     } else {
                         node.text?.toString()?.contains(expected) == true || description?.contains(expected) == true
                     }
