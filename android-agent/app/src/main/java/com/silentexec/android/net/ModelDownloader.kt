@@ -2,6 +2,7 @@ package com.silentexec.android.net
 
 import android.content.Context
 import android.os.StatFs
+import com.silentexec.android.core.ModelCatalog
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -54,6 +55,7 @@ class ModelDownloader(
         const val DEFAULT_MODEL_FILENAME = "Qwen3.5-2B-Q4_K_M.gguf"
         const val BASE_RELEASE_URL = "https://github.com/tahadeab-ai/silent-exec/releases/download"
         const val STALE_PART_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
+        private val pinnedDownloads = ConcurrentHashMap.newKeySet<String>()
 
         fun resolveModelsDir(context: Context): File =
             resolveModelsDir(context.getExternalFilesDir(null), context.filesDir)
@@ -343,9 +345,59 @@ class ModelDownloader(
         }.getOrNull()
     }
 
+    /** Publish a named Ara-Reason import only after copying and checking a private staging file. */
+    fun importAraReasonModel(filename: String, openInput: () -> InputStream): File {
+        require(filename == File(filename).name && ModelCatalog.isAraReasonGguf(filename))
+        val target = getModelFile(filename)
+        val key = target.absolutePath
+        check(pinnedDownloads.add(key)) { "Model write already in progress: $filename" }
+        try {
+            check(!target.exists()) { "Model already installed: $filename. Import under a different Ara-Reason filename." }
+            val staged = File.createTempFile("ara-reason-import-", ".part", modelsDir)
+            try {
+                openInput().use { input -> staged.outputStream().use { output -> input.copyTo(output) } }
+                val isGguf = staged.inputStream().buffered().use { input ->
+                    input.read() == 0x47 && input.read() == 0x47 && input.read() == 0x55 && input.read() == 0x46
+                }
+                require(isGguf) { "Invalid GGUF file: $filename" }
+                if (filename.equals(ModelCatalog.ARA_REASON_FILENAME, ignoreCase = true)) {
+                    val catalog = ModelCatalog.ENTRIES.single { it.filename == ModelCatalog.ARA_REASON_FILENAME }
+                    require(staged.length() == catalog.sizeBytes &&
+                        computeSha256(staged).equals(catalog.expectedSha256, ignoreCase = true)
+                    ) { "Imported file does not match the catalog size and SHA-256: $filename" }
+                }
+                check(!target.exists() && staged.renameTo(target)) { "Could not install model: $filename" }
+                return target
+            } finally {
+                staged.delete()
+            }
+        } finally {
+            pinnedDownloads.remove(key)
+        }
+    }
+
+    fun isPinnedDownloadInProgress(filename: String): Boolean =
+        getModelFile(filename).absolutePath in pinnedDownloads
+
     fun downloadModelItemWithState(
         item: ModelReleaseItem,
         onStateUpdate: (DownloadState) -> Unit = {}
+    ): Result<File> {
+        if (item.expectedSha256 == null) return downloadModelItemInternal(item, onStateUpdate)
+        val key = getModelFile(item.filename).absolutePath
+        if (!pinnedDownloads.add(key)) {
+            return Result.failure(IllegalStateException("Model download already in progress: ${item.filename}"))
+        }
+        return try {
+            downloadModelItemInternal(item, onStateUpdate)
+        } finally {
+            pinnedDownloads.remove(key)
+        }
+    }
+
+    private fun downloadModelItemInternal(
+        item: ModelReleaseItem,
+        onStateUpdate: (DownloadState) -> Unit
     ): Result<File> {
         val targetFile = getModelFile(item.filename)
         val partFile = File(modelsDir, "${item.filename}.part")
@@ -360,7 +412,8 @@ class ModelDownloader(
         return runCatching {
             cleanupStalePartFiles()
 
-            val expectedHash: String? = item.checksumsUrl?.let { cUrl ->
+            val pinnedHash = item.expectedSha256
+            val expectedHash: String? = pinnedHash ?: item.checksumsUrl?.let { cUrl ->
                 runCatching {
                     val content = fetchString(cUrl)
                     parseExpectedSha256(content, item.filename)
@@ -368,9 +421,16 @@ class ModelDownloader(
             }
 
             val remoteMeta = headMetadataProvider?.invoke(item.downloadUrl) ?: fetchHeadMetadata(item.downloadUrl)
-            val authoritativeSize = remoteMeta?.contentLength?.takeIf { it > 0L } ?: 0L
+            val remoteSize = remoteMeta?.contentLength?.takeIf { it > 0L } ?: 0L
+            val authoritativeSize = if (pinnedHash != null) item.sizeBytes else remoteSize
 
-            if (expectedHash != null && targetFile.exists() && verifySha256(targetFile, expectedHash)) {
+            if (expectedHash != null && targetFile.exists() &&
+                (pinnedHash == null || targetFile.length() == authoritativeSize) &&
+                verifySha256(targetFile, expectedHash)
+            ) {
+                if (pinnedHash != null && cancelFlag.get()) {
+                    throw IllegalStateException("Download cancelled by user")
+                }
                 val size = targetFile.length()
                 onStateUpdate(DownloadState(size, size, 0.0, 0, DownloadStatus.COMPLETED))
                 return@runCatching targetFile
@@ -382,6 +442,10 @@ class ModelDownloader(
                     onStateUpdate(DownloadState(size, size, 0.0, 0, DownloadStatus.COMPLETED))
                     return@runCatching targetFile
                 }
+            }
+
+            if (pinnedHash != null && remoteSize > 0L && remoteSize != authoritativeSize) {
+                throw IllegalStateException("Published size changed for ${item.filename}: expected $authoritativeSize bytes, got $remoteSize bytes")
             }
 
             // If remote ETag changed since the partial file was started, reset .part cleanly
@@ -422,8 +486,13 @@ class ModelDownloader(
 
             if (expectedHash != null) {
                 onStateUpdate(DownloadState(partFile.length(), partFile.length(), 0.0, 0, DownloadStatus.VERIFYING))
-                if (!verifySha256(partFile, expectedHash)) {
-                    val computed = computeSha256(partFile)
+                val computed = computeSha256(partFile)
+                if (pinnedHash != null && cancelFlag.get()) {
+                    throw IllegalStateException("Download cancelled by user")
+                }
+                if (!computed.equals(expectedHash.trim(), ignoreCase = true) ||
+                    (pinnedHash != null && partFile.length() != authoritativeSize)
+                ) {
                     partFile.delete()
                     throw IllegalStateException("SHA256 mismatch for ${item.filename}: expected $expectedHash, got $computed")
                 }

@@ -1,6 +1,7 @@
 package com.silentexec.android.ui
 
 import androidx.lifecycle.ViewModel
+import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.nlp.LiteRtLmRuntime
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
@@ -8,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /**
@@ -46,6 +48,7 @@ class SilentExecSessionViewModel : ViewModel() {
 
     var activeEngine: AgentOrchestrator? = null
     var activeAgentJob: Job? = null
+    internal val agentModelWork = AgentModelWork()
     var activeChatJob: Job? = null
 
     internal var onClearedHookForTest: (() -> Unit)? = null
@@ -55,6 +58,7 @@ class SilentExecSessionViewModel : ViewModel() {
             activeAgentJob?.cancel()
             activeAgentJob = null
             activeEngine?.cancel()
+            llamaEngine.cancel()
             llamaEngine.unload()
             onClearedHookForTest?.invoke()
         }
@@ -64,4 +68,17 @@ class SilentExecSessionViewModel : ViewModel() {
         super.onCleared()
         handleActivityDestroy(isChangingConfigurations = false)
     }
+}
+
+/** The UI can hide a stopped task before its model-context cleanup finishes. */
+internal class AgentModelWork {
+    private val outstanding = ConcurrentHashMap.newKeySet<Job>()
+
+    fun track(job: Job) {
+        outstanding.add(job)
+        job.invokeOnCompletion { outstanding.remove(job) }
+    }
+
+    fun blocksAraReasonSelection(filename: String, agentRunning: Boolean): Boolean =
+        ModelCatalog.isAraReasonGguf(filename) && (agentRunning || outstanding.isNotEmpty())
 }
