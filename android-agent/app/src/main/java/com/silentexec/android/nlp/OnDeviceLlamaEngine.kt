@@ -3,6 +3,7 @@ package com.silentexec.android.nlp
 import android.app.ActivityManager
 import android.content.Context
 import com.silentexec.android.core.ActionCommand
+import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.core.CrashDiagnosticStore
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
@@ -256,6 +257,25 @@ class OnDeviceLlamaEngine(
 
     fun getConfiguredModelName(): String = configuredModelFile?.name.orEmpty()
 
+    @Volatile
+    private var loadedAraReasonFilename: String? = null
+
+    fun requiresAraReasonReload(filename: String): Boolean =
+        (loadedAraReasonFilename != null || ModelCatalog.isAraReasonGguf(filename)) &&
+            loadedAraReasonFilename != filename
+
+    private fun requireAgentCompatibleModel() {
+        check(loadedAraReasonFilename == null && !ModelCatalog.isAraReasonGguf(getConfiguredModelName())) {
+            "Ara-Reason is Chat only. Select another model for Agent."
+        }
+    }
+
+    @Synchronized
+    private fun generateAgentJson(prompt: String, grammar: String, maxTokens: Int): ByteArray {
+        requireAgentCompatibleModel()
+        return nativeGenerateJson(prompt, grammar, maxTokens)
+    }
+
     fun getEmbeddedChatTemplate(): String {
         if (!isNativeLoaded) return ""
         return runCatching { nativeGetChatTemplate() }.getOrDefault("")
@@ -457,6 +477,7 @@ class OnDeviceLlamaEngine(
             val ok = nativeLoadModelWithConfig(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId)
             cachedLoaded = ok
             if (ok) {
+                loadedAraReasonFilename = modelFile.name.takeIf(ModelCatalog::isAraReasonGguf)
                 val actualCtx = runCatching { nativeGetActiveCtx() }.getOrDefault(safeCtx)
                 if (actualCtx > 0) activeRuntimeCtx = actualCtx
                 CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loaded ${modelFile.name} OK (n_ctx=$actualCtx, kv=${kvQuant.label})")
@@ -512,6 +533,7 @@ class OnDeviceLlamaEngine(
         if (isNativeLoaded) {
             try {
                 nativeUnload()
+                loadedAraReasonFilename = null
                 CrashDiagnosticStore.recordEvent("LLAMA_UNLOAD", "Model unloaded")
             } catch (_: Throwable) {}
         }
@@ -565,6 +587,7 @@ class OnDeviceLlamaEngine(
         maxTokens: Int
     ): Result<ActionCommand> {
         return runCatching {
+            requireAgentCompatibleModel()
             ensureLoadedBlocking()
             checkAvailableRamOrThrow()
 
@@ -588,7 +611,7 @@ class OnDeviceLlamaEngine(
                 var rawOutput = try {
                     prependPrefilledBraceIfNeeded(
                         prompt,
-                        String(nativeGenerateJson(prompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
+                        String(generateAgentJson(prompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
                     )
                 } catch (t: Throwable) {
                     CrashDiagnosticStore.recordEvent("LLAMA_ERR", "nativeGenerateJson threw: ${t.message}")
@@ -602,7 +625,7 @@ class OnDeviceLlamaEngine(
                     rawOutput = try {
                         prependPrefilledBraceIfNeeded(
                             retryPrompt,
-                            String(nativeGenerateJson(retryPrompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
+                            String(generateAgentJson(retryPrompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
                         )
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل إعادة المحاولة للنموذج المحلي: ${t.message ?: "Unknown error"}", t)
@@ -615,7 +638,7 @@ class OnDeviceLlamaEngine(
                     val fallbackOutput = try {
                         prependPrefilledBraceIfNeeded(
                             prompt,
-                            String(nativeGenerateJson(prompt, "", effectiveMaxTokens), Charsets.UTF_8)
+                            String(generateAgentJson(prompt, "", effectiveMaxTokens), Charsets.UTF_8)
                         )
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل تشغيل النموذج المحلي بدون GBNF: ${t.message ?: "Unknown error"}", t)
@@ -644,6 +667,7 @@ class OnDeviceLlamaEngine(
         maxTokens: Int = 320
     ): Result<String> {
         return runCatching {
+            requireAgentCompatibleModel()
             ensureLoadedBlocking()
             checkAvailableRamOrThrow()
 
@@ -662,7 +686,7 @@ class OnDeviceLlamaEngine(
             val rawOutput = try {
                 prependPrefilledBraceIfNeeded(
                     prompt,
-                    String(nativeGenerateJson(prompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
+                    String(generateAgentJson(prompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
                 )
             } catch (t: Throwable) {
                 throw IllegalStateException("فشل تشغيل النموذج المحلي: ${t.message ?: "Unknown error"}", t)

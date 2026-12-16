@@ -51,6 +51,17 @@ data class HfRepoSummary(
 
 object ModelCatalog {
 
+    const val ARA_REASON_ID = "ara-reason-qwen3-1.7b-grpo"
+    const val ARA_REASON_FILENAME = "$ARA_REASON_ID-Q4_K_M.gguf"
+    const val ARA_REASON_CHAT_PROMPT =
+        "أنت مساعد ذكي متخصص في حل المسائل الرياضية. فكّر خطوة بخطوة باللغة العربية الفصحى الواضحة داخل الوسمين <think>...</think>، ثم اكتب الإجابة الرقمية النهائية فقط داخل الوسمين <answer>...</answer> دون أي نص إضافي بعدهما."
+
+    fun isAraReasonGguf(filename: String): Boolean {
+        val name = filename.trim()
+        return name.endsWith(".gguf", ignoreCase = true) &&
+            name.startsWith("$ARA_REASON_ID-", ignoreCase = true)
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     val ENTRIES: List<CatalogModelEntry> = listOf(
@@ -66,6 +77,18 @@ object ModelCatalog {
             badges = listOf("Arabic ✓", "Agent/JSON ★", "256K Context", "Non-Thinking"),
             description = "unsloth/Qwen3.5-2B • Recommended Default for Agent & Arabic • Non-thinking by default",
             isDefaultRecommended = true
+        ),
+        CatalogModelEntry(
+            id = ARA_REASON_ID,
+            displayName = "Ara-Reason Qwen3-1.7B GRPO (Arabic Math)",
+            repoId = "tahadhiab/$ARA_REASON_ID",
+            filename = ARA_REASON_FILENAME,
+            downloadUrl = "https://huggingface.co/tahadhiab/$ARA_REASON_ID/resolve/main/$ARA_REASON_FILENAME",
+            sizeBytes = 1_107_414_976L,
+            contextLength = 40_960,
+            ramTier = RamTier.RECOMMENDED,
+            badges = listOf("Arabic Math", "Chat Only", "Q4_K_M", "Apache-2.0"),
+            description = "tahadhiab/Ara-Reason • Offline Arabic mathematical reasoning in Chat; not for Agent"
         ),
         CatalogModelEntry(
             id = "lfm2.5-2.6b",

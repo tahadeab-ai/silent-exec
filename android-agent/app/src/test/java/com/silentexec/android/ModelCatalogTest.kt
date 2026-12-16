@@ -1,6 +1,8 @@
 package com.silentexec.android
 
 import com.silentexec.android.core.ModelCatalog
+import com.silentexec.android.nlp.OnDeviceLlamaEngine
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -9,8 +11,8 @@ import org.junit.Test
 class ModelCatalogTest {
 
     @Test
-    fun testAll9CatalogEntriesHaveValidHttpsGgufUrlsAndMetadata() {
-        assertEquals(11, ModelCatalog.ENTRIES.size)
+    fun testCatalogEntriesHaveValidHttpsGgufUrlsAndMetadata() {
+        assertEquals(12, ModelCatalog.ENTRIES.size)
         for (entry in ModelCatalog.ENTRIES) {
             assertTrue("Expected HTTPS URL for ${entry.id}", entry.downloadUrl.startsWith("https://huggingface.co/"))
             assertTrue(
@@ -25,6 +27,29 @@ class ModelCatalogTest {
         assertNotNull(ModelCatalog.findByFilename("gemma-4-E2B-it-Q4_K_M.gguf"))
         assertNotNull(ModelCatalog.findByFilename("Gemma3-1B-IT_multi-prefill-seq_q4_ekv4096.litertlm"))
         assertNotNull(ModelCatalog.findByFilename("Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm"))
+    }
+
+    @Test
+    fun araReasonHasVerifiedMetadataAndChatOnlyIdentity() {
+        val entry = requireNotNull(ModelCatalog.findByFilename("ara-reason-qwen3-1.7b-grpo-Q4_K_M.gguf"))
+        assertEquals("tahadhiab/ara-reason-qwen3-1.7b-grpo", entry.repoId)
+        assertEquals(1_107_414_976L, entry.sizeBytes)
+        assertTrue("Chat Only" in entry.badges)
+        assertTrue("Apache-2.0" in entry.badges)
+        assertTrue(ModelCatalog.isAraReasonGguf(entry.filename.uppercase()))
+        assertTrue(ModelCatalog.isAraReasonGguf("ara-reason-qwen3-1.7b-grpo-Q8_0.gguf"))
+        assertTrue(!ModelCatalog.isAraReasonGguf("Qwen3.5-2B-Q4_K_M.gguf"))
+        assertTrue(!ModelCatalog.isAraReasonGguf("ara-reason-qwen3-1.7b-grpo-Q4_K_M.gguf.bak"))
+    }
+
+    @Test
+    fun araReasonRejectsBothAgentInferencePathsBeforeLoadingWeights() {
+        val engine = OnDeviceLlamaEngine()
+        engine.setModelFile(File(ModelCatalog.ARA_REASON_FILENAME))
+        val action = engine.inferActionCommand("test", "", 64)
+        val plan = engine.inferPlanOrActionJson("test", "", 64)
+        assertTrue(action.exceptionOrNull()?.message.orEmpty().contains("Chat only"))
+        assertTrue(plan.exceptionOrNull()?.message.orEmpty().contains("Chat only"))
     }
 
     @Test

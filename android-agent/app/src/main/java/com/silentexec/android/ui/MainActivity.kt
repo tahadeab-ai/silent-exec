@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.core.content.ContextCompat
 import com.silentexec.android.BuildConfig
+import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.AttachmentExtractor
 import com.silentexec.android.core.AttachmentKind
@@ -584,9 +585,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isAraReasonChatSelected(): Boolean =
+        settings.inferenceSource == InferenceSource.OFFLINE &&
+            ModelCatalog.isAraReasonGguf(settings.activeModelFile)
+
+    private fun araReasonAgentBlockedMessage(): String = if (uiState.isArabic) {
+        "نموذج Ara-Reason مخصص للمحادثة فقط. اختر نموذجًا آخر لتشغيل الوكيل."
+    } else {
+        "Ara-Reason is for Chat only. Select another model to run Agent."
+    }
+
     private fun runAgentGoal(goal: String) {
         val clean = goal.trim()
         if (clean.isEmpty()) return
+        if (isAraReasonChatSelected()) {
+            Toast.makeText(this, araReasonAgentBlockedMessage(), Toast.LENGTH_LONG).show()
+            return
+        }
         if (chatState.pendingAttachments.isNotEmpty()) {
             val notice = if (uiState.isArabic) {
                 "المرفقات لم تُرسل. استخدم وضع المحادثة لتحليلها، أو أزلها قبل تشغيل الوكيل."
@@ -1021,6 +1036,11 @@ class MainActivity : AppCompatActivity() {
         }
         val file = OnDeviceLlamaEngine.resolveCanonicalModelFile(this, settings.activeModelFile)
         val runtimeType = ModelRuntimeType.fromFilename(settings.activeModelFile)
+        if (runtimeType == ModelRuntimeType.LLAMA_CPP &&
+            llamaEngine.isLoaded() && llamaEngine.requiresAraReasonReload(file.name)
+        ) {
+            llamaEngine.unload()
+        }
         if (runtimeType == ModelRuntimeType.LITERT_LM) {
             if (liteRtLmRuntime.isLoaded()) return true
             if (!file.exists()) return false
@@ -1223,6 +1243,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runAgentJsonDiagnosticTest() {
+        if (isAraReasonChatSelected()) {
+            uiState.diagnosticReportPreview = araReasonAgentBlockedMessage()
+            return
+        }
         uiState.diagnosticReportPreview = if (uiState.isArabic) {
             "جارٍ تشغيل اختبار JSON للوكيل..."
         } else {
@@ -1499,6 +1523,12 @@ class MainActivity : AppCompatActivity() {
         val clean = userText.trim()
         if (clean.isEmpty() && chatState.pendingAttachments.isEmpty()) return
         if (chatState.isAgentMode) {
+            if (isAraReasonChatSelected()) {
+                chatState.isAgentMode = false
+                if (chatState.composerText.isBlank()) chatState.composerText = userText
+                Toast.makeText(this, araReasonAgentBlockedMessage(), Toast.LENGTH_LONG).show()
+                return
+            }
             if (clean.isNotEmpty()) {
                 chatState.messages.add(ChatMessage(role = ChatRole.USER, content = clean))
                 persistCurrentChatSession()
@@ -1621,8 +1651,16 @@ class MainActivity : AppCompatActivity() {
             .filter { it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT }
             .map { (if (it.role == ChatRole.USER) "user" else "assistant") to it.content }
 
-        val baseSystemPrompt = settings.chatSystemPrompt.ifBlank { AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT }
-        val skillsSummary = SkillRegistry.formatEnabledSkillsPromptSummary()
+        val araReasonChat = activeRuntime.runtimeType == ModelRuntimeType.LLAMA_CPP && isAraReasonChatSelected()
+        val configuredPrompt = settings.chatSystemPrompt
+        val baseSystemPrompt = if (araReasonChat &&
+            (configuredPrompt.isBlank() || configuredPrompt == AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT)
+        ) {
+            ModelCatalog.ARA_REASON_CHAT_PROMPT
+        } else {
+            configuredPrompt.ifBlank { AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT }
+        }
+        val skillsSummary = if (araReasonChat) "" else SkillRegistry.formatEnabledSkillsPromptSummary()
         val systemPrompt = if (skillsSummary.isNotBlank()) "$baseSystemPrompt\n$skillsSummary" else baseSystemPrompt
         val contextLimit = settings.contextWindowSize
         val maxOut = settings.maxOutputTokens
@@ -1658,7 +1696,10 @@ class MainActivity : AppCompatActivity() {
             var thinkDurationSec: Double? = null
             var tokenCount = 0
             val rawBuffer = StringBuilder()
-            val thinkParser = ThinkStreamParser(stripUntaggedMonologue = !settings.thinkingModeEnabled)
+            val thinkParser = ThinkStreamParser(
+                stripUntaggedMonologue = !araReasonChat && !settings.thinkingModeEnabled,
+                unwrapAnswerTag = araReasonChat
+            )
 
             val engineLabel = when (activeRuntime.runtimeType) {
                 ModelRuntimeType.REMOTE_OPENAI -> "Cloud ($providerPreset)"
@@ -1758,7 +1799,7 @@ class MainActivity : AppCompatActivity() {
                     systemPrompt = systemPrompt,
                     history = priorHistoryPairs,
                     currentUserQuery = userText,
-                    enableThinking = settings.thinkingModeEnabled,
+                    enableThinking = araReasonChat || settings.thinkingModeEnabled,
                     contextLimitTokens = minOf(contextLimit, activeCtx)
                 )
                 llamaEngine.generateChatStream(
@@ -1784,9 +1825,9 @@ class MainActivity : AppCompatActivity() {
                 result.fold(
                     onSuccess = { fullText ->
                         val finalRaw = rawBuffer.toString().ifBlank { fullText }
-                        val finalParsed = ThinkStreamParser.parse(finalRaw)
+                        val finalParsed = ThinkStreamParser.parse(finalRaw, unwrapAnswerTag = araReasonChat)
                         val finalAnswer = finalParsed.answerContent.ifBlank {
-                            if (finalParsed.reasoningContent.isBlank()) finalRaw else ""
+                            if (!araReasonChat && finalParsed.reasoningContent.isBlank()) finalRaw else ""
                         }
                         if (idx >= 0) {
                             chatState.messages[idx] = chatState.messages[idx].copy(
