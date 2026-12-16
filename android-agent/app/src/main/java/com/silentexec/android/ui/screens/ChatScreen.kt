@@ -580,7 +580,7 @@ fun ChatScreen(
 
         // Resumable Interrupted Task Banner
         val resumable = agentState.resumableTask
-        if (resumable != null) {
+        if (resumable != null && !agentState.isRunning) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),

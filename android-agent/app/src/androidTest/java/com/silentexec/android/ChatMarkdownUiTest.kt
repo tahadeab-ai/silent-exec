@@ -27,7 +27,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import com.silentexec.android.core.AgentWorkingMemory
 import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.ChatAttachment
 import com.silentexec.android.core.InferenceSource
@@ -254,6 +257,57 @@ class ChatMarkdownUiTest {
             }
         } finally {
             inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
+    fun interruptedTaskSurvivesMissingLocalModelOnResume() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val settings = AppSettings(context)
+        val oldSource = settings.inferenceSource
+        val oldModel = settings.activeModelFile
+        val oldTask = TaskStateStore.load(context)
+        val goal = "Synthetic interrupted task"
+        val saved = PersistedTaskState(goal, AgentWorkingMemory(goal), stepHistory = listOf("synthetic step"))
+        val missingModel = "test-missing-" + java.util.UUID.randomUUID() + ".litertlm"
+        var activity: MainActivity? = null
+        try {
+            settings.inferenceSource = InferenceSource.OFFLINE
+            settings.activeModelFile = missingModel
+            TaskStateStore.save(context, saved)
+            val started = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            activity = started
+            lateinit var vm: SilentExecSessionViewModel
+            inst.runOnMainSync {
+                vm = ViewModelProvider(started)[SilentExecSessionViewModel::class.java]
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.uiState.isArabic = false
+                vm.chatState.isAgentMode = false
+            }
+            tap(inst, awaitAction(inst, context.packageName, "Resume"), sync = false)
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            var sawMissingModel = false
+            while (!sawMissingModel && SystemClock.uptimeMillis() < deadline) {
+                inst.runOnMainSync {
+                    sawMissingModel = !vm.uiState.isRunning && vm.uiState.traceItems.any {
+                        it is com.silentexec.android.ui.TraceItem.Error &&
+                            it.message == "The local model could not be loaded. Choose a compatible model in Models."
+                    }
+                }
+                if (!sawMissingModel) SystemClock.sleep(100)
+            }
+            assertTrue("Resume must reach the missing model failure", sawMissingModel)
+            assertEquals("A failed model preparation must retain the saved checkpoint",
+                saved, TaskStateStore.load(context))
+            awaitAction(inst, context.packageName, "Resume")
+        } finally {
+            inst.runOnMainSync { activity?.finish() }
+            settings.inferenceSource = oldSource
+            settings.activeModelFile = oldModel
+            if (oldTask == null) TaskStateStore.clear(context) else TaskStateStore.save(context, oldTask)
         }
     }
 

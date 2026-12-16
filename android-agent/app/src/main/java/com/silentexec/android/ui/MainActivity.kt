@@ -64,6 +64,7 @@ import com.silentexec.android.exec.ActionExecutionResult
 import com.silentexec.android.core.PerformanceMetrics
 import com.silentexec.android.core.SkillManifest
 import com.silentexec.android.core.SkillRegistry
+import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.core.TokenBatcher
@@ -371,14 +372,9 @@ class MainActivity : AppCompatActivity() {
                         }
                     },
                     onResumeInterruptedTask = {
-                        val saved = uiState.resumableTask
-                        if (saved != null) {
-                            if (!isAraReasonChatSelected()) {
-                                uiState.resumableTask = null
-                                TaskStateStore.clear(this)
-                            }
-                            runAgentGoal(saved.goal)
-                        }
+                        // Keep the old checkpoint until the resumed run writes a new
+                        // one or completes. Admission and model loading can fail.
+                        uiState.resumableTask?.let { runAgentGoal(it.goal, resumedTask = it) }
                     },
                     onDismissResumableTask = {
                         uiState.resumableTask = null
@@ -605,7 +601,7 @@ class MainActivity : AppCompatActivity() {
         "Ara-Reason is for Chat only. Select another model to run Agent."
     }
 
-    private fun runAgentGoal(goal: String) {
+    private fun runAgentGoal(goal: String, resumedTask: PersistedTaskState? = null) {
         val clean = goal.trim()
         if (clean.isEmpty()) return
         if (isAraReasonChatSelected()) {
@@ -683,7 +679,7 @@ class MainActivity : AppCompatActivity() {
                     run = {
                         agentStarted = true
                         engine.run(clean) { event ->
-                            mainHandler.post { handleAgentEvent(engine, event) }
+                            mainHandler.post { handleAgentEvent(engine, event, resumedTask) }
                         }
                     }
                 )
@@ -703,7 +699,11 @@ class MainActivity : AppCompatActivity() {
         activeAgentJob = agentJob
     }
 
-    private fun handleAgentEvent(engine: AgentOrchestrator, event: AgentTraceEvent) {
+    private fun handleAgentEvent(
+        engine: AgentOrchestrator,
+        event: AgentTraceEvent,
+        resumedTask: PersistedTaskState? = null
+    ) {
         // Callbacks queued before Stop must not reopen prompts or finish a later run.
         if (activeEngine !== engine) return
         when (event) {
@@ -822,6 +822,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             is AgentTraceEvent.Finished -> {
+                if (resumedTask != null && uiState.resumableTask === resumedTask) {
+                    // The orchestrator owns clearing the persisted checkpoint.
+                    uiState.resumableTask = null
+                }
                 activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null

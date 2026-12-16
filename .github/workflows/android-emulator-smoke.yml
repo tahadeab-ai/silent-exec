@@ -399,7 +399,7 @@ jobs:
             -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest,com.silentexec.android.ModelRemovalUiTest,com.silentexec.android.LauncherIconTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
           # Keep the exact suite size and named regression coverage checked.
-          if ! grep -Fx 'OK (42 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
+          if ! grep -Fx 'OK (43 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
             echo "::error::Expected all 42 Android instrumentation tests to complete and pass."
             exit 1
           fi
