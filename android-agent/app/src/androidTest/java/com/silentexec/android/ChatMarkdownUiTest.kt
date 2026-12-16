@@ -287,7 +287,7 @@ class ChatMarkdownUiTest {
                 vm.uiState.isArabic = false
                 vm.chatState.isAgentMode = false
             }
-            tap(inst, awaitAction(inst, context.packageName, "Resume"), sync = false)
+            tap(inst, awaitTextButton(inst, context.packageName, "Resume"), sync = false)
             val deadline = SystemClock.uptimeMillis() + 10_000
             var sawMissingModel = false
             while (!sawMissingModel && SystemClock.uptimeMillis() < deadline) {
@@ -302,7 +302,7 @@ class ChatMarkdownUiTest {
             assertTrue("Resume must reach the missing model failure", sawMissingModel)
             assertEquals("A failed model preparation must retain the saved checkpoint",
                 saved, TaskStateStore.load(context))
-            awaitAction(inst, context.packageName, "Resume")
+            awaitTextButton(inst, context.packageName, "Resume")
         } finally {
             inst.runOnMainSync { activity?.finish() }
             settings.inferenceSource = oldSource
@@ -1055,6 +1055,10 @@ private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo, sync: Boolea
     }
 }
 
+// Compose text buttons expose their label as text, not a content description.
+private fun awaitTextButton(inst: Instrumentation, packageName: String, label: String): AccessibilityNodeInfo =
+    awaitText(inst, packageName, label, exactAction = true, exactActionUsesText = true)
+
 private fun awaitAction(inst: Instrumentation, packageName: String, label: String): AccessibilityNodeInfo =
     awaitText(inst, packageName, label, exactAction = true)
 
@@ -1064,7 +1068,8 @@ private fun awaitText(
     expected: String,
     exactAction: Boolean = false,
     waitForIdle: Boolean = !exactAction,
-    scrollForward: Boolean = false
+    scrollForward: Boolean = false,
+    exactActionUsesText: Boolean = false
 ): AccessibilityNodeInfo {
     val ui = inst.uiAutomation
     val until = SystemClock.uptimeMillis() + 12_000L
@@ -1088,7 +1093,8 @@ private fun awaitText(
                     observed++
                     val description = node.contentDescription?.toString()
                     val matches = if (exactAction) {
-                        node.isClickable && node.isEnabled && description == expected
+                        node.isClickable && node.isEnabled &&
+                            (description == expected || (exactActionUsesText && node.text?.toString() == expected))
                     } else {
                         node.text?.toString()?.contains(expected) == true || description?.contains(expected) == true
                     }
