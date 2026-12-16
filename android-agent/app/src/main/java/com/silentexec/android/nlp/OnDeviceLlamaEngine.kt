@@ -216,8 +216,13 @@ class OnDeviceLlamaEngine(
         appContext = context?.applicationContext ?: context
     }
 
-    external fun nativeLoadModel(modelPath: String, threads: Int): Boolean
-    external fun nativeLoadModelWithConfig(modelPath: String, threads: Int, nCtx: Int, kvQuantMode: Int): Boolean
+    private external fun nativeLoadClassifiedModel(
+        modelPath: String,
+        threads: Int,
+        nCtx: Int,
+        kvQuantMode: Int,
+        araReason: Boolean
+    ): Boolean
     external fun nativeGetModelTrainCtx(): Int
     external fun nativeGetActiveCtx(): Int
     external fun nativeGetChatTemplate(): String
@@ -474,10 +479,13 @@ class OnDeviceLlamaEngine(
         CrashDiagnosticStore.updateRuntimeSnapshot(activeModel = modelFile.name)
         CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loading ${modelFile.name} (threads=$threads, n_ctx=$safeCtx, kv=${kvQuant.label})")
         return try {
-            val ok = nativeLoadModelWithConfig(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId)
+            // Bind the catalog's classification to this native load; the runtime retains it
+            // under its process-wide model lock for both Chat and Agent admission.
+            val araReason = ModelCatalog.isAraReasonGguf(modelFile.name)
+            val ok = nativeLoadClassifiedModel(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId, araReason)
             cachedLoaded = ok
             if (ok) {
-                loadedAraReasonFilename = modelFile.name.takeIf(ModelCatalog::isAraReasonGguf)
+                loadedAraReasonFilename = modelFile.name.takeIf { araReason }
                 val actualCtx = runCatching { nativeGetActiveCtx() }.getOrDefault(safeCtx)
                 if (actualCtx > 0) activeRuntimeCtx = actualCtx
                 CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loaded ${modelFile.name} OK (n_ctx=$actualCtx, kv=${kvQuant.label})")

@@ -30,17 +30,6 @@ static std::string g_last_error;
 // Protected by g_llama_mutex, like the loaded model itself.
 static bool g_loaded_ara_reason = false;
 
-static bool is_ara_reason_gguf(const std::string& path) {
-    auto filename = path.substr(path.find_last_of('/') + 1);
-    std::transform(filename.begin(), filename.end(), filename.begin(), [](unsigned char c) {
-        return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : static_cast<char>(c);
-    });
-    constexpr char extension[] = ".gguf";
-    return filename.rfind("ara-reason-qwen3-1.7b-grpo-", 0) == 0 &&
-        filename.size() >= sizeof(extension) - 1 &&
-        filename.compare(filename.size() - (sizeof(extension) - 1), sizeof(extension) - 1, extension) == 0;
-}
-
 static void clear_kv_cache_locked() {
     g_cached_tokens.clear();
     if (g_ctx != nullptr) {
@@ -122,7 +111,8 @@ static jboolean load_model_internal(
     jstring model_path,
     jint threads,
     jint n_ctx,
-    jint kv_quant_mode
+    jint kv_quant_mode,
+    jboolean ara_reason
 ) {
     if (env == nullptr || model_path == nullptr) {
         std::lock_guard<std::mutex> lock(g_llama_mutex);
@@ -198,7 +188,7 @@ static jboolean load_model_internal(
 
     const uint32_t loaded_ctx = llama_n_ctx(g_ctx);
     g_active_ctx.store(static_cast<int>(loaded_ctx));
-    g_loaded_ara_reason = is_ara_reason_gguf(path_str);
+    g_loaded_ara_reason = ara_reason == JNI_TRUE;
     g_is_loaded.store(true);
     LOGI("Model loaded successfully (n_ctx=%u, n_batch=256, n_threads=%d, kv_mode=%d)",
          loaded_ctx, safe_threads, kv_quant_mode);
@@ -208,25 +198,16 @@ static jboolean load_model_internal(
 extern "C" {
 
 JNIEXPORT jboolean JNICALL
-Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeLoadModel(
-    JNIEnv* env,
-    jobject /* this */,
-    jstring model_path,
-    jint threads
-) {
-    return load_model_internal(env, model_path, threads, 2048, 1);
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeLoadModelWithConfig(
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeLoadClassifiedModel(
     JNIEnv* env,
     jobject /* this */,
     jstring model_path,
     jint threads,
     jint n_ctx,
-    jint kv_quant_mode
+    jint kv_quant_mode,
+    jboolean ara_reason
 ) {
-    return load_model_internal(env, model_path, threads, n_ctx, kv_quant_mode);
+    return load_model_internal(env, model_path, threads, n_ctx, kv_quant_mode, ara_reason);
 }
 
 JNIEXPORT jint JNICALL

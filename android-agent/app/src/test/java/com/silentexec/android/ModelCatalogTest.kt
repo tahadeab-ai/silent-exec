@@ -44,12 +44,19 @@ class ModelCatalogTest {
 
     @Test
     fun araReasonRejectsBothAgentInferencePathsBeforeLoadingWeights() {
+        val filenames = listOf(
+            ModelCatalog.ARA_REASON_FILENAME,
+            ModelCatalog.ARA_REASON_FILENAME.replace("reason", "rea\u017Fon")
+        )
         val engine = OnDeviceLlamaEngine()
-        engine.setModelFile(File(ModelCatalog.ARA_REASON_FILENAME))
-        val action = engine.inferActionCommand("test", "", 64)
-        val plan = engine.inferPlanOrActionJson("test", "", 64)
-        assertTrue(action.exceptionOrNull()?.message.orEmpty().contains("Chat only"))
-        assertTrue(plan.exceptionOrNull()?.message.orEmpty().contains("Chat only"))
+        for (filename in filenames) {
+            assertTrue(ModelCatalog.isAraReasonGguf(filename))
+            engine.setModelFile(File(filename))
+            val action = engine.inferActionCommand("test", "", 64)
+            val plan = engine.inferPlanOrActionJson("test", "", 64)
+            assertTrue(action.exceptionOrNull()?.message.orEmpty().contains("Chat only"))
+            assertTrue(plan.exceptionOrNull()?.message.orEmpty().contains("Chat only"))
+        }
     }
 
     @Test
