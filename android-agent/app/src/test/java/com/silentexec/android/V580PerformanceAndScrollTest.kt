@@ -85,8 +85,7 @@ class V580PerformanceAndScrollTest {
 
     @Test
     fun testC_performanceMetricsAggregationAndDiagnosticReport() {
-        PerformanceMetrics.markAppOnCreate(nowMs = 1000L)
-        PerformanceMetrics.markFirstFrameDrawn(nowMs = 1280L)
+        PerformanceMetrics.recordFirstActivityPreDraw(startUptimeMs = 1000L, preDrawUptimeMs = 1280L)
         assertEquals(280L, PerformanceMetrics.appStartupMs)
 
         PerformanceMetrics.recordModelLoadMs(1450L, "qwen3-1.7b.gguf")
