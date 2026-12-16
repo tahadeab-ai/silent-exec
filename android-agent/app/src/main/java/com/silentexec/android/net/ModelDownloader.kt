@@ -360,7 +360,8 @@ class ModelDownloader(
         return runCatching {
             cleanupStalePartFiles()
 
-            val expectedHash: String? = item.checksumsUrl?.let { cUrl ->
+            val pinnedHash = item.expectedSha256
+            val expectedHash: String? = pinnedHash ?: item.checksumsUrl?.let { cUrl ->
                 runCatching {
                     val content = fetchString(cUrl)
                     parseExpectedSha256(content, item.filename)
@@ -368,9 +369,13 @@ class ModelDownloader(
             }
 
             val remoteMeta = headMetadataProvider?.invoke(item.downloadUrl) ?: fetchHeadMetadata(item.downloadUrl)
-            val authoritativeSize = remoteMeta?.contentLength?.takeIf { it > 0L } ?: 0L
+            val remoteSize = remoteMeta?.contentLength?.takeIf { it > 0L } ?: 0L
+            val authoritativeSize = if (pinnedHash != null) item.sizeBytes else remoteSize
 
-            if (expectedHash != null && targetFile.exists() && verifySha256(targetFile, expectedHash)) {
+            if (expectedHash != null && targetFile.exists() &&
+                (pinnedHash == null || targetFile.length() == authoritativeSize) &&
+                verifySha256(targetFile, expectedHash)
+            ) {
                 val size = targetFile.length()
                 onStateUpdate(DownloadState(size, size, 0.0, 0, DownloadStatus.COMPLETED))
                 return@runCatching targetFile
@@ -382,6 +387,10 @@ class ModelDownloader(
                     onStateUpdate(DownloadState(size, size, 0.0, 0, DownloadStatus.COMPLETED))
                     return@runCatching targetFile
                 }
+            }
+
+            if (pinnedHash != null && remoteSize > 0L && remoteSize != authoritativeSize) {
+                throw IllegalStateException("Published size changed for ${item.filename}: expected $authoritativeSize bytes, got $remoteSize bytes")
             }
 
             // If remote ETag changed since the partial file was started, reset .part cleanly
@@ -422,8 +431,10 @@ class ModelDownloader(
 
             if (expectedHash != null) {
                 onStateUpdate(DownloadState(partFile.length(), partFile.length(), 0.0, 0, DownloadStatus.VERIFYING))
-                if (!verifySha256(partFile, expectedHash)) {
-                    val computed = computeSha256(partFile)
+                val computed = computeSha256(partFile)
+                if (!computed.equals(expectedHash.trim(), ignoreCase = true) ||
+                    (pinnedHash != null && partFile.length() != authoritativeSize)
+                ) {
                     partFile.delete()
                     throw IllegalStateException("SHA256 mismatch for ${item.filename}: expected $expectedHash, got $computed")
                 }

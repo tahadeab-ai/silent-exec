@@ -24,14 +24,15 @@ data class CatalogModelEntry(
     val repoId: String,
     val filename: String,
     val downloadUrl: String,
-    /** Advisory catalog estimate; authoritative byte length comes from HTTP HEAD Content-Length. */
+    /** Exact for entries with a pinned digest; advisory for other entries. */
     val sizeBytes: Long,
     val contextLength: Int,
     val ramTier: RamTier,
     val badges: List<String>,
     val description: String,
     val isDefaultRecommended: Boolean = false,
-    val runtimeType: ModelRuntimeType = ModelRuntimeType.LLAMA_CPP
+    val runtimeType: ModelRuntimeType = ModelRuntimeType.LLAMA_CPP,
+    val expectedSha256: String? = null
 ) {
     fun toModelReleaseItem(): ModelReleaseItem = ModelReleaseItem(
         tag = "curated-edge",
@@ -39,7 +40,8 @@ data class CatalogModelEntry(
         sizeBytes = sizeBytes,
         downloadUrl = downloadUrl,
         checksumsUrl = null,
-        description = description
+        description = description,
+        expectedSha256 = expectedSha256
     )
 }
 
@@ -85,6 +87,8 @@ object ModelCatalog {
             filename = ARA_REASON_FILENAME,
             downloadUrl = "https://huggingface.co/tahadhiab/$ARA_REASON_ID/resolve/main/$ARA_REASON_FILENAME",
             sizeBytes = 1_107_414_976L,
+            // Git LFS SHA-256 at Hub revision 26522314c31617e73bfea4babb7912aefdad8103.
+            expectedSha256 = "eaf357f0109f9562a8a23e2d251840d18648c816332f0854adacb36d0d987094",
             contextLength = 40_960,
             ramTier = RamTier.RECOMMENDED,
             badges = listOf("Arabic Math", "Chat Only", "Q4_K_M", "Apache-2.0"),

@@ -34,6 +34,11 @@ class ModelCatalogTest {
         val entry = requireNotNull(ModelCatalog.findByFilename("ara-reason-qwen3-1.7b-grpo-Q4_K_M.gguf"))
         assertEquals("tahadhiab/ara-reason-qwen3-1.7b-grpo", entry.repoId)
         assertEquals(1_107_414_976L, entry.sizeBytes)
+        assertEquals(
+            "eaf357f0109f9562a8a23e2d251840d18648c816332f0854adacb36d0d987094",
+            entry.toModelReleaseItem().expectedSha256
+        )
+        assertTrue(ModelCatalog.ENTRIES.filterNot { it.id == entry.id }.all { it.expectedSha256 == null })
         assertTrue("Chat Only" in entry.badges)
         assertTrue("Apache-2.0" in entry.badges)
         assertTrue(ModelCatalog.isAraReasonGguf(entry.filename.uppercase()))

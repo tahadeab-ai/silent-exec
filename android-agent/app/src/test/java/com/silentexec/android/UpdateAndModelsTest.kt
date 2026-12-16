@@ -22,6 +22,34 @@ class UpdateAndModelsTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    @Test
+    fun pinnedDownloadRejectsSameSizeCorruptionBeforeReplacingTarget() {
+        val dir = tempFolder.newFolder()
+        val target = File(dir, "fixture.gguf").apply { writeText("bad1") }
+        val part = File(dir, "fixture.gguf.part").apply { writeText("bad2") }
+        val downloader = ModelDownloader(
+            dir,
+            headMetadataProvider = { com.silentexec.android.net.RemoteModelMetadata(4) }
+        )
+        val item = ModelReleaseItem(
+            tag = "fixture",
+            filename = target.name,
+            sizeBytes = 4,
+            downloadUrl = "https://example.invalid/fixture.gguf",
+            checksumsUrl = null,
+            expectedSha256 = "770e607624d689265ca6c44884d0807d9b054d23c473c106c72be9de08b7376c"
+        )
+
+        val rejected = downloader.downloadModelItemWithState(item)
+        assertTrue(rejected.exceptionOrNull()?.message.orEmpty().contains("SHA256 mismatch"))
+        assertEquals("bad1", target.readText())
+        assertFalse(part.exists())
+
+        part.writeText("good")
+        assertEquals(target, downloader.downloadModelItemWithState(item).getOrThrow())
+        assertEquals("good", target.readText())
+    }
+
     private val sampleReleasesJson = """
     [
       {
