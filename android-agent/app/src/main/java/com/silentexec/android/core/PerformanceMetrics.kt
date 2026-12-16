@@ -16,7 +16,7 @@ data class AgentStepBreakdown(
 
 /**
  * Real 4-metric performance telemetry:
- * 1. appStartupMs (Application.onCreate -> first frame drawn)
+ * 1. appStartupMs (first MainActivity.onCreate to pre-draw, not Android TTID)
  * 2. modelLoadMs (local GGUF / LiteRT-LM load time)
  * 3. firstTokenMs (TTFT per response)
  * 4. agentStepMs (per-step observe + infer + act + verify breakdown)
@@ -24,9 +24,6 @@ data class AgentStepBreakdown(
 object PerformanceMetrics {
 
     private val lock = Any()
-
-    @Volatile
-    private var appOnCreateMs: Long = 0L
 
     @Volatile
     var appStartupMs: Long = 0L
@@ -47,16 +44,13 @@ object PerformanceMetrics {
     private val firstTokenSamples = mutableListOf<Long>()
     private val agentStepBreakdowns = mutableListOf<AgentStepBreakdown>()
 
-    fun markAppOnCreate(nowMs: Long = System.currentTimeMillis()) {
-        appOnCreateMs = nowMs
-    }
-
-    fun markFirstFrameDrawn(nowMs: Long = System.currentTimeMillis()) {
-        val start = appOnCreateMs
-        if (start > 0L && appStartupMs == 0L) {
-            appStartupMs = (nowMs - start).coerceAtLeast(1L)
-            CrashDiagnosticStore.recordEvent("PERF_STARTUP", "appStartupMs=${appStartupMs}ms")
+    internal fun recordFirstActivityPreDraw(startUptimeMs: Long, preDrawUptimeMs: Long) {
+        if (startUptimeMs < 0 || preDrawUptimeMs < startUptimeMs) return
+        val duration = synchronized(lock) {
+            if (appStartupMs != 0L) return
+            (preDrawUptimeMs - startUptimeMs).coerceAtLeast(1L).also { appStartupMs = it }
         }
+        CrashDiagnosticStore.recordEvent("PERF_STARTUP", "activityToPreDrawMs=${duration}ms")
     }
 
     fun recordAppStartupMs(ms: Long) {
@@ -164,7 +158,6 @@ object PerformanceMetrics {
     }
 
     fun reset() {
-        appOnCreateMs = 0L
         appStartupMs = 0L
         modelLoadMs = 0L
         lastLoadedModelName = ""

@@ -16,6 +16,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.setContent
+import androidx.core.view.OneShotPreDrawListener
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -218,6 +219,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val activityStartUptimeMs = android.os.SystemClock.uptimeMillis()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         activeInstance = this
@@ -250,7 +252,6 @@ class MainActivity : AppCompatActivity() {
         // Do NOT block main thread with disk I/O or SkillRegistry asset copy before first frame.
         setContent {
             androidx.compose.runtime.LaunchedEffect(Unit) {
-                PerformanceMetrics.markFirstFrameDrawn()
                 runCatching { reportFullyDrawn() }
             }
             SilentExecTheme(
@@ -384,6 +385,12 @@ class MainActivity : AppCompatActivity() {
                     onReadAloud = { text -> voiceController?.speak(text) }
                 )
             }
+        }
+        OneShotPreDrawListener.add(window.decorView) {
+            PerformanceMetrics.recordFirstActivityPreDraw(
+                activityStartUptimeMs,
+                android.os.SystemClock.uptimeMillis()
+            )
         }
 
         handleIncomingIntent(intent)
