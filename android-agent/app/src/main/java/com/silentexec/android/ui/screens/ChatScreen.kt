@@ -1,5 +1,7 @@
 package com.silentexec.android.ui.screens
 
+import com.silentexec.android.core.PersistedTaskState
+
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -173,8 +175,8 @@ fun ChatScreen(
     onSendAgentGoal: (String) -> Unit = {},
     onStopAgent: () -> Unit = {},
     onReadAloud: (String) -> Unit = {},
-    onResumeInterruptedTask: () -> Unit = {},
-    onDismissResumableTask: () -> Unit = {},
+    onResumeInterruptedTask: (PersistedTaskState) -> Unit = {},
+    onDismissResumableTask: (PersistedTaskState) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ar = agentState.isArabic
@@ -611,8 +613,8 @@ fun ChatScreen(
                     }
                     InterruptedTaskControls(
                         isArabic = ar,
-                        onResume = onResumeInterruptedTask,
-                        onDismiss = onDismissResumableTask
+                        onResume = { onResumeInterruptedTask(resumable) },
+                        onDismiss = { onDismissResumableTask(resumable) }
                     )
                 }
             }

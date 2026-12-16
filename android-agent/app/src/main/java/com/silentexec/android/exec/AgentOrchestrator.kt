@@ -125,15 +125,18 @@ class AgentOrchestrator(
     private val inferenceEngine: InferenceEngine? = null,
     private val runtimeEngine: ModelRuntimeEngine? = null,
     private val context: Context? = null,
-    private val approvalAwarePerformer: ((ActionCommand, ExecutionMode, Boolean) -> ActionExecutionResult)? = null
+    private val approvalAwarePerformer: ((ActionCommand, ExecutionMode, Boolean) -> ActionExecutionResult)? = null,
+    private val resumedCheckpoint: PersistedTaskState? = null
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
     @Volatile
     private var isCancelled: Boolean = false
 
+    private val checkpointLock = Any()
+
     fun cancel() {
-        isCancelled = true
+        synchronized(checkpointLock) { isCancelled = true }
         llamaEngine?.cancel()
     }
 
@@ -141,7 +144,7 @@ class AgentOrchestrator(
         goal: String,
         onEvent: (AgentTraceEvent) -> Unit
     ) {
-        isCancelled = false
+        if (isCancelled) return
         val cleanGoal = goal.trim()
         if (cleanGoal.isEmpty()) return
 
@@ -165,6 +168,16 @@ class AgentOrchestrator(
         // Enforce fast 4096 context for local llama.cpp before Step 1
         if (settings.inferenceSource == InferenceSource.OFFLINE) {
             llamaEngine?.ensureAgentContext4K()
+        }
+
+        var ownedCheckpoint = resumedCheckpoint
+        fun clearOwnedCheckpoint() {
+            val ctx = context ?: return
+            synchronized(checkpointLock) {
+                if (isCancelled) return
+                val checkpoint = ownedCheckpoint ?: return
+                TaskStateStore.clearIfCurrent(ctx, checkpoint)
+            }
         }
 
         val stepHistory = mutableListOf<String>()
@@ -248,7 +261,7 @@ class AgentOrchestrator(
             val rawOutput: String
             val proposed: ActionCommand
             if (whatsappOnly && beforeObs.packageName == "com.whatsapp" && settings.executionMode != ExecutionMode.DRY_RUN) {
-                context?.let { TaskStateStore.clear(it) }
+                clearOwnedCheckpoint()
                 onEvent(AgentTraceEvent.Finished("WhatsApp", step - 1, AgentCompletionSource.APP_VISIBLE))
                 return
             }
@@ -374,7 +387,7 @@ class AgentOrchestrator(
                     return
                 }
                 val summary = cmd.target?.takeIf { it.isNotBlank() } ?: thought
-                context?.let { TaskStateStore.clear(it) }
+                clearOwnedCheckpoint()
                 onEvent(AgentTraceEvent.Finished(summary, step, AgentCompletionSource.MODEL_REPORTED))
                 return
             }
@@ -398,7 +411,7 @@ class AgentOrchestrator(
                 when {
                     isCancelled -> onEvent(AgentTraceEvent.Cancelled)
                     res is ActionExecutionResult.Success && res.verified -> {
-                        context?.let { TaskStateStore.clear(it) }
+                        clearOwnedCheckpoint()
                         // Executor success confirms delivery, not the truth of the reply.
                         // Compressed observations can contain truncated labels and resource IDs;
                         // string equality alone is not proof that the user's goal was met.
@@ -432,14 +445,17 @@ class AgentOrchestrator(
 
             context?.let { ctx ->
                 workingMemory.scratchpad["last_step"] = "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""})"
-                TaskStateStore.save(
-                    ctx,
-                    PersistedTaskState(
+                synchronized(checkpointLock) {
+                    if (isCancelled) return@synchronized
+                    val checkpoint = PersistedTaskState(
                         goal = cleanGoal,
                         workingMemory = workingMemory,
-                        stepHistory = stepHistory.toList()
+                        stepHistory = stepHistory.toList(),
+                        checkpointId = java.util.UUID.randomUUID().toString()
                     )
-                )
+                    TaskStateStore.save(ctx, checkpoint)
+                    ownedCheckpoint = checkpoint
+                }
             }
 
             // Universal Action Fingerprint Loop-Breaker (last 3 steps across ALL actions)
@@ -563,7 +579,7 @@ class AgentOrchestrator(
             if (searchName != null) {
                 if (settings.executionMode == ExecutionMode.DRY_RUN ||
                     (execResult is ActionExecutionResult.Success && execResult.detail.startsWith("DRY_RUN"))) {
-                    context?.let { TaskStateStore.clear(it) }
+                    clearOwnedCheckpoint()
                     onEvent(AgentTraceEvent.Finished("WhatsApp · $searchName", step, AgentCompletionSource.LAUNCH_PREVIEW))
                     return
                 }
@@ -576,7 +592,7 @@ class AgentOrchestrator(
                         onEvent(AgentTraceEvent.Failed("Search screen changed", step = step))
                         return
                     }
-                    context?.let { TaskStateStore.clear(it) }
+                    clearOwnedCheckpoint()
                     onEvent(AgentTraceEvent.Finished(searchName, step, AgentCompletionSource.SEARCH_ENTERED))
                     return
                 }
@@ -594,7 +610,7 @@ class AgentOrchestrator(
                     onEvent(AgentTraceEvent.Failed("WhatsApp foreground not verified. " + execResult.toAgentActionResult().message, step = step))
                     return
                 }
-                context?.let { TaskStateStore.clear(it) }
+                clearOwnedCheckpoint()
                 return
             }
 

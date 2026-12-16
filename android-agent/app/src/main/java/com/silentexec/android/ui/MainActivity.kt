@@ -371,14 +371,21 @@ class MainActivity : AppCompatActivity() {
                             uiState.microphoneEnabled = true
                         }
                     },
-                    onResumeInterruptedTask = {
-                        // Keep the old checkpoint until the resumed run writes a new
-                        // one or completes. Admission and model loading can fail.
-                        uiState.resumableTask?.let { runAgentGoal(it.goal, resumedTask = it) }
+                    onResumeInterruptedTask = { shown ->
+                        if (!uiState.isRunning) {
+                            val current = TaskStateStore.load(this)
+                            uiState.resumableTask = current
+                            // Never launch a different goal than the one displayed.
+                            if (current != null && shown.isSameCheckpoint(current)) {
+                                runAgentGoal(current.goal, resumedTask = current)
+                            }
+                        }
                     },
-                    onDismissResumableTask = {
-                        uiState.resumableTask = null
-                        TaskStateStore.clear(this)
+                    onDismissResumableTask = { shown ->
+                        if (!uiState.isRunning) {
+                            TaskStateStore.clearIfCurrent(this, shown)
+                            uiState.resumableTask = TaskStateStore.load(this)
+                        }
                     },
                     onSaveBridgeConfig = {
                         settings.bridgeHost = uiState.bridgeHost.trim()
@@ -652,7 +659,8 @@ class MainActivity : AppCompatActivity() {
             },
             llamaEngine = llamaEngine,
             runtimeEngine = currentRuntime,
-            context = this
+            context = this,
+            resumedCheckpoint = resumedTask
         )
         activeEngine = engine
         overlayController.show(
@@ -679,7 +687,7 @@ class MainActivity : AppCompatActivity() {
                     run = {
                         agentStarted = true
                         engine.run(clean) { event ->
-                            mainHandler.post { handleAgentEvent(engine, event, resumedTask) }
+                            mainHandler.post { handleAgentEvent(engine, event) }
                         }
                     }
                 )
@@ -701,8 +709,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleAgentEvent(
         engine: AgentOrchestrator,
-        event: AgentTraceEvent,
-        resumedTask: PersistedTaskState? = null
+        event: AgentTraceEvent
     ) {
         // Callbacks queued before Stop must not reopen prompts or finish a later run.
         if (activeEngine !== engine) return
@@ -822,13 +829,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             is AgentTraceEvent.Finished -> {
-                if (resumedTask != null && uiState.resumableTask === resumedTask) {
-                    // The orchestrator owns clearing the persisted checkpoint.
-                    uiState.resumableTask = null
-                }
                 activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
+                uiState.resumableTask = TaskStateStore.load(this)
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
@@ -842,6 +846,7 @@ class MainActivity : AppCompatActivity() {
                 activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
+                uiState.resumableTask = TaskStateStore.load(this)
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
@@ -861,6 +866,7 @@ class MainActivity : AppCompatActivity() {
                 activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
+                uiState.resumableTask = TaskStateStore.load(this)
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
@@ -883,9 +889,11 @@ class MainActivity : AppCompatActivity() {
     private fun stopAgent(reason: String? = null) {
         val engine = activeEngine ?: return
         activeEngine = null
+        // cancel() fences off subsequent checkpoint writes before taking the snapshot.
         engine.cancel()
         activeAgentJob?.cancel()
         activeAgentJob = null
+        uiState.resumableTask = TaskStateStore.load(this)
         llamaEngine.cancel()
         stopThinkingTicker()
         uiState.activeTakeOverPrompt = null
@@ -1992,8 +2000,8 @@ private fun SilentExecApp(
     onRequestBatteryUnrestricted: () -> Unit,
     onRequestNotifications: () -> Unit,
     onRequestMicrophone: () -> Unit,
-    onResumeInterruptedTask: () -> Unit,
-    onDismissResumableTask: () -> Unit,
+    onResumeInterruptedTask: (PersistedTaskState) -> Unit,
+    onDismissResumableTask: (PersistedTaskState) -> Unit,
     onSaveBridgeConfig: () -> Unit,
     onCheckForUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,

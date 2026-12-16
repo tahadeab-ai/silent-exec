@@ -10,8 +10,12 @@ data class PersistedTaskState(
     val goal: String,
     val workingMemory: AgentWorkingMemory,
     val stepHistory: List<String> = emptyList(),
-    val updatedAtMs: Long = System.currentTimeMillis()
-)
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val checkpointId: String? = null
+) {
+    fun isSameCheckpoint(other: PersistedTaskState?): Boolean =
+        if (checkpointId != null) checkpointId == other?.checkpointId else this == other
+}
 
 /**
  * Resumable Task Persistence (inspired by ForrestGump618/mobile-agent MIT).
@@ -31,6 +35,7 @@ object TaskStateStore {
     @Volatile
     private var inMemoryFallback: String? = null
 
+    @Synchronized
     fun save(context: Context?, state: PersistedTaskState) {
         val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return
         inMemoryFallback = encoded
@@ -44,6 +49,7 @@ object TaskStateStore {
         }
     }
 
+    @Synchronized
     fun load(context: Context?): PersistedTaskState? {
         val raw = if (context != null) {
             runCatching {
@@ -57,6 +63,15 @@ object TaskStateStore {
         return runCatching { json.decodeFromString<PersistedTaskState>(raw) }.getOrNull()
     }
 
+    /** Only remove the checkpoint the caller owns, not an intervening save. */
+    @Synchronized
+    fun clearIfCurrent(context: Context?, expected: PersistedTaskState): Boolean {
+        if (!expected.isSameCheckpoint(load(context))) return false
+        clear(context)
+        return true
+    }
+
+    @Synchronized
     fun clear(context: Context?) {
         inMemoryFallback = null
         if (context != null) {

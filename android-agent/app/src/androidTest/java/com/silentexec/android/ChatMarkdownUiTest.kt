@@ -308,6 +308,22 @@ class ChatMarkdownUiTest {
             assertEquals("A failed model preparation must retain the saved checkpoint",
                 saved, TaskStateStore.load(context))
             awaitTextButton(inst, context.packageName, "Resume")
+
+            // An intervening save must not turn a tap on the old banner into a
+            // dismissal of the new task. Refresh the banner, then dismiss it explicitly.
+            val replacementGoal = "Newer synthetic checkpoint"
+            val replacement = PersistedTaskState(
+                replacementGoal, AgentWorkingMemory(replacementGoal), checkpointId = "replacement"
+            )
+            TaskStateStore.save(context, replacement)
+            tap(inst, awaitAction(inst, context.packageName, "Dismiss interrupted task"), sync = false)
+            awaitText(inst, context.packageName, replacementGoal, waitForIdle = false)
+            assertEquals("Stale Dismiss must not erase the replacement", replacement, TaskStateStore.load(context))
+            tap(inst, awaitAction(inst, context.packageName, "Dismiss interrupted task"))
+            inst.runOnMainSync {
+                assertEquals(null, vm.uiState.resumableTask)
+                assertEquals(null, TaskStateStore.load(context))
+            }
         } finally {
             inst.runOnMainSync { activity?.finish() }
             settings.inferenceSource = oldSource

@@ -379,7 +379,21 @@ class AgentAcceptanceSuiteTest {
         assertEquals(WorkingStepStatus.COMPLETED, loaded.workingMemory.planSteps[0].status)
         assertEquals(1, loaded.stepHistory.size)
 
-        TaskStateStore.clear(null)
+        assertTrue(TaskStateStore.clearIfCurrent(null, saved))
+        assertEquals(null, TaskStateStore.load(null))
+    }
+
+    @Test
+    fun staleCheckpointCannotClearIdenticalGoalFromNewerRun() {
+        val goal = "Synthetic task"
+        val first = PersistedTaskState(goal, AgentWorkingMemory(goal), checkpointId = "first")
+        val second = first.copy(checkpointId = "second")
+        TaskStateStore.save(null, first)
+        TaskStateStore.save(null, second)
+
+        assertTrue(!TaskStateStore.clearIfCurrent(null, first))
+        assertEquals(second, TaskStateStore.load(null))
+        assertTrue(TaskStateStore.clearIfCurrent(null, second))
         assertEquals(null, TaskStateStore.load(null))
     }
 }
