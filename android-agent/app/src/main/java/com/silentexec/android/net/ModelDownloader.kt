@@ -2,6 +2,7 @@ package com.silentexec.android.net
 
 import android.content.Context
 import android.os.StatFs
+import com.silentexec.android.core.ModelCatalog
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -342,6 +343,37 @@ class ModelDownloader(
             }
             null
         }.getOrNull()
+    }
+
+    /** Publish a named Ara-Reason import only after copying and checking a private staging file. */
+    fun importAraReasonModel(filename: String, openInput: () -> InputStream): File {
+        require(filename == File(filename).name && ModelCatalog.isAraReasonGguf(filename))
+        val target = getModelFile(filename)
+        val key = target.absolutePath
+        check(pinnedDownloads.add(key)) { "Model write already in progress: $filename" }
+        try {
+            check(!target.exists()) { "Model already installed: $filename. Import under a different Ara-Reason filename." }
+            val staged = File.createTempFile("ara-reason-import-", ".part", modelsDir)
+            try {
+                openInput().use { input -> staged.outputStream().use { output -> input.copyTo(output) } }
+                val isGguf = staged.inputStream().buffered().use { input ->
+                    input.read() == 0x47 && input.read() == 0x47 && input.read() == 0x55 && input.read() == 0x46
+                }
+                require(isGguf) { "Invalid GGUF file: $filename" }
+                if (filename.equals(ModelCatalog.ARA_REASON_FILENAME, ignoreCase = true)) {
+                    val catalog = ModelCatalog.ENTRIES.single { it.filename == ModelCatalog.ARA_REASON_FILENAME }
+                    require(staged.length() == catalog.sizeBytes &&
+                        computeSha256(staged).equals(catalog.expectedSha256, ignoreCase = true)
+                    ) { "Imported file does not match the catalog size and SHA-256: $filename" }
+                }
+                check(!target.exists() && staged.renameTo(target)) { "Could not install model: $filename" }
+                return target
+            } finally {
+                staged.delete()
+            }
+        } finally {
+            pinnedDownloads.remove(key)
+        }
     }
 
     fun isPinnedDownloadInProgress(filename: String): Boolean =

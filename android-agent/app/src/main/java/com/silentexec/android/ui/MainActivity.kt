@@ -1148,10 +1148,16 @@ class MainActivity : AppCompatActivity() {
                 }
                 val modelsDir = ModelDownloader.resolveModelsDir(this@MainActivity)
                 val dest = File(modelsDir, File(displayName).name)
-                resolver.openInputStream(uri)?.use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output) }
-                } ?: throw IllegalStateException("Unable to read selected file")
-                dest
+                if (ModelCatalog.isAraReasonGguf(dest.name)) {
+                    modelDownloader.importAraReasonModel(dest.name.trim()) {
+                        checkNotNull(resolver.openInputStream(uri)) { "Unable to read selected file" }
+                    }
+                } else {
+                    resolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    } ?: throw IllegalStateException("Unable to read selected file")
+                    dest
+                }
             }
             mainHandler.post {
                 res.onSuccess { dest ->

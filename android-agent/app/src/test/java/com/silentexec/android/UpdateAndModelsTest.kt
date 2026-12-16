@@ -85,6 +85,45 @@ class UpdateAndModelsTest {
         assertFalse(part.exists())
     }
 
+    @Test
+    fun araImportKeepsPartialBytesHiddenAndWillNotReplaceInstalledFile() {
+        val dir = tempFolder.newFolder()
+        val downloader = ModelDownloader(dir)
+        val other = ModelDownloader(dir)
+        val filename = "ara-reason-qwen3-1.7b-grpo-Q8_0.gguf"
+        val target = File(dir, filename)
+
+        val aborted = runCatching {
+            downloader.importAraReasonModel(filename) {
+                assertFalse(target.exists())
+                assertTrue(other.isPinnedDownloadInProgress(filename))
+                assertTrue(runCatching { other.importAraReasonModel(filename) { error("duplicate opened source") } }
+                    .exceptionOrNull()?.message.orEmpty().contains("already in progress"))
+                throw java.io.IOException("source interrupted")
+            }
+        }
+        assertTrue(aborted.exceptionOrNull() is java.io.IOException)
+        assertFalse(target.exists())
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+
+        assertEquals(target, downloader.importAraReasonModel(filename) { "GGUF fixture".byteInputStream() })
+        val duplicate = runCatching { other.importAraReasonModel(filename) { error("opened installed source") } }
+        assertTrue(duplicate.exceptionOrNull()?.message.orEmpty().contains("already installed"))
+        assertEquals("GGUF fixture", target.readText())
+        assertEquals(listOf(target), dir.listFiles().orEmpty().toList())
+    }
+
+    @Test
+    fun araImportCannotClaimCatalogFilenameWithUnverifiedBytes() {
+        val dir = tempFolder.newFolder()
+        val downloader = ModelDownloader(dir)
+        val filename = com.silentexec.android.core.ModelCatalog.ARA_REASON_FILENAME
+        val rejected = runCatching { downloader.importAraReasonModel(filename) { "GGUF fixture".byteInputStream() } }
+        assertTrue(rejected.exceptionOrNull()?.message.orEmpty().contains("catalog size and SHA-256"))
+        assertFalse(downloader.isPinnedDownloadInProgress(filename))
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
     private val sampleReleasesJson = """
     [
       {
