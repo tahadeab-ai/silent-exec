@@ -16,6 +16,8 @@ import com.silentexec.android.exec.ScreenObserver
 import com.silentexec.android.exec.SilentExecAccessibilityService
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import java.io.File
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -75,7 +77,8 @@ class LocalModelAgentFixtureTest {
                             applied.add("open")
                             ActionExecutionResult.Success("Opened sample in fixture", verified = true)
                         }
-                        command.action == ActionType.REPLY && details && observedDetails && target == marker -> {
+                        command.action == ActionType.REPLY && details && observedDetails &&
+                            replyPayload(command.target, command.args as? JsonObject) == marker -> {
                             applied.add("reply")
                             ActionExecutionResult.Success(marker, verified = true)
                         }
@@ -90,6 +93,21 @@ class LocalModelAgentFixtureTest {
                 trace.add(it)
             }
             val actions = trace.filterIsInstance<AgentTraceEvent.Reasoned>().map { it.command.action.wireName }
+            // Classify the synthetic reply without logging model text or tool arguments.
+            trace.filterIsInstance<AgentTraceEvent.Reasoned>()
+                .lastOrNull { it.command.action == ActionType.REPLY }
+                ?.command?.let { reply ->
+                    val args = reply.args as? JsonObject
+                    val transport = if (args?.containsKey("text") == true) "args_text" else "target"
+                    val payload = replyPayload(reply.target, args)
+                    val result = when {
+                        payload.isNullOrEmpty() -> "missing"
+                        payload == marker -> "exact"
+                        payload.contains(marker) -> "with_extra_text"
+                        else -> "different"
+                    }
+                    evidence("reply_${transport}_$result")
+                }
             if (actions.isNotEmpty()) evidence("model_action_parsed")
             if (observedDetails) evidence("new_fixture_state_observed")
             val terminal = trace.lastOrNull()
@@ -115,5 +133,11 @@ class LocalModelAgentFixtureTest {
         } finally {
             runtime.unload()
         }
+    }
+
+    private fun replyPayload(target: String?, args: JsonObject?): String? {
+        // Mirror the production reply handler's args.text precedence.
+        val text = args?.get("text")
+        return (if (text == null) target else (text as? JsonPrimitive)?.takeIf { it.isString }?.content)?.trim()
     }
 }
