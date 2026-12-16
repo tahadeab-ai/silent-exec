@@ -237,6 +237,7 @@ class OnDeviceLlamaEngine(
         grammarText: String,
         maxTokens: Int,
         temperature: Float,
+        araReasonMode: Int,
         callback: TokenCallback?
     ): ByteArray
 
@@ -270,7 +271,6 @@ class OnDeviceLlamaEngine(
         }
     }
 
-    @Synchronized
     private fun generateAgentJson(prompt: String, grammar: String, maxTokens: Int): ByteArray {
         requireAgentCompatibleModel()
         return nativeGenerateJson(prompt, grammar, maxTokens)
@@ -709,6 +709,7 @@ class OnDeviceLlamaEngine(
         prompt: String,
         maxTokens: Int = 2048,
         temperature: Float = 0.7f,
+        expectAraReason: Boolean? = null,
         onToken: (String) -> Unit
     ): Result<String> {
         return runCatching {
@@ -728,6 +729,11 @@ class OnDeviceLlamaEngine(
                     grammarText = "",
                     maxTokens = effectiveMaxTokens,
                     temperature = effectiveTemp,
+                    araReasonMode = when (expectAraReason) {
+                        true -> 1
+                        false -> 0
+                        null -> -1
+                    },
                     callback = TokenCallback { tokBytes ->
                         val decoded = String(tokBytes, Charsets.UTF_8)
                         if (decoded.isNotEmpty()) {

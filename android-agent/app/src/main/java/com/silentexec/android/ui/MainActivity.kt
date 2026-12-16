@@ -263,7 +263,10 @@ class MainActivity : AppCompatActivity() {
                     chatState = chatState,
                     onOpenAccessibility = { openAccessibilitySettings() },
                     onOpenOverlay = { openOverlaySettings() },
-                    onSendGoal = { goal -> runAgentGoal(goal) },
+                    onSendGoal = { goal ->
+                        if (chatState.isAgentMode && isAraReasonChatSelected()) sendChatMessage(goal)
+                        else runAgentGoal(goal)
+                    },
                     onStop = { stopAgent() },
                     onVoiceClick = { onVoiceButtonClicked() },
                     onSelectPreset = { preset -> selectPreset(preset) },
@@ -365,8 +368,10 @@ class MainActivity : AppCompatActivity() {
                     onResumeInterruptedTask = {
                         val saved = uiState.resumableTask
                         if (saved != null) {
-                            uiState.resumableTask = null
-                            TaskStateStore.clear(this)
+                            if (!isAraReasonChatSelected()) {
+                                uiState.resumableTask = null
+                                TaskStateStore.clear(this)
+                            }
                             runAgentGoal(saved.goal)
                         }
                     },
@@ -1039,6 +1044,11 @@ class MainActivity : AppCompatActivity() {
         if (runtimeType == ModelRuntimeType.LLAMA_CPP &&
             llamaEngine.isLoaded() && llamaEngine.requiresAraReasonReload(file.name)
         ) {
+            val validationError = llamaEngine.validateModelFile(file)
+            if (validationError != null) {
+                mainHandler.post { uiState.traceItems.add(TraceItem.Error(message = validationError)) }
+                return false
+            }
             llamaEngine.unload()
         }
         if (runtimeType == ModelRuntimeType.LITERT_LM) {
@@ -1525,6 +1535,7 @@ class MainActivity : AppCompatActivity() {
         if (chatState.isAgentMode) {
             if (isAraReasonChatSelected()) {
                 chatState.isAgentMode = false
+                if (uiState.activeTab == AgentTab.AGENT) uiState.activeTab = AgentTab.CHAT
                 if (chatState.composerText.isBlank()) chatState.composerText = userText
                 Toast.makeText(this, araReasonAgentBlockedMessage(), Toast.LENGTH_LONG).show()
                 return
@@ -1806,6 +1817,7 @@ class MainActivity : AppCompatActivity() {
                     prompt = prompt,
                     maxTokens = maxOut,
                     temperature = temperature,
+                    expectAraReason = araReasonChat,
                     onToken = { tok -> handleStreamToken(tok) }
                 )
             }

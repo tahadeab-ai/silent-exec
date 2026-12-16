@@ -27,6 +27,19 @@ static llama_context* g_ctx = nullptr;
 static const llama_vocab* g_vocab = nullptr;
 static std::vector<llama_token> g_cached_tokens;
 static std::string g_last_error;
+// Protected by g_llama_mutex, like the loaded model itself.
+static bool g_loaded_ara_reason = false;
+
+static bool is_ara_reason_gguf(const std::string& path) {
+    auto filename = path.substr(path.find_last_of('/') + 1);
+    std::transform(filename.begin(), filename.end(), filename.begin(), [](unsigned char c) {
+        return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : static_cast<char>(c);
+    });
+    constexpr char extension[] = ".gguf";
+    return filename.rfind("ara-reason-qwen3-1.7b-grpo-", 0) == 0 &&
+        filename.size() >= sizeof(extension) - 1 &&
+        filename.compare(filename.size() - (sizeof(extension) - 1), sizeof(extension) - 1, extension) == 0;
+}
 
 static void clear_kv_cache_locked() {
     g_cached_tokens.clear();
@@ -40,6 +53,7 @@ static void clear_kv_cache_locked() {
 
 static void release_llama_state_locked() {
     g_is_loaded.store(false);
+    g_loaded_ara_reason = false;
     g_active_ctx.store(0);
     if (g_ctx != nullptr) {
         clear_kv_cache_locked();
@@ -184,6 +198,7 @@ static jboolean load_model_internal(
 
     const uint32_t loaded_ctx = llama_n_ctx(g_ctx);
     g_active_ctx.store(static_cast<int>(loaded_ctx));
+    g_loaded_ara_reason = is_ara_reason_gguf(path_str);
     g_is_loaded.store(true);
     LOGI("Model loaded successfully (n_ctx=%u, n_batch=256, n_threads=%d, kv_mode=%d)",
          loaded_ctx, safe_threads, kv_quant_mode);
@@ -778,6 +793,9 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
     }
 
     std::lock_guard<std::mutex> lock(g_llama_mutex);
+    if (g_loaded_ara_reason) {
+        return to_jbyte_array(env, "{\"error\":\"Ara-Reason is Chat only. Select another model for Agent.\"}");
+    }
     std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, true, nullptr);
     return to_jbyte_array(env, result);
 }
@@ -827,6 +845,7 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp
     jstring grammar_text,
     jint max_tokens,
     jfloat temperature,
+    jint ara_reason_mode,
     jobject callback
 ) {
     if (env == nullptr) {
@@ -853,6 +872,10 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp
     }
 
     std::lock_guard<std::mutex> lock(g_llama_mutex);
+    // -1: caller has no model-specific formatting; otherwise require the expected profile.
+    if (g_model != nullptr && ara_reason_mode >= 0 && g_loaded_ara_reason != (ara_reason_mode == 1)) {
+        return to_jbyte_array(env, "{\"error\":\"The local chat model changed. Retry the message.\"}");
+    }
     std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, false, callback, temperature);
     return to_jbyte_array(env, result);
 }

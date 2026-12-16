@@ -55,6 +55,7 @@ class SilentExecSessionViewModel : ViewModel() {
             activeAgentJob?.cancel()
             activeAgentJob = null
             activeEngine?.cancel()
+            llamaEngine.cancel()
             llamaEngine.unload()
             onClearedHookForTest?.invoke()
         }
