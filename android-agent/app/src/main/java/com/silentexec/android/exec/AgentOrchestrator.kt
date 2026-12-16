@@ -171,13 +171,18 @@ class AgentOrchestrator(
         }
 
         var ownedCheckpoint = resumedCheckpoint
-        fun clearOwnedCheckpoint() {
-            val ctx = context ?: return
-            synchronized(checkpointLock) {
-                if (isCancelled) return
-                val checkpoint = ownedCheckpoint ?: return
-                TaskStateStore.clearIfCurrent(ctx, checkpoint)
+        fun finish(event: AgentTraceEvent.Finished) {
+            // Stop and verified completion compete under the same lock so the
+            // outcome and the persisted checkpoint cannot disagree.
+            val terminalEvent = synchronized(checkpointLock) {
+                if (isCancelled) {
+                    AgentTraceEvent.Cancelled
+                } else {
+                    ownedCheckpoint?.let { TaskStateStore.clearIfCurrent(context, it) }
+                    event
+                }
             }
+            onEvent(terminalEvent)
         }
 
         val stepHistory = mutableListOf<String>()
@@ -261,8 +266,7 @@ class AgentOrchestrator(
             val rawOutput: String
             val proposed: ActionCommand
             if (whatsappOnly && beforeObs.packageName == "com.whatsapp" && settings.executionMode != ExecutionMode.DRY_RUN) {
-                clearOwnedCheckpoint()
-                onEvent(AgentTraceEvent.Finished("WhatsApp", step - 1, AgentCompletionSource.APP_VISIBLE))
+                finish(AgentTraceEvent.Finished("WhatsApp", step - 1, AgentCompletionSource.APP_VISIBLE))
                 return
             }
             // A queued suffix was generated for one snapshot. A reused numeric ID may
@@ -387,8 +391,7 @@ class AgentOrchestrator(
                     return
                 }
                 val summary = cmd.target?.takeIf { it.isNotBlank() } ?: thought
-                clearOwnedCheckpoint()
-                onEvent(AgentTraceEvent.Finished(summary, step, AgentCompletionSource.MODEL_REPORTED))
+                finish(AgentTraceEvent.Finished(summary, step, AgentCompletionSource.MODEL_REPORTED))
                 return
             }
             if (cmd.action == ActionType.REPLY) {
@@ -411,7 +414,6 @@ class AgentOrchestrator(
                 when {
                     isCancelled -> onEvent(AgentTraceEvent.Cancelled)
                     res is ActionExecutionResult.Success && res.verified -> {
-                        clearOwnedCheckpoint()
                         // Executor success confirms delivery, not the truth of the reply.
                         // Compressed observations can contain truncated labels and resource IDs;
                         // string equality alone is not proof that the user's goal was met.
@@ -420,7 +422,7 @@ class AgentOrchestrator(
                         } else {
                             AgentCompletionSource.MODEL_REPORTED
                         }
-                        onEvent(AgentTraceEvent.Finished(replyText, step, source))
+                        finish(AgentTraceEvent.Finished(replyText, step, source))
                     }
                     res is ActionExecutionResult.Success ->
                         onEvent(AgentTraceEvent.Failed("Reply could not be verified.", step = step))
@@ -579,8 +581,7 @@ class AgentOrchestrator(
             if (searchName != null) {
                 if (settings.executionMode == ExecutionMode.DRY_RUN ||
                     (execResult is ActionExecutionResult.Success && execResult.detail.startsWith("DRY_RUN"))) {
-                    clearOwnedCheckpoint()
-                    onEvent(AgentTraceEvent.Finished("WhatsApp · $searchName", step, AgentCompletionSource.LAUNCH_PREVIEW))
+                    finish(AgentTraceEvent.Finished("WhatsApp · $searchName", step, AgentCompletionSource.LAUNCH_PREVIEW))
                     return
                 }
                 if (execResult !is ActionExecutionResult.Success || !execResult.verified) {
@@ -592,8 +593,7 @@ class AgentOrchestrator(
                         onEvent(AgentTraceEvent.Failed("Search screen changed", step = step))
                         return
                     }
-                    clearOwnedCheckpoint()
-                    onEvent(AgentTraceEvent.Finished(searchName, step, AgentCompletionSource.SEARCH_ENTERED))
+                    finish(AgentTraceEvent.Finished(searchName, step, AgentCompletionSource.SEARCH_ENTERED))
                     return
                 }
                 if (settleDelayMs > 0L) IdleWaiter.awaitSettled(
@@ -602,15 +602,14 @@ class AgentOrchestrator(
             }
             if (whatsappOnly) {
                 if (execResult is ActionExecutionResult.Success && execResult.detail.startsWith("DRY_RUN")) {
-                    onEvent(AgentTraceEvent.Finished("WhatsApp", step, AgentCompletionSource.LAUNCH_PREVIEW))
+                    finish(AgentTraceEvent.Finished("WhatsApp", step, AgentCompletionSource.LAUNCH_PREVIEW))
                 } else if (execResult is ActionExecutionResult.Success && execResult.verified &&
                     settings.executionMode != ExecutionMode.DRY_RUN && observer.observe().packageName == "com.whatsapp") {
-                    onEvent(AgentTraceEvent.Finished("WhatsApp", step, AgentCompletionSource.APP_VISIBLE))
+                    finish(AgentTraceEvent.Finished("WhatsApp", step, AgentCompletionSource.APP_VISIBLE))
                 } else {
                     onEvent(AgentTraceEvent.Failed("WhatsApp foreground not verified. " + execResult.toAgentActionResult().message, step = step))
                     return
                 }
-                clearOwnedCheckpoint()
                 return
             }
 
