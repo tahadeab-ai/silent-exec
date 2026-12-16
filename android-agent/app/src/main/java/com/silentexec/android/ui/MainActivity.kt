@@ -624,6 +624,16 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
             return
         }
+        if (!uiState.isRunning && sessionVm.agentModelWork.hasOutstandingWork()) {
+            // Cancellation does not stop an already dispatched synchronous action.
+            val drainingMessage = if (uiState.isArabic) {
+                "انتظر حتى يتوقف تنفيذ المهمة السابقة، ثم حاول مرة أخرى."
+            } else {
+                "Wait for the previous task to stop, then try again."
+            }
+            Toast.makeText(this, drainingMessage, Toast.LENGTH_SHORT).show()
+            return
+        }
         if (uiState.isRunning) {
             val busyMsg = if (uiState.isArabic) {
                 "الوكيل قيد التنفيذ حالياً. أوقفه أولاً أو انتظر انتهاء المهمة."

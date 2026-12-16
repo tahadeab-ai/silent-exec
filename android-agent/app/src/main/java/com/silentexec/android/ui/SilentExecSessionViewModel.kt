@@ -70,7 +70,7 @@ class SilentExecSessionViewModel : ViewModel() {
     }
 }
 
-/** The UI can hide a stopped task before its model-context cleanup finishes. */
+/** Tracks execution and cleanup that can outlive a stopped task's UI. */
 internal class AgentModelWork {
     private val outstanding = ConcurrentHashMap.newKeySet<Job>()
 
@@ -78,6 +78,9 @@ internal class AgentModelWork {
         outstanding.add(job)
         job.invokeOnCompletion { outstanding.remove(job) }
     }
+
+    // isActive becomes false at cancellation, before synchronous work has drained.
+    fun hasOutstandingWork(): Boolean = outstanding.any { !it.isCompleted }
 
     fun blocksAraReasonSelection(filename: String, agentRunning: Boolean): Boolean =
         ModelCatalog.isAraReasonGguf(filename) && (agentRunning || outstanding.isNotEmpty())

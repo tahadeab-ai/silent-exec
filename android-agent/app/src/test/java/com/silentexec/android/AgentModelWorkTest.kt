@@ -46,4 +46,31 @@ class AgentModelWorkTest {
         agent.join()
         assertFalse(work.blocksAraReasonSelection(ara, agentRunning = false))
     }
+
+    @Test
+    fun agentAdmissionWaitsUntilCancelledWorkerActuallyExits() = runBlocking {
+        val work = AgentModelWork()
+        val enteredAction = CompletableDeferred<Unit>()
+        val releaseAction = CompletableDeferred<Unit>()
+        val worker = launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) {
+                enteredAction.complete(Unit)
+                releaseAction.await()
+            }
+        }
+        work.track(worker)
+        try {
+            withTimeout(2_000L) { enteredAction.await() }
+            assertTrue(work.hasOutstandingWork())
+            worker.cancel()
+            assertFalse(worker.isActive)
+            assertFalse(worker.isCompleted)
+            assertTrue("Resume must wait while the stopped worker still owns the action",
+                work.hasOutstandingWork())
+        } finally {
+            releaseAction.complete(Unit)
+        }
+        worker.join()
+        assertFalse(work.hasOutstandingWork())
+    }
 }
