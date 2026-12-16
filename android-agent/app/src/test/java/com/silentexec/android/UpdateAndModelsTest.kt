@@ -50,6 +50,41 @@ class UpdateAndModelsTest {
         assertEquals("good", target.readText())
     }
 
+    @Test
+    fun pinnedVerificationRejectsParallelWriterAndCancelsBeforePromotion() {
+        val dir = tempFolder.newFolder()
+        val target = File(dir, "fixture.gguf").apply { writeText("old!") }
+        val part = File(dir, "fixture.gguf.part").apply { writeText("good") }
+        val meta = com.silentexec.android.net.RemoteModelMetadata(4)
+        val downloader = ModelDownloader(dir, headMetadataProvider = { meta })
+        val second = ModelDownloader(dir, headMetadataProvider = { error("duplicate reached HEAD") })
+        val item = ModelReleaseItem(
+            tag = "fixture",
+            filename = target.name,
+            sizeBytes = 4,
+            downloadUrl = "https://example.invalid/fixture.gguf",
+            checksumsUrl = null,
+            expectedSha256 = "770e607624d689265ca6c44884d0807d9b054d23c473c106c72be9de08b7376c"
+        )
+
+        val cancelled = downloader.downloadModelItemWithState(item) { state ->
+            if (state.status == com.silentexec.android.net.DownloadStatus.VERIFYING) {
+                assertTrue(second.isPinnedDownloadInProgress(item.filename))
+                val duplicate = second.downloadModelItemWithState(item)
+                assertTrue(duplicate.exceptionOrNull()?.message.orEmpty().contains("already in progress"))
+                downloader.cancel(item.filename)
+            }
+        }
+        assertTrue(cancelled.exceptionOrNull()?.message.orEmpty().contains("cancelled"))
+        assertEquals("old!", target.readText())
+        assertEquals("good", part.readText())
+        assertFalse(second.isPinnedDownloadInProgress(item.filename))
+
+        assertEquals(target, downloader.downloadModelItemWithState(item).getOrThrow())
+        assertEquals("good", target.readText())
+        assertFalse(part.exists())
+    }
+
     private val sampleReleasesJson = """
     [
       {

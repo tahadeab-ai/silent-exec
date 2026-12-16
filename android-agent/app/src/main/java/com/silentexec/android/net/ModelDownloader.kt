@@ -54,6 +54,7 @@ class ModelDownloader(
         const val DEFAULT_MODEL_FILENAME = "Qwen3.5-2B-Q4_K_M.gguf"
         const val BASE_RELEASE_URL = "https://github.com/tahadeab-ai/silent-exec/releases/download"
         const val STALE_PART_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
+        private val pinnedDownloads = ConcurrentHashMap.newKeySet<String>()
 
         fun resolveModelsDir(context: Context): File =
             resolveModelsDir(context.getExternalFilesDir(null), context.filesDir)
@@ -343,9 +344,28 @@ class ModelDownloader(
         }.getOrNull()
     }
 
+    fun isPinnedDownloadInProgress(filename: String): Boolean =
+        getModelFile(filename).absolutePath in pinnedDownloads
+
     fun downloadModelItemWithState(
         item: ModelReleaseItem,
         onStateUpdate: (DownloadState) -> Unit = {}
+    ): Result<File> {
+        if (item.expectedSha256 == null) return downloadModelItemInternal(item, onStateUpdate)
+        val key = getModelFile(item.filename).absolutePath
+        if (!pinnedDownloads.add(key)) {
+            return Result.failure(IllegalStateException("Model download already in progress: ${item.filename}"))
+        }
+        return try {
+            downloadModelItemInternal(item, onStateUpdate)
+        } finally {
+            pinnedDownloads.remove(key)
+        }
+    }
+
+    private fun downloadModelItemInternal(
+        item: ModelReleaseItem,
+        onStateUpdate: (DownloadState) -> Unit
     ): Result<File> {
         val targetFile = getModelFile(item.filename)
         val partFile = File(modelsDir, "${item.filename}.part")
@@ -376,6 +396,9 @@ class ModelDownloader(
                 (pinnedHash == null || targetFile.length() == authoritativeSize) &&
                 verifySha256(targetFile, expectedHash)
             ) {
+                if (pinnedHash != null && cancelFlag.get()) {
+                    throw IllegalStateException("Download cancelled by user")
+                }
                 val size = targetFile.length()
                 onStateUpdate(DownloadState(size, size, 0.0, 0, DownloadStatus.COMPLETED))
                 return@runCatching targetFile
@@ -432,6 +455,9 @@ class ModelDownloader(
             if (expectedHash != null) {
                 onStateUpdate(DownloadState(partFile.length(), partFile.length(), 0.0, 0, DownloadStatus.VERIFYING))
                 val computed = computeSha256(partFile)
+                if (pinnedHash != null && cancelFlag.get()) {
+                    throw IllegalStateException("Download cancelled by user")
+                }
                 if (!computed.equals(expectedHash.trim(), ignoreCase = true) ||
                     (pinnedHash != null && partFile.length() != authoritativeSize)
                 ) {

@@ -126,6 +126,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settings: AppSettings
     private lateinit var executor: AndroidActionExecutor
     private lateinit var modelDownloader: ModelDownloader
+    private val pendingPinnedModelDownloads = mutableSetOf<String>()
     private lateinit var appUpdater: AppUpdater
     private lateinit var overlayController: LiveOverlayController
     private val releaseClient = GitHubReleaseClient()
@@ -275,7 +276,10 @@ class MainActivity : AppCompatActivity() {
                     onRefreshModels = { refreshModelsList() },
                     onDownloadModel = { model -> startModelDownload(model) },
                     onPauseModel = { model -> modelDownloader.pause(model.release.filename); updateModelStatus(model.release.filename, DownloadStatus.PAUSED) },
-                    onResumeModel = { model -> modelDownloader.resume(model.release.filename); startModelDownload(model) },
+                    onResumeModel = { model ->
+                        if (model.release.expectedSha256 == null) modelDownloader.resume(model.release.filename)
+                        startModelDownload(model)
+                    },
                     onCancelModel = { model -> modelDownloader.cancel(model.release.filename); refreshModelsList() },
                     onActivateModel = { model -> activateLocalModel(model) },
                     onDeleteModel = { model -> modelDownloader.deleteModel(model.release.filename); refreshModelsList() },
@@ -970,6 +974,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun startModelDownload(model: ModelCardState) {
         val filename = model.release.filename
+        val pinned = model.release.expectedSha256 != null
+        if (pinned && (modelDownloader.isPinnedDownloadInProgress(filename) ||
+                !pendingPinnedModelDownloads.add(filename))
+        ) return
         updateModelStatus(filename, DownloadStatus.DOWNLOADING, progress = 0)
         thread(name = "gguf-download") {
             val res = modelDownloader.downloadModelItemWithState(
@@ -982,12 +990,19 @@ class MainActivity : AppCompatActivity() {
                 }
             )
             mainHandler.post {
+                if (pinned) pendingPinnedModelDownloads.remove(filename)
                 res.fold(
                     onSuccess = {
                         refreshModelsList()
-                        activateLocalModel(model)
+                        // Verified catalog downloads are installed, not selected. Keep any
+                        // newer Chat/Agent selection until the user explicitly activates this file.
+                        if (!pinned) activateLocalModel(model)
                     },
                     onFailure = { e ->
+                        if (pinned && modelDownloader.isCancelled(filename)) {
+                            refreshModelsList()
+                            return@fold
+                        }
                         val idx = uiState.models.indexOfFirst { it.release.filename == filename }
                         if (idx >= 0) {
                             uiState.models[idx] = uiState.models[idx].copy(
