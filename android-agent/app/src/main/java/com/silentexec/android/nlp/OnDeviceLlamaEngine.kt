@@ -243,6 +243,7 @@ class OnDeviceLlamaEngine(
         maxTokens: Int,
         temperature: Float,
         araReasonMode: Int,
+        expectedAraReasonPath: String?,
         callback: TokenCallback?
     ): ByteArray
 
@@ -718,6 +719,7 @@ class OnDeviceLlamaEngine(
         maxTokens: Int = 2048,
         temperature: Float = 0.7f,
         expectAraReason: Boolean? = null,
+        expectedAraReasonPath: String? = null,
         onToken: (String) -> Unit
     ): Result<String> {
         return runCatching {
@@ -742,6 +744,7 @@ class OnDeviceLlamaEngine(
                         false -> 0
                         null -> -1
                     },
+                    expectedAraReasonPath = expectedAraReasonPath,
                     callback = TokenCallback { tokBytes ->
                         val decoded = String(tokBytes, Charsets.UTF_8)
                         if (decoded.isNotEmpty()) {

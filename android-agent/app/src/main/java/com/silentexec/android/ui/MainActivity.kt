@@ -89,6 +89,7 @@ import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.KvCacheQuant
 import com.silentexec.android.nlp.LiteRtLmRuntime
 import com.silentexec.android.nlp.LlamaCppRuntime
+import com.silentexec.android.nlp.ModelPromptFamily
 import com.silentexec.android.nlp.ModelRuntimeEngine
 import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
@@ -1696,6 +1697,11 @@ class MainActivity : AppCompatActivity() {
             .map { (if (it.role == ChatRole.USER) "user" else "assistant") to it.content }
 
         val araReasonChat = activeRuntime.runtimeType == ModelRuntimeType.LLAMA_CPP && isAraReasonChatSelected()
+        val araReasonPath = if (araReasonChat) {
+            OnDeviceLlamaEngine.resolveCanonicalModelFile(this, settings.activeModelFile).absolutePath
+        } else {
+            null
+        }
         val configuredPrompt = settings.chatSystemPrompt
         val baseSystemPrompt = if (araReasonChat &&
             (configuredPrompt.isBlank() || configuredPrompt == AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT)
@@ -1834,10 +1840,15 @@ class MainActivity : AppCompatActivity() {
                     chatState.activeEngineContextLimit = activeCtx
                     chatState.activeModelMaxContext = modelMaxCtx
                 }
-                val promptFamily = PromptFormatter.detectFamily(
-                    embeddedTemplate = llamaEngine.getEmbeddedChatTemplate(),
-                    modelNameOrPath = llamaEngine.getConfiguredModelName()
-                )
+                val promptFamily = if (araReasonChat) {
+                    // Use the selected Qwen3 format, not metadata from a possible replacement.
+                    ModelPromptFamily.CHATML
+                } else {
+                    PromptFormatter.detectFamily(
+                        embeddedTemplate = llamaEngine.getEmbeddedChatTemplate(),
+                        modelNameOrPath = llamaEngine.getConfiguredModelName()
+                    )
+                }
                 val prompt = PromptFormatter.buildMultiTurnPromptForFamily(
                     family = promptFamily,
                     systemPrompt = systemPrompt,
@@ -1851,6 +1862,7 @@ class MainActivity : AppCompatActivity() {
                     maxTokens = maxOut,
                     temperature = temperature,
                     expectAraReason = araReasonChat,
+                    expectedAraReasonPath = araReasonPath,
                     onToken = { tok -> handleStreamToken(tok) }
                 )
             }
