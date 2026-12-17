@@ -261,6 +261,47 @@ class ChatMarkdownUiTest {
     }
 
     @Test
+    fun coldFloatingCommandOpensEditableDraftWithoutStartingAgent() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val settings = AppSettings(context)
+        val oldSource = settings.inferenceSource
+        val oldModel = settings.activeModelFile
+        val oldTask = TaskStateStore.load(context)
+        val draft = "Synthetic floating draft 814"
+        var activity: MainActivity? = null
+        try {
+            settings.inferenceSource = InferenceSource.OFFLINE
+            settings.activeModelFile = "test-missing-" + java.util.UUID.randomUUID() + ".litertlm"
+            val started = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .setAction(MainActivity.ACTION_EXECUTE_COMMAND)
+                .putExtra(MainActivity.EXTRA_COMMAND, draft)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+            activity = started
+            lateinit var vm: SilentExecSessionViewModel
+            inst.runOnMainSync {
+                vm = ViewModelProvider(started)[SilentExecSessionViewModel::class.java]
+                vm.uiState.showPermissionsHub = false
+                assertEquals(draft, vm.chatState.composerText)
+                assertEquals(AgentTab.AGENT, vm.uiState.activeTab)
+                assertTrue("The intent extra must be consumed", !started.intent.hasExtra(MainActivity.EXTRA_COMMAND))
+            }
+            assertTrue("Draft must be editable in the visible composer",
+                awaitText(inst, context.packageName, draft, waitForIdle = false, exactLabel = true).isEditable)
+            inst.runOnMainSync {
+                assertTrue("Opening a draft must not start Agent execution", !vm.uiState.isRunning)
+                assertTrue("Opening a draft must not attempt model load", !vm.chatState.isModelLoading)
+                assertTrue("Opening a draft must not create an Agent trace", vm.uiState.traceItems.isEmpty())
+                assertEquals(oldTask, TaskStateStore.load(context))
+            }
+        } finally {
+            inst.runOnMainSync { activity?.finish() }
+            settings.inferenceSource = oldSource
+            settings.activeModelFile = oldModel
+        }
+    }
+
+    @Test
     fun interruptedTaskSurvivesMissingLocalModelOnResume() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
