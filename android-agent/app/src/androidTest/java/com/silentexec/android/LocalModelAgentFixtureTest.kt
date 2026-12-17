@@ -15,6 +15,7 @@ import com.silentexec.android.exec.ScreenObservation
 import com.silentexec.android.exec.ScreenObserver
 import com.silentexec.android.exec.SilentExecAccessibilityService
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
+import com.silentexec.android.nlp.PromptFormatter
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -96,6 +97,15 @@ class LocalModelAgentFixtureTest {
                 else -> "missing_terminal_event"
             }
             evidence("terminal_$failureKind")
+            if (failureKind == "invalid_action_json" && terminal is AgentTraceEvent.Failed) {
+                // Never emit the model response or the exception text: both can contain raw output.
+                val source = if (failure.contains("after repair retry:", ignoreCase = true)) {
+                    "repaired_output"
+                } else {
+                    "initial_output_reported"
+                }
+                evidence("json_step_${terminal.step}_${source}_${classifyRejectedOutput(terminal.rawOutput)}")
+            }
             val elapsedMs = SystemClock.elapsedRealtime() - startedAt
             assertEquals("Planner did not complete fixture: terminal=$failureKind, durationMs=$elapsedMs, actions=$actions",
                 listOf("open", "reply"), applied)
@@ -107,5 +117,18 @@ class LocalModelAgentFixtureTest {
         } finally {
             runtime.unload()
         }
+    }
+}
+
+// Classify using the same extraction path as the planner. A successful extraction means
+// syntactically valid JSON was found, not that it decoded as an accepted action or plan.
+private fun classifyRejectedOutput(output: String?): String {
+    if (output.isNullOrBlank()) return "missing_or_blank"
+    val clean = PromptFormatter.stripThinkBlocks(output).cleanContent
+    if (clean.isBlank()) return "no_visible_output"
+    return if (runCatching { PromptFormatter.extractActionJson(clean) }.isSuccess) {
+        "json_extracted_action_rejected"
+    } else {
+        "no_extractable_json"
     }
 }
