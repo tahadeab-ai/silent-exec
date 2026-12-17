@@ -379,7 +379,63 @@ class AgentAcceptanceSuiteTest {
         assertEquals(WorkingStepStatus.COMPLETED, loaded.workingMemory.planSteps[0].status)
         assertEquals(1, loaded.stepHistory.size)
 
-        TaskStateStore.clear(null)
+        assertTrue(TaskStateStore.clearIfCurrent(null, saved))
         assertEquals(null, TaskStateStore.load(null))
     }
+
+    @Test
+    fun staleCheckpointCannotClearIdenticalGoalFromNewerRun() {
+        val goal = "Synthetic task"
+        val first = PersistedTaskState(goal, AgentWorkingMemory(goal), checkpointId = "first")
+        val second = first.copy(checkpointId = "second")
+        TaskStateStore.save(null, first)
+        TaskStateStore.save(null, second)
+
+        assertTrue(!TaskStateStore.clearIfCurrent(null, first))
+        assertEquals(second, TaskStateStore.load(null))
+        assertTrue(TaskStateStore.clearIfCurrent(null, second))
+        assertEquals(null, TaskStateStore.load(null))
+    }
+    @Test
+    fun whatsappCompletionAndStopResolveBeforeTerminalCallback() {
+        val goal = "Open WhatsApp"
+        for (stopDuringFinalObservation in listOf(false, true)) {
+            val saved = PersistedTaskState(goal, AgentWorkingMemory(goal), checkpointId = "resume")
+            TaskStateStore.save(null, saved)
+            var launched = false
+            lateinit var engine: AgentOrchestrator
+            engine = AgentOrchestrator(
+                settings = baseSettings(),
+                observer = ScreenObserver {
+                    if (launched && stopDuringFinalObservation) engine.cancel()
+                    ScreenObservation(if (launched) "com.whatsapp" else "com.example.fixture", emptyList())
+                },
+                verifiedPerformer = { _, _ ->
+                    launched = true
+                    ActionExecutionResult.Success(detail = "Synthetic launch verified", verified = true)
+                },
+                customDecider = {
+                    """{"action":"open_android_app","target":"WhatsApp","platform":"android","confidence":0.98}"""
+                },
+                settleDelayMs = 0L,
+                resumedCheckpoint = saved
+            )
+            val terminals = mutableListOf<AgentTraceEvent>()
+            engine.run(goal) { event ->
+                if (event is AgentTraceEvent.Finished || event is AgentTraceEvent.Failed ||
+                    event == AgentTraceEvent.Cancelled) {
+                    terminals.add(event)
+                    assertEquals(
+                        if (stopDuringFinalObservation) saved else null,
+                        TaskStateStore.load(null)
+                    )
+                }
+            }
+            assertTrue(launched)
+            val terminal = terminals.single()
+            if (stopDuringFinalObservation) assertEquals(AgentTraceEvent.Cancelled, terminal)
+            else assertTrue(terminal is AgentTraceEvent.Finished)
+        }
+    }
+
 }

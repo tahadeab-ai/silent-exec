@@ -64,6 +64,7 @@ import com.silentexec.android.exec.ActionExecutionResult
 import com.silentexec.android.core.PerformanceMetrics
 import com.silentexec.android.core.SkillManifest
 import com.silentexec.android.core.SkillRegistry
+import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.core.TokenBatcher
@@ -266,8 +267,10 @@ class MainActivity : AppCompatActivity() {
                     onOpenAccessibility = { openAccessibilitySettings() },
                     onOpenOverlay = { openOverlaySettings() },
                     onSendGoal = { goal ->
-                        if (chatState.isAgentMode && isAraReasonChatSelected()) sendChatMessage(goal)
-                        else runAgentGoal(goal)
+                        if (chatState.isAgentMode && isAraReasonChatSelected()) {
+                            sendChatMessage(goal)
+                            false
+                        } else runAgentGoal(goal)
                     },
                     onStop = { stopAgent() },
                     onVoiceClick = { onVoiceButtonClicked() },
@@ -370,19 +373,21 @@ class MainActivity : AppCompatActivity() {
                             uiState.microphoneEnabled = true
                         }
                     },
-                    onResumeInterruptedTask = {
-                        val saved = uiState.resumableTask
-                        if (saved != null) {
-                            if (!isAraReasonChatSelected()) {
-                                uiState.resumableTask = null
-                                TaskStateStore.clear(this)
+                    onResumeInterruptedTask = { shown ->
+                        if (!uiState.isRunning) {
+                            val current = TaskStateStore.load(this)
+                            uiState.resumableTask = current
+                            // Never launch a different goal than the one displayed.
+                            if (current != null && shown.isSameCheckpoint(current)) {
+                                runAgentGoal(current.goal, resumedTask = current)
                             }
-                            runAgentGoal(saved.goal)
                         }
                     },
-                    onDismissResumableTask = {
-                        uiState.resumableTask = null
-                        TaskStateStore.clear(this)
+                    onDismissResumableTask = { shown ->
+                        if (!uiState.isRunning) {
+                            TaskStateStore.clearIfCurrent(this, shown)
+                            uiState.resumableTask = TaskStateStore.load(this)
+                        }
                     },
                     onSaveBridgeConfig = {
                         settings.bridgeHost = uiState.bridgeHost.trim()
@@ -605,12 +610,12 @@ class MainActivity : AppCompatActivity() {
         "Ara-Reason is for Chat only. Select another model to run Agent."
     }
 
-    private fun runAgentGoal(goal: String) {
+    private fun runAgentGoal(goal: String, resumedTask: PersistedTaskState? = null): Boolean {
         val clean = goal.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) return false
         if (isAraReasonChatSelected()) {
             Toast.makeText(this, araReasonAgentBlockedMessage(), Toast.LENGTH_LONG).show()
-            return
+            return false
         }
         if (chatState.pendingAttachments.isNotEmpty()) {
             val notice = if (uiState.isArabic) {
@@ -619,7 +624,17 @@ class MainActivity : AppCompatActivity() {
                 "Attachments were not sent. Use Chat to analyze them, or remove them before starting the agent."
             }
             Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
-            return
+            return false
+        }
+        if (!uiState.isRunning && sessionVm.agentModelWork.hasOutstandingWork()) {
+            // Cancellation does not stop an already dispatched synchronous action.
+            val drainingMessage = if (uiState.isArabic) {
+                "انتظر حتى يتوقف تنفيذ المهمة السابقة، ثم حاول مرة أخرى."
+            } else {
+                "Wait for the previous task to stop, then try again."
+            }
+            Toast.makeText(this, drainingMessage, Toast.LENGTH_SHORT).show()
+            return false
         }
         if (uiState.isRunning) {
             val busyMsg = if (uiState.isArabic) {
@@ -632,7 +647,7 @@ class MainActivity : AppCompatActivity() {
                 chatState.messages.add(ChatMessage(role = ChatRole.ASSISTANT, content = busyMsg))
             }
             Toast.makeText(this, busyMsg, Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
 
         uiState.composerText = ""
@@ -656,7 +671,8 @@ class MainActivity : AppCompatActivity() {
             },
             llamaEngine = llamaEngine,
             runtimeEngine = currentRuntime,
-            context = this
+            context = this,
+            resumedCheckpoint = resumedTask
         )
         activeEngine = engine
         overlayController.show(
@@ -701,9 +717,13 @@ class MainActivity : AppCompatActivity() {
         }
         sessionVm.agentModelWork.track(agentJob)
         activeAgentJob = agentJob
+        return true
     }
 
-    private fun handleAgentEvent(engine: AgentOrchestrator, event: AgentTraceEvent) {
+    private fun handleAgentEvent(
+        engine: AgentOrchestrator,
+        event: AgentTraceEvent
+    ) {
         // Callbacks queued before Stop must not reopen prompts or finish a later run.
         if (activeEngine !== engine) return
         when (event) {
@@ -825,6 +845,7 @@ class MainActivity : AppCompatActivity() {
                 activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
+                uiState.resumableTask = TaskStateStore.load(this)
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
@@ -838,6 +859,7 @@ class MainActivity : AppCompatActivity() {
                 activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
+                uiState.resumableTask = TaskStateStore.load(this)
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
@@ -857,6 +879,7 @@ class MainActivity : AppCompatActivity() {
                 activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
+                uiState.resumableTask = TaskStateStore.load(this)
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
@@ -872,16 +895,17 @@ class MainActivity : AppCompatActivity() {
         mainHandler.post { stopAgent() }
     }
 
-    fun handleCommandFromExternal(command: String) {
-        mainHandler.post { runAgentGoal(command) }
-    }
+    @androidx.annotation.MainThread
+    internal fun tryStartFloatingAgentGoal(command: String): Boolean = runAgentGoal(command)
 
     private fun stopAgent(reason: String? = null) {
         val engine = activeEngine ?: return
         activeEngine = null
+        // cancel() fences off subsequent checkpoint writes before taking the snapshot.
         engine.cancel()
         activeAgentJob?.cancel()
         activeAgentJob = null
+        uiState.resumableTask = TaskStateStore.load(this)
         llamaEngine.cancel()
         stopThinkingTicker()
         uiState.activeTakeOverPrompt = null
@@ -1252,6 +1276,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == ACTION_EXECUTE_COMMAND) {
+            // There was no live Activity to accept the floating command. Open an
+            // editable draft instead of silently dropping or auto-running it.
+            val draft = intent.getStringExtra(EXTRA_COMMAND)
+            intent.removeExtra(EXTRA_COMMAND)
+            if (!draft.isNullOrBlank() && chatState.composerText.isBlank()) {
+                chatState.composerText = draft
+                if (!isAraReasonChatSelected()) uiState.activeTab = AgentTab.AGENT
+            }
+            return
+        }
         val text = intent?.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
             ?: intent?.getStringExtra(Intent.EXTRA_TEXT)
         if (!text.isNullOrBlank()) {
@@ -1938,7 +1973,7 @@ private fun SilentExecApp(
     chatState: ChatUiState,
     onOpenAccessibility: () -> Unit,
     onOpenOverlay: () -> Unit,
-    onSendGoal: (String) -> Unit,
+    onSendGoal: (String) -> Boolean,
     onStop: () -> Unit,
     onVoiceClick: () -> Unit,
     onSelectPreset: (ProviderPreset) -> Unit,
@@ -1988,8 +2023,8 @@ private fun SilentExecApp(
     onRequestBatteryUnrestricted: () -> Unit,
     onRequestNotifications: () -> Unit,
     onRequestMicrophone: () -> Unit,
-    onResumeInterruptedTask: () -> Unit,
-    onDismissResumableTask: () -> Unit,
+    onResumeInterruptedTask: (PersistedTaskState) -> Unit,
+    onDismissResumableTask: (PersistedTaskState) -> Unit,
     onSaveBridgeConfig: () -> Unit,
     onCheckForUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,

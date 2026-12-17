@@ -174,10 +174,9 @@ class FloatingBubbleService : Service() {
 
         btnExecute.setOnClickListener {
             val cmd = etFloatingCommand?.text?.toString()?.trim().orEmpty()
-            if (cmd.isNotEmpty()) {
+            if (cmd.isNotEmpty() && dispatchCommand(cmd)) {
                 etFloatingCommand?.text?.clear()
                 showProgress(cmd, null)
-                dispatchCommand(cmd)
             }
         }
 
@@ -401,18 +400,18 @@ class FloatingBubbleService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun dispatchCommand(command: String) {
-        val main = MainActivity.activeInstance
-        if (main != null) {
-            main.handleCommandFromExternal(command)
-        } else {
-            val intent = Intent(this, MainActivity::class.java).apply {
-                action = MainActivity.ACTION_EXECUTE_COMMAND
-                putExtra(MainActivity.EXTRA_COMMAND, command)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            }
-            startActivity(intent)
+    private fun dispatchCommand(command: String): Boolean {
+        // Execute button callbacks and Activity admission both run on the main thread.
+        MainActivity.activeInstance?.let { return it.tryStartFloatingAgentGoal(command) }
+        val intent = Intent(this, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_EXECUTE_COMMAND
+            putExtra(MainActivity.EXTRA_COMMAND, command)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
+        startActivity(intent)
+        // Release overlay focus so the editable Activity draft is reachable.
+        showBubble()
+        return false // Opening an editable draft is not starting an Agent run.
     }
 
     override fun onDestroy() {

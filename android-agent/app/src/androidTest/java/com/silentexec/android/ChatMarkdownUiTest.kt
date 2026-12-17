@@ -27,7 +27,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import com.silentexec.android.core.AgentWorkingMemory
 import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.ChatAttachment
 import com.silentexec.android.core.InferenceSource
@@ -254,6 +257,78 @@ class ChatMarkdownUiTest {
             }
         } finally {
             inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
+    fun interruptedTaskSurvivesMissingLocalModelOnResume() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val settings = AppSettings(context)
+        val oldSource = settings.inferenceSource
+        val oldModel = settings.activeModelFile
+        val oldTask = TaskStateStore.load(context)
+        val goal = "Synthetic interrupted task"
+        val saved = PersistedTaskState(goal, AgentWorkingMemory(goal), stepHistory = listOf("synthetic step"))
+        val missingModel = "test-missing-" + java.util.UUID.randomUUID() + ".litertlm"
+        var activity: MainActivity? = null
+        try {
+            settings.inferenceSource = InferenceSource.OFFLINE
+            settings.activeModelFile = missingModel
+            TaskStateStore.save(context, saved)
+            assertEquals("Fixture must be saved before launching", saved, TaskStateStore.load(context))
+            // Start a fresh activity, not the emulator smoke activity or a prior test's task.
+            val started = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+            activity = started
+            lateinit var vm: SilentExecSessionViewModel
+            inst.runOnMainSync {
+                vm = ViewModelProvider(started)[SilentExecSessionViewModel::class.java]
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.uiState.isArabic = false
+                vm.chatState.isAgentMode = false
+                assertEquals("MainActivity must load the saved checkpoint", saved, vm.uiState.resumableTask)
+                assertTrue("The agent must be idle before Resume", !vm.uiState.isRunning)
+            }
+            awaitText(inst, context.packageName, goal, waitForIdle = false)
+            tap(inst, awaitTextButton(inst, context.packageName, "Resume"), sync = false)
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            var sawMissingModel = false
+            while (!sawMissingModel && SystemClock.uptimeMillis() < deadline) {
+                inst.runOnMainSync {
+                    sawMissingModel = !vm.uiState.isRunning && vm.uiState.traceItems.any {
+                        it is com.silentexec.android.ui.TraceItem.Error &&
+                            it.message == "The local model could not be loaded. Choose a compatible model in Models."
+                    }
+                }
+                if (!sawMissingModel) SystemClock.sleep(100)
+            }
+            assertTrue("Resume must reach the missing model failure", sawMissingModel)
+            assertEquals("A failed model preparation must retain the saved checkpoint",
+                saved, TaskStateStore.load(context))
+            awaitTextButton(inst, context.packageName, "Resume")
+
+            // An intervening save must not turn a tap on the old banner into a
+            // dismissal of the new task. Refresh the banner, then dismiss it explicitly.
+            val replacementGoal = "Newer synthetic checkpoint"
+            val replacement = PersistedTaskState(
+                replacementGoal, AgentWorkingMemory(replacementGoal), checkpointId = "replacement"
+            )
+            TaskStateStore.save(context, replacement)
+            tap(inst, awaitAction(inst, context.packageName, "Dismiss interrupted task"), sync = false)
+            awaitText(inst, context.packageName, replacementGoal, waitForIdle = false)
+            assertEquals("Stale Dismiss must not erase the replacement", replacement, TaskStateStore.load(context))
+            tap(inst, awaitAction(inst, context.packageName, "Dismiss interrupted task"))
+            inst.runOnMainSync {
+                assertEquals(null, vm.uiState.resumableTask)
+                assertEquals(null, TaskStateStore.load(context))
+            }
+        } finally {
+            inst.runOnMainSync { activity?.finish() }
+            settings.inferenceSource = oldSource
+            settings.activeModelFile = oldModel
+            if (oldTask == null) TaskStateStore.clear(context) else TaskStateStore.save(context, oldTask)
         }
     }
 
@@ -1001,6 +1076,14 @@ private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo, sync: Boolea
     }
 }
 
+// A text label can be on a child of the clickable Compose semantics node.
+private fun awaitTextButton(inst: Instrumentation, packageName: String, label: String): AccessibilityNodeInfo {
+    val named = awaitText(inst, packageName, label, waitForIdle = false, exactLabel = true)
+    return generateSequence(named) { it.parent }.firstOrNull {
+        it.packageName?.toString() == packageName && it.isClickable && it.isEnabled && it.isVisibleToUser
+    } ?: throw AssertionError("No enabled, visible button for $label")
+}
+
 private fun awaitAction(inst: Instrumentation, packageName: String, label: String): AccessibilityNodeInfo =
     awaitText(inst, packageName, label, exactAction = true)
 
@@ -1010,7 +1093,8 @@ private fun awaitText(
     expected: String,
     exactAction: Boolean = false,
     waitForIdle: Boolean = !exactAction,
-    scrollForward: Boolean = false
+    scrollForward: Boolean = false,
+    exactLabel: Boolean = false
 ): AccessibilityNodeInfo {
     val ui = inst.uiAutomation
     val until = SystemClock.uptimeMillis() + 12_000L
@@ -1035,6 +1119,8 @@ private fun awaitText(
                     val description = node.contentDescription?.toString()
                     val matches = if (exactAction) {
                         node.isClickable && node.isEnabled && description == expected
+                    } else if (exactLabel) {
+                        node.text?.toString() == expected || description == expected
                     } else {
                         node.text?.toString()?.contains(expected) == true || description?.contains(expected) == true
                     }

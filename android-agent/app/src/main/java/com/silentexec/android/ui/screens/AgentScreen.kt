@@ -1,5 +1,7 @@
 package com.silentexec.android.ui.screens
 
+import com.silentexec.android.core.PersistedTaskState
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -99,8 +101,8 @@ fun AgentScreen(
     onOpenAccessibility: () -> Unit,
     onRequestShizuku: () -> Unit,
     onOpenPermissionsHub: () -> Unit = {},
-    onResumeInterruptedTask: () -> Unit = {},
-    onDismissResumableTask: () -> Unit = {},
+    onResumeInterruptedTask: (PersistedTaskState) -> Unit = {},
+    onDismissResumableTask: (PersistedTaskState) -> Unit = {},
     onCopyDiagnosticReport: () -> Unit = {},
     onDismissCrashBanner: () -> Unit = {},
     onNewSession: () -> Unit,
@@ -322,14 +324,14 @@ fun AgentScreen(
                         )
                     }
                     Button(
-                        onClick = onResumeInterruptedTask,
+                        onClick = { onResumeInterruptedTask(resumable) },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(if (ar) "استئناف" else "Resume", style = MaterialTheme.typography.labelMedium)
                     }
                     OutlinedButton(
-                        onClick = onDismissResumableTask,
+                        onClick = { onDismissResumableTask(resumable) },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
