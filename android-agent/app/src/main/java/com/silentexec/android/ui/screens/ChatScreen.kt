@@ -147,6 +147,14 @@ import java.util.Calendar
 private val ChatActionSize = 48.dp
 private val ChatActionIconSize = 20.dp
 
+internal fun submitAgentComposerDraft(state: ChatUiState, submit: (String) -> Boolean) {
+    val draft = state.composerText
+    val goal = draft.trim()
+    if (goal.isNotEmpty() && submit(goal) && state.composerText == draft) {
+        state.composerText = ""
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -172,7 +180,7 @@ fun ChatScreen(
     onSetTemperature: (Float) -> Unit = {},
     onSetSystemPrompt: (String) -> Unit = {},
     onOpenSkillsManager: () -> Unit = {},
-    onSendAgentGoal: (String) -> Unit = {},
+    onSendAgentGoal: (String) -> Boolean = { false },
     onStopAgent: () -> Unit = {},
     onReadAloud: (String) -> Unit = {},
     onResumeInterruptedTask: (PersistedTaskState) -> Unit = {},
@@ -877,10 +885,10 @@ fun ChatScreen(
                                     if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) &&
                                         !busy && !attachmentsBlockAgent
                                     ) {
-                                        chatState.composerText = ""
                                         if (chatState.isAgentMode) {
-                                            onSendAgentGoal(text)
+                                            submitAgentComposerDraft(chatState, onSendAgentGoal)
                                         } else {
+                                            chatState.composerText = ""
                                             onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
                                         }
                                     }
@@ -1055,10 +1063,10 @@ fun ChatScreen(
                                     onClick = {
                                         val text = chatState.composerText.trim()
                                         if (canSend) {
-                                            chatState.composerText = ""
                                             if (chatState.isAgentMode) {
-                                                onSendAgentGoal(text)
+                                                submitAgentComposerDraft(chatState, onSendAgentGoal)
                                             } else {
+                                                chatState.composerText = ""
                                                 onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
                                             }
                                         }

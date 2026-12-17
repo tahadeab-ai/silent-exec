@@ -2,6 +2,8 @@ package com.silentexec.android
 
 import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.ui.AgentModelWork
+import com.silentexec.android.ui.ChatUiState
+import com.silentexec.android.ui.screens.submitAgentComposerDraft
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -9,6 +11,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,4 +76,21 @@ class AgentModelWorkTest {
         worker.join()
         assertFalse(work.hasOutstandingWork())
     }
+    @Test
+    fun rejectedAgentSubmissionKeepsDraftAndAcceptedSubmissionClearsIt() {
+        val state = ChatUiState().apply { composerText = "  Inspect synthetic fixture  " }
+        val goals = mutableListOf<String>()
+        submitAgentComposerDraft(state) { goal ->
+            goals.add(goal)
+            false
+        }
+        assertEquals("  Inspect synthetic fixture  ", state.composerText)
+        submitAgentComposerDraft(state) { goal ->
+            goals.add(goal)
+            true
+        }
+        assertEquals(listOf("Inspect synthetic fixture", "Inspect synthetic fixture"), goals)
+        assertEquals("", state.composerText)
+    }
+
 }

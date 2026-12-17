@@ -267,8 +267,10 @@ class MainActivity : AppCompatActivity() {
                     onOpenAccessibility = { openAccessibilitySettings() },
                     onOpenOverlay = { openOverlaySettings() },
                     onSendGoal = { goal ->
-                        if (chatState.isAgentMode && isAraReasonChatSelected()) sendChatMessage(goal)
-                        else runAgentGoal(goal)
+                        if (chatState.isAgentMode && isAraReasonChatSelected()) {
+                            sendChatMessage(goal)
+                            false
+                        } else runAgentGoal(goal)
                     },
                     onStop = { stopAgent() },
                     onVoiceClick = { onVoiceButtonClicked() },
@@ -608,12 +610,12 @@ class MainActivity : AppCompatActivity() {
         "Ara-Reason is for Chat only. Select another model to run Agent."
     }
 
-    private fun runAgentGoal(goal: String, resumedTask: PersistedTaskState? = null) {
+    private fun runAgentGoal(goal: String, resumedTask: PersistedTaskState? = null): Boolean {
         val clean = goal.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) return false
         if (isAraReasonChatSelected()) {
             Toast.makeText(this, araReasonAgentBlockedMessage(), Toast.LENGTH_LONG).show()
-            return
+            return false
         }
         if (chatState.pendingAttachments.isNotEmpty()) {
             val notice = if (uiState.isArabic) {
@@ -622,7 +624,7 @@ class MainActivity : AppCompatActivity() {
                 "Attachments were not sent. Use Chat to analyze them, or remove them before starting the agent."
             }
             Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
-            return
+            return false
         }
         if (!uiState.isRunning && sessionVm.agentModelWork.hasOutstandingWork()) {
             // Cancellation does not stop an already dispatched synchronous action.
@@ -632,7 +634,7 @@ class MainActivity : AppCompatActivity() {
                 "Wait for the previous task to stop, then try again."
             }
             Toast.makeText(this, drainingMessage, Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
         if (uiState.isRunning) {
             val busyMsg = if (uiState.isArabic) {
@@ -645,7 +647,7 @@ class MainActivity : AppCompatActivity() {
                 chatState.messages.add(ChatMessage(role = ChatRole.ASSISTANT, content = busyMsg))
             }
             Toast.makeText(this, busyMsg, Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
 
         uiState.composerText = ""
@@ -715,6 +717,7 @@ class MainActivity : AppCompatActivity() {
         }
         sessionVm.agentModelWork.track(agentJob)
         activeAgentJob = agentJob
+        return true
     }
 
     private fun handleAgentEvent(
@@ -892,9 +895,8 @@ class MainActivity : AppCompatActivity() {
         mainHandler.post { stopAgent() }
     }
 
-    fun handleCommandFromExternal(command: String) {
-        mainHandler.post { runAgentGoal(command) }
-    }
+    @androidx.annotation.MainThread
+    internal fun tryStartFloatingAgentGoal(command: String): Boolean = runAgentGoal(command)
 
     private fun stopAgent(reason: String? = null) {
         val engine = activeEngine ?: return
@@ -1274,6 +1276,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == ACTION_EXECUTE_COMMAND) {
+            // There was no live Activity to accept the floating command. Open an
+            // editable draft instead of silently dropping or auto-running it.
+            val draft = intent.getStringExtra(EXTRA_COMMAND)
+            intent.removeExtra(EXTRA_COMMAND)
+            if (!draft.isNullOrBlank() && chatState.composerText.isBlank()) {
+                chatState.composerText = draft
+                if (!isAraReasonChatSelected()) uiState.activeTab = AgentTab.AGENT
+            }
+            return
+        }
         val text = intent?.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
             ?: intent?.getStringExtra(Intent.EXTRA_TEXT)
         if (!text.isNullOrBlank()) {
@@ -1960,7 +1973,7 @@ private fun SilentExecApp(
     chatState: ChatUiState,
     onOpenAccessibility: () -> Unit,
     onOpenOverlay: () -> Unit,
-    onSendGoal: (String) -> Unit,
+    onSendGoal: (String) -> Boolean,
     onStop: () -> Unit,
     onVoiceClick: () -> Unit,
     onSelectPreset: (ProviderPreset) -> Unit,
