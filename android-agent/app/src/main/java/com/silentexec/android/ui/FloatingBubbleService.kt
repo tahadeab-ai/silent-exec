@@ -409,6 +409,8 @@ class FloatingBubbleService : Service() {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         startActivity(intent)
+        // Release overlay focus so the editable Activity draft is reachable.
+        showBubble()
         return false // Opening an editable draft is not starting an Agent run.
     }
 
