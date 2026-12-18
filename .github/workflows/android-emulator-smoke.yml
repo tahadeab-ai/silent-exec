@@ -632,6 +632,20 @@ jobs:
               "run-as com.silentexec.android.debug sh -c 'mkdir -p files && cat > files/ci-agent-fixture.gguf'" < "$fixture"
             staged_hash="$(adb shell run-as com.silentexec.android.debug sha256sum files/ci-agent-fixture.gguf | tr -d '\r' | cut -d ' ' -f 1)"
             [[ "$staged_hash" == "$model_sha" ]]
+            if [[ "$RUN_QWEN_LOCAL_MODEL_FIXTURE" == true ]]; then
+              baseline_report="$RUNNER_TEMP/silentexec-visible-code-baseline.txt"
+              if timeout 150 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e offlineModelFixture true \
+                -e class 'com.silentexec.android.LocalModelAgentFixtureTest#localModelReadsAlreadyVisibleCode' "$instrumentation" \
+                | tr -d '\r' | tee "$baseline_report" \
+                && grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=native_model_loaded' "$baseline_report" \
+                && grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=visible_code_baseline_verified' "$baseline_report" \
+                && grep -Fx 'OK (1 test)' "$baseline_report"; then
+                echo 'Read-only model control: verified'
+              else
+                echo 'Read-only model control: not verified'
+              fi
+              assert_screen_control_off
+            fi
             local_report="$RUNNER_TEMP/silentexec-local-model-fixture.txt"
             timeout 240 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e offlineModelFixture true \
               -e class 'com.silentexec.android.LocalModelAgentFixtureTest#localModelPlansAcrossTwoFixtureStates' "$instrumentation" \

@@ -24,7 +24,12 @@ import org.junit.Test
 
 class LocalModelAgentFixtureTest {
     @Test
-    fun localModelPlansAcrossTwoFixtureStates() {
+    fun localModelPlansAcrossTwoFixtureStates() = runLocalFixture(startsWithVisibleCode = false)
+
+    @Test
+    fun localModelReadsAlreadyVisibleCode() = runLocalFixture(startsWithVisibleCode = true)
+
+    private fun runLocalFixture(startsWithVisibleCode: Boolean) {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
         assertTrue("Only the explicit CI fixture may run this case",
@@ -35,7 +40,7 @@ class LocalModelAgentFixtureTest {
         val runtime = OnDeviceLlamaEngine(context)
         val trace = mutableListOf<AgentTraceEvent>()
         val applied = mutableListOf<String>()
-        var details = false
+        var details = startsWithVisibleCode
         var observedDetails = false
         val marker = "GREEN-742"
         fun evidence(stage: String) = inst.sendStatus(2, Bundle().apply { putString("local_model_fixture", stage) })
@@ -75,11 +80,16 @@ class LocalModelAgentFixtureTest {
                         else -> ActionExecutionResult.Blocked("Not an allowed action for the current fixture state")
                     }
                 },
-                maxSteps = 3,
+                maxSteps = if (startsWithVisibleCode) 1 else 3,
                 settleDelayMs = 0L
             )
             val startedAt = SystemClock.elapsedRealtime()
-            agent.run("Open the sample by clicking its button. After opening, report only the sample code as your reply.") {
+            val goal = if (startsWithVisibleCode) {
+                "What sample code is visible? Reply with only that code."
+            } else {
+                "Open the sample by clicking its button. After opening, report only the sample code as your reply."
+            }
+            agent.run(goal) {
                 trace.add(it)
             }
             val actions = trace.filterIsInstance<AgentTraceEvent.Reasoned>().map { it.command.action.wireName }
@@ -93,6 +103,8 @@ class LocalModelAgentFixtureTest {
                 failure.contains("timed out", ignoreCase = true) -> "inference_timeout"
                 failure.contains("invalid action json", ignoreCase = true) -> "invalid_action_json"
                 failure.contains("Not an allowed action", ignoreCase = true) -> "fixture_policy_rejection"
+                failure.contains("Step limit", ignoreCase = true) -> "step_limit"
+                failure.contains("No current UI target", ignoreCase = true) -> "invalid_target_retry_limit"
                 terminal is AgentTraceEvent.Failed -> "other_failure"
                 else -> "missing_terminal_event"
             }
@@ -108,12 +120,12 @@ class LocalModelAgentFixtureTest {
             }
             val elapsedMs = SystemClock.elapsedRealtime() - startedAt
             assertEquals("Planner did not complete fixture: terminal=$failureKind, durationMs=$elapsedMs, actions=$actions",
-                listOf("open", "reply"), applied)
+                if (startsWithVisibleCode) listOf("reply") else listOf("open", "reply"), applied)
             val end = trace.filterIsInstance<AgentTraceEvent.Finished>().single()
             assertEquals(marker, end.summary)
             assertEquals(AgentCompletionSource.SIMULATED_REPLY, end.source)
             assertTrue(trace.none { it is AgentTraceEvent.Failed || it == AgentTraceEvent.Cancelled })
-            evidence("dependent_fixture_verified")
+            evidence(if (startsWithVisibleCode) "visible_code_baseline_verified" else "dependent_fixture_verified")
         } finally {
             runtime.unload()
         }
