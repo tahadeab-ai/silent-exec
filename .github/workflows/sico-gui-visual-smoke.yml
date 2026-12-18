@@ -42,7 +42,9 @@ jobs:
           hub='https://huggingface.co/Xylolabs/Sico-GUI-0.8B-GGUF/resolve/02aa13a33c2f9166b5cf6c3db1bdb7c15773f002'
           verified "$hub/Sico-GUI-0.8B-Q4_K_M.gguf" model.gguf 505121216 b0521e291eeb00e62281c1bd13442406e1bb85b0d6f6e5d7d7fb64158d2ffbd4 exact
           verified "$hub/mmproj-Q8_0.gguf" projector.gguf 115923680 5cc983e16d29424fd223713cdb0a4e4f169d343d25ab30482382b373e29ac0bd exact
-          verified "$hub/NOTICE" NOTICE 144 b29544c07a8abee382080d8e6980148f642b7f1e7fe422ee58bfc3640199e7fa exact
+          # A redirect response body can be larger than the final 144-byte notice.
+          verified "$hub/NOTICE" NOTICE 16384 b29544c07a8abee382080d8e6980148f642b7f1e7fe422ee58bfc3640199e7fa max
+          test "$(stat -c %s NOTICE)" = 144
           # llama.cpp b13465, Git commit 42d85ab2dbb15e92b62028d8a2857da30c64ce54.
           verified 'https://github.com/ggml-org/llama.cpp/releases/download/b13465/llama-b13465-bin-ubuntu-x64.tar.gz' runner.tar.gz 260000000 9e3aa2bfe94f6c991dda3ad4b1f5b4b73cec563123eb9b0a67d2bd0e5012d096 max
           verified 'https://raw.githubusercontent.com/microsoft/Sico/10b3805cc757ef19731e23f92840a13665e3ce9e/evolution/model-evolver/sico-gui/prompts/system.j2' system.j2 10000 c38d0d9d6e3b55c12f52ee7decc20516324d239905c5a464d0ba9e673b8ecf58 max
