@@ -139,7 +139,7 @@ class LocalModelFixtureJsonDiagnosticsTest {
         assertEquals("missing_or_blank", classifyRejectedOutput(null))
         assertEquals("missing_or_blank", classifyRejectedOutput("   "))
         assertEquals("no_visible_output", classifyRejectedOutput("<think>synthetic thought</think>"))
-        assertEquals("no_extractable_json", classifyRejectedOutput("{"action":"))
+        assertEquals("no_extractable_json", classifyRejectedOutput("""{"action":"""))
         val rejected = """{"action":"not_a_supported_action"}"""
         assertTrue(runCatching { PromptFormatter.parsePlanOrSingleAction(rejected) }.isFailure)
         assertEquals("json_extracted_action_rejected", classifyRejectedOutput(rejected))
