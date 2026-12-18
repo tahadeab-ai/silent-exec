@@ -2,6 +2,10 @@ package com.silentexec.android
 
 import android.os.Bundle
 import android.os.SystemClock
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.AppSettings
@@ -89,7 +93,8 @@ class LocalModelAgentFixtureTest {
                             applied.add("open")
                             ActionExecutionResult.Success("Opened sample in fixture", verified = true)
                         }
-                        command.action == ActionType.REPLY && details && observedDetails && target == marker -> {
+                        command.action == ActionType.REPLY && details && observedDetails &&
+                            fixtureReplyText(command.target, command.args) == marker -> {
                             applied.add("reply")
                             ActionExecutionResult.Success(marker, verified = true)
                         }
@@ -110,6 +115,18 @@ class LocalModelAgentFixtureTest {
             }
             val actions = trace.filterIsInstance<AgentTraceEvent.Reasoned>().map { it.command.action.wireName }
             if (actions.isNotEmpty()) evidence("model_action_parsed")
+            trace.filterIsInstance<AgentTraceEvent.Reasoned>()
+                .lastOrNull { it.command.action == ActionType.REPLY }
+                ?.command?.let { reply ->
+                    val source = if ((reply.args as? JsonObject)?.containsKey("text") == true) "args_text" else "target"
+                    val category = when (fixtureReplyText(reply.target, reply.args)) {
+                        marker -> "exact"
+                        "EXAMPLE-193" -> "format_example"
+                        null, "" -> "missing"
+                        else -> "other"
+                    }
+                    evidence("reply_${source}_$category")
+                }
             if (observedDetails) evidence("new_fixture_state_observed")
             val terminal = trace.lastOrNull()
             val failure = (terminal as? AgentTraceEvent.Failed)?.message.orEmpty()
@@ -152,6 +169,13 @@ class LocalModelAgentFixtureTest {
     }
 }
 
+// Mirror AgentOrchestrator's REPLY precedence without relaxing the exact fixture oracle.
+private fun fixtureReplyText(target: String?, args: JsonElement?): String? {
+    val textArg = (args as? JsonObject)?.get("text")
+    return (if (textArg == null) target
+        else (textArg as? JsonPrimitive)?.takeIf { it.isString }?.content)?.trim()
+}
+
 // Classify using the same extraction path as the planner. A successful extraction means
 // syntactically valid JSON was found, not that it decoded as an accepted action or plan.
 private fun classifyRejectedOutput(output: String?): String {
@@ -166,6 +190,16 @@ private fun classifyRejectedOutput(output: String?): String {
 }
 
 class LocalModelFixtureJsonDiagnosticsTest {
+    @Test
+    fun fixtureReplyUsesExecutorFieldPrecedence() {
+        val code = "synthetic-code"
+        assertEquals(code, fixtureReplyText(" $code ", null))
+        assertEquals(code, fixtureReplyText("wrong", JsonObject(mapOf("text" to JsonPrimitive(" $code ")))))
+        assertEquals("wrong", fixtureReplyText(code, JsonObject(mapOf("text" to JsonPrimitive("wrong")))))
+        assertNull(fixtureReplyText(code, JsonObject(mapOf("text" to JsonPrimitive(7)))))
+        assertNull(fixtureReplyText(code, JsonObject(mapOf("text" to JsonNull))))
+    }
+
     @Test
     fun classifiesRejectedModelJsonWithoutLoadingModel() {
         assertEquals("missing_or_blank", classifyRejectedOutput(null))
