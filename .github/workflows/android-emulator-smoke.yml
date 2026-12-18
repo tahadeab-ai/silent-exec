@@ -137,6 +137,7 @@ jobs:
           RUN_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-evidence]') }}
           RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
           RUN_QWEN_LOCAL_MODEL_FIXTURE: ${{ github.ref == 'refs/heads/test/android-local-fixture-json-evidence' && contains(github.event.head_commit.message, '[android-qwen-fixture-evidence]') }}
+          RUN_QWEN_REPLY_EXAMPLE: ${{ github.ref == 'refs/heads/test/android-local-fixture-json-evidence' && contains(github.event.head_commit.message, '[android-qwen-reply-example]') }}
         shell: bash
         run: |
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -646,13 +647,23 @@ jobs:
               fi
               assert_screen_control_off
             fi
-            local_report="$RUNNER_TEMP/silentexec-local-model-fixture.txt"
-            timeout 240 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e offlineModelFixture true \
-              -e class 'com.silentexec.android.LocalModelAgentFixtureTest#localModelPlansAcrossTwoFixtureStates' "$instrumentation" \
-              | tr -d '\r' | tee "$local_report"
-            grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=native_model_loaded' "$local_report"
-            grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=dependent_fixture_verified' "$local_report"
-            grep -Fx 'OK (1 test)' "$local_report"
+            if [[ "$RUN_QWEN_REPLY_EXAMPLE" == true ]]; then
+              local_report="$RUNNER_TEMP/silentexec-reply-example.txt"
+              timeout 150 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e offlineModelFixture true \
+                -e class 'com.silentexec.android.LocalModelAgentFixtureTest#localModelReadsVisibleCodeWithReplyExample' "$instrumentation" \
+                | tr -d '\r' | tee "$local_report"
+              grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=native_model_loaded' "$local_report"
+              grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=visible_code_reply_example_verified' "$local_report"
+              grep -Fx 'OK (1 test)' "$local_report"
+            else
+              local_report="$RUNNER_TEMP/silentexec-local-model-fixture.txt"
+              timeout 240 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e offlineModelFixture true \
+                -e class 'com.silentexec.android.LocalModelAgentFixtureTest#localModelPlansAcrossTwoFixtureStates' "$instrumentation" \
+                | tr -d '\r' | tee "$local_report"
+              grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=native_model_loaded' "$local_report"
+              grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=dependent_fixture_verified' "$local_report"
+              grep -Fx 'OK (1 test)' "$local_report"
+            fi
             assert_screen_control_off
             # Preserve successful native phase timings as well as the failure diagnostics.
             timeout 8 "$adb_bin" -s emulator-5554 logcat -d -s SilentExecLlama:I \

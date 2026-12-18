@@ -29,7 +29,11 @@ class LocalModelAgentFixtureTest {
     @Test
     fun localModelReadsAlreadyVisibleCode() = runLocalFixture(startsWithVisibleCode = true)
 
-    private fun runLocalFixture(startsWithVisibleCode: Boolean) {
+    @Test
+    fun localModelReadsVisibleCodeWithReplyExample() =
+        runLocalFixture(startsWithVisibleCode = true, includeReplyExample = true)
+
+    private fun runLocalFixture(startsWithVisibleCode: Boolean, includeReplyExample: Boolean = false) {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
         assertTrue("Only the explicit CI fixture may run this case",
@@ -46,7 +50,6 @@ class LocalModelAgentFixtureTest {
         fun evidence(stage: String) = inst.sendStatus(2, Bundle().apply { putString("local_model_fixture", stage) })
 
         try {
-            runtime.strictGbnfGrammar = true
             assertTrue("Actual native GGUF load failed", runtime.loadModel(modelFile, threads = 2, nCtx = 2048))
             assertTrue("Native GGUF did not report readiness", runtime.isLoaded())
             evidence("native_model_loaded")
@@ -56,6 +59,19 @@ class LocalModelAgentFixtureTest {
                     executionMode = ExecutionMode.DRY_RUN
                 },
                 llamaEngine = runtime,
+                customDecider = if (includeReplyExample) {
+                    { prompt ->
+                        val system = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT
+                        check(prompt.indexOf(system) >= 0 && prompt.indexOf(system) == prompt.lastIndexOf(system))
+                        val example = """Reply format example only: {"action":"reply","target":"EXAMPLE-193"}"""
+                        val variant = prompt.replaceFirst(system, "$system\n$example")
+                        runtime.inferPlanOrActionJson(
+                            userQuery = variant,
+                            grammarText = "",
+                            maxTokens = AgentOrchestrator.AGENT_MAX_TOKENS
+                        ).getOrThrow()
+                    }
+                } else null,
                 observer = ScreenObserver {
                     if (details) observedDetails = true
                     val nodes = if (details) listOf("[2] t:Sample code $marker") else listOf("[1] b:Open sample")
@@ -125,7 +141,11 @@ class LocalModelAgentFixtureTest {
             assertEquals(marker, end.summary)
             assertEquals(AgentCompletionSource.SIMULATED_REPLY, end.source)
             assertTrue(trace.none { it is AgentTraceEvent.Failed || it == AgentTraceEvent.Cancelled })
-            evidence(if (startsWithVisibleCode) "visible_code_baseline_verified" else "dependent_fixture_verified")
+            evidence(when {
+                includeReplyExample -> "visible_code_reply_example_verified"
+                startsWithVisibleCode -> "visible_code_baseline_verified"
+                else -> "dependent_fixture_verified"
+            })
         } finally {
             runtime.unload()
         }
