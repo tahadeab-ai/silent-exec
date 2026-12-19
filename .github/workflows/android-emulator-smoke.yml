@@ -245,6 +245,23 @@ jobs:
             fi
           }
 
+          if [[ "$GITHUB_REF_NAME" == 'test/android-visual-fixture-oracle' ]]; then
+            # This branch validates only the synthetic fixtures; main still runs full acceptance.
+            adb install --no-streaming "$SMOKE_TEST_APK"
+            instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
+            adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
+            node android-agent/tests/visual-fixture/fixture-oracle.test.mjs
+            adb shell am force-stop com.silentexec.android.debug
+            visual_output="$RUNNER_TEMP/silentexec-synthetic-vision.txt"
+            timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e class com.silentexec.android.SyntheticVisionFixtureTest "$instrumentation" | tr -d '\r' | tee "$visual_output"
+            grep -Fx 'OK (2 tests)' "$visual_output"
+            grep -Fx 'INSTRUMENTATION_STATUS: test=fixtureDistinguishesAccessibilityAndVisualTargetsInBothDirections' "$visual_output"
+            grep -Fx 'INSTRUMENTATION_STATUS: test=fixtureCompletionRequiresObservedIntermediateStateAndExactToken' "$visual_output"
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$visual_output"; then exit 1; fi
+            assert_screen_control_off
+            exit 0
+          fi
+
           # Interact only with the fresh application's mode switch. No task or provider is used.
           wait_control() {
             local english="$1" arabic="$2" coords label_try
@@ -652,18 +669,6 @@ jobs:
             adb logcat -d -s SystemDocumentPicker:I > "$RUNNER_TEMP/silentexec-system-picker.log"
             test "$(grep -Fc 'SILENTEXEC_SYSTEM_DOCUMENT_PICKER verified' "$RUNNER_TEMP/silentexec-system-picker.log")" = 1
             grep -F 'SILENTEXEC_SYSTEM_DOCUMENT_PICKER verified' "$RUNNER_TEMP/silentexec-system-picker.log"
-            assert_screen_control_off
-          fi
-
-          if [[ "$GITHUB_REF_NAME" == 'test/android-visual-fixture-oracle' ]]; then
-            node android-agent/tests/visual-fixture/fixture-oracle.test.mjs
-            adb shell am force-stop com.silentexec.android.debug
-            visual_output="$RUNNER_TEMP/silentexec-synthetic-vision.txt"
-            timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e class com.silentexec.android.SyntheticVisionFixtureTest "$instrumentation" | tr -d '\r' | tee "$visual_output"
-            grep -Fx 'OK (2 tests)' "$visual_output"
-            grep -Fx 'INSTRUMENTATION_STATUS: test=fixtureDistinguishesAccessibilityAndVisualTargetsInBothDirections' "$visual_output"
-            grep -Fx 'INSTRUMENTATION_STATUS: test=fixtureCompletionRequiresObservedIntermediateStateAndExactToken' "$visual_output"
-            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$visual_output"; then exit 1; fi
             assert_screen_control_off
           fi
 
