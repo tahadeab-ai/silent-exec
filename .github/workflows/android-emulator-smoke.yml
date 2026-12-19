@@ -606,7 +606,7 @@ jobs:
           PY
           # Finish baseline permissions and capture evidence before focused fixtures
           # change the active app, keyboard, or DocumentsUI state.
-          if [[ "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' ]]; then
+          if [[ "$GITHUB_REF_NAME" == 'main' || "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' ]]; then
             (
               set -euo pipefail
               previous_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
@@ -637,7 +637,7 @@ jobs:
             )
             assert_screen_control_off
           fi
-          if [[ "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' ]]; then
+          if [[ "$GITHUB_REF_NAME" == 'main' || "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' ]]; then
             adb shell am force-stop com.silentexec.android.debug
             adb logcat -c
             picker_output="$RUNNER_TEMP/silentexec-system-document-picker.txt"
