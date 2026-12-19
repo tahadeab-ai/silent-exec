@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-system-document-picker]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -427,6 +427,24 @@ jobs:
             exit 1
           fi
           assert_screen_control_off
+
+          if [[ "$GITHUB_REF_NAME" == 'test/android-system-document-picker' ]]; then
+            adb shell am force-stop com.silentexec.android.debug
+            adb logcat -c
+            picker_output="$RUNNER_TEMP/silentexec-system-document-picker.txt"
+            timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+              -e runSystemDocumentPicker true -e class com.silentexec.android.AndroidSystemDocumentPickerTest "$instrumentation" \
+              | tr -d '\r' | tee "$picker_output"
+            grep -Fx 'OK (1 test)' "$picker_output"
+            grep -Fx 'INSTRUMENTATION_STATUS: test=systemPickerImportsOnlySelectedSyntheticDocumentAndKeepsDraft' "$picker_output"
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$picker_output"; then
+              exit 1
+            fi
+            adb logcat -d -s SystemDocumentPicker:I > "$RUNNER_TEMP/silentexec-system-picker.log"
+            test "$(grep -Fc 'SILENTEXEC_SYSTEM_DOCUMENT_PICKER verified' "$RUNNER_TEMP/silentexec-system-picker.log")" = 1
+            grep -F 'SILENTEXEC_SYSTEM_DOCUMENT_PICKER verified' "$RUNNER_TEMP/silentexec-system-picker.log"
+            assert_screen_control_off
+          fi
 
           composer_evidence=false
           # Require the same product smoke on main as on the trusted Android integration branch.
