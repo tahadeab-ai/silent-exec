@@ -1,0 +1,77 @@
+name: Sico-GUI host CPU grounding
+on:
+  push:
+    branches: [test/android-visual-fixture-oracle]
+    paths:
+      - '.github/workflows/sico-gui-host-grounding.yml'
+      - 'android-agent/tests/visual-fixture/sico_grounding.py'
+      - 'android-agent/tests/visual-fixture/fixture-cases.json'
+permissions:
+  contents: read
+concurrency:
+  group: sico-gui-host-grounding
+  cancel-in-progress: false
+jobs:
+  cpu-synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check synthetic validator
+        run: python3 android-agent/tests/visual-fixture/sico_grounding.py --self-test
+      - name: Download and verify pinned CPU runner, assets and prompt
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sico-smoke"
+          cd "$RUNNER_TEMP/sico-smoke"
+          verified() {
+            local url="$1" path="$2" size="$3" hash="$4"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 145 --max-filesize "$size" --output "$path" "$url"
+            if [[ "$5" == exact ]]; then test "$(stat -c %s "$path")" = "$size"; fi
+            echo "$hash  $path" | sha256sum --strict --check
+          }
+          hub='https://huggingface.co/Xylolabs/Sico-GUI-0.8B-GGUF/resolve/02aa13a33c2f9166b5cf6c3db1bdb7c15773f002'
+          verified "$hub/Sico-GUI-0.8B-Q4_K_M.gguf" model.gguf 505121216 b0521e291eeb00e62281c1bd13442406e1bb85b0d6f6e5d7d7fb64158d2ffbd4 exact
+          verified "$hub/mmproj-Q8_0.gguf" projector.gguf 115923680 5cc983e16d29424fd223713cdb0a4e4f169d343d25ab30482382b373e29ac0bd exact
+          # A redirect response body can be larger than the final 144-byte notice.
+          verified "$hub/NOTICE" NOTICE 16384 b29544c07a8abee382080d8e6980148f642b7f1e7fe422ee58bfc3640199e7fa max
+          test "$(stat -c %s NOTICE)" = 144
+          # llama.cpp b13465, Git commit 42d85ab2dbb15e92b62028d8a2857da30c64ce54.
+          verified 'https://github.com/ggml-org/llama.cpp/releases/download/b13465/llama-b13465-bin-ubuntu-x64.tar.gz' runner.tar.gz 260000000 9e3aa2bfe94f6c991dda3ad4b1f5b4b73cec563123eb9b0a67d2bd0e5012d096 max
+          verified 'https://raw.githubusercontent.com/microsoft/Sico/10b3805cc757ef19731e23f92840a13665e3ce9e/evolution/model-evolver/sico-gui/prompts/system.j2' system.j2 10000 c38d0d9d6e3b55c12f52ee7decc20516324d239905c5a464d0ba9e673b8ecf58 max
+          mkdir runner
+          tar --no-same-owner -xzf runner.tar.gz -C runner
+      - name: Score host-generated fixtures on runner loopback
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/sico-smoke"
+          server=$(find "$root/runner" -type f -name llama-server -print -quit)
+          test -x "$server"
+          export LD_LIBRARY_PATH="$(dirname "$server")"
+          "$server" --host 127.0.0.1 --port 18081 \
+            -m "$root/model.gguf" --mmproj "$root/projector.gguf" \
+            --no-mmproj-offload -ngl 0 -c 4096 -t 3 -np 1 --jinja \
+            --reasoning-format none >"$root/runner.log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 80); do
+            if curl --noproxy '*' -fsS --max-time 1 http://127.0.0.1:18081/health >/dev/null 2>&1; then
+              echo "runtime=ready CPU, projector requested"
+              break
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              echo "runtime=startup_failed"
+              exit 1
+            fi
+            sleep 1
+          done
+          curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:18081/health >/dev/null
+          result=0
+          python3 android-agent/tests/visual-fixture/sico_grounding.py || result=$?
+          grep '^VmHWM:' "/proc/$server_pid/status" || true
+          exit "$result"
