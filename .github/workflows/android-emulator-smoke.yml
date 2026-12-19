@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-ime-send]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -403,7 +403,7 @@ jobs:
             echo "::error::Expected all 44 Android instrumentation tests to complete and pass."
             exit 1
           fi
-          for test_name in coldFloatingCommandOpensEditableDraftWithoutStartingAgent cancellingRemoteAttachmentApprovalKeepsDraftAndAttachment reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess foregroundSwitchRejectsAnIdenticalElementInAnotherApp visibleStopCancelsAnIsolatedInFlightFakeAction activeFixtureReturnsFromHomeAndCanStillBeStopped activityRecreationStopsTaskWithoutReplayingTheNextStep dependentStepsRecoverFromMissingTargetAndReadFixtureResult stoppingAfterAMissingTargetSkipsDependentRecoveryAndReply textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl permissionsExplainScreenControlAndCanBeSkipped voiceTranscriptJoinsAnEditableDraftWithoutSending engineSetupShowsMissingModelsWithoutSelectingAProvider sampledImageAttachmentRespectsOutputDimensions oversizedImageStreamIsRejectedBeforeDecode pdfExtractionBoundsTextAndReportsPageLimit mixedPdfOcrPreservesNativeTextAndReportsPagesWithoutText oversizedPdfIsRejectedBeforeParsing historyDeleteControlsIdentifyEachConversationInBothLanguages modelRemovalRequiresExplicitConfirmationInBothLanguages settingsDistinguishesRequestedAndObservedLocalContext runningAgentMissionLabelsPreviewSeparatelyFromExecution imageStarterOffersTextExtractionInBothLanguages interruptedTaskDismissHasAccessibleTouchTargetInBothLanguages permissionSettingsExplainsScreenControlWithoutImplyingChatRequiresIt launcherIconsExposeAdaptiveLayers; do
+          for test_name in coldFloatingCommandOpensEditableDraftWithoutStartingAgent remoteAttachmentApprovalGatesDocumentAndImageInLoopback reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess foregroundSwitchRejectsAnIdenticalElementInAnotherApp visibleStopCancelsAnIsolatedInFlightFakeAction activeFixtureReturnsFromHomeAndCanStillBeStopped activityRecreationStopsTaskWithoutReplayingTheNextStep dependentStepsRecoverFromMissingTargetAndReadFixtureResult stoppingAfterAMissingTargetSkipsDependentRecoveryAndReply textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl permissionsExplainScreenControlAndCanBeSkipped voiceTranscriptJoinsAnEditableDraftWithoutSending engineSetupShowsMissingModelsWithoutSelectingAProvider sampledImageAttachmentRespectsOutputDimensions oversizedImageStreamIsRejectedBeforeDecode pdfExtractionBoundsTextAndReportsPageLimit mixedPdfOcrPreservesNativeTextAndReportsPagesWithoutText oversizedPdfIsRejectedBeforeParsing historyDeleteControlsIdentifyEachConversationInBothLanguages modelRemovalRequiresExplicitConfirmationInBothLanguages settingsDistinguishesRequestedAndObservedLocalContext runningAgentMissionLabelsPreviewSeparatelyFromExecution imageStarterOffersTextExtractionInBothLanguages interruptedTaskDismissHasAccessibleTouchTargetInBothLanguages permissionSettingsExplainsScreenControlWithoutImplyingChatRequiresIt launcherIconsExposeAdaptiveLayers; do
             grep -Fx "INSTRUMENTATION_STATUS: test=$test_name" "$RUNNER_TEMP/silentexec-instrumentation.txt"
           done
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
@@ -428,7 +428,7 @@ jobs:
           fi
           assert_screen_control_off
 
-          if [[ "$GITHUB_REF_NAME" == 'test/android-composer-ime-send' ]]; then
+          if [[ "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' ]]; then
             (
               set -euo pipefail
               previous_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
@@ -457,6 +457,23 @@ jobs:
                 grep "SILENTEXEC_IME_SEND language=$locale$" "$RUNNER_TEMP/silentexec-ime-send.log"
               done
             )
+            assert_screen_control_off
+          fi
+          if [[ "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' ]]; then
+            adb shell am force-stop com.silentexec.android.debug
+            adb logcat -c
+            picker_output="$RUNNER_TEMP/silentexec-system-document-picker.txt"
+            timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+              -e runSystemDocumentPicker true -e class com.silentexec.android.AndroidSystemDocumentPickerTest "$instrumentation" \
+              | tr -d '\r' | tee "$picker_output"
+            grep -Fx 'OK (1 test)' "$picker_output"
+            grep -Fx 'INSTRUMENTATION_STATUS: test=systemPickerImportsOnlySelectedSyntheticDocumentAndKeepsDraft' "$picker_output"
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$picker_output"; then
+              exit 1
+            fi
+            adb logcat -d -s SystemDocumentPicker:I > "$RUNNER_TEMP/silentexec-system-picker.log"
+            test "$(grep -Fc 'SILENTEXEC_SYSTEM_DOCUMENT_PICKER verified' "$RUNNER_TEMP/silentexec-system-picker.log")" = 1
+            grep -F 'SILENTEXEC_SYSTEM_DOCUMENT_PICKER verified' "$RUNNER_TEMP/silentexec-system-picker.log"
             assert_screen_control_off
           fi
 

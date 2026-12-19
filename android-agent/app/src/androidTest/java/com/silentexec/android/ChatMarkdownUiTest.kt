@@ -112,7 +112,7 @@ class VoiceOverlayUiTest {
 
 class ChatMarkdownUiTest {
     @Test
-    fun cancellingRemoteAttachmentApprovalKeepsDraftAndAttachment() {
+    fun remoteAttachmentApprovalGatesDocumentAndImageInLoopback() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
         val settings = AppSettings(context)
@@ -175,6 +175,27 @@ class ChatMarkdownUiTest {
                 extractedText = "test only"
             )
             lateinit var vm: SilentExecSessionViewModel
+            val bitmap = Bitmap.createBitmap(12, 8, Bitmap.Config.ARGB_8888)
+            val png = try {
+                bitmap.eraseColor(Color.BLUE)
+                ByteArrayOutputStream().use { output ->
+                    assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+                    output.toByteArray()
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            val imageData = "data:image/png;base64," + android.util.Base64.encodeToString(
+                png, android.util.Base64.NO_WRAP
+            )
+            val image = ChatAttachment(
+                kind = AttachmentKind.IMAGE,
+                displayName = "synthetic-patch.png",
+                mimeType = "image/png",
+                sizeBytes = png.size.toLong(),
+                imageBytes = png,
+                base64DataUrl = imageData
+            )
             var messageCount = 0
             inst.runOnMainSync {
                 vm = ViewModelProvider(launched)[SilentExecSessionViewModel::class.java]
@@ -184,7 +205,7 @@ class ChatMarkdownUiTest {
                 vm.chatState.isAgentMode = false
                 vm.chatState.composerText = draft
                 vm.chatState.pendingAttachments.clear()
-                vm.chatState.pendingAttachments.add(fixture)
+                vm.chatState.pendingAttachments.addAll(listOf(fixture, image))
                 messageCount = vm.chatState.messages.size
             }
             tap(inst, awaitAction(inst, context.packageName, "Send"), sync = false)
@@ -197,18 +218,31 @@ class ChatMarkdownUiTest {
             awaitText(inst, context.packageName, draft)
             inst.runOnMainSync {
                 assertEquals(draft, vm.chatState.composerText)
-                assertEquals(listOf(fixture), vm.chatState.pendingAttachments.toList())
+                assertEquals(listOf(fixture, image), vm.chatState.pendingAttachments.toList())
                 assertEquals(messageCount, vm.chatState.messages.size)
                 assertTrue(!vm.chatState.isStreaming)
             }
             assertTrue("Cancel must not reach the mock provider", !accepted.get())
             tap(inst, awaitAction(inst, context.packageName, "Send"), sync = false)
             awaitText(inst, context.packageName, "Send attachments to an external provider?")
+            awaitText(inst, context.packageName, "127.0.0.1")
             assertTrue("Preview must not reach the mock provider", !accepted.get())
             tap(inst, awaitText(inst, context.packageName, "Send to provider"), sync = false)
             val body = exchange.get(8, java.util.concurrent.TimeUnit.SECONDS)
-            assertTrue("The confirmed request must contain the draft", body.contains(draft))
-            assertTrue("The confirmed request must contain the synthetic extracted text", body.contains("test only"))
+            val request = org.json.JSONObject(body)
+            assertEquals("synthetic-privacy-fixture", request.getString("model"))
+            val messages = request.getJSONArray("messages")
+            val user = messages.getJSONObject(messages.length() - 1)
+            assertEquals("user", user.getString("role"))
+            val parts = user.getJSONArray("content")
+            assertEquals(2, parts.length())
+            val textPart = parts.getJSONObject(0)
+            assertEquals("text", textPart.getString("type"))
+            assertTrue(textPart.getString("text").contains(draft))
+            assertTrue(textPart.getString("text").contains("test only"))
+            val imagePart = parts.getJSONObject(1)
+            assertEquals("image_url", imagePart.getString("type"))
+            assertEquals(imageData, imagePart.getJSONObject("image_url").getString("url"))
             awaitText(inst, context.packageName, replyMarker)
         } finally {
             listener.close()
