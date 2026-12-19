@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-ime-send]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -427,6 +427,38 @@ jobs:
             exit 1
           fi
           assert_screen_control_off
+
+          if [[ "$GITHUB_REF_NAME" == 'test/android-composer-ime-send' ]]; then
+            (
+              set -euo pipefail
+              previous_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
+              restore_ime() {
+                if [[ "$previous_ime" == null || -z "$previous_ime" ]]; then
+                  adb shell settings delete secure show_ime_with_hard_keyboard
+                else
+                  adb shell settings put secure show_ime_with_hard_keyboard "$previous_ime"
+                fi
+              }
+              trap restore_ime EXIT
+              adb shell settings put secure show_ime_with_hard_keyboard 1
+              adb shell am force-stop com.silentexec.android.debug
+              adb logcat -c
+              composer_send_output="$RUNNER_TEMP/silentexec-composer-ime-send.txt"
+              timeout 110 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+                -e exerciseImeSend true -e class com.silentexec.android.ChatComposerImeUiTest "$instrumentation" \
+                | tr -d '\r' | tee "$composer_send_output"
+              grep -Fx 'OK (1 test)' "$composer_send_output"
+              if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$composer_send_output"; then
+                exit 1
+              fi
+              adb logcat -d -s ComposerImeSend:I > "$RUNNER_TEMP/silentexec-ime-send.log"
+              for locale in en ar; do
+                test "$(grep -c "SILENTEXEC_IME_SEND language=$locale$" "$RUNNER_TEMP/silentexec-ime-send.log")" = 1
+                grep "SILENTEXEC_IME_SEND language=$locale$" "$RUNNER_TEMP/silentexec-ime-send.log"
+              done
+            )
+            assert_screen_control_off
+          fi
 
           composer_evidence=false
           # Require the same product smoke on main as on the trusted Android integration branch.
