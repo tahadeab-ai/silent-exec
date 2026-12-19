@@ -251,6 +251,7 @@ jobs:
             instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
             adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
             node android-agent/tests/visual-fixture/fixture-oracle.test.mjs
+            node android-agent/tests/visual-fixture/fixture-matrix.test.mjs
             adb shell am force-stop com.silentexec.android.debug
             adb logcat -c
             visual_output="$RUNNER_TEMP/silentexec-synthetic-vision.txt"
@@ -262,6 +263,9 @@ jobs:
             for locale in en ar; do
               test "$(grep -c "SILENTEXEC_VISION_RENDER locale=$locale$" "$RUNNER_TEMP/silentexec-synthetic-vision-render.log")" = 1
               grep "SILENTEXEC_VISION_RENDER locale=$locale$" "$RUNNER_TEMP/silentexec-synthetic-vision-render.log"
+              baseline="SILENTEXEC_VISION_BASELINE locale=$locale exact=1 ambiguous=2 visual_clickable=0 absent=0"
+              test "$(grep -Fc "$baseline" "$RUNNER_TEMP/silentexec-synthetic-vision-render.log")" = 1
+              grep -F "$baseline" "$RUNNER_TEMP/silentexec-synthetic-vision-render.log"
             done
             if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$visual_output"; then exit 1; fi
             assert_screen_control_off

@@ -6,8 +6,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
 import android.util.Log
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -54,6 +56,7 @@ class SyntheticVisionFixtureTest {
                         View.FIND_VIEWS_WITH_TEXT or View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
                     assertTrue(absent.isEmpty())
                 }
+                assertBaselineTree(inst, context.packageName, checkNotNull(fixture), arabic)
             }
         } finally {
             inst.runOnMainSync { activity.finish() }
@@ -86,6 +89,65 @@ class SyntheticVisionFixtureTest {
         } finally {
             inst.runOnMainSync { activity.finish() }
         }
+    }
+
+    private fun assertBaselineTree(
+        inst: android.app.Instrumentation,
+        packageName: String,
+        fixture: Fixture,
+        arabic: Boolean,
+    ) {
+        val excluded = mutableListOf<Rect>()
+        val labels = mutableListOf<String>()
+        inst.runOnMainSync {
+            excluded += fixture.screenBounds(fixture.target)
+            excluded += fixture.screenBounds(fixture.distractor)
+            labels += fixture.exposed.text.toString()
+            labels += fixture.ambiguousA.text.toString()
+        }
+        val automation = inst.uiAutomation
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val root = automation.rootInActiveWindow
+            if (root == null || root.packageName?.toString() != packageName ||
+                root.findAccessibilityNodeInfosByText(FIXTURE_LABEL).none {
+                    it.isVisibleToUser && it.text?.toString() == FIXTURE_LABEL
+                }) {
+                SystemClock.sleep(100)
+                continue
+            }
+            fun clickable(label: String): List<AccessibilityNodeInfo> =
+                root.findAccessibilityNodeInfosByText(label).filter {
+                    it.packageName?.toString() == packageName && it.isVisibleToUser &&
+                        it.isClickable && it.text?.toString() == label
+                }
+            val exposed = clickable(labels[0])
+            val ambiguous = clickable(labels[1])
+            assertEquals(1, exposed.size)
+            assertEquals(2, ambiguous.size)
+            assertTrue(clickable("NONEXISTENT-201").isEmpty())
+            val queue = java.util.ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var inspected = 0
+            while (queue.isNotEmpty()) {
+                val node = queue.removeFirst()
+                assertTrue(++inspected <= 128)
+                if (node.packageName?.toString() != packageName) continue
+                if (node.isVisibleToUser && node.isClickable) {
+                    val bounds = Rect().also { node.getBoundsInScreen(it) }
+                    assertTrue(excluded.none { it == bounds })
+                }
+                for (index in 0 until node.childCount) node.getChild(index)?.let(queue::add)
+            }
+            Log.i("SyntheticVisionFixture", "SILENTEXEC_VISION_BASELINE locale=" +
+                (if (arabic) "ar" else "en") + " exact=1 ambiguous=2 visual_clickable=0 absent=0")
+            return
+        }
+        error("The owned synthetic fixture did not become the active accessibility window")
+    }
+
+    private companion object {
+        const val FIXTURE_LABEL = "SilentExec synthetic vision fixture"
     }
 
     private class Fixture(activity: MainActivity, arabic: Boolean) {
@@ -131,6 +193,7 @@ class SyntheticVisionFixtureTest {
         val distractor = shape(activity, false)
 
         init {
+            root.addView(TextView(activity).apply { text = FIXTURE_LABEL })
             root.addView(exposed)
             root.addView(TextView(activity).apply { text = if (arabic) "الرف الأول" else "First shelf" })
             root.addView(ambiguousA)
@@ -167,6 +230,12 @@ class SyntheticVisionFixtureTest {
             } finally {
                 image.recycle()
             }
+        }
+
+        fun screenBounds(view: View): Rect {
+            val location = IntArray(2)
+            view.getLocationOnScreen(location)
+            return Rect(location[0], location[1], location[0] + view.width, location[1] + view.height)
         }
 
         fun bounds(view: View): Rect {
