@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, test/android-visual-fixture-oracle]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -652,6 +652,18 @@ jobs:
             adb logcat -d -s SystemDocumentPicker:I > "$RUNNER_TEMP/silentexec-system-picker.log"
             test "$(grep -Fc 'SILENTEXEC_SYSTEM_DOCUMENT_PICKER verified' "$RUNNER_TEMP/silentexec-system-picker.log")" = 1
             grep -F 'SILENTEXEC_SYSTEM_DOCUMENT_PICKER verified' "$RUNNER_TEMP/silentexec-system-picker.log"
+            assert_screen_control_off
+          fi
+
+          if [[ "$GITHUB_REF_NAME" == 'test/android-visual-fixture-oracle' ]]; then
+            node android-agent/tests/visual-fixture/fixture-oracle.test.mjs
+            adb shell am force-stop com.silentexec.android.debug
+            visual_output="$RUNNER_TEMP/silentexec-synthetic-vision.txt"
+            timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e class com.silentexec.android.SyntheticVisionFixtureTest "$instrumentation" | tr -d '\r' | tee "$visual_output"
+            grep -Fx 'OK (2 tests)' "$visual_output"
+            grep -Fx 'INSTRUMENTATION_STATUS: test=fixtureDistinguishesAccessibilityAndVisualTargetsInBothDirections' "$visual_output"
+            grep -Fx 'INSTRUMENTATION_STATUS: test=fixtureCompletionRequiresObservedIntermediateStateAndExactToken' "$visual_output"
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$visual_output"; then exit 1; fi
             assert_screen_control_off
           fi
 
