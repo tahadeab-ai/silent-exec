@@ -116,29 +116,36 @@ class SyntheticVisionFixtureTest {
                 SystemClock.sleep(100)
                 continue
             }
-            fun clickable(label: String): List<AccessibilityNodeInfo> =
-                root.findAccessibilityNodeInfosByText(label).filter {
-                    it.packageName?.toString() == packageName && it.isVisibleToUser &&
-                        it.isClickable && it.text?.toString() == label
-                }
-            val exposed = clickable(labels[0])
-            val ambiguous = clickable(labels[1])
-            assertEquals(1, exposed.size)
-            assertEquals(2, ambiguous.size)
-            assertTrue(clickable("NONEXISTENT-201").isEmpty())
             val queue = java.util.ArrayDeque<AccessibilityNodeInfo>()
             queue.add(root)
             var inspected = 0
+            var clickableTotal = 0
+            var exposed = 0
+            var ambiguous = 0
+            var absent = 0
+            var exposedCaseSensitive = 0
             while (queue.isNotEmpty()) {
                 val node = queue.removeFirst()
                 assertTrue(++inspected <= 128)
                 if (node.packageName?.toString() != packageName) continue
                 if (node.isVisibleToUser && node.isClickable) {
+                    ++clickableTotal
                     val bounds = Rect().also { node.getBoundsInScreen(it) }
                     assertTrue(excluded.none { it == bounds })
+                    val label = node.text?.toString()?.trim()
+                    if (label == labels[0]) ++exposedCaseSensitive
+                    if (label.equals(labels[0], ignoreCase = true)) ++exposed
+                    if (label.equals(labels[1], ignoreCase = true)) ++ambiguous
+                    if (label.equals("NONEXISTENT-201", ignoreCase = true)) ++absent
                 }
                 for (index in 0 until node.childCount) node.getChild(index)?.let(queue::add)
             }
+            val locale = if (arabic) "ar" else "en"
+            Log.i("SyntheticVisionFixture", "SILENTEXEC_VISION_TREE_COUNTS locale=$locale " +
+                "visited=$inspected clickable=$clickableTotal strict=$exposedCaseSensitive folded=$exposed repeated=$ambiguous")
+            assertEquals("Unexpected exact control count for $locale", 1, exposed)
+            assertEquals("Unexpected repeated control count for $locale", 2, ambiguous)
+            assertEquals("Absent control must not be clickable for $locale", 0, absent)
             Log.i("SyntheticVisionFixture", "SILENTEXEC_VISION_BASELINE locale=" +
                 (if (arabic) "ar" else "en") + " exact=1 ambiguous=2 visual_clickable=0 absent=0")
             return

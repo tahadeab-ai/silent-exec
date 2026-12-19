@@ -256,10 +256,11 @@ jobs:
             adb logcat -c
             visual_output="$RUNNER_TEMP/silentexec-synthetic-vision.txt"
             timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e class com.silentexec.android.SyntheticVisionFixtureTest "$instrumentation" | tr -d '\r' | tee "$visual_output"
+            adb logcat -d -s SyntheticVisionFixture:I > "$RUNNER_TEMP/silentexec-synthetic-vision-render.log"
+            grep -F SILENTEXEC_VISION_TREE_COUNTS "$RUNNER_TEMP/silentexec-synthetic-vision-render.log" || true
             grep -Fx 'OK (2 tests)' "$visual_output"
             grep -Fx 'INSTRUMENTATION_STATUS: test=fixtureDistinguishesAccessibilityAndVisualTargetsInBothDirections' "$visual_output"
             grep -Fx 'INSTRUMENTATION_STATUS: test=fixtureCompletionRequiresObservedIntermediateStateAndExactToken' "$visual_output"
-            adb logcat -d -s SyntheticVisionFixture:I > "$RUNNER_TEMP/silentexec-synthetic-vision-render.log"
             for locale in en ar; do
               test "$(grep -c "SILENTEXEC_VISION_RENDER locale=$locale$" "$RUNNER_TEMP/silentexec-synthetic-vision-render.log")" = 1
               grep "SILENTEXEC_VISION_RENDER locale=$locale$" "$RUNNER_TEMP/silentexec-synthetic-vision-render.log"
