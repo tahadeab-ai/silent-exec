@@ -92,9 +92,17 @@ class AndroidSystemDocumentPickerTest {
                 tap(inst, requireNode(inst, chooser, "Downloads"))
             }
             tap(inst, requireNode(inst, chooser, fileName))
-            await("Selected document was not attached to the composer") {
-                find(inst, context.packageName, fileName) != null
+            await("DocumentsUI did not return to SilentExec after the fixture was tapped") {
+                inst.uiAutomation.rootInActiveWindow?.packageName?.toString() == context.packageName
             }
+            await("Picker returned, but SilentExec did not extract exactly one document") {
+                var count = 0
+                inst.runOnMainSync { count = vm.chatState.pendingAttachments.size }
+                count == 1
+            }
+            // The chip text includes an icon and extraction summary; its remove action
+            // carries the exact user-visible accessibility label for this filename.
+            requireNode(inst, context.packageName, "Remove $fileName")
             inst.runOnMainSync {
                 val attached = vm.chatState.pendingAttachments.single()
                 assertEquals(fileName, attached.displayName)
