@@ -91,7 +91,15 @@ class AndroidSystemDocumentPickerTest {
                 tap(inst, roots)
                 tap(inst, requireNode(inst, chooser, "Downloads"))
             }
-            tap(inst, requireNode(inst, chooser, fileName))
+            // Use the picker row's own click action rather than tapping its center,
+            // which can land on a child control or an overlay in the system UI.
+            val document = requireNode(inst, chooser, fileName)
+            val row = generateSequence(document) { it.parent }.firstOrNull {
+                it.packageName?.toString() == chooser && it.isVisibleToUser && it.isEnabled &&
+                    it.actionList.any { action -> action.id == AccessibilityNodeInfo.ACTION_CLICK }
+            } ?: error("Synthetic document has no enabled picker click action")
+            assertTrue("DocumentsUI rejected the synthetic file click",
+                row.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             await("DocumentsUI did not return to SilentExec after the fixture was tapped") {
                 inst.uiAutomation.rootInActiveWindow?.packageName?.toString() == context.packageName
             }
