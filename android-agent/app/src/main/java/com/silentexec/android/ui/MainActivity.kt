@@ -695,7 +695,11 @@ class MainActivity : AppCompatActivity() {
             }
             try {
                 val ran = runAgentWhenModelIsReady(
-                    prepare = { !usesLocalModel || awaitAgentModelLoad(modelLoadExecutor, ::ensureLocalModelLoadedBlocking) },
+                    prepare = {
+                        !usesLocalModel || awaitAgentModelLoad(modelLoadExecutor) {
+                            ensureLocalModelLoadedBlocking(forAgent = true)
+                        }
+                    },
                     run = {
                         agentStarted = true
                         engine.run(clean) { event ->
@@ -1089,7 +1093,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun ensureLocalModelLoadedBlocking(): Boolean {
+    private fun ensureLocalModelLoadedBlocking(forAgent: Boolean = false): Boolean {
         if (settings.inferenceSource != InferenceSource.OFFLINE || settings.activeModelFile.isBlank()) {
             return true
         }
@@ -1128,7 +1132,18 @@ class MainActivity : AppCompatActivity() {
             }
             return res.isSuccess
         } else {
-            if (llamaEngine.isLoaded()) return true
+            if (llamaEngine.isLoaded()) {
+                if (!forAgent && llamaEngine.needsChatContextRestore) {
+                    // Cancellation may finish while native preparation is still running.
+                    // Before using Chat, reapply its requested context and ordinary RAM limits.
+                    val reloaded = llamaEngine.reloadContextConfig(
+                        settings.contextWindowSize, KvCacheQuant.fromString(settings.kvCacheQuant)
+                    )
+                    mainHandler.post { chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx }
+                    return reloaded.isSuccess
+                }
+                return true
+            }
             liteRtLmRuntime.unload()
             llamaEngine.setModelFile(file)
             val validationError = llamaEngine.validateModelFile(file)
@@ -1137,18 +1152,28 @@ class MainActivity : AppCompatActivity() {
             val startMs = System.currentTimeMillis()
             val latch = java.util.concurrent.CountDownLatch(1)
             var loadedOk = false
-            llamaEngine.loadModelAsync(file) { res ->
-                loadedOk = res.isSuccess
-                PerformanceMetrics.recordModelLoadMs(System.currentTimeMillis() - startMs, settings.activeModelFile)
+            val onLoaded: (Result<Unit>) -> Unit = { result ->
+                loadedOk = result.isSuccess
+                PerformanceMetrics.recordModelLoadMs(System.currentTimeMillis() - startMs, file.name)
                 mainHandler.post {
                     chatState.isModelLoading = false
-                    res.onFailure { err ->
+                    if (forAgent && loadedOk) chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
+                    result.onFailure { err ->
                         uiState.traceItems.add(
                             TraceItem.Error(message = err.message ?: "Failed to load local model")
                         )
                     }
                 }
                 latch.countDown()
+            }
+            if (forAgent) {
+                kotlin.concurrent.thread(name = "llama-agent-model-loader") {
+                    onLoaded(runCatching {
+                        check(llamaEngine.loadColdAgentModel(file)) { "Failed to load local model for Agent" }
+                    })
+                }
+            } else {
+                llamaEngine.loadModelAsync(file, onComplete = onLoaded)
             }
             latch.await(90, java.util.concurrent.TimeUnit.SECONDS)
             return loadedOk
