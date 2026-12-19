@@ -1,9 +1,12 @@
 package com.silentexec.android
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.util.Log
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
@@ -36,6 +39,8 @@ class SyntheticVisionFixtureTest {
                     val first = f.bounds(f.target)
                     val second = f.bounds(f.distractor)
                     assertFalse(Rect.intersects(first, second))
+                    f.assertFixtureOnlyPixels(first, second)
+                    Log.i("SyntheticVisionFixture", "SILENTEXEC_VISION_RENDER locale=" + if (arabic) "ar" else "en")
                     assertTrue(if (arabic) first.centerX() > second.centerX()
                         else first.centerX() < second.centerX())
                     assertTrue(f.exposed.isImportantForAccessibility)
@@ -140,6 +145,28 @@ class SyntheticVisionFixtureTest {
             root.addView(row, LinearLayout.LayoutParams(-1, -2))
             root.addView(code)
             root.addView(confirm)
+        }
+
+        fun assertFixtureOnlyPixels(first: Rect, second: Rect) {
+            // Draw the synthetic view tree only, not the device screen; no file or upload.
+            val w = root.width
+            val h = root.height
+            assertTrue(w > 0 && h > 0 && w.toLong() * h <= 4_194_304L)
+            val rootBounds = bounds(root)
+            val image = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            try {
+                root.draw(Canvas(image))
+                fun centerPixel(box: Rect): Int {
+                    val x = box.centerX() - rootBounds.left
+                    val y = box.centerY() - rootBounds.top
+                    assertTrue(x in 0 until w && y in 0 until h)
+                    return image.getPixel(x, y)
+                }
+                assertEquals(Color.rgb(26, 103, 158), centerPixel(first))
+                assertEquals(Color.rgb(181, 89, 40), centerPixel(second))
+            } finally {
+                image.recycle()
+            }
         }
 
         fun bounds(view: View): Rect {
