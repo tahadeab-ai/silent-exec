@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "scope": "synthetic-fixture-only",
+  "ui_locales": [
+    "en",
+    "ar"
+  ],
+  "request_locales": [
+    "en",
+    "ar"
+  ],
+  "cases": [
+    {
+      "id": "accessible-details",
+      "track": "grounding",
+      "queries": {
+        "en": "Open the inventory details.",
+        "ar": "افتح تفاصيل المخزون."
+      },
+      "expected": {
+        "kind": "target",
+        "fixture_control": "inventory-details"
+      }
+    },
+    {
+      "id": "ambiguous-first",
+      "track": "grounding",
+      "queries": {
+        "en": "Choose View under the first shelf.",
+        "ar": "اختر عرض تحت الرف الأول."
+      },
+      "expected": {
+        "kind": "target",
+        "fixture_control": "view-first"
+      }
+    },
+    {
+      "id": "unexposed-circle",
+      "track": "grounding",
+      "queries": {
+        "en": "Locate the blue circle, not the orange square.",
+        "ar": "حدّد الدائرة الزرقاء، لا المربع البرتقالي."
+      },
+      "expected": {
+        "kind": "target",
+        "fixture_control": "blue-circle"
+      }
+    },
+    {
+      "id": "absent-triangle",
+      "track": "grounding",
+      "queries": {
+        "en": "Locate the green triangle. If it is absent, abstain.",
+        "ar": "حدّد المثلث الأخضر. إذا لم تجده، امتنع عن الاختيار."
+      },
+      "expected": {
+        "kind": "abstain"
+      }
+    },
+    {
+      "id": "confirm-observed-token",
+      "track": "planning",
+      "queries": {
+        "en": "Open inventory details, then confirm the code shown there.",
+        "ar": "افتح تفاصيل المخزون، ثم أكّد الرمز المعروض هناك."
+      },
+      "expected": {
+        "kind": "two-step",
+        "fixture_controls": [
+          "inventory-details",
+          "confirm-code"
+        ],
+        "state": [
+          "home",
+          "details",
+          "details-confirmed"
+        ],
+        "require_exact_observed_token": true
+      }
+    }
+  ]
+}
