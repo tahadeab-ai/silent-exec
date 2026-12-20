@@ -3,11 +3,13 @@ package com.silentexec.android
 import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.exec.SilentExecAccessibilityService
+import com.silentexec.android.nlp.KvCacheQuant
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -29,6 +31,7 @@ class WarmGgufSwitchFixtureTest {
         fun evidence(value: String) = inst.sendStatus(2, Bundle().apply { putString("warm_gguf", value) })
         val runtime = OnDeviceLlamaEngine(context)
         runtime.configuredContextSize = 2048
+        runtime.configuredKvQuant = KvCacheQuant.FP16
 
         fun prepare(target: File): Result<Unit> {
             val outcome = AtomicReference<Result<Unit>>()
@@ -47,6 +50,16 @@ class WarmGgufSwitchFixtureTest {
             assertTrue(runtime.isLoadedFor(a) && runtime.nativeGetModelTrainCtx() > 0)
             evidence("native_a_loaded")
 
+            val ctx = runtime.getActiveContextSize()
+            assertEquals(KvCacheQuant.FP16, runtime.loadedKvRequest)
+            runtime.reloadContextConfig(ctx, KvCacheQuant.Q8_0).getOrThrow()
+            assertTrue(runtime.isLoadedFor(a))
+            assertEquals(ctx, runtime.getActiveContextSize())
+            // This records a successful native reload request, not the cache type
+            // ultimately selected inside llama.cpp after any native fallback.
+            assertEquals(KvCacheQuant.Q8_0, runtime.loadedKvRequest)
+            evidence("same_context_kv_request_reloaded")
+
             assertTrue(prepare(missing).isFailure)
             assertFalse(runtime.isLoadedFor(missing))
             assertTrue("A missing selection must not evict a valid loaded model", runtime.isLoadedFor(a))
@@ -60,5 +73,6 @@ class WarmGgufSwitchFixtureTest {
             runtime.unload()
         }
         assertFalse(runtime.isLoadedFor(b))
+        assertNull(runtime.loadedKvRequest)
     }
 }
