@@ -1,0 +1,64 @@
+name: GoClick host CPU grounding
+on:
+  push:
+    branches: [test/android-visual-fixture-oracle]
+    paths:
+      - '.github/workflows/goclick-host-grounding.yml'
+      - 'android-agent/tests/visual-fixture/goclick_*.py'
+      - 'android-agent/tests/visual-fixture/florence_converter.source'
+permissions:
+  contents: read
+concurrency:
+  group: goclick-host-grounding
+  cancel-in-progress: false
+jobs:
+  cpu-synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      HF_HUB_OFFLINE: '1'
+      TRANSFORMERS_OFFLINE: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      OMP_NUM_THREADS: '3'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned CPU runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/goclick-venv"
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip --no-cache-dir --disable-pip-version-check \
+            --index-url https://download.pytorch.org/whl/cpu 'torch==2.9.1+cpu'
+          "$venv/bin/python" -m pip --no-cache-dir --disable-pip-version-check \
+            'transformers==5.24.1' 'Pillow==12.1.1'
+      - name: Fetch only pinned safetensors and data configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/goclick-assets"
+          mkdir -p "$root"
+          hub='https://huggingface.co/HongxinLi/GoClick-Base/resolve/05633a495f9d2ce823372d0c7fd9b0b4bb67c6fa'
+          for name in config.json tokenizer.json generation_config.json model.safetensors; do
+            cap=1500000
+            if [[ "$name" == model.safetensors ]]; then cap=1083916964; fi
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --connect-timeout 15 --max-time 180 --max-filesize "$cap" --output "$root/$name" "$hub/$name"
+          done
+      - name: Score fixed host fixtures without executing actions
+        shell: bash
+        run: |
+          set -euo pipefail
+          runner="$RUNNER_TEMP/goclick-venv/bin/python"
+          timeout 330 /usr/bin/time -f 'GOCLICK_GROUNDING peak_rss_kib=%M' \
+            "$runner" -B android-agent/tests/visual-fixture/goclick_grounding.py "$RUNNER_TEMP/goclick-assets" \
+            | tee "$RUNNER_TEMP/goclick-scores.log"
+          for case in unexposed-circle absent-triangle; do
+            for lang in en ar; do
+              for layout in ltr rtl; do
+                test "$(grep -Fc "case=$case query=$lang layout=$layout result=" "$RUNNER_TEMP/goclick-scores.log")" = 1
+              done
+            done
+          done
