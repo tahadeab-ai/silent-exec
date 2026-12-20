@@ -30,9 +30,9 @@ jobs:
           set -euo pipefail
           venv="$RUNNER_TEMP/goclick-venv"
           python3 -m venv "$venv"
-          "$venv/bin/python" -m pip --no-cache-dir --disable-pip-version-check \
+          "$venv/bin/python" -m pip install --no-cache-dir --disable-pip-version-check \
             --index-url https://download.pytorch.org/whl/cpu 'torch==2.9.1+cpu'
-          "$venv/bin/python" -m pip --no-cache-dir --disable-pip-version-check \
+          "$venv/bin/python" -m pip install --no-cache-dir --disable-pip-version-check \
             'transformers==5.24.1' 'Pillow==12.1.1'
       - name: Fetch only pinned safetensors and data configuration
         shell: bash
