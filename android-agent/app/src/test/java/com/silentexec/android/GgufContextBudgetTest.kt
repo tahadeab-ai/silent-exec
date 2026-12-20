@@ -14,15 +14,15 @@ class GgufContextBudgetTest {
     }
 
     @Test
-    fun choosesSmallerPresetForLowContextRequests() {
-        assertEquals(1024, selectGgufContextForBudget(1500, 150, ::estimate))
-        assertEquals(512, selectGgufContextForBudget(1024, 64, ::estimate))
+    fun neverEnlargesASmallRequestWhenItDoesNotFit() {
+        assertNull(selectGgufContextForBudget(1500, 150, ::estimate))
+        assertNull(selectGgufContextForBudget(1024, 64, ::estimate))
     }
 
     @Test
-    fun rejectsWhenMinimumContextDoesNotFit() {
-        assertNull(selectGgufContextForBudget(4096, 63, ::estimate))
-        assertNull(selectGgufContextForBudget(512, 63, ::estimate))
+    fun doesNotAutomaticallyChooseBelowExistingChatBudgetFloor() {
+        assertNull(selectGgufContextForBudget(4096, 255, ::estimate))
+        assertEquals(2048, selectGgufContextForBudget(4096, 256, ::estimate))
     }
 
     @Test

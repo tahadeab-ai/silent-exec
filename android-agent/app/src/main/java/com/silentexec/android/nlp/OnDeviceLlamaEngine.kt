@@ -352,7 +352,7 @@ class OnDeviceLlamaEngine(
 
     /**
      * Selects a context whose estimated KV cache fits the 70% free-RAM budget.
-     * A null context means even the minimum estimated cache exceeds the budget.
+     * A null context means neither the request nor a supported fallback fits.
      */
     private fun clampContextForAvailableRam(requestedCtx: Int, kvQuant: KvCacheQuant): Pair<Int?, String?> {
         val requested = requestedCtx.coerceIn(512, 262144)
