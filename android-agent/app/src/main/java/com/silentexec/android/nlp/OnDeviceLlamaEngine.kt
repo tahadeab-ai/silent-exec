@@ -187,6 +187,12 @@ class OnDeviceLlamaEngine(
     @Volatile
     private var loadedFileStamp: GgufFileStamp? = null
 
+    // Last successful JNI request, not the effective native cache type:
+    // native initialization can fall back to FP16.
+    @Volatile
+    internal var loadedKvRequest: KvCacheQuant? = null
+        private set
+
     @Volatile
     private var configuredModelFile: File? = null
 
@@ -401,7 +407,7 @@ class OnDeviceLlamaEngine(
             return@runCatching (safeCtx to warning)
         }
         if (isLoaded()) {
-            if (isLoadedFor(activeFile) && getActiveContextSize() == safeCtx && configuredKvQuant == kvQuant) {
+            if (isLoadedFor(activeFile) && getActiveContextSize() == safeCtx && loadedKvRequest == kvQuant) {
                 activeRuntimeCtx = safeCtx
                 return@runCatching (safeCtx to warning)
             }
@@ -473,7 +479,7 @@ class OnDeviceLlamaEngine(
             CrashDiagnosticStore.recordEvent("LLAMA_CTX_CLAMP", warn)
         }
         val targetStamp = GgufFileStamp.read(modelFile) ?: return false
-        if (isLoaded() && loadedFileStamp == targetStamp && getActiveContextSize() == safeCtx && configuredKvQuant == kvQuant) {
+        if (isLoaded() && loadedFileStamp == targetStamp && getActiveContextSize() == safeCtx && loadedKvRequest == kvQuant) {
             return true
         }
         configuredModelFile = modelFile
@@ -489,6 +495,7 @@ class OnDeviceLlamaEngine(
             val araReason = ModelCatalog.isAraReasonGguf(modelFile.name)
             cachedLoaded = false
             loadedFileStamp = null
+            loadedKvRequest = null
             loadedAraReasonFilename = null
             val initialized = nativeLoadClassifiedModel(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId, araReason)
             val ok = initialized && GgufFileStamp.read(modelFile) == targetStamp
@@ -499,6 +506,7 @@ class OnDeviceLlamaEngine(
             }
             if (ok) {
                 loadedFileStamp = targetStamp
+                loadedKvRequest = kvQuant
                 loadedAraReasonFilename = modelFile.name.takeIf { araReason }
                 val actualCtx = runCatching { nativeGetActiveCtx() }.getOrDefault(safeCtx)
                 if (actualCtx > 0) activeRuntimeCtx = actualCtx
@@ -559,6 +567,7 @@ class OnDeviceLlamaEngine(
     override fun unload() {
         cachedLoaded = false
         loadedFileStamp = null
+        loadedKvRequest = null
         if (isNativeLoaded) {
             try {
                 nativeUnload()
