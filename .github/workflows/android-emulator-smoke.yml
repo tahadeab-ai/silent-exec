@@ -13,8 +13,16 @@ on:
       - android-agent/gradle.properties
       - 'android-agent/gradle/**'
       - android-agent/gradlew
+  pull_request:
+    branches: [main]
+    paths:
+      - android-agent/app/src/androidTest/java/com/silentexec/android/LocalModelAgentFixtureTest.kt
   workflow_dispatch:
     inputs:
+      local_model_fixture:
+        description: Run the pinned offline GGUF fixture and report its cold load
+        type: boolean
+        default: false
       wide_ui:
         description: Capture a wider portrait layout
         type: boolean
@@ -37,12 +45,15 @@ concurrency:
 
 jobs:
   launch:
+    # Fork PRs may use the regular unit checks; the native fixture runs on repository-owned branches.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -134,8 +145,8 @@ jobs:
           RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
           RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
           RUN_SCALED_COMPOSER: ${{ contains(github.event.head_commit.message, '[android-scaled-composer-evidence]') || inputs.scaled_composer == true }}
-          RUN_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-evidence]') }}
-          RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
+          RUN_LOCAL_MODEL_FIXTURE: ${{ github.event_name == 'pull_request' || inputs.local_model_fixture == true || contains(github.event.head_commit.message, '[android-model-evidence]') }}
+          RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ github.event_name == 'pull_request' || contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
         shell: bash
         run: |
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -395,9 +406,21 @@ jobs:
           adb install --no-streaming "$SMOKE_TEST_APK"
           instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
           adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
-          timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+          # The 42-test suite can approach 90s on a cold hosted runner, before native inference starts.
+          # Keep the suite bounded independently of the later GGUF fixture.
+          if timeout 150 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
             -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest,com.silentexec.android.ModelRemovalUiTest,com.silentexec.android.LauncherIconTest "$instrumentation" \
-            | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
+            | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
+            :
+          else
+            suite_exit=$?
+            if [[ "$suite_exit" == 124 ]]; then
+              echo "::error::The 42-test instrumentation phase exhausted its 150-second budget before the local model fixture."
+            else
+              echo "::error::The 42-test instrumentation phase exited with status $suite_exit."
+            fi
+            exit "$suite_exit"
+          fi
           # Keep the exact suite size and named regression coverage checked.
           if ! grep -Fx 'OK (44 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
             echo "::error::Expected all 44 Android instrumentation tests to complete and pass."
@@ -664,7 +687,7 @@ jobs:
             if [[ "$RUN_LARGER_LOCAL_MODEL_FIXTURE" == true ]]; then
               # Compare against the publisher's 360M Q8_0 artifact without changing the test.
               model_sha="48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201"
-              model_url="https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/2633ada/smollm2-360m-instruct-q8_0.gguf"
+              model_url="https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/smollm2-360m-instruct-q8_0.gguf"
               model_max_bytes=390000000
               echo 'Fixture model: SmolLM2-360M-Instruct Q8_0'
             else
@@ -681,13 +704,13 @@ jobs:
             timeout 240 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e offlineModelFixture true \
               -e class com.silentexec.android.LocalModelAgentFixtureTest "$instrumentation" \
               | tr -d '\r' | tee "$local_report"
+            # Preserve successful native phase timings as well as the failure diagnostics.
+            timeout 8 "$adb_bin" -s emulator-5554 logcat -d -s SilentExecLlama:I \
+              | grep -E 'JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$' || true
             grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=native_model_loaded' "$local_report"
             grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=dependent_fixture_verified' "$local_report"
             grep -Fx 'OK (1 test)' "$local_report"
             assert_screen_control_off
-            # Preserve successful native phase timings as well as the failure diagnostics.
-            timeout 8 "$adb_bin" -s emulator-5554 logcat -d -s SilentExecLlama:I \
-              | grep -E 'JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$' || true
             rm -f "$fixture"
           fi
           # Diagnostic current-build sample only: stop the process, preserve its local data.
