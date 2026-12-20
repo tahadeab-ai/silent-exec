@@ -15,6 +15,10 @@ on:
       - android-agent/gradlew
   workflow_dispatch:
     inputs:
+      warm_gguf:
+        description: Run only the warm GGUF model-switch instrumentation fixture
+        type: boolean
+        default: false
       wide_ui:
         description: Capture a wider portrait layout
         type: boolean
@@ -131,6 +135,7 @@ jobs:
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
         env:
+          RUN_WARM_GGUF: ${{ inputs.warm_gguf == true }}
           RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
           RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
           RUN_SCALED_COMPOSER: ${{ contains(github.event.head_commit.message, '[android-scaled-composer-evidence]') || inputs.scaled_composer == true }}
@@ -395,6 +400,36 @@ jobs:
           adb install --no-streaming "$SMOKE_TEST_APK"
           instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
           adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
+          if [[ "$RUN_WARM_GGUF" == true ]]; then
+            # Test-only, Apache-2.0: SmolLM2 135M/360M with exact HF revisions and digests.
+            # No model is added to the APK, persisted as an artifact, or sent to a service.
+            stage_fixture() {
+              local slot="$1" max_bytes="$2" expected="$3" url="$4"
+              local path="$RUNNER_TEMP/ci-warm-gguf-$slot.gguf" target="files/ci-warm-gguf-$slot.gguf" observed
+              curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+                --max-filesize "$max_bytes" --max-time 150 --output "$path" "$url"
+              printf '%s  %s\n' "$expected" "$path" | sha256sum -c -
+              timeout 90 "$adb_bin" -s emulator-5554 shell -T \
+                "run-as com.silentexec.android.debug sh -c 'mkdir -p files && cat > $target'" < "$path"
+              observed="$(adb shell run-as com.silentexec.android.debug sha256sum "$target" | tr -d '\r' | cut -d ' ' -f 1)"
+              [[ "$observed" == "$expected" ]]
+            }
+            stage_fixture a 110000000 bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169 \
+              'https://huggingface.co/lmstudio-community/SmolLM2-135M-Instruct-GGUF/resolve/bc0c9750aafd6018c0bf14262d2e6a58017bf500/SmolLM2-135M-Instruct-Q4_K_M.gguf'
+            stage_fixture b 390000000 48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201 \
+              'https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/smollm2-360m-instruct-q8_0.gguf'
+            report="$RUNNER_TEMP/silentexec-warm-gguf.txt"
+            adb shell am force-stop com.silentexec.android.debug
+            timeout 225 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e warmGgufFixture true \
+              -e class com.silentexec.android.WarmGgufSwitchFixtureTest "$instrumentation" \
+              | tr -d '\r' | tee "$report"
+            grep -Fx 'OK (1 test)' "$report"
+            for stage in native_a_loaded missing_rejected_a_retained native_b_loaded; do
+              grep -Fx "INSTRUMENTATION_STATUS: warm_gguf=$stage" "$report"
+            done
+            assert_screen_control_off
+            exit 0
+          fi
           timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
             -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest,com.silentexec.android.ModelRemovalUiTest,com.silentexec.android.LauncherIconTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
@@ -723,6 +758,7 @@ jobs:
           PY
 
       - name: Attach synthetic Android UI screenshots
+        if: ${{ inputs.warm_gguf != true }}
         uses: actions/upload-artifact@v4
         with:
           name: android-permission-ui-evidence
