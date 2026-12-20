@@ -185,6 +185,9 @@ class OnDeviceLlamaEngine(
     private var cachedLoaded: Boolean = false
 
     @Volatile
+    private var loadedFileStamp: GgufFileStamp? = null
+
+    @Volatile
     private var configuredModelFile: File? = null
 
     @Volatile
@@ -398,7 +401,7 @@ class OnDeviceLlamaEngine(
             return@runCatching (safeCtx to warning)
         }
         if (isLoaded()) {
-            if (shouldSkipReload(true, configuredModelFile, activeFile, getActiveContextSize(), safeCtx, configuredKvQuant, kvQuant)) {
+            if (isLoadedFor(activeFile) && getActiveContextSize() == safeCtx && configuredKvQuant == kvQuant) {
                 activeRuntimeCtx = safeCtx
                 return@runCatching (safeCtx to warning)
             }
@@ -469,7 +472,8 @@ class OnDeviceLlamaEngine(
         if (warn != null) {
             CrashDiagnosticStore.recordEvent("LLAMA_CTX_CLAMP", warn)
         }
-        if (shouldSkipReload(isLoaded(), configuredModelFile, modelFile, getActiveContextSize(), safeCtx, configuredKvQuant, kvQuant)) {
+        val targetStamp = GgufFileStamp.read(modelFile) ?: return false
+        if (isLoaded() && loadedFileStamp == targetStamp && getActiveContextSize() == safeCtx && configuredKvQuant == kvQuant) {
             return true
         }
         configuredModelFile = modelFile
@@ -483,12 +487,22 @@ class OnDeviceLlamaEngine(
             // Bind the catalog's classification to this native load; the runtime retains it
             // under its process-wide model lock for both Chat and Agent admission.
             val araReason = ModelCatalog.isAraReasonGguf(modelFile.name)
-            val ok = nativeLoadClassifiedModel(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId, araReason)
-            cachedLoaded = ok
+            cachedLoaded = false
+            loadedFileStamp = null
+            loadedAraReasonFilename = null
+            val initialized = nativeLoadClassifiedModel(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId, araReason)
+            val ok = initialized && GgufFileStamp.read(modelFile) == targetStamp
+            if (initialized && !ok) {
+                nativeUnload()
+                CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Model file changed during load")
+                return false
+            }
             if (ok) {
+                loadedFileStamp = targetStamp
                 loadedAraReasonFilename = modelFile.name.takeIf { araReason }
                 val actualCtx = runCatching { nativeGetActiveCtx() }.getOrDefault(safeCtx)
                 if (actualCtx > 0) activeRuntimeCtx = actualCtx
+                cachedLoaded = true
                 CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loaded ${modelFile.name} OK (n_ctx=$actualCtx, kv=${kvQuant.label})")
             } else {
                 val err = runCatching { nativeGetLastError() }.getOrDefault("unknown")
@@ -510,7 +524,7 @@ class OnDeviceLlamaEngine(
             onComplete(Result.failure(IllegalStateException(validationError)))
             return
         }
-        if (isLoaded()) {
+        if (isLoadedFor(modelFile)) {
             onComplete(Result.success(Unit))
             return
         }
@@ -533,12 +547,18 @@ class OnDeviceLlamaEngine(
      */
     override fun isLoaded(): Boolean = isNativeLoaded && cachedLoaded
 
+    internal fun isLoadedFor(file: File): Boolean {
+        val requested = GgufFileStamp.read(file) ?: return false
+        return isLoaded() && loadedFileStamp == requested
+    }
+
     /**
      * Releases model and context memory safely.
      */
     @Synchronized
     override fun unload() {
         cachedLoaded = false
+        loadedFileStamp = null
         if (isNativeLoaded) {
             try {
                 nativeUnload()

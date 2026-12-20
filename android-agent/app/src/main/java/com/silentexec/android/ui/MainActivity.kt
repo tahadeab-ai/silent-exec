@@ -1128,7 +1128,7 @@ class MainActivity : AppCompatActivity() {
             }
             return res.isSuccess
         } else {
-            if (llamaEngine.isLoaded()) return true
+            if (llamaEngine.isLoadedFor(file)) return true
             liteRtLmRuntime.unload()
             llamaEngine.setModelFile(file)
             val validationError = llamaEngine.validateModelFile(file)
@@ -1151,7 +1151,7 @@ class MainActivity : AppCompatActivity() {
                 latch.countDown()
             }
             latch.await(90, java.util.concurrent.TimeUnit.SECONDS)
-            return loadedOk
+            return loadedOk && llamaEngine.isLoadedFor(file)
         }
     }
 
