@@ -1342,7 +1342,9 @@ class MainActivity : AppCompatActivity() {
             val runtime = activeRuntimeEngine()
             val outcome = runCatching {
                 if (settings.inferenceSource == InferenceSource.OFFLINE) {
-                    ensureLocalModelLoadedBlocking()
+                    check(ensureLocalModelLoadedBlocking()) {
+                        "The local model is not ready."
+                    }
                 }
                 val testPrompt = PromptFormatter.buildCompactAgentPrompt(
                     userGoal = "Open YouTube",
@@ -1760,6 +1762,12 @@ class MainActivity : AppCompatActivity() {
         // Bind this request to the provider selected when it was sent. Do not
         // read mutable provider settings on the IO thread after accepting attachments.
         val useCloud = activeRuntime.runtimeType == ModelRuntimeType.REMOTE_OPENAI
+        val selectedModelFile = settings.activeModelFile
+        val localReadinessError = if (uiState.isArabic) {
+            "تعذّر تجهيز النموذج المحلي. تحقّق من النموذج المحدد والذاكرة المتاحة، ثم حاول مرة أخرى."
+        } else {
+            "The local model could not be prepared. Check the selected model and available memory, then retry."
+        }
         val cloudBaseUrl = settings.openAiApiBase
         val cloudModel = settings.openAiApiModel
         val cloudApiKey = settings.openAiApiKey
@@ -1768,16 +1776,30 @@ class MainActivity : AppCompatActivity() {
         activeChatJob?.cancel()
         activeChatJob = lifecycleScope.launch(Dispatchers.IO) {
             if (!useCloud) {
-                mainHandler.post { chatState.isModelLoading = true }
-                try {
-                    if (!chatCancelled.get()) {
-                        ensureLocalModelLoadedBlocking()
-                    }
-                } finally {
-                    mainHandler.post { chatState.isModelLoading = false }
+                val ready = awaitAgentModelLoad(modelLoadExecutor) {
+                    localChatModelReady(
+                        expectedModel = selectedModelFile,
+                        currentModel = {
+                            settings.activeModelFile.takeIf { settings.inferenceSource == InferenceSource.OFFLINE }
+                        },
+                        prepare = ::ensureLocalModelLoadedBlocking
+                    )
                 }
-                if (chatCancelled.get()) {
-                    mainHandler.post { chatState.isStreaming = false }
+                if (chatCancelled.get()) return@launch
+                if (!ready) {
+                    mainHandler.post {
+                        val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId && it.isStreaming }
+                        if (idx >= 0) {
+                            chatState.isStreaming = false
+                            chatState.messages[idx] = ChatMessage(
+                                id = assistantMsgId,
+                                role = ChatRole.SYSTEM_ERROR,
+                                content = localReadinessError,
+                                isStreaming = false
+                            )
+                            persistCurrentChatSession()
+                        }
+                    }
                     return@launch
                 }
             }
