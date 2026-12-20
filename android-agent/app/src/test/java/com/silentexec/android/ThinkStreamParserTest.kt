@@ -9,6 +9,23 @@ import org.junit.Test
 class ThinkStreamParserTest {
 
     @Test
+    fun araReasonStreamsArabicThinkingAndUnwrapsOnlyItsAnswer() {
+        val parser = ThinkStreamParser(unwrapAnswerTag = true)
+        assertTrue(parser.feed("<think>نجمع العددين").isThinking)
+        assertEquals("", parser.feed("</think>\n<ans").answerContent)
+        assertEquals("٤", parser.feed("wer>٤</ans").answerContent)
+        val final = parser.feed("wer>")
+        assertEquals("نجمع العددين", final.reasoningContent)
+        assertEquals("٤", final.answerContent)
+        assertFalse(final.isThinking)
+        assertEquals(final, ThinkStreamParser.parse(
+            "<think>نجمع العددين</think><answer>٤</answer>", unwrapAnswerTag = true
+        ))
+        assertEquals("<answer>٤</answer>", ThinkStreamParser.parse("<answer>٤</answer>").answerContent)
+        assertEquals("٤", ThinkStreamParser.parse("٤", unwrapAnswerTag = true).answerContent)
+    }
+
+    @Test
     fun testLeadingWhitespaceAndStreamingThinkSplit() {
         val parser = ThinkStreamParser()
 

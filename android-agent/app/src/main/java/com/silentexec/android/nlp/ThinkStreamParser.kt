@@ -19,7 +19,8 @@ data class ThinkStreamState(
  * - Suppresses empty/whitespace-only `<think></think>` blocks so no blank box ever renders.
  */
 class ThinkStreamParser(
-    private val stripUntaggedMonologue: Boolean = false
+    private val stripUntaggedMonologue: Boolean = false,
+    private val unwrapAnswerTag: Boolean = false
 ) {
 
     private val rawBuffer = StringBuilder()
@@ -30,14 +31,16 @@ class ThinkStreamParser(
 
     fun feed(token: String): ThinkStreamState {
         rawBuffer.append(token)
-        return parse(rawBuffer.toString(), stripUntaggedMonologue)
+        return currentState()
     }
 
-    fun currentState(): ThinkStreamState = parse(rawBuffer.toString(), stripUntaggedMonologue)
+    fun currentState(): ThinkStreamState = parse(rawBuffer.toString(), stripUntaggedMonologue, unwrapAnswerTag)
 
     companion object {
         private const val OPEN_TAG = "<think>"
         private const val CLOSE_TAG = "</think>"
+        private const val ANSWER_OPEN = "<answer>"
+        private const val ANSWER_CLOSE = "</answer>"
         private val MONOLOGUE_PREFIXES = listOf(
             "the user asks",
             "the user is asking",
@@ -52,7 +55,11 @@ class ThinkStreamParser(
             "i need to "
         )
 
-        fun parse(raw: String, stripUntaggedMonologue: Boolean = false): ThinkStreamState {
+        fun parse(
+            raw: String,
+            stripUntaggedMonologue: Boolean = false,
+            unwrapAnswerTag: Boolean = false
+        ): ThinkStreamState {
             if (raw.isEmpty()) return ThinkStreamState()
 
             val reasoning = StringBuilder()
@@ -127,9 +134,21 @@ class ThinkStreamParser(
             }
             return ThinkStreamState(
                 reasoningContent = cleanReasoning,
-                answerContent = cleanAnswer,
+                answerContent = if (unwrapAnswerTag) unwrapAnswer(cleanAnswer) else cleanAnswer,
                 isThinking = inThink
             )
+        }
+
+        private fun unwrapAnswer(text: String): String {
+            val start = text.trimStart()
+            val lower = start.lowercase()
+            if (isPartialPrefix(lower, ANSWER_OPEN)) return ""
+            if (!start.startsWith(ANSWER_OPEN, ignoreCase = true)) return text
+
+            val end = start.indexOf(ANSWER_CLOSE, ANSWER_OPEN.length, ignoreCase = true)
+            if (end >= 0) return start.substring(ANSWER_OPEN.length, end).trim()
+            val partial = trailingPartialTagLength(lower, ANSWER_CLOSE)
+            return start.substring(ANSWER_OPEN.length, start.length - partial).trim()
         }
 
         private fun filterUntaggedMonologue(text: String): String {

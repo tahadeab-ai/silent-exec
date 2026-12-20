@@ -27,7 +27,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import com.silentexec.android.core.AgentWorkingMemory
 import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.ChatAttachment
 import com.silentexec.android.core.InferenceSource
@@ -109,7 +112,7 @@ class VoiceOverlayUiTest {
 
 class ChatMarkdownUiTest {
     @Test
-    fun cancellingRemoteAttachmentApprovalKeepsDraftAndAttachment() {
+    fun remoteAttachmentApprovalGatesDocumentAndImageInLoopback() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
         val settings = AppSettings(context)
@@ -172,6 +175,27 @@ class ChatMarkdownUiTest {
                 extractedText = "test only"
             )
             lateinit var vm: SilentExecSessionViewModel
+            val bitmap = Bitmap.createBitmap(12, 8, Bitmap.Config.ARGB_8888)
+            val png = try {
+                bitmap.eraseColor(Color.BLUE)
+                ByteArrayOutputStream().use { output ->
+                    assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+                    output.toByteArray()
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            val imageData = "data:image/png;base64," + android.util.Base64.encodeToString(
+                png, android.util.Base64.NO_WRAP
+            )
+            val image = ChatAttachment(
+                kind = AttachmentKind.IMAGE,
+                displayName = "synthetic-patch.png",
+                mimeType = "image/png",
+                sizeBytes = png.size.toLong(),
+                imageBytes = png,
+                base64DataUrl = imageData
+            )
             var messageCount = 0
             inst.runOnMainSync {
                 vm = ViewModelProvider(launched)[SilentExecSessionViewModel::class.java]
@@ -181,7 +205,7 @@ class ChatMarkdownUiTest {
                 vm.chatState.isAgentMode = false
                 vm.chatState.composerText = draft
                 vm.chatState.pendingAttachments.clear()
-                vm.chatState.pendingAttachments.add(fixture)
+                vm.chatState.pendingAttachments.addAll(listOf(fixture, image))
                 messageCount = vm.chatState.messages.size
             }
             tap(inst, awaitAction(inst, context.packageName, "Send"), sync = false)
@@ -194,18 +218,31 @@ class ChatMarkdownUiTest {
             awaitText(inst, context.packageName, draft)
             inst.runOnMainSync {
                 assertEquals(draft, vm.chatState.composerText)
-                assertEquals(listOf(fixture), vm.chatState.pendingAttachments.toList())
+                assertEquals(listOf(fixture, image), vm.chatState.pendingAttachments.toList())
                 assertEquals(messageCount, vm.chatState.messages.size)
                 assertTrue(!vm.chatState.isStreaming)
             }
             assertTrue("Cancel must not reach the mock provider", !accepted.get())
             tap(inst, awaitAction(inst, context.packageName, "Send"), sync = false)
             awaitText(inst, context.packageName, "Send attachments to an external provider?")
+            awaitText(inst, context.packageName, "127.0.0.1")
             assertTrue("Preview must not reach the mock provider", !accepted.get())
             tap(inst, awaitText(inst, context.packageName, "Send to provider"), sync = false)
             val body = exchange.get(8, java.util.concurrent.TimeUnit.SECONDS)
-            assertTrue("The confirmed request must contain the draft", body.contains(draft))
-            assertTrue("The confirmed request must contain the synthetic extracted text", body.contains("test only"))
+            val request = org.json.JSONObject(body)
+            assertEquals("synthetic-privacy-fixture", request.getString("model"))
+            val messages = request.getJSONArray("messages")
+            val user = messages.getJSONObject(messages.length() - 1)
+            assertEquals("user", user.getString("role"))
+            val parts = user.getJSONArray("content")
+            assertEquals(2, parts.length())
+            val textPart = parts.getJSONObject(0)
+            assertEquals("text", textPart.getString("type"))
+            assertTrue(textPart.getString("text").contains(draft))
+            assertTrue(textPart.getString("text").contains("test only"))
+            val imagePart = parts.getJSONObject(1)
+            assertEquals("image_url", imagePart.getString("type"))
+            assertEquals(imageData, imagePart.getJSONObject("image_url").getString("url"))
             awaitText(inst, context.packageName, replyMarker)
         } finally {
             listener.close()
@@ -254,6 +291,119 @@ class ChatMarkdownUiTest {
             }
         } finally {
             inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
+    fun coldFloatingCommandOpensEditableDraftWithoutStartingAgent() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val settings = AppSettings(context)
+        val oldSource = settings.inferenceSource
+        val oldModel = settings.activeModelFile
+        val oldTask = TaskStateStore.load(context)
+        val draft = "Synthetic floating draft 814"
+        var activity: MainActivity? = null
+        try {
+            settings.inferenceSource = InferenceSource.OFFLINE
+            settings.activeModelFile = "test-missing-" + java.util.UUID.randomUUID() + ".litertlm"
+            val started = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .setAction(MainActivity.ACTION_EXECUTE_COMMAND)
+                .putExtra(MainActivity.EXTRA_COMMAND, draft)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+            activity = started
+            lateinit var vm: SilentExecSessionViewModel
+            inst.runOnMainSync {
+                vm = ViewModelProvider(started)[SilentExecSessionViewModel::class.java]
+                vm.uiState.showPermissionsHub = false
+                assertEquals(draft, vm.chatState.composerText)
+                assertEquals(AgentTab.AGENT, vm.uiState.activeTab)
+                assertTrue("The intent extra must be consumed", !started.intent.hasExtra(MainActivity.EXTRA_COMMAND))
+            }
+            assertTrue("Draft must be editable in the visible composer",
+                awaitText(inst, context.packageName, draft, waitForIdle = false, exactLabel = true).isEditable)
+            inst.runOnMainSync {
+                assertTrue("Opening a draft must not start Agent execution", !vm.uiState.isRunning)
+                assertTrue("Opening a draft must not attempt model load", !vm.chatState.isModelLoading)
+                assertTrue("Opening a draft must not create an Agent trace", vm.uiState.traceItems.isEmpty())
+                assertEquals(oldTask, TaskStateStore.load(context))
+            }
+        } finally {
+            inst.runOnMainSync { activity?.finish() }
+            settings.inferenceSource = oldSource
+            settings.activeModelFile = oldModel
+        }
+    }
+
+    @Test
+    fun interruptedTaskSurvivesMissingLocalModelOnResume() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val settings = AppSettings(context)
+        val oldSource = settings.inferenceSource
+        val oldModel = settings.activeModelFile
+        val oldTask = TaskStateStore.load(context)
+        val goal = "Synthetic interrupted task"
+        val saved = PersistedTaskState(goal, AgentWorkingMemory(goal), stepHistory = listOf("synthetic step"))
+        val missingModel = "test-missing-" + java.util.UUID.randomUUID() + ".litertlm"
+        var activity: MainActivity? = null
+        try {
+            settings.inferenceSource = InferenceSource.OFFLINE
+            settings.activeModelFile = missingModel
+            TaskStateStore.save(context, saved)
+            assertEquals("Fixture must be saved before launching", saved, TaskStateStore.load(context))
+            // Start a fresh activity, not the emulator smoke activity or a prior test's task.
+            val started = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+            activity = started
+            lateinit var vm: SilentExecSessionViewModel
+            inst.runOnMainSync {
+                vm = ViewModelProvider(started)[SilentExecSessionViewModel::class.java]
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.uiState.isArabic = false
+                vm.chatState.isAgentMode = false
+                assertEquals("MainActivity must load the saved checkpoint", saved, vm.uiState.resumableTask)
+                assertTrue("The agent must be idle before Resume", !vm.uiState.isRunning)
+            }
+            awaitText(inst, context.packageName, goal, waitForIdle = false)
+            tap(inst, awaitTextButton(inst, context.packageName, "Resume"), sync = false)
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            var sawMissingModel = false
+            while (!sawMissingModel && SystemClock.uptimeMillis() < deadline) {
+                inst.runOnMainSync {
+                    sawMissingModel = !vm.uiState.isRunning && vm.uiState.traceItems.any {
+                        it is com.silentexec.android.ui.TraceItem.Error &&
+                            it.message == "The local model could not be loaded. Choose a compatible model in Models."
+                    }
+                }
+                if (!sawMissingModel) SystemClock.sleep(100)
+            }
+            assertTrue("Resume must reach the missing model failure", sawMissingModel)
+            assertEquals("A failed model preparation must retain the saved checkpoint",
+                saved, TaskStateStore.load(context))
+            awaitTextButton(inst, context.packageName, "Resume")
+
+            // An intervening save must not turn a tap on the old banner into a
+            // dismissal of the new task. Refresh the banner, then dismiss it explicitly.
+            val replacementGoal = "Newer synthetic checkpoint"
+            val replacement = PersistedTaskState(
+                replacementGoal, AgentWorkingMemory(replacementGoal), checkpointId = "replacement"
+            )
+            TaskStateStore.save(context, replacement)
+            tap(inst, awaitAction(inst, context.packageName, "Dismiss interrupted task"), sync = false)
+            awaitText(inst, context.packageName, replacementGoal, waitForIdle = false)
+            assertEquals("Stale Dismiss must not erase the replacement", replacement, TaskStateStore.load(context))
+            tap(inst, awaitAction(inst, context.packageName, "Dismiss interrupted task"))
+            inst.runOnMainSync {
+                assertEquals(null, vm.uiState.resumableTask)
+                assertEquals(null, TaskStateStore.load(context))
+            }
+        } finally {
+            inst.runOnMainSync { activity?.finish() }
+            settings.inferenceSource = oldSource
+            settings.activeModelFile = oldModel
+            if (oldTask == null) TaskStateStore.clear(context) else TaskStateStore.save(context, oldTask)
         }
     }
 
@@ -687,7 +837,14 @@ class ChatComposerImeUiTest {
                 val language = if (arabic) "ar" else "en"
                 assertTrue(prefs.edit().putString(AppSettings.KEY_LANGUAGE, language).commit())
                 inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(language)) }
-                verifyLocale(inst, arabic, dark)
+                if (InstrumentationRegistry.getArguments().getString("exerciseImeSend") == "true") {
+                    check(context.packageName == "com.silentexec.android.debug") { "Debug fixture only" }
+                    withComposerLoopback(context) { marker, verifyPost ->
+                        verifyLocale(inst, arabic, dark, marker, verifyPost)
+                    }
+                } else {
+                    verifyLocale(inst, arabic, dark)
+                }
             }
         } finally {
             val restore = prefs.edit()
@@ -698,11 +855,17 @@ class ChatComposerImeUiTest {
         }
     }
 
-    private fun verifyLocale(inst: Instrumentation, arabic: Boolean, dark: Boolean) {
+    private fun verifyLocale(
+        inst: Instrumentation,
+        arabic: Boolean,
+        dark: Boolean,
+        replyMarker: String? = null,
+        verifyPost: ((String) -> Unit)? = null,
+    ) {
         val context = inst.targetContext
         val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
-        val draft = "IME fixture 68"
+        val draft = if (verifyPost != null && arabic) "رسالة اختبار لوحة المفاتيح" else "IME fixture 68"
         val vm = arrayOfNulls<SilentExecSessionViewModel>(1)
         fun keyboardTop(): Int? {
             var top: Int? = null
@@ -737,6 +900,10 @@ class ChatComposerImeUiTest {
                 state.uiState.themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT
                 assertEquals("Persisted fixture locale must drive UI state", arabic, state.uiState.isArabic)
                 state.chatState.isAgentMode = false
+                if (verifyPost != null) {
+                    state.chatState.messages.clear()
+                    state.chatState.pendingAttachments.clear()
+                }
                 state.chatState.composerText = draft
             }
             val models = if (arabic) "النماذج" else "Models"
@@ -795,6 +962,25 @@ class ChatComposerImeUiTest {
             }
             assertTrue("IME/48dp composer check (Arabic=$arabic): $lastGeometry", allAbove)
             Log.i("ComposerImeFixture", "Keyboard and composer verified (Arabic=$arabic): $lastGeometry")
+            if (verifyPost != null) {
+                val top = requireNotNull(keyboardTop()) { "IME closed before Send" }
+                val label = labels.first()
+                val named = find { it.contentDescription?.toString() == label }
+                val send = generateSequence(named) { it.parent }.firstOrNull {
+                    it.packageName?.toString() == context.packageName && it.isVisibleToUser &&
+                        it.isClickable && it.isEnabled
+                } ?: error("Localized Send control missing")
+                val bounds = Rect().also(send::getBoundsInScreen)
+                assertTrue("Send must be above the visible IME", !bounds.isEmpty && bounds.bottom <= top + 2)
+                tap(inst, send, sync = false)
+                verifyPost(draft)
+                awaitText(inst, context.packageName, requireNotNull(replyMarker), waitForIdle = false)
+                inst.runOnMainSync {
+                    assertTrue("Sent draft was not cleared", checkNotNull(vm[0]).chatState.composerText.isBlank())
+                }
+                Log.i("ComposerImeSend", "SILENTEXEC_IME_SEND language=${if (arabic) "ar" else "en"}")
+                return
+            }
             captureComposerEvidence(inst, arabic, dark, "ime")
             assertTrue(inst.uiAutomation.performGlobalAction(
                 android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
@@ -811,6 +997,90 @@ class ChatComposerImeUiTest {
                 vm[0]?.chatState?.composerText = ""
                 activity.finish()
             }
+        }
+    }
+
+    // This runs only in the opt-in instrumentation fixture, never against a real provider.
+    private fun withComposerLoopback(
+        context: android.content.Context,
+        verify: (String, (String) -> Unit) -> Unit,
+    ) {
+        val settings = AppSettings(context)
+        val previous = settings.inferenceSource
+        val oldBase = settings.openAiApiBase
+        val oldModel = settings.openAiApiModel
+        val oldKey = settings.openAiApiKey
+        val marker = "Synthetic keyboard send confirmed"
+        val listener = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val exchange = java.util.concurrent.FutureTask(java.util.concurrent.Callable {
+            listener.soTimeout = 35_000
+            val body = listener.accept().use { socket ->
+                socket.soTimeout = 5_000
+                val input = java.io.DataInputStream(socket.getInputStream().buffered())
+                @Suppress("DEPRECATION")
+                fun line() = input.readLine() ?: error("Incomplete fixture request")
+                check(line().startsWith("POST /v1/chat/completions "))
+                var size = -1
+                repeat(64) {
+                    val header = line()
+                    if (header.isEmpty()) {
+                        check(size in 1..65536)
+                        val bytes = ByteArray(size)
+                        input.readFully(bytes)
+                        val response = "data: {\"choices\":[{\"delta\":{\"content\":\"$marker\"}}]}\n\ndata: [DONE]\n\n"
+                        val payload = response.toByteArray(Charsets.UTF_8)
+                        socket.getOutputStream().apply {
+                            write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+                                "Content-Length: ${payload.size}\r\nConnection: close\r\n\r\n")
+                                .toByteArray(Charsets.US_ASCII))
+                            write(payload)
+                            flush()
+                        }
+                        return@use bytes.toString(Charsets.UTF_8)
+                    }
+                    check(!header.startsWith("Authorization:", ignoreCase = true))
+                    if (header.startsWith("Content-Length:", ignoreCase = true)) {
+                        size = header.substringAfter(':').trim().toInt()
+                    }
+                }
+                error("Too many fixture request headers")
+            }
+            listener.soTimeout = 900
+            try {
+                listener.accept().use { error("Duplicate request from one physical tap") }
+            } catch (_: java.net.SocketTimeoutException) {
+                // Correct: one synthetic POST.
+            }
+            body
+        })
+        Thread(exchange, "composer-ime-fixture").apply { isDaemon = true; start() }
+        try {
+            settings.openAiApiBase = "http://127.0.0.1:${listener.localPort}/v1"
+            settings.openAiApiModel = "synthetic-composer-ime"
+            settings.openAiApiKey = ""
+            settings.inferenceSource = InferenceSource.OPENAI_COMPAT
+            verify(marker) { draft ->
+                val body = org.json.JSONObject(exchange.get(9, java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals("synthetic-composer-ime", body.getString("model"))
+                val messages = body.getJSONArray("messages")
+                val user = messages.getJSONObject(messages.length() - 1)
+                assertEquals("user", user.getString("role"))
+                val content = user.get("content")
+                val text = if (content is org.json.JSONArray) {
+                    assertEquals(1, content.length())
+                    val part = content.getJSONObject(0)
+                    assertEquals("text", part.getString("type"))
+                    part.getString("text")
+                } else content as String
+                assertEquals(draft, text)
+            }
+        } finally {
+            listener.close()
+            exchange.cancel(true)
+            settings.inferenceSource = previous
+            settings.openAiApiBase = oldBase
+            settings.openAiApiModel = oldModel
+            settings.openAiApiKey = oldKey
         }
     }
 
@@ -1001,6 +1271,14 @@ private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo, sync: Boolea
     }
 }
 
+// A text label can be on a child of the clickable Compose semantics node.
+private fun awaitTextButton(inst: Instrumentation, packageName: String, label: String): AccessibilityNodeInfo {
+    val named = awaitText(inst, packageName, label, waitForIdle = false, exactLabel = true)
+    return generateSequence(named) { it.parent }.firstOrNull {
+        it.packageName?.toString() == packageName && it.isClickable && it.isEnabled && it.isVisibleToUser
+    } ?: throw AssertionError("No enabled, visible button for $label")
+}
+
 private fun awaitAction(inst: Instrumentation, packageName: String, label: String): AccessibilityNodeInfo =
     awaitText(inst, packageName, label, exactAction = true)
 
@@ -1010,7 +1288,8 @@ private fun awaitText(
     expected: String,
     exactAction: Boolean = false,
     waitForIdle: Boolean = !exactAction,
-    scrollForward: Boolean = false
+    scrollForward: Boolean = false,
+    exactLabel: Boolean = false
 ): AccessibilityNodeInfo {
     val ui = inst.uiAutomation
     val until = SystemClock.uptimeMillis() + 12_000L
@@ -1035,6 +1314,8 @@ private fun awaitText(
                     val description = node.contentDescription?.toString()
                     val matches = if (exactAction) {
                         node.isClickable && node.isEnabled && description == expected
+                    } else if (exactLabel) {
+                        node.text?.toString() == expected || description == expected
                     } else {
                         node.text?.toString()?.contains(expected) == true || description?.contains(expected) == true
                     }

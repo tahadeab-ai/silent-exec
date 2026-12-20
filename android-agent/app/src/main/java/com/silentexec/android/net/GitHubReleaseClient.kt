@@ -15,7 +15,8 @@ data class ModelReleaseItem(
     val sizeBytes: Long,
     val downloadUrl: String,
     val checksumsUrl: String?,
-    val description: String? = null
+    val description: String? = null,
+    val expectedSha256: String? = null
 ) {
     val sizeMb: Double
         get() = sizeBytes / (1024.0 * 1024.0)

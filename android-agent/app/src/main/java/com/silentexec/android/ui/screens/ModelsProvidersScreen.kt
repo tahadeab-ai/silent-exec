@@ -759,6 +759,18 @@ internal fun EdgeModelCard(
                             Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
                         }
                     }
+                    model.release.expectedSha256 != null && model.status == DownloadStatus.VERIFYING -> {
+                        Text(
+                            if (isArabic) "\u062c\u0627\u0631\u064d \u0627\u0644\u062a\u062d\u0642\u0642" else "Verifying",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        TextButton(
+                            onClick = onCancel,
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+                        ) {
+                            Text(if (isArabic) "\u0625\u0644\u063a\u0627\u0621" else "Cancel", color = SilentExecColors.Error)
+                        }
+                    }
                     model.status == DownloadStatus.PAUSED -> {
                         Button(
                             onClick = onResume,

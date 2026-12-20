@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.core.content.ContextCompat
 import com.silentexec.android.BuildConfig
+import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.AttachmentExtractor
 import com.silentexec.android.core.AttachmentKind
@@ -64,6 +65,7 @@ import com.silentexec.android.exec.ActionExecutionResult
 import com.silentexec.android.core.PerformanceMetrics
 import com.silentexec.android.core.SkillManifest
 import com.silentexec.android.core.SkillRegistry
+import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.core.TokenBatcher
@@ -89,6 +91,7 @@ import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.KvCacheQuant
 import com.silentexec.android.nlp.LiteRtLmRuntime
 import com.silentexec.android.nlp.LlamaCppRuntime
+import com.silentexec.android.nlp.ModelPromptFamily
 import com.silentexec.android.nlp.ModelRuntimeEngine
 import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
@@ -126,6 +129,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settings: AppSettings
     private lateinit var executor: AndroidActionExecutor
     private lateinit var modelDownloader: ModelDownloader
+    private val pendingPinnedModelDownloads = mutableSetOf<String>()
     private lateinit var appUpdater: AppUpdater
     private lateinit var overlayController: LiveOverlayController
     private val releaseClient = GitHubReleaseClient()
@@ -263,7 +267,12 @@ class MainActivity : AppCompatActivity() {
                     chatState = chatState,
                     onOpenAccessibility = { openAccessibilitySettings() },
                     onOpenOverlay = { openOverlaySettings() },
-                    onSendGoal = { goal -> runAgentGoal(goal) },
+                    onSendGoal = { goal ->
+                        if (chatState.isAgentMode && isAraReasonChatSelected()) {
+                            sendChatMessage(goal)
+                            false
+                        } else runAgentGoal(goal)
+                    },
                     onStop = { stopAgent() },
                     onVoiceClick = { onVoiceButtonClicked() },
                     onSelectPreset = { preset -> selectPreset(preset) },
@@ -272,7 +281,10 @@ class MainActivity : AppCompatActivity() {
                     onRefreshModels = { refreshModelsList() },
                     onDownloadModel = { model -> startModelDownload(model) },
                     onPauseModel = { model -> modelDownloader.pause(model.release.filename); updateModelStatus(model.release.filename, DownloadStatus.PAUSED) },
-                    onResumeModel = { model -> modelDownloader.resume(model.release.filename); startModelDownload(model) },
+                    onResumeModel = { model ->
+                        if (model.release.expectedSha256 == null) modelDownloader.resume(model.release.filename)
+                        startModelDownload(model)
+                    },
                     onCancelModel = { model -> modelDownloader.cancel(model.release.filename); refreshModelsList() },
                     onActivateModel = { model -> activateLocalModel(model) },
                     onDeleteModel = { model -> modelDownloader.deleteModel(model.release.filename); refreshModelsList() },
@@ -362,17 +374,21 @@ class MainActivity : AppCompatActivity() {
                             uiState.microphoneEnabled = true
                         }
                     },
-                    onResumeInterruptedTask = {
-                        val saved = uiState.resumableTask
-                        if (saved != null) {
-                            uiState.resumableTask = null
-                            TaskStateStore.clear(this)
-                            runAgentGoal(saved.goal)
+                    onResumeInterruptedTask = { shown ->
+                        if (!uiState.isRunning) {
+                            val current = TaskStateStore.load(this)
+                            uiState.resumableTask = current
+                            // Never launch a different goal than the one displayed.
+                            if (current != null && shown.isSameCheckpoint(current)) {
+                                runAgentGoal(current.goal, resumedTask = current)
+                            }
                         }
                     },
-                    onDismissResumableTask = {
-                        uiState.resumableTask = null
-                        TaskStateStore.clear(this)
+                    onDismissResumableTask = { shown ->
+                        if (!uiState.isRunning) {
+                            TaskStateStore.clearIfCurrent(this, shown)
+                            uiState.resumableTask = TaskStateStore.load(this)
+                        }
                     },
                     onSaveBridgeConfig = {
                         settings.bridgeHost = uiState.bridgeHost.trim()
@@ -591,9 +607,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun runAgentGoal(goal: String) {
+    private fun isAraReasonChatSelected(): Boolean =
+        settings.inferenceSource == InferenceSource.OFFLINE &&
+            ModelCatalog.isAraReasonGguf(settings.activeModelFile)
+
+    private fun araReasonAgentBlockedMessage(): String = if (uiState.isArabic) {
+        "نموذج Ara-Reason مخصص للمحادثة فقط. اختر نموذجًا آخر لتشغيل الوكيل."
+    } else {
+        "Ara-Reason is for Chat only. Select another model to run Agent."
+    }
+
+    private fun runAgentGoal(goal: String, resumedTask: PersistedTaskState? = null): Boolean {
         val clean = goal.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty()) return false
+        if (isAraReasonChatSelected()) {
+            Toast.makeText(this, araReasonAgentBlockedMessage(), Toast.LENGTH_LONG).show()
+            return false
+        }
         if (chatState.pendingAttachments.isNotEmpty()) {
             val notice = if (uiState.isArabic) {
                 "المرفقات لم تُرسل. استخدم وضع المحادثة لتحليلها، أو أزلها قبل تشغيل الوكيل."
@@ -601,7 +631,17 @@ class MainActivity : AppCompatActivity() {
                 "Attachments were not sent. Use Chat to analyze them, or remove them before starting the agent."
             }
             Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
-            return
+            return false
+        }
+        if (!uiState.isRunning && sessionVm.agentModelWork.hasOutstandingWork()) {
+            // Cancellation does not stop an already dispatched synchronous action.
+            val drainingMessage = if (uiState.isArabic) {
+                "انتظر حتى يتوقف تنفيذ المهمة السابقة، ثم حاول مرة أخرى."
+            } else {
+                "Wait for the previous task to stop, then try again."
+            }
+            Toast.makeText(this, drainingMessage, Toast.LENGTH_SHORT).show()
+            return false
         }
         if (uiState.isRunning) {
             val busyMsg = if (uiState.isArabic) {
@@ -614,7 +654,7 @@ class MainActivity : AppCompatActivity() {
                 chatState.messages.add(ChatMessage(role = ChatRole.ASSISTANT, content = busyMsg))
             }
             Toast.makeText(this, busyMsg, Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
 
         uiState.composerText = ""
@@ -638,7 +678,8 @@ class MainActivity : AppCompatActivity() {
             },
             llamaEngine = llamaEngine,
             runtimeEngine = currentRuntime,
-            context = this
+            context = this,
+            resumedCheckpoint = resumedTask
         )
         activeEngine = engine
         overlayController.show(
@@ -647,7 +688,7 @@ class MainActivity : AppCompatActivity() {
         )
         activeAgentJob?.cancel()
         val usesLocalModel = settings.inferenceSource == InferenceSource.OFFLINE
-        activeAgentJob = lifecycleScope.launch(Dispatchers.IO) {
+        val agentJob = lifecycleScope.launch(Dispatchers.IO) {
             var agentStarted = false
             val reportUnavailable = {
                 mainHandler.post {
@@ -681,9 +722,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        sessionVm.agentModelWork.track(agentJob)
+        activeAgentJob = agentJob
+        return true
     }
 
-    private fun handleAgentEvent(engine: AgentOrchestrator, event: AgentTraceEvent) {
+    private fun handleAgentEvent(
+        engine: AgentOrchestrator,
+        event: AgentTraceEvent
+    ) {
         // Callbacks queued before Stop must not reopen prompts or finish a later run.
         if (activeEngine !== engine) return
         when (event) {
@@ -805,6 +852,7 @@ class MainActivity : AppCompatActivity() {
                 activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
+                uiState.resumableTask = TaskStateStore.load(this)
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
@@ -818,6 +866,7 @@ class MainActivity : AppCompatActivity() {
                 activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
+                uiState.resumableTask = TaskStateStore.load(this)
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
@@ -837,6 +886,7 @@ class MainActivity : AppCompatActivity() {
                 activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
+                uiState.resumableTask = TaskStateStore.load(this)
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
@@ -852,16 +902,17 @@ class MainActivity : AppCompatActivity() {
         mainHandler.post { stopAgent() }
     }
 
-    fun handleCommandFromExternal(command: String) {
-        mainHandler.post { runAgentGoal(command) }
-    }
+    @androidx.annotation.MainThread
+    internal fun tryStartFloatingAgentGoal(command: String): Boolean = runAgentGoal(command)
 
     private fun stopAgent(reason: String? = null) {
         val engine = activeEngine ?: return
         activeEngine = null
+        // cancel() fences off subsequent checkpoint writes before taking the snapshot.
         engine.cancel()
         activeAgentJob?.cancel()
         activeAgentJob = null
+        uiState.resumableTask = TaskStateStore.load(this)
         llamaEngine.cancel()
         stopThinkingTicker()
         uiState.activeTakeOverPrompt = null
@@ -957,6 +1008,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun startModelDownload(model: ModelCardState) {
         val filename = model.release.filename
+        val pinned = model.release.expectedSha256 != null
+        if (pinned && (modelDownloader.isPinnedDownloadInProgress(filename) ||
+                !pendingPinnedModelDownloads.add(filename))
+        ) return
         updateModelStatus(filename, DownloadStatus.DOWNLOADING, progress = 0)
         thread(name = "gguf-download") {
             val res = modelDownloader.downloadModelItemWithState(
@@ -969,12 +1024,19 @@ class MainActivity : AppCompatActivity() {
                 }
             )
             mainHandler.post {
+                if (pinned) pendingPinnedModelDownloads.remove(filename)
                 res.fold(
                     onSuccess = {
                         refreshModelsList()
-                        activateLocalModel(model)
+                        // Verified catalog downloads are installed, not selected. Keep any
+                        // newer Chat/Agent selection until the user explicitly activates this file.
+                        if (!pinned) activateLocalModel(model)
                     },
                     onFailure = { e ->
+                        if (pinned && modelDownloader.isCancelled(filename)) {
+                            refreshModelsList()
+                            return@fold
+                        }
                         val idx = uiState.models.indexOfFirst { it.release.filename == filename }
                         if (idx >= 0) {
                             uiState.models[idx] = uiState.models[idx].copy(
@@ -1001,7 +1063,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun warnIfAgentBlocksAraReason(filename: String): Boolean {
+        if (!sessionVm.agentModelWork.blocksAraReasonSelection(filename, uiState.isRunning)) return false
+        val message = if (uiState.isArabic) {
+            "انتظر حتى ينتهي الوكيل أو يكتمل إيقافه قبل تحميل Ara-Reason."
+        } else {
+            "Wait for Agent to finish or stop before loading Ara-Reason."
+        }
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        return true
+    }
+
     private fun activateLocalModel(model: ModelCardState) {
+        if (warnIfAgentBlocksAraReason(model.release.filename)) return
         val file = modelDownloader.getModelFile(model.release.filename)
         settings.providerPreset = "LOCAL_GGUF"
         settings.inferenceSource = InferenceSource.OFFLINE
@@ -1028,6 +1102,16 @@ class MainActivity : AppCompatActivity() {
         }
         val file = OnDeviceLlamaEngine.resolveCanonicalModelFile(this, settings.activeModelFile)
         val runtimeType = ModelRuntimeType.fromFilename(settings.activeModelFile)
+        if (runtimeType == ModelRuntimeType.LLAMA_CPP &&
+            llamaEngine.isLoaded() && llamaEngine.requiresAraReasonReload(file.name)
+        ) {
+            val validationError = llamaEngine.validateModelFile(file)
+            if (validationError != null) {
+                mainHandler.post { uiState.traceItems.add(TraceItem.Error(message = validationError)) }
+                return false
+            }
+            llamaEngine.unload()
+        }
         if (runtimeType == ModelRuntimeType.LITERT_LM) {
             if (liteRtLmRuntime.isLoaded()) return true
             if (!file.exists()) return false
@@ -1095,13 +1179,23 @@ class MainActivity : AppCompatActivity() {
                 }
                 val modelsDir = ModelDownloader.resolveModelsDir(this@MainActivity)
                 val dest = File(modelsDir, File(displayName).name)
-                resolver.openInputStream(uri)?.use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output) }
-                } ?: throw IllegalStateException("Unable to read selected file")
-                dest
+                if (ModelCatalog.isAraReasonGguf(dest.name)) {
+                    modelDownloader.importAraReasonModel(dest.name.trim()) {
+                        checkNotNull(resolver.openInputStream(uri)) { "Unable to read selected file" }
+                    }
+                } else {
+                    resolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    } ?: throw IllegalStateException("Unable to read selected file")
+                    dest
+                }
             }
             mainHandler.post {
                 res.onSuccess { dest ->
+                    if (warnIfAgentBlocksAraReason(dest.name)) {
+                        refreshModelsList()
+                        return@onSuccess
+                    }
                     settings.providerPreset = "LOCAL_GGUF"
                     settings.inferenceSource = InferenceSource.OFFLINE
                     settings.activeModelFile = dest.name
@@ -1189,6 +1283,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == ACTION_EXECUTE_COMMAND) {
+            // There was no live Activity to accept the floating command. Open an
+            // editable draft instead of silently dropping or auto-running it.
+            val draft = intent.getStringExtra(EXTRA_COMMAND)
+            intent.removeExtra(EXTRA_COMMAND)
+            if (!draft.isNullOrBlank() && chatState.composerText.isBlank()) {
+                chatState.composerText = draft
+                if (!isAraReasonChatSelected()) uiState.activeTab = AgentTab.AGENT
+            }
+            return
+        }
         val text = intent?.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
             ?: intent?.getStringExtra(Intent.EXTRA_TEXT)
         if (!text.isNullOrBlank()) {
@@ -1230,6 +1335,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runAgentJsonDiagnosticTest() {
+        if (isAraReasonChatSelected()) {
+            uiState.diagnosticReportPreview = araReasonAgentBlockedMessage()
+            return
+        }
         uiState.diagnosticReportPreview = if (uiState.isArabic) {
             "جارٍ تشغيل اختبار JSON للوكيل..."
         } else {
@@ -1506,6 +1615,13 @@ class MainActivity : AppCompatActivity() {
         val clean = userText.trim()
         if (clean.isEmpty() && chatState.pendingAttachments.isEmpty()) return
         if (chatState.isAgentMode) {
+            if (isAraReasonChatSelected()) {
+                chatState.isAgentMode = false
+                if (uiState.activeTab == AgentTab.AGENT) uiState.activeTab = AgentTab.CHAT
+                if (chatState.composerText.isBlank()) chatState.composerText = userText
+                Toast.makeText(this, araReasonAgentBlockedMessage(), Toast.LENGTH_LONG).show()
+                return
+            }
             if (clean.isNotEmpty()) {
                 chatState.messages.add(ChatMessage(role = ChatRole.USER, content = clean))
                 persistCurrentChatSession()
@@ -1628,8 +1744,21 @@ class MainActivity : AppCompatActivity() {
             .filter { it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT }
             .map { (if (it.role == ChatRole.USER) "user" else "assistant") to it.content }
 
-        val baseSystemPrompt = settings.chatSystemPrompt.ifBlank { AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT }
-        val skillsSummary = SkillRegistry.formatEnabledSkillsPromptSummary()
+        val araReasonChat = activeRuntime.runtimeType == ModelRuntimeType.LLAMA_CPP && isAraReasonChatSelected()
+        val araReasonPath = if (araReasonChat) {
+            OnDeviceLlamaEngine.resolveCanonicalModelFile(this, settings.activeModelFile).absolutePath
+        } else {
+            null
+        }
+        val configuredPrompt = settings.chatSystemPrompt
+        val baseSystemPrompt = if (araReasonChat &&
+            (configuredPrompt.isBlank() || configuredPrompt == AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT)
+        ) {
+            ModelCatalog.ARA_REASON_CHAT_PROMPT
+        } else {
+            configuredPrompt.ifBlank { AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT }
+        }
+        val skillsSummary = if (araReasonChat) "" else SkillRegistry.formatEnabledSkillsPromptSummary()
         val systemPrompt = if (skillsSummary.isNotBlank()) "$baseSystemPrompt\n$skillsSummary" else baseSystemPrompt
         val contextLimit = settings.contextWindowSize
         val maxOut = settings.maxOutputTokens
@@ -1665,7 +1794,10 @@ class MainActivity : AppCompatActivity() {
             var thinkDurationSec: Double? = null
             var tokenCount = 0
             val rawBuffer = StringBuilder()
-            val thinkParser = ThinkStreamParser(stripUntaggedMonologue = !settings.thinkingModeEnabled)
+            val thinkParser = ThinkStreamParser(
+                stripUntaggedMonologue = !araReasonChat && !settings.thinkingModeEnabled,
+                unwrapAnswerTag = araReasonChat
+            )
 
             val engineLabel = when (activeRuntime.runtimeType) {
                 ModelRuntimeType.REMOTE_OPENAI -> "Cloud ($providerPreset)"
@@ -1756,22 +1888,29 @@ class MainActivity : AppCompatActivity() {
                     chatState.activeEngineContextLimit = activeCtx
                     chatState.activeModelMaxContext = modelMaxCtx
                 }
-                val promptFamily = PromptFormatter.detectFamily(
-                    embeddedTemplate = llamaEngine.getEmbeddedChatTemplate(),
-                    modelNameOrPath = llamaEngine.getConfiguredModelName()
-                )
+                val promptFamily = if (araReasonChat) {
+                    // Use the selected Qwen3 format, not metadata from a possible replacement.
+                    ModelPromptFamily.CHATML
+                } else {
+                    PromptFormatter.detectFamily(
+                        embeddedTemplate = llamaEngine.getEmbeddedChatTemplate(),
+                        modelNameOrPath = llamaEngine.getConfiguredModelName()
+                    )
+                }
                 val prompt = PromptFormatter.buildMultiTurnPromptForFamily(
                     family = promptFamily,
                     systemPrompt = systemPrompt,
                     history = priorHistoryPairs,
                     currentUserQuery = userText,
-                    enableThinking = settings.thinkingModeEnabled,
+                    enableThinking = araReasonChat || settings.thinkingModeEnabled,
                     contextLimitTokens = minOf(contextLimit, activeCtx)
                 )
                 llamaEngine.generateChatStream(
                     prompt = prompt,
                     maxTokens = maxOut,
                     temperature = temperature,
+                    expectAraReason = araReasonChat,
+                    expectedAraReasonPath = araReasonPath,
                     onToken = { tok -> handleStreamToken(tok) }
                 )
             }
@@ -1791,9 +1930,9 @@ class MainActivity : AppCompatActivity() {
                 result.fold(
                     onSuccess = { fullText ->
                         val finalRaw = rawBuffer.toString().ifBlank { fullText }
-                        val finalParsed = ThinkStreamParser.parse(finalRaw)
+                        val finalParsed = ThinkStreamParser.parse(finalRaw, unwrapAnswerTag = araReasonChat)
                         val finalAnswer = finalParsed.answerContent.ifBlank {
-                            if (finalParsed.reasoningContent.isBlank()) finalRaw else ""
+                            if (!araReasonChat && finalParsed.reasoningContent.isBlank()) finalRaw else ""
                         }
                         if (idx >= 0) {
                             chatState.messages[idx] = chatState.messages[idx].copy(
@@ -1841,7 +1980,7 @@ private fun SilentExecApp(
     chatState: ChatUiState,
     onOpenAccessibility: () -> Unit,
     onOpenOverlay: () -> Unit,
-    onSendGoal: (String) -> Unit,
+    onSendGoal: (String) -> Boolean,
     onStop: () -> Unit,
     onVoiceClick: () -> Unit,
     onSelectPreset: (ProviderPreset) -> Unit,
@@ -1891,8 +2030,8 @@ private fun SilentExecApp(
     onRequestBatteryUnrestricted: () -> Unit,
     onRequestNotifications: () -> Unit,
     onRequestMicrophone: () -> Unit,
-    onResumeInterruptedTask: () -> Unit,
-    onDismissResumableTask: () -> Unit,
+    onResumeInterruptedTask: (PersistedTaskState) -> Unit,
+    onDismissResumableTask: (PersistedTaskState) -> Unit,
     onSaveBridgeConfig: () -> Unit,
     onCheckForUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,

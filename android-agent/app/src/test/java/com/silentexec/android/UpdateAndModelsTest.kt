@@ -22,6 +22,108 @@ class UpdateAndModelsTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    @Test
+    fun pinnedDownloadRejectsSameSizeCorruptionBeforeReplacingTarget() {
+        val dir = tempFolder.newFolder()
+        val target = File(dir, "fixture.gguf").apply { writeText("bad1") }
+        val part = File(dir, "fixture.gguf.part").apply { writeText("bad2") }
+        val downloader = ModelDownloader(
+            dir,
+            headMetadataProvider = { com.silentexec.android.net.RemoteModelMetadata(4) }
+        )
+        val item = ModelReleaseItem(
+            tag = "fixture",
+            filename = target.name,
+            sizeBytes = 4,
+            downloadUrl = "https://example.invalid/fixture.gguf",
+            checksumsUrl = null,
+            expectedSha256 = "770e607624d689265ca6c44884d0807d9b054d23c473c106c72be9de08b7376c"
+        )
+
+        val rejected = downloader.downloadModelItemWithState(item)
+        assertTrue(rejected.exceptionOrNull()?.message.orEmpty().contains("SHA256 mismatch"))
+        assertEquals("bad1", target.readText())
+        assertFalse(part.exists())
+
+        part.writeText("good")
+        assertEquals(target, downloader.downloadModelItemWithState(item).getOrThrow())
+        assertEquals("good", target.readText())
+    }
+
+    @Test
+    fun pinnedVerificationRejectsParallelWriterAndCancelsBeforePromotion() {
+        val dir = tempFolder.newFolder()
+        val target = File(dir, "fixture.gguf").apply { writeText("old!") }
+        val part = File(dir, "fixture.gguf.part").apply { writeText("good") }
+        val meta = com.silentexec.android.net.RemoteModelMetadata(4)
+        val downloader = ModelDownloader(dir, headMetadataProvider = { meta })
+        val second = ModelDownloader(dir, headMetadataProvider = { error("duplicate reached HEAD") })
+        val item = ModelReleaseItem(
+            tag = "fixture",
+            filename = target.name,
+            sizeBytes = 4,
+            downloadUrl = "https://example.invalid/fixture.gguf",
+            checksumsUrl = null,
+            expectedSha256 = "770e607624d689265ca6c44884d0807d9b054d23c473c106c72be9de08b7376c"
+        )
+
+        val cancelled = downloader.downloadModelItemWithState(item) { state ->
+            if (state.status == com.silentexec.android.net.DownloadStatus.VERIFYING) {
+                assertTrue(second.isPinnedDownloadInProgress(item.filename))
+                val duplicate = second.downloadModelItemWithState(item)
+                assertTrue(duplicate.exceptionOrNull()?.message.orEmpty().contains("already in progress"))
+                downloader.cancel(item.filename)
+            }
+        }
+        assertTrue(cancelled.exceptionOrNull()?.message.orEmpty().contains("cancelled"))
+        assertEquals("old!", target.readText())
+        assertEquals("good", part.readText())
+        assertFalse(second.isPinnedDownloadInProgress(item.filename))
+
+        assertEquals(target, downloader.downloadModelItemWithState(item).getOrThrow())
+        assertEquals("good", target.readText())
+        assertFalse(part.exists())
+    }
+
+    @Test
+    fun araImportKeepsPartialBytesHiddenAndWillNotReplaceInstalledFile() {
+        val dir = tempFolder.newFolder()
+        val downloader = ModelDownloader(dir)
+        val other = ModelDownloader(dir)
+        val filename = "ara-reason-qwen3-1.7b-grpo-Q8_0.gguf"
+        val target = File(dir, filename)
+
+        val aborted = runCatching {
+            downloader.importAraReasonModel(filename) {
+                assertFalse(target.exists())
+                assertTrue(other.isPinnedDownloadInProgress(filename))
+                assertTrue(runCatching { other.importAraReasonModel(filename) { error("duplicate opened source") } }
+                    .exceptionOrNull()?.message.orEmpty().contains("already in progress"))
+                throw java.io.IOException("source interrupted")
+            }
+        }
+        assertTrue(aborted.exceptionOrNull() is java.io.IOException)
+        assertFalse(target.exists())
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+
+        assertEquals(target, downloader.importAraReasonModel(filename) { "GGUF fixture".byteInputStream() })
+        val duplicate = runCatching { other.importAraReasonModel(filename) { error("opened installed source") } }
+        assertTrue(duplicate.exceptionOrNull()?.message.orEmpty().contains("already installed"))
+        assertEquals("GGUF fixture", target.readText())
+        assertEquals(listOf(target), dir.listFiles().orEmpty().toList())
+    }
+
+    @Test
+    fun araImportCannotClaimCatalogFilenameWithUnverifiedBytes() {
+        val dir = tempFolder.newFolder()
+        val downloader = ModelDownloader(dir)
+        val filename = com.silentexec.android.core.ModelCatalog.ARA_REASON_FILENAME
+        val rejected = runCatching { downloader.importAraReasonModel(filename) { "GGUF fixture".byteInputStream() } }
+        assertTrue(rejected.exceptionOrNull()?.message.orEmpty().contains("catalog size and SHA-256"))
+        assertFalse(downloader.isPinnedDownloadInProgress(filename))
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
     private val sampleReleasesJson = """
     [
       {

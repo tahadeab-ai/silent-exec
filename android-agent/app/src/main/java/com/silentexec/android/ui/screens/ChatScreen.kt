@@ -1,5 +1,7 @@
 package com.silentexec.android.ui.screens
 
+import com.silentexec.android.core.PersistedTaskState
+
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -145,6 +147,14 @@ import java.util.Calendar
 private val ChatActionSize = 48.dp
 private val ChatActionIconSize = 20.dp
 
+internal fun submitAgentComposerDraft(state: ChatUiState, submit: (String) -> Boolean) {
+    val draft = state.composerText
+    val goal = draft.trim()
+    if (goal.isNotEmpty() && submit(goal) && state.composerText == draft) {
+        state.composerText = ""
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -170,11 +180,11 @@ fun ChatScreen(
     onSetTemperature: (Float) -> Unit = {},
     onSetSystemPrompt: (String) -> Unit = {},
     onOpenSkillsManager: () -> Unit = {},
-    onSendAgentGoal: (String) -> Unit = {},
+    onSendAgentGoal: (String) -> Boolean = { false },
     onStopAgent: () -> Unit = {},
     onReadAloud: (String) -> Unit = {},
-    onResumeInterruptedTask: () -> Unit = {},
-    onDismissResumableTask: () -> Unit = {},
+    onResumeInterruptedTask: (PersistedTaskState) -> Unit = {},
+    onDismissResumableTask: (PersistedTaskState) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ar = agentState.isArabic
@@ -580,7 +590,7 @@ fun ChatScreen(
 
         // Resumable Interrupted Task Banner
         val resumable = agentState.resumableTask
-        if (resumable != null) {
+        if (resumable != null && !agentState.isRunning) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -611,8 +621,8 @@ fun ChatScreen(
                     }
                     InterruptedTaskControls(
                         isArabic = ar,
-                        onResume = onResumeInterruptedTask,
-                        onDismiss = onDismissResumableTask
+                        onResume = { onResumeInterruptedTask(resumable) },
+                        onDismiss = { onDismissResumableTask(resumable) }
                     )
                 }
             }
@@ -875,10 +885,10 @@ fun ChatScreen(
                                     if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) &&
                                         !busy && !attachmentsBlockAgent
                                     ) {
-                                        chatState.composerText = ""
                                         if (chatState.isAgentMode) {
-                                            onSendAgentGoal(text)
+                                            submitAgentComposerDraft(chatState, onSendAgentGoal)
                                         } else {
+                                            chatState.composerText = ""
                                             onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
                                         }
                                     }
@@ -1053,10 +1063,10 @@ fun ChatScreen(
                                     onClick = {
                                         val text = chatState.composerText.trim()
                                         if (canSend) {
-                                            chatState.composerText = ""
                                             if (chatState.isAgentMode) {
-                                                onSendAgentGoal(text)
+                                                submitAgentComposerDraft(chatState, onSendAgentGoal)
                                             } else {
+                                                chatState.composerText = ""
                                                 onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
                                             }
                                         }
