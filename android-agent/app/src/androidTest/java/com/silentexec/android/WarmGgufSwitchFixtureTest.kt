@@ -5,7 +5,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.exec.SilentExecAccessibilityService
 import com.silentexec.android.nlp.KvCacheQuant
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
-import com.silentexec.android.ui.awaitAgentModelLoad
+import com.silentexec.android.ui.LocalModelPreparation
+import com.silentexec.android.ui.awaitLocalModelPreparation
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -105,7 +106,7 @@ class WarmGgufSwitchFixtureTest {
         val bStarted = CountDownLatch(1)
         try {
             val first = async(start = CoroutineStart.UNDISPATCHED) {
-                awaitAgentModelLoad(worker, timeoutMs = 2_000) {
+                awaitLocalModelPreparation(worker, timeoutMs = 2_000) {
                     waiting.countDown()
                     // Hold immediately before the real JNI load. This simulates a
                     // preparation that continues even if its caller stops waiting.
@@ -123,11 +124,11 @@ class WarmGgufSwitchFixtureTest {
                 }
             }
             assertTrue("First request reached the worker", waiting.await(5, TimeUnit.SECONDS))
-            assertFalse("The first caller must stop waiting", first.await())
+            assertEquals("A long load must report timeout, not unavailability", LocalModelPreparation.TIMED_OUT, first.await())
             assertFalse("A must still be unloaded while its preparation is held", runtime.isLoadedFor(a))
 
             val second = async(start = CoroutineStart.UNDISPATCHED) {
-                awaitAgentModelLoad(worker, timeoutMs = 100_000) {
+                awaitLocalModelPreparation(worker, timeoutMs = 100_000) {
                     bStarted.countDown()
                     if (!runtime.isLoadedFor(a)) false else {
                         runtime.setModelFile(b, 2)
@@ -138,7 +139,7 @@ class WarmGgufSwitchFixtureTest {
             }
             assertFalse("B cannot overtake the held preparation", bStarted.await(100, TimeUnit.MILLISECONDS))
             release.countDown()
-            assertTrue("B must load after late A completed", second.await())
+            assertEquals("B must load after late A completed", LocalModelPreparation.READY, second.await())
         } finally {
             release.countDown()
             worker.shutdownNow()
