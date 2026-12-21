@@ -5,7 +5,9 @@ import com.silentexec.android.ui.runAgentWhenModelIsReady
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -47,6 +49,55 @@ class AgentModelReadinessTest {
             job.cancelAndJoin()
             release.countDown()
             assertFalse(enteredAgent)
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun timeoutDoesNotStartAgentOrLetNextLoadOvertakeNativeWork() = runBlocking {
+        val executor = Executors.newSingleThreadExecutor()
+        val started = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val successorStarted = CountDownLatch(1)
+        try {
+            val first = async(start = CoroutineStart.UNDISPATCHED) {
+                runAgentWhenModelIsReady({
+                    awaitAgentModelLoad(executor, timeoutMs = 1_500) {
+                        started.countDown()
+                        try {
+                            while (true) {
+                                try {
+                                    check(release.await(10, TimeUnit.SECONDS))
+                                    break
+                                } catch (_: InterruptedException) {
+                                    interrupted.countDown()
+                                }
+                            }
+                            true
+                        } finally {
+                            finished.countDown()
+                        }
+                    }
+                }) { error("A timed-out preparation must not run the Agent") }
+            }
+            assertTrue("In-flight load", started.await(5, TimeUnit.SECONDS))
+            assertFalse(first.await())
+            assertTrue("Timeout requests interruption", interrupted.await(5, TimeUnit.SECONDS))
+
+            val next = async(start = CoroutineStart.UNDISPATCHED) {
+                awaitAgentModelLoad(executor, timeoutMs = 10_000) {
+                    successorStarted.countDown()
+                    finished.count == 0L
+                }
+            }
+            assertFalse("Next load cannot start while the worker is occupied",
+                successorStarted.await(100, TimeUnit.MILLISECONDS))
+            release.countDown()
+            assertTrue("Next load starts after the first load returns", next.await())
         } finally {
             release.countDown()
             executor.shutdownNow()
