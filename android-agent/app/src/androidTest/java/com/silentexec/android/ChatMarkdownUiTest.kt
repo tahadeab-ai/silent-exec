@@ -160,6 +160,9 @@ class ChatLoadTimeoutUiTest {
                     tap(inst, awaitTextButton(inst, context.packageName, send), sync = false)
                     awaitText(inst, context.packageName, timeout, waitForIdle = false)
                     assertTurns(count, prompt, timeout)
+                    inst.sendStatus(0, Bundle().apply {
+                        putString("chat_timeout_visible", if (arabic) "ar" else "en")
+                    })
                 } finally {
                     release()
                 }
@@ -1388,12 +1391,8 @@ private fun tap(inst: Instrumentation, node: AccessibilityNodeInfo, sync: Boolea
 }
 
 // A text label can be on a child of the clickable Compose semantics node.
-private fun awaitTextButton(inst: Instrumentation, packageName: String, label: String): AccessibilityNodeInfo {
-    val named = awaitText(inst, packageName, label, waitForIdle = false, exactLabel = true)
-    return generateSequence(named) { it.parent }.firstOrNull {
-        it.packageName?.toString() == packageName && it.isClickable && it.isEnabled && it.isVisibleToUser
-    } ?: throw AssertionError("No enabled, visible button for $label")
-}
+private fun awaitTextButton(inst: Instrumentation, packageName: String, label: String): AccessibilityNodeInfo =
+    awaitText(inst, packageName, label, waitForIdle = false, exactLabel = true, clickableAncestor = true)
 
 private fun awaitAction(inst: Instrumentation, packageName: String, label: String): AccessibilityNodeInfo =
     awaitText(inst, packageName, label, exactAction = true)
@@ -1405,7 +1404,8 @@ private fun awaitText(
     exactAction: Boolean = false,
     waitForIdle: Boolean = !exactAction,
     scrollForward: Boolean = false,
-    exactLabel: Boolean = false
+    exactLabel: Boolean = false,
+    clickableAncestor: Boolean = false
 ): AccessibilityNodeInfo {
     val ui = inst.uiAutomation
     val until = SystemClock.uptimeMillis() + 12_000L
@@ -1437,7 +1437,16 @@ private fun awaitText(
                     }
                     if (matches) {
                         matchingNode = true
-                        if (node.isVisibleToUser) return node
+                        if (node.isVisibleToUser) {
+                            if (!clickableAncestor) return node
+                            // Compose can expose a named disabled button before
+                            // recomposing after a new draft. Keep polling fresh trees.
+                            val button = generateSequence(node) { it.parent }.firstOrNull {
+                                it.packageName?.toString() == packageName &&
+                                    it.isClickable && it.isEnabled && it.isVisibleToUser
+                            }
+                            if (button != null) return button
+                        }
                     }
                 }
                 for (index in 0 until node.childCount) node.getChild(index)?.let(nodes::add)
