@@ -60,6 +60,19 @@ class WarmGgufSwitchFixtureTest {
             assertEquals(KvCacheQuant.Q8_0, runtime.loadedKvRequest)
             evidence("same_context_kv_request_reloaded")
 
+            val chatCtx = 6144
+            runtime.reloadContextConfig(chatCtx, KvCacheQuant.Q8_0).getOrThrow()
+            assertEquals(chatCtx, runtime.getActiveContextSize())
+            runtime.ensureAgentContext4K()
+            assertTrue(runtime.isLoadedFor(a))
+            assertEquals(4096, runtime.getActiveContextSize())
+            assertEquals(chatCtx, runtime.configuredContextSize)
+            runtime.restoreChatContextAfterAgent()
+            assertTrue(runtime.isLoadedFor(a))
+            assertEquals(chatCtx, runtime.getActiveContextSize())
+            assertEquals(chatCtx, runtime.configuredContextSize)
+            evidence("agent_runtime_context_preserves_chat_request")
+
             assertTrue(prepare(missing).isFailure)
             assertFalse(runtime.isLoadedFor(missing))
             assertTrue("A missing selection must not evict a valid loaded model", runtime.isLoadedFor(a))
