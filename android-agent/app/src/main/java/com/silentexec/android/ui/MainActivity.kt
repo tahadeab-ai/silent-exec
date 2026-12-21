@@ -1146,23 +1146,19 @@ class MainActivity : AppCompatActivity() {
             if (validationError != null || !OnDeviceLlamaEngine.isNativeLoaded) return false
             postChatUi { chatState.isModelLoading = true }
             val startMs = System.currentTimeMillis()
-            val latch = java.util.concurrent.CountDownLatch(1)
-            var loadedOk = false
-            llamaEngine.loadModelAsync(file) { res ->
-                loadedOk = res.isSuccess
-                PerformanceMetrics.recordModelLoadMs(System.currentTimeMillis() - startMs, selectedModelFile)
-                postChatUi {
-                    chatState.isModelLoading = false
-                    res.onFailure { err ->
-                        uiState.traceItems.add(
-                            TraceItem.Error(message = err.message ?: "Failed to load local model")
-                        )
-                    }
+            // Keep native loading on the preparation worker. Cancelling the
+            // caller can stop its wait without letting a newer load overtake it.
+            val res = llamaEngine.loadModelOnCurrentWorker(file)
+            PerformanceMetrics.recordModelLoadMs(System.currentTimeMillis() - startMs, selectedModelFile)
+            postChatUi {
+                chatState.isModelLoading = false
+                res.onFailure { err ->
+                    uiState.traceItems.add(
+                        TraceItem.Error(message = err.message ?: "Failed to load local model")
+                    )
                 }
-                latch.countDown()
             }
-            latch.await(90, java.util.concurrent.TimeUnit.SECONDS)
-            return loadedOk && llamaEngine.isLoadedFor(file)
+            return res.isSuccess && llamaEngine.isLoadedFor(file)
         }
     }
 
@@ -1353,7 +1349,7 @@ class MainActivity : AppCompatActivity() {
             val runtime = activeRuntimeEngine()
             val outcome = runCatching {
                 if (settings.inferenceSource == InferenceSource.OFFLINE) {
-                    check(ensureLocalModelLoadedBlocking()) {
+                    check(awaitAgentModelLoad(modelLoadExecutor) { ensureLocalModelLoadedBlocking() }) {
                         "The local model is not ready."
                     }
                 }

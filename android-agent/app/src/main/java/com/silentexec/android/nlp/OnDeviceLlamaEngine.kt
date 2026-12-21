@@ -549,17 +549,18 @@ class OnDeviceLlamaEngine(
             return
         }
         thread(name = "llama-model-loader") {
-            val ok = loadModel(modelFile, threads)
-            if (ok) {
-                onComplete(Result.success(Unit))
-            } else {
-                val nativeErr = runCatching {
-                    if (isNativeLoaded) nativeGetLastError() else "Native library not loaded"
-                }.getOrDefault("")
-                val detail = if (nativeErr.isNotBlank()) " ($nativeErr)" else ""
-                onComplete(Result.failure(IllegalStateException("فشل تحميل النموذج المحلي: ${modelFile.name}$detail")))
-            }
+            onComplete(loadModelOnCurrentWorker(modelFile, threads))
         }
+    }
+
+    /** Used by serialized model preparation without starting a second worker. */
+    internal fun loadModelOnCurrentWorker(modelFile: File, threads: Int = 4): Result<Unit> {
+        if (loadModel(modelFile, threads)) return Result.success(Unit)
+        val nativeErr = runCatching {
+            if (isNativeLoaded) nativeGetLastError() else "Native library not loaded"
+        }.getOrDefault("")
+        val detail = if (nativeErr.isNotBlank()) " ($nativeErr)" else ""
+        return Result.failure(IllegalStateException("فشل تحميل النموذج المحلي: ${modelFile.name}$detail"))
     }
 
     /**
