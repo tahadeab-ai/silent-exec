@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, test/android-gguf-stack-integration]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -135,7 +135,7 @@ jobs:
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
         env:
-          RUN_WARM_GGUF: ${{ inputs.warm_gguf == true }}
+          RUN_WARM_GGUF: ${{ inputs.warm_gguf == true || github.ref_name == 'test/android-gguf-stack-integration' }}
           RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
           RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
           RUN_SCALED_COMPOSER: ${{ contains(github.event.head_commit.message, '[android-scaled-composer-evidence]') || inputs.scaled_composer == true }}
@@ -758,7 +758,7 @@ jobs:
           PY
 
       - name: Attach synthetic Android UI screenshots
-        if: ${{ inputs.warm_gguf != true }}
+        if: ${{ inputs.warm_gguf != true && github.ref_name != 'test/android-gguf-stack-integration' }}
         uses: actions/upload-artifact@v4
         with:
           name: android-permission-ui-evidence
