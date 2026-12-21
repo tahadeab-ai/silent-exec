@@ -412,7 +412,7 @@ class OnDeviceLlamaEngine(
                 return@runCatching (safeCtx to warning)
             }
             activeRuntimeCtx = safeCtx
-            val ok = loadModel(activeFile, configuredThreads, safeCtx, kvQuant)
+            val ok = loadModelLocked(activeFile, configuredThreads, safeCtx, kvQuant, updateContextRequest = false)
             if (!ok) {
                 val err = runCatching { nativeGetLastError() }.getOrDefault("Failed to reload context")
                 throw IllegalStateException(err)
@@ -438,7 +438,9 @@ class OnDeviceLlamaEngine(
         if (isLoaded() && getActiveContextSize() > 4096) {
             val activeFile = configuredModelFile
             if (activeFile != null) {
-                runCatching { loadModel(activeFile, configuredThreads, 4096, configuredKvQuant) }
+                runCatching {
+                    loadModelLocked(activeFile, configuredThreads, 4096, configuredKvQuant, updateContextRequest = false)
+                }
             }
         }
         CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Runtime n_ctx=${getActiveContextSize()} (saved=${configuredContextSize})")
@@ -466,6 +468,16 @@ class OnDeviceLlamaEngine(
         threads: Int = 4,
         nCtx: Int = configuredContextSize,
         kvQuant: KvCacheQuant = configuredKvQuant
+    ): Boolean = loadModelLocked(modelFile, threads, nCtx, kvQuant, updateContextRequest = true)
+
+    // Called only under the engine monitor. Temporary runtime changes must
+    // not replace the user's Chat context request with an effective size.
+    private fun loadModelLocked(
+        modelFile: File,
+        threads: Int,
+        nCtx: Int,
+        kvQuant: KvCacheQuant,
+        updateContextRequest: Boolean
     ): Boolean {
         if (!isNativeLoaded) {
             CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Native library libllama_jni.so not loaded")
@@ -484,7 +496,7 @@ class OnDeviceLlamaEngine(
         }
         configuredModelFile = modelFile
         configuredThreads = threads
-        configuredContextSize = safeCtx
+        if (updateContextRequest) configuredContextSize = safeCtx
         activeRuntimeCtx = safeCtx
         configuredKvQuant = kvQuant
         CrashDiagnosticStore.updateRuntimeSnapshot(activeModel = modelFile.name)
