@@ -424,7 +424,7 @@ jobs:
               -e class com.silentexec.android.WarmGgufSwitchFixtureTest "$instrumentation" \
               | tr -d '\r' | tee "$report"
             grep -Fx 'OK (1 test)' "$report"
-            for stage in native_a_loaded missing_rejected_a_retained native_b_loaded; do
+            for stage in native_a_loaded missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded; do
               grep -Fx "INSTRUMENTATION_STATUS: warm_gguf=$stage" "$report"
             done
             assert_screen_control_off

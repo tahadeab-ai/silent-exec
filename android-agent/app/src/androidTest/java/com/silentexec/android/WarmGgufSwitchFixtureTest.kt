@@ -5,10 +5,15 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.exec.SilentExecAccessibilityService
 import com.silentexec.android.nlp.KvCacheQuant
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
+import com.silentexec.android.ui.awaitAgentModelLoad
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -78,7 +83,11 @@ class WarmGgufSwitchFixtureTest {
             assertTrue("A missing selection must not evict a valid loaded model", runtime.isLoadedFor(a))
             evidence("missing_rejected_a_retained")
 
-            prepare(b).getOrThrow()
+            runtime.unload()
+            runtime.configuredContextSize = 2048
+            runtime.configuredKvQuant = KvCacheQuant.FP16
+            verifyLateNativePreparation(runtime, a, b)
+            evidence("timed_out_native_a_completed_before_b")
             assertTrue(runtime.isLoadedFor(b) && runtime.nativeGetModelTrainCtx() > 0)
             assertFalse("Previous model must no longer count as ready", runtime.isLoadedFor(a))
             evidence("native_b_loaded")
@@ -87,5 +96,53 @@ class WarmGgufSwitchFixtureTest {
         }
         assertFalse(runtime.isLoadedFor(b))
         assertNull(runtime.loadedKvRequest)
+    }
+
+    private fun verifyLateNativePreparation(runtime: OnDeviceLlamaEngine, a: File, b: File) = runBlocking {
+        val worker = Executors.newSingleThreadExecutor()
+        val waiting = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val bStarted = CountDownLatch(1)
+        try {
+            val first = async(start = CoroutineStart.UNDISPATCHED) {
+                awaitAgentModelLoad(worker, timeoutMs = 2_000) {
+                    waiting.countDown()
+                    // Hold immediately before the real JNI load. This simulates a
+                    // preparation that continues even if its caller stops waiting.
+                    while (true) {
+                        try {
+                            check(release.await(12, TimeUnit.SECONDS))
+                            break
+                        } catch (_: InterruptedException) {
+                            // Deliberately continue; the caller timed out, not the worker.
+                        }
+                    }
+                    runtime.setModelFile(a, 2)
+                    runtime.loadModelOnCurrentWorker(a, 2).getOrThrow()
+                    runtime.isLoadedFor(a)
+                }
+            }
+            assertTrue("First request reached the worker", waiting.await(5, TimeUnit.SECONDS))
+            assertFalse("The first caller must stop waiting", first.await())
+            assertFalse("A must still be unloaded while its preparation is held", runtime.isLoadedFor(a))
+
+            val second = async(start = CoroutineStart.UNDISPATCHED) {
+                awaitAgentModelLoad(worker, timeoutMs = 100_000) {
+                    bStarted.countDown()
+                    if (!runtime.isLoadedFor(a)) false else {
+                        runtime.setModelFile(b, 2)
+                        runtime.loadModelOnCurrentWorker(b, 2).getOrThrow()
+                        runtime.isLoadedFor(b)
+                    }
+                }
+            }
+            assertFalse("B cannot overtake the held preparation", bStarted.await(100, TimeUnit.MILLISECONDS))
+            release.countDown()
+            assertTrue("B must load after late A completed", second.await())
+        } finally {
+            release.countDown()
+            worker.shutdownNow()
+            assertTrue("Fixture worker must terminate", worker.awaitTermination(45, TimeUnit.SECONDS))
+        }
     }
 }
