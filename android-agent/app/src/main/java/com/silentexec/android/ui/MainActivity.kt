@@ -140,6 +140,17 @@ class MainActivity : AppCompatActivity() {
     private val liteRtLmRuntime: LiteRtLmRuntime get() = sessionVm.liteRtLmRuntime
     private val mainHandler = Handler(Looper.getMainLooper())
     private val modelLoadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val nextChatPreparationTestWaitMs = java.util.concurrent.atomic.AtomicLong(0)
+
+    // Instrumentation-only: hold the serialized worker ahead of the next Chat load.
+    // It has no intent, preference, or user-facing entry point.
+    internal fun blockNextChatLoadForEmulatorTest(): () -> Unit {
+        check(BuildConfig.DEBUG && BuildConfig.SILENTEXEC_EMULATOR_SMOKE)
+        val gate = java.util.concurrent.CountDownLatch(1)
+        modelLoadExecutor.execute { gate.await(12, java.util.concurrent.TimeUnit.SECONDS) }
+        check(nextChatPreparationTestWaitMs.compareAndSet(0, 400L))
+        return { gate.countDown() }
+    }
     private var voiceController: VoiceController? = null
     private var cloudAttachmentConfirmation: AlertDialog? = null
 
@@ -1795,7 +1806,11 @@ class MainActivity : AppCompatActivity() {
         activeChatJob?.cancel()
         activeChatJob = lifecycleScope.launch(Dispatchers.IO) {
             if (!useCloud) {
-                val preparation = awaitLocalModelPreparation(modelLoadExecutor) {
+                val timeoutMs = if (BuildConfig.DEBUG && BuildConfig.SILENTEXEC_EMULATOR_SMOKE) {
+                    nextChatPreparationTestWaitMs.getAndSet(0).takeIf { it > 0 }
+                        ?: MODEL_PREPARATION_WAIT_MS
+                } else MODEL_PREPARATION_WAIT_MS
+                val preparation = awaitLocalModelPreparation(modelLoadExecutor, timeoutMs) {
                     localChatModelReady(
                         expectedModel = selectedModelFile,
                         currentModel = {

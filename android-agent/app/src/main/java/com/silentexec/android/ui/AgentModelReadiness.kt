@@ -8,7 +8,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
-private const val MODEL_PREPARATION_WAIT_MS = 90_000L
+internal const val MODEL_PREPARATION_WAIT_MS = 90_000L
 
 // Bound the caller's wait, not the native operation. A shared single worker stays
 // occupied until an in-flight load actually returns, even after timeout.

@@ -34,6 +34,7 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CACTUS_TELEMETRY", "\"0\"")
+        buildConfigField("boolean", "SILENTEXEC_EMULATOR_SMOKE", emulatorSmoke.toString())
 
         ndk {
             abiFilters += if (emulatorSmoke) "x86_64" else "arm64-v8a"

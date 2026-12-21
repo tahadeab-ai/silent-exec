@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, test/android-gguf-stack-integration]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, test/android-gguf-stack-integration, test/android-gguf-timeout-ui]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -400,6 +400,19 @@ jobs:
           adb install --no-streaming "$SMOKE_TEST_APK"
           instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
           adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
+          if [[ "${GITHUB_REF_NAME:-}" == test/android-gguf-timeout-ui ]]; then
+            report="$RUNNER_TEMP/silentexec-chat-timeout-ui.txt"
+            adb shell am force-stop com.silentexec.android.debug
+            timeout 100 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+              -e class com.silentexec.android.ChatLoadTimeoutUiTest "$instrumentation" \
+              | tr -d '\r' | tee "$report"
+            grep -Fx 'OK (1 test)' "$report"
+            for language in en ar; do
+              grep -Fx "INSTRUMENTATION_STATUS: chat_load_ui=$language" "$report"
+            done
+            assert_screen_control_off
+            exit 0
+          fi
           if [[ "$RUN_WARM_GGUF" == true ]]; then
             # Test-only, Apache-2.0: SmolLM2 135M/360M with exact HF revisions and digests.
             # No model is added to the APK, persisted as an artifact, or sent to a service.
@@ -758,7 +771,7 @@ jobs:
           PY
 
       - name: Attach synthetic Android UI screenshots
-        if: ${{ inputs.warm_gguf != true && github.ref_name != 'test/android-gguf-stack-integration' }}
+        if: ${{ inputs.warm_gguf != true && github.ref_name != 'test/android-gguf-stack-integration' && github.ref_name != 'test/android-gguf-timeout-ui' }}
         uses: actions/upload-artifact@v4
         with:
           name: android-permission-ui-evidence

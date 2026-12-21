@@ -110,6 +110,77 @@ class VoiceOverlayUiTest {
     }
 }
 
+class ChatLoadTimeoutUiTest {
+    @Test
+    fun timeoutAndRetryAreDistinctInBothLanguages() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val settings = AppSettings(context)
+        val previousSource = settings.inferenceSource
+        val previousModel = settings.activeModelFile
+        var activity: MainActivity? = null
+        try {
+            settings.inferenceSource = InferenceSource.OFFLINE
+            settings.activeModelFile = "test-missing-" + java.util.UUID.randomUUID() + ".litertlm"
+            val started = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+            activity = started
+            lateinit var vm: SilentExecSessionViewModel
+            inst.runOnMainSync {
+                vm = ViewModelProvider(started)[SilentExecSessionViewModel::class.java]
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.chatState.isAgentMode = false
+            }
+            for (arabic in listOf(false, true)) {
+                val send = if (arabic) "إرسال" else "Send"
+                val timeout = if (arabic) "انتهت مهلة انتظار النموذج المحلي." else
+                    "Waiting for the local model timed out."
+                val unavailable = if (arabic) "تعذّر تجهيز النموذج المحلي." else
+                    "The local model could not be prepared."
+                val prompt = if (arabic) "رسالة لاختبار مهلة تجهيز النموذج" else "Synthetic Chat timeout fixture"
+                var count = 0
+                lateinit var release: () -> Unit
+                inst.runOnMainSync {
+                    vm.uiState.isArabic = arabic
+                    count = vm.chatState.messages.size
+                    vm.chatState.composerText = prompt
+                    release = started.blockNextChatLoadForEmulatorTest()
+                }
+                fun assertTurns(offset: Int, expectedPrompt: String, message: String) {
+                    inst.runOnMainSync {
+                        val turns = vm.chatState.messages.drop(offset)
+                        assertEquals(listOf(ChatRole.USER, ChatRole.SYSTEM_ERROR), turns.map { it.role })
+                        assertEquals(expectedPrompt, turns.first().content)
+                        assertTrue(turns.last().content.startsWith(message))
+                        assertTrue(turns.none { it.isStreaming } && !vm.chatState.isStreaming)
+                    }
+                }
+                try {
+                    tap(inst, awaitTextButton(inst, context.packageName, send), sync = false)
+                    awaitText(inst, context.packageName, timeout, waitForIdle = false)
+                    assertTurns(count, prompt, timeout)
+                } finally {
+                    release()
+                }
+
+                // Same local model is intentionally missing. A second submission
+                // must reach readiness again and show unavailable, not replay timeout.
+                val retry = "$prompt 2"
+                inst.runOnMainSync { vm.chatState.composerText = retry }
+                tap(inst, awaitTextButton(inst, context.packageName, send), sync = false)
+                awaitText(inst, context.packageName, unavailable, waitForIdle = false)
+                assertTurns(count + 2, retry, unavailable)
+                inst.sendStatus(0, Bundle().apply { putString("chat_load_ui", if (arabic) "ar" else "en") })
+            }
+        } finally {
+            inst.runOnMainSync { activity?.finish() }
+            settings.inferenceSource = previousSource
+            settings.activeModelFile = previousModel
+        }
+    }
+}
+
 class ChatMarkdownUiTest {
     @Test
     fun missingLocalChatModelShowsErrorAndKeepsUserTurn() {
