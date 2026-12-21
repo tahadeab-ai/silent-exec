@@ -16,7 +16,19 @@ internal suspend fun awaitAgentModelLoad(
     executor: ExecutorService,
     timeoutMs: Long = MODEL_PREPARATION_WAIT_MS,
     load: () -> Boolean
-): Boolean = withTimeoutOrNull(timeoutMs) { awaitSubmittedLoad(executor, load) } ?: false
+): Boolean = awaitLocalModelPreparation(executor, timeoutMs, load) == LocalModelPreparation.READY
+
+internal enum class LocalModelPreparation { READY, UNAVAILABLE, TIMED_OUT }
+
+internal suspend fun awaitLocalModelPreparation(
+    executor: ExecutorService,
+    timeoutMs: Long = MODEL_PREPARATION_WAIT_MS,
+    load: () -> Boolean
+): LocalModelPreparation = when (withTimeoutOrNull(timeoutMs) { awaitSubmittedLoad(executor, load) }) {
+    true -> LocalModelPreparation.READY
+    false -> LocalModelPreparation.UNAVAILABLE
+    null -> LocalModelPreparation.TIMED_OUT
+}
 
 private suspend fun awaitSubmittedLoad(executor: ExecutorService, load: () -> Boolean): Boolean =
     suspendCancellableCoroutine { continuation ->

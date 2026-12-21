@@ -1,5 +1,7 @@
 package com.silentexec.android
 
+import com.silentexec.android.ui.LocalModelPreparation
+import com.silentexec.android.ui.awaitLocalModelPreparation
 import com.silentexec.android.ui.awaitAgentModelLoad
 import com.silentexec.android.ui.runAgentWhenModelIsReady
 import java.util.concurrent.CountDownLatch
@@ -11,6 +13,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -66,7 +69,7 @@ class AgentModelReadinessTest {
         try {
             val first = async(start = CoroutineStart.UNDISPATCHED) {
                 runAgentWhenModelIsReady({
-                    awaitAgentModelLoad(executor, timeoutMs = 1_500) {
+                    val result = awaitLocalModelPreparation(executor, timeoutMs = 1_500) {
                         started.countDown()
                         try {
                             while (true) {
@@ -82,6 +85,8 @@ class AgentModelReadinessTest {
                             finished.countDown()
                         }
                     }
+                    assertEquals(LocalModelPreparation.TIMED_OUT, result)
+                    result == LocalModelPreparation.READY
                 }) { error("A timed-out preparation must not run the Agent") }
             }
             assertTrue("In-flight load", started.await(5, TimeUnit.SECONDS))
@@ -108,6 +113,7 @@ class AgentModelReadinessTest {
     fun rejectedWorkerReturnsUnavailable() = runBlocking {
         val executor = Executors.newSingleThreadExecutor()
         executor.shutdown()
-        assertFalse(awaitAgentModelLoad(executor) { error("A closed worker cannot run") })
+        val result = awaitLocalModelPreparation(executor) { error("A closed worker cannot run") }
+        assertEquals(LocalModelPreparation.UNAVAILABLE, result)
     }
 }

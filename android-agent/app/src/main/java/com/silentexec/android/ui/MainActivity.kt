@@ -683,9 +683,12 @@ class MainActivity : AppCompatActivity() {
         val usesLocalModel = settings.inferenceSource == InferenceSource.OFFLINE
         val agentJob = lifecycleScope.launch(Dispatchers.IO) {
             var agentStarted = false
+            var preparation = LocalModelPreparation.READY
             val reportUnavailable = {
                 mainHandler.post {
-                    val message = if (uiState.isArabic) {
+                    val message = if (preparation == LocalModelPreparation.TIMED_OUT) {
+                        localModelWaitTimeoutMessage()
+                    } else if (uiState.isArabic) {
                         "تعذّر تحميل النموذج المحلي. اختر نموذجًا متوافقًا من تبويب النماذج."
                     } else {
                         "The local model could not be loaded. Choose a compatible model in Models."
@@ -696,9 +699,12 @@ class MainActivity : AppCompatActivity() {
             try {
                 val ran = runAgentWhenModelIsReady(
                     prepare = {
-                        !usesLocalModel || awaitAgentModelLoad(modelLoadExecutor) {
-                            ensureLocalModelLoadedBlocking(publishChatUi = false)
+                        if (usesLocalModel) {
+                            preparation = awaitLocalModelPreparation(modelLoadExecutor) {
+                                ensureLocalModelLoadedBlocking(publishChatUi = false)
+                            }
                         }
+                        preparation == LocalModelPreparation.READY
                     },
                     run = {
                         agentStarted = true
@@ -1091,6 +1097,12 @@ class MainActivity : AppCompatActivity() {
         modelLoadExecutor.execute {
             ensureLocalModelLoadedBlocking()
         }
+    }
+
+    private fun localModelWaitTimeoutMessage() = if (uiState.isArabic) {
+        "انتهت مهلة انتظار النموذج المحلي. قد يستمر التحميل في الخلفية؛ انتظر قليلًا ثم أعد المحاولة."
+    } else {
+        "Waiting for the local model timed out. It may still be loading; wait a moment, then retry."
     }
 
     private fun ensureLocalModelLoadedBlocking(publishChatUi: Boolean = true): Boolean {
@@ -1783,7 +1795,7 @@ class MainActivity : AppCompatActivity() {
         activeChatJob?.cancel()
         activeChatJob = lifecycleScope.launch(Dispatchers.IO) {
             if (!useCloud) {
-                val ready = awaitAgentModelLoad(modelLoadExecutor) {
+                val preparation = awaitLocalModelPreparation(modelLoadExecutor) {
                     localChatModelReady(
                         expectedModel = selectedModelFile,
                         currentModel = {
@@ -1793,7 +1805,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 if (chatCancelled.get()) return@launch
-                if (!ready) {
+                if (preparation != LocalModelPreparation.READY) {
                     mainHandler.post {
                         val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId && it.isStreaming }
                         if (idx >= 0) {
@@ -1801,7 +1813,9 @@ class MainActivity : AppCompatActivity() {
                             chatState.messages[idx] = ChatMessage(
                                 id = assistantMsgId,
                                 role = ChatRole.SYSTEM_ERROR,
-                                content = localReadinessError,
+                                content = if (preparation == LocalModelPreparation.TIMED_OUT) {
+                                    localModelWaitTimeoutMessage()
+                                } else localReadinessError,
                                 isStreaming = false
                             )
                             persistCurrentChatSession()
