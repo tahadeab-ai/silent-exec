@@ -26,6 +26,14 @@ class GgufContextBudgetTest {
     }
 
     @Test
+    fun preservesNonPresetChatContextOrChoosesTheNextSupportedLowerContext() {
+        assertEquals(6144, selectGgufContextForBudget(6144, 768, ::estimate))
+        assertEquals(4096, selectGgufContextForBudget(6144, 767, ::estimate))
+        assertEquals(2048, selectGgufContextForBudget(6144, 511, ::estimate))
+        assertNull(selectGgufContextForBudget(6144, 255, ::estimate))
+    }
+
+    @Test
     fun preservesExistingFourKFallbackWhenItFits() {
         assertEquals(4096, selectGgufContextForBudget(8192, 512, ::estimate))
     }
