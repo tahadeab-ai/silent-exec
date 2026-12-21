@@ -360,22 +360,23 @@ class OnDeviceLlamaEngine(
     }
 
     /**
-     * Safely clamps requested `n_ctx` so estimated KV-cache does not exceed 70% of free device RAM.
-     * Returns Pair(safeNCtx, optionalWarningMessage).
+     * Selects a context whose estimated KV cache fits the 70% free-RAM budget.
+     * A null context means neither the request nor a supported fallback fits.
      */
-    fun clampContextForAvailableRam(requestedCtx: Int, kvQuant: KvCacheQuant): Pair<Int, String?> {
-        val clampedReq = requestedCtx.coerceIn(512, 262144)
-        val availMb = getFreeRamMb() ?: return clampedReq to null
-        val budgetMb = (availMb * 0.70).toLong().coerceAtLeast(128L)
-        val estMb = estimateKvCacheRamMb(clampedReq, kvQuant)
-        if (estMb <= budgetMb) {
-            return clampedReq to null
+    private fun clampContextForAvailableRam(requestedCtx: Int, kvQuant: KvCacheQuant): Pair<Int?, String?> {
+        val requested = requestedCtx.coerceIn(512, 262144)
+        val availableMb = getFreeRamMb() ?: return requested to null
+        val budgetMb = (availableMb * 0.70).toLong()
+        val estimatedMb = estimateKvCacheRamMb(requested, kvQuant)
+        val selected = selectGgufContextForBudget(requested, budgetMb) { estimateKvCacheRamMb(it, kvQuant) }
+        if (selected == requested) return selected to null
+        val warning = if (selected == null) {
+            "Not enough free RAM for the estimated GGUF KV cache. Close other apps and try again."
+        } else {
+            "Requested ${requested} tokens (~${estimatedMb}MB KV) exceeds the ${budgetMb}MB KV budget. Reduced to ${selected} tokens."
         }
-        val presetsDesc = listOf(131072, 65536, 32768, 16384, 8192, 4096, 2048)
-        val safeCtx = presetsDesc.firstOrNull { it <= clampedReq && estimateKvCacheRamMb(it, kvQuant) <= budgetMb } ?: 2048
-        val warn = "Requested ${clampedReq / 1024}K ctx (~${estMb}MB KV) exceeds 70% of free RAM (${availMb}MB). Clamped to ${safeCtx / 1024}K."
-        CrashDiagnosticStore.recordEvent("RAM_GUARD", warn)
-        return safeCtx to warn
+        CrashDiagnosticStore.recordEvent("RAM_GUARD", warning)
+        return selected to warning
     }
 
     fun getActiveContextSize(): Int {
@@ -398,9 +399,10 @@ class OnDeviceLlamaEngine(
     @Synchronized
     fun reloadContextConfig(nCtx: Int, kvQuant: KvCacheQuant): Result<Pair<Int, String?>> = runCatching {
         val requested = nCtx.coerceIn(512, 262144)
+        val (safeCtx, warning) = clampContextForAvailableRam(requested, kvQuant)
+        if (safeCtx == null) throw IllegalStateException(checkNotNull(warning))
         configuredContextSize = requested
         configuredKvQuant = kvQuant
-        val (safeCtx, warning) = clampContextForAvailableRam(requested, kvQuant)
         val activeFile = configuredModelFile
         if (activeFile == null) {
             activeRuntimeCtx = safeCtx
@@ -487,6 +489,7 @@ class OnDeviceLlamaEngine(
             return false
         }
         val (safeCtx, warn) = clampContextForAvailableRam(nCtx, kvQuant)
+        if (safeCtx == null) return false
         if (warn != null) {
             CrashDiagnosticStore.recordEvent("LLAMA_CTX_CLAMP", warn)
         }
