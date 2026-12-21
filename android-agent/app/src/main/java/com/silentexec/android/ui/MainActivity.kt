@@ -695,7 +695,11 @@ class MainActivity : AppCompatActivity() {
             }
             try {
                 val ran = runAgentWhenModelIsReady(
-                    prepare = { !usesLocalModel || awaitAgentModelLoad(modelLoadExecutor, ::ensureLocalModelLoadedBlocking) },
+                    prepare = {
+                        !usesLocalModel || awaitAgentModelLoad(modelLoadExecutor) {
+                            ensureLocalModelLoadedBlocking(publishChatUi = false)
+                        }
+                    },
                     run = {
                         agentStarted = true
                         engine.run(clean) { event ->
@@ -1089,18 +1093,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun ensureLocalModelLoadedBlocking(): Boolean {
-        if (settings.inferenceSource != InferenceSource.OFFLINE || settings.activeModelFile.isBlank()) {
+    private fun ensureLocalModelLoadedBlocking(publishChatUi: Boolean = true): Boolean {
+        // Agent preparation has its own owner-checked progress and errors. Its
+        // native load may outlive Stop, so it must never enqueue Chat UI updates.
+        fun postChatUi(update: () -> Unit) {
+            if (publishChatUi) mainHandler.post { update() }
+        }
+
+        val selectedModelFile = settings.activeModelFile
+        if (settings.inferenceSource != InferenceSource.OFFLINE || selectedModelFile.isBlank()) {
             return true
         }
-        val file = OnDeviceLlamaEngine.resolveCanonicalModelFile(this, settings.activeModelFile)
-        val runtimeType = ModelRuntimeType.fromFilename(settings.activeModelFile)
+        val file = OnDeviceLlamaEngine.resolveCanonicalModelFile(this, selectedModelFile)
+        val runtimeType = ModelRuntimeType.fromFilename(selectedModelFile)
         if (runtimeType == ModelRuntimeType.LLAMA_CPP &&
             llamaEngine.isLoaded() && llamaEngine.requiresAraReasonReload(file.name)
         ) {
             val validationError = llamaEngine.validateModelFile(file)
             if (validationError != null) {
-                mainHandler.post { uiState.traceItems.add(TraceItem.Error(message = validationError)) }
+                postChatUi { uiState.traceItems.add(TraceItem.Error(message = validationError)) }
                 return false
             }
             llamaEngine.unload()
@@ -1109,14 +1120,14 @@ class MainActivity : AppCompatActivity() {
             if (liteRtLmRuntime.isLoaded()) return true
             if (!file.exists()) return false
             llamaEngine.unload()
-            mainHandler.post { chatState.isModelLoading = true }
+            postChatUi { chatState.isModelLoading = true }
             val startMs = System.currentTimeMillis()
             val res = liteRtLmRuntime.loadModel(
                 modelFile = file,
                 contextSize = settings.contextWindowSize.coerceIn(2048, 8192)
             )
-            PerformanceMetrics.recordModelLoadMs(System.currentTimeMillis() - startMs, settings.activeModelFile)
-            mainHandler.post {
+            PerformanceMetrics.recordModelLoadMs(System.currentTimeMillis() - startMs, selectedModelFile)
+            postChatUi {
                 chatState.isModelLoading = false
                 chatState.activeEngineContextLimit = liteRtLmRuntime.activeContextLimit()
                 chatState.activeModelMaxContext = liteRtLmRuntime.modelMaxContext()
@@ -1133,14 +1144,14 @@ class MainActivity : AppCompatActivity() {
             llamaEngine.setModelFile(file)
             val validationError = llamaEngine.validateModelFile(file)
             if (validationError != null || !OnDeviceLlamaEngine.isNativeLoaded) return false
-            mainHandler.post { chatState.isModelLoading = true }
+            postChatUi { chatState.isModelLoading = true }
             val startMs = System.currentTimeMillis()
             val latch = java.util.concurrent.CountDownLatch(1)
             var loadedOk = false
             llamaEngine.loadModelAsync(file) { res ->
                 loadedOk = res.isSuccess
-                PerformanceMetrics.recordModelLoadMs(System.currentTimeMillis() - startMs, settings.activeModelFile)
-                mainHandler.post {
+                PerformanceMetrics.recordModelLoadMs(System.currentTimeMillis() - startMs, selectedModelFile)
+                postChatUi {
                     chatState.isModelLoading = false
                     res.onFailure { err ->
                         uiState.traceItems.add(
@@ -1782,7 +1793,7 @@ class MainActivity : AppCompatActivity() {
                         currentModel = {
                             settings.activeModelFile.takeIf { settings.inferenceSource == InferenceSource.OFFLINE }
                         },
-                        prepare = ::ensureLocalModelLoadedBlocking
+                        prepare = { ensureLocalModelLoadedBlocking() }
                     )
                 }
                 if (chatCancelled.get()) return@launch
