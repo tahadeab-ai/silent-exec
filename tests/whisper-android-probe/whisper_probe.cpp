@@ -72,7 +72,9 @@ ProbeResult transcribe(JNIEnv *env, jstring vad_path, jstring model_path, jstrin
         auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
         params.language = lang.c_str();
         params.translate = false;
-        params.n_threads = 4;
+        // The observed emulator has two vCPUs. One decoder thread avoids
+        // oversubscribed GGML spin/wait scheduling in this diagnostic.
+        params.n_threads = 1;
         params.temperature = 0;
         params.temperature_inc = 0;
         params.greedy.best_of = 1;
