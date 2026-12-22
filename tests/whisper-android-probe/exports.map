@@ -1,4 +1,6 @@
 {
-    global: Java_com_silentexec_android_voice_WhisperAbiProbe_nativeProbe;
+    global:
+        Java_com_silentexec_android_voice_WhisperAbiProbe_nativeProbe;
+        Java_com_silentexec_android_voice_WhisperAbiProbe_nativeTranscribe;
     local: *;
 };

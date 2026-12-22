@@ -1,0 +1,62 @@
+{
+  "dataset": "google/fleurs",
+  "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+  "license": "CC-BY-4.0",
+  "selection": "First three distinct transcription IDs in archive order per language with mono 16 kHz, 3-12 second WAV and an existing test transcript; pinned before inference",
+  "samples": [
+    {
+      "language": "ar_eg",
+      "member": "test/10019390257075855641.wav",
+      "file": "10019390257075855641.wav",
+      "id": "1993",
+      "duration": 8.16,
+      "audio_sha": "40d979a6239fc08951f387c671fb5fc46fffdc5df823ed1dbdb809bc75e26620",
+      "tsv_sha": "af9b9aa3f99c39f90e7f8417f10f2f45a7f783441c6a27abfc2c1bededed4af1"
+    },
+    {
+      "language": "ar_eg",
+      "member": "test/1021284281927612037.wav",
+      "file": "1021284281927612037.wav",
+      "id": "1942",
+      "duration": 10.7,
+      "audio_sha": "4290bcfb2743b45c4979244cb2c960b3c64c90ce6c1a443d76ca41d24de9a77b",
+      "tsv_sha": "af9b9aa3f99c39f90e7f8417f10f2f45a7f783441c6a27abfc2c1bededed4af1"
+    },
+    {
+      "language": "ar_eg",
+      "member": "test/10219273669592698682.wav",
+      "file": "10219273669592698682.wav",
+      "id": "1740",
+      "duration": 8.34,
+      "audio_sha": "efe924f7d50f237bf376a7d4a37113dfd993443c652ac81f8fb8af676365f121",
+      "tsv_sha": "af9b9aa3f99c39f90e7f8417f10f2f45a7f783441c6a27abfc2c1bededed4af1"
+    },
+    {
+      "language": "en_us",
+      "member": "test/1003119935936341070.wav",
+      "file": "1003119935936341070.wav",
+      "id": "1904",
+      "duration": 10.56,
+      "audio_sha": "33aca50159ec2e3cbcc894eb26faa916d6badb1b49fb75994973561540a7f012",
+      "tsv_sha": "74c046239374deeb60fa63f258f907388093a32bcaa3140965f70ef05c79f7ca"
+    },
+    {
+      "language": "en_us",
+      "member": "test/10052240106321793346.wav",
+      "file": "10052240106321793346.wav",
+      "id": "1675",
+      "duration": 8.76,
+      "audio_sha": "7603cae3294309ef70d234180cefccc3b13865ee525262228a636069b9b62841",
+      "tsv_sha": "74c046239374deeb60fa63f258f907388093a32bcaa3140965f70ef05c79f7ca"
+    },
+    {
+      "language": "en_us",
+      "member": "test/10167324587744183095.wav",
+      "file": "10167324587744183095.wav",
+      "id": "1950",
+      "duration": 11.46,
+      "audio_sha": "260bdd1a15e1d35bcc5d91667516ca3bc659285e10f94872182715bcd7880398",
+      "tsv_sha": "74c046239374deeb60fa63f258f907388093a32bcaa3140965f70ef05c79f7ca"
+    }
+  ]
+}
