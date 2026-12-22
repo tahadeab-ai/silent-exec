@@ -684,7 +684,10 @@ class MainActivity : AppCompatActivity() {
             runtimeEngine = currentRuntime,
             context = this,
             resumedCheckpoint = resumedTask,
-            fastIntent = fastIntent
+            fastIntent = fastIntent,
+            fastLaunchForeground = {
+                SilentExecAccessibilityService.get()?.verifyFastLaunchActivePackage().orEmpty()
+            }
         )
         activeEngine = engine
         overlayController.show(

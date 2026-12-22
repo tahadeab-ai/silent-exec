@@ -473,6 +473,19 @@ class SilentExecAccessibilityService : AccessibilityService() {
         }.getOrElse { ScreenObservation("", emptyList()) }
     }
 
+    /**
+     * Read identity only for the terminal postcondition of a launch-only action.
+     * No text, node enumeration, screenshots or fallback to an inactive window.
+     * Never use this to authorize dispatch or further interactions.
+     */
+    fun verifyFastLaunchActivePackage(): String = runCatching {
+        val root = rootInActiveWindow ?: return ""
+        val win = root.window ?: return ""
+        if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION || !win.isActive ||
+            root.childCount == 0) return ""
+        root.packageName?.toString().orEmpty()
+    }.getOrDefault("")
+
     fun activePackageName(): String {
         val resolvedPkg = resolveTargetWindowRoot()?.packageName?.toString().orEmpty()
         if (resolvedPkg.isNotEmpty()) return resolvedPkg

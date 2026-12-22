@@ -127,7 +127,8 @@ class AgentOrchestrator(
     private val context: Context? = null,
     private val approvalAwarePerformer: ((ActionCommand, ExecutionMode, Boolean) -> ActionExecutionResult)? = null,
     private val resumedCheckpoint: PersistedTaskState? = null,
-    private val fastIntent: FastIntent? = null
+    private val fastIntent: FastIntent? = null,
+    private val fastLaunchForeground: () -> String = { observer.observe().packageName }
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -157,6 +158,27 @@ class AgentOrchestrator(
         } finally {
             inferenceWorker.shutdownNow()
         }
+    }
+
+    /**
+     * An app launch is complete only after a fresh active-window identity check.
+     * The pre-dispatch sensitive-screen observer is deliberately separate: after
+     * launch we need no screen text, no planning and no further action.
+     */
+    private fun awaitFastLaunchForeground(expectedPackage: String): Boolean {
+        repeat(6) { attempt ->
+            if (isCancelled || Thread.currentThread().isInterrupted) return false
+            if (fastLaunchForeground() == expectedPackage) return !isCancelled
+            if (attempt < 5) {
+                try {
+                    Thread.sleep(125L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+        }
+        return false
     }
 
     private fun runWithWorker(
@@ -623,10 +645,12 @@ class AgentOrchestrator(
                 } else if (execResult is ActionExecutionResult.Success && execResult.verified &&
                     settings.executionMode != ExecutionMode.DRY_RUN &&
                     !execResult.detail.startsWith("DRY_RUN") &&
-                    observer.observe().packageName == direct.packageName) {
+                    awaitFastLaunchForeground(direct.packageName)) {
                     finish(AgentTraceEvent.Finished(direct.displayName, step, AgentCompletionSource.APP_VISIBLE))
+                } else if (isCancelled) {
+                    onEvent(AgentTraceEvent.Cancelled)
                 } else {
-                    onEvent(AgentTraceEvent.Failed("Settings foreground not verified. " +
+                    onEvent(AgentTraceEvent.Failed("Settings foreground not independently verified. " +
                         execResult.toAgentActionResult().message, step = step))
                 }
                 return

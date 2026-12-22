@@ -62,6 +62,50 @@ class DeterministicSettingsRouteTest {
         assertTrue(events.none { it is AgentTraceEvent.Thinking })
     }
 
+    @Test fun postconditionUsesIdentityOnlyAfterVerifiedDispatch() {
+        var launched = false
+        var proofCalls = 0
+        val events = mutableListOf<AgentTraceEvent>()
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+            observer = ScreenObserver {
+                // The guarded action observer cannot inspect the destination.
+                ScreenObservation(if (launched) "" else "fixture", emptyList())
+            },
+            verifiedPerformer = { _, _ ->
+                launched = true
+                ActionExecutionResult.Success("verified", verified = true)
+            },
+            customDecider = { error("Unexpected planner") },
+            fastIntent = FastIntent.ANDROID_SETTINGS,
+            fastLaunchForeground = {
+                assertTrue(launched)
+                proofCalls++
+                if (proofCalls == 1) "" else "com.android.settings"
+            }
+        ).run("Open Settings") { events.add(it) }
+        assertEquals(2, proofCalls)
+        assertEquals(AgentCompletionSource.APP_VISIBLE, (events.last() as AgentTraceEvent.Finished).source)
+    }
+
+    @Test fun terminalProofCannotAuthorizeDispatchOrReplaceFailedExecutor() {
+        for (initialForeground in listOf("", "fixture")) {
+            val events = mutableListOf<AgentTraceEvent>()
+            AgentOrchestrator(
+                settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+                observer = ScreenObserver { ScreenObservation(initialForeground, emptyList()) },
+                verifiedPerformer = { _, _ ->
+                    assertEquals("fixture", initialForeground)
+                    ActionExecutionResult.Success("not verified", verified = false)
+                },
+                customDecider = { error("Unexpected planner") },
+                fastIntent = FastIntent.ANDROID_SETTINGS,
+                fastLaunchForeground = { error("Proof must not run before a verified action") }
+            ).run("Open Settings") { events.add(it) }
+            assertTrue(events.last() is AgentTraceEvent.Failed)
+        }
+    }
+
     @Test fun previewNeverClaimsForegroundEvenIfAlreadyVisible() {
         val events = mutableListOf<AgentTraceEvent>()
         var actions = 0
@@ -74,7 +118,8 @@ class DeterministicSettingsRouteTest {
                 ActionExecutionResult.Success("DRY_RUN simulated", verified = true)
             },
             customDecider = { error("Unexpected planner") },
-            fastIntent = FastIntent.ANDROID_SETTINGS
+            fastIntent = FastIntent.ANDROID_SETTINGS,
+            fastLaunchForeground = { error("Preview must not claim real foreground") }
         ).run("Open Settings") { events.add(it) }
         assertEquals(1, actions)
         assertEquals(AgentCompletionSource.LAUNCH_PREVIEW, (events.last() as AgentTraceEvent.Finished).source)
