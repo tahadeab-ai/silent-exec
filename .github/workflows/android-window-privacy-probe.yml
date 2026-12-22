@@ -1,8 +1,8 @@
-name: Window-scoped screenshot privacy probe
+name: Window geometry and privacy fixture
 
 on:
   push:
-    branches: [test/android-window-privacy-probe]
+    branches: [test/android-window-geometry-fixture]
 
 permissions:
   contents: read
@@ -156,7 +156,9 @@ jobs:
           logs = open(sys.argv[1]).read().splitlines()
           expected = [
               "service_bound_debug_only",
+              "geometry_rotations_crop_padding_and_freshness",
               "opt_in_required_no_capture",
+              "mapped_owned_target_pixel_verified",
               "owned_window_pixels_verified_in_memory",
               "os_rejected_flag_secure_no_pixels",
               "stale_window_payload_discarded_no_pixels",

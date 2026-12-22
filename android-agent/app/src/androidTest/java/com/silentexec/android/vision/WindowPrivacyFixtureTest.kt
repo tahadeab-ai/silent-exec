@@ -14,6 +14,11 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
+import android.view.View
+import com.silentexec.android.vision.FixtureScreenGeometry.RectPx
+import com.silentexec.android.vision.FixtureScreenGeometry.Stamp
+import com.silentexec.android.vision.FixtureScreenGeometry.Snapshot
+import com.silentexec.android.vision.FixtureScreenGeometry.Point
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityWindowInfo
@@ -34,6 +39,44 @@ import kotlin.math.abs
 class WindowPrivacyFixtureTest {
     private data class WindowStamp(val packageName: String, val windowId: Int, val bounds: Rect, val rotation: Int)
     private data class CaptureOutcome(val accepted: Boolean, val error: Int? = null)
+
+    private fun verifyGeometryContract() {
+        with(FixtureScreenGeometry) {
+            val stamp = Stamp("synthetic", 4, 0, RectPx(100, 200, 140, 250), 0, 9)
+            // Asymmetric crop, non-centered pad and non-square raster. Target is
+            // crop pixel (2,5), expected screen (105,212) at all four rotations.
+            val crop = RectPx(3, 7, 14, 28)
+            for ((rotation, coord) in listOf(0 to (24.0 to 36.0),
+                90 to (50.0 to 30.0), 180 to (36.0 to 56.0), 270 to (30.0 to 42.0))) {
+                val quarter = rotation == 90 || rotation == 270
+                val content = if (quarter) RectPx(20, 26, 61, 47) else RectPx(20, 26, 41, 67)
+                val s = Snapshot(stamp, 100, 40, 50, crop, rotation, 101, 101, content)
+                check(map(s, stamp, 5100, true, true, coord.first * 10, coord.second * 10) == Point(105, 212)) { "rotation=$rotation" }
+                check(map(s, stamp, 5101, true, true, 300.0, 400.0) == null)
+                check(map(s, stamp, 99, true, true, 300.0, 400.0) == null)
+                check(map(s, stamp.copy(displayRotation = 1), 101, true, true, 300.0, 400.0) == null)
+                check(map(s, stamp.copy(observationEpoch = 10), 101, true, true, 300.0, 400.0) == null)
+                check(map(s, stamp.copy(displayId = 1), 101, true, true, 300.0, 400.0) == null)
+                check(map(s, stamp.copy(windowId = 5), 101, true, true, 300.0, 400.0) == null)
+                check(map(s, stamp.copy(packageName = "other"), 101, true, true, 300.0, 400.0) == null)
+                check(map(s, stamp.copy(bounds = RectPx(101, 200, 141, 250)), 101, true, true, 300.0, 400.0) == null)
+                check(map(s, stamp, 101, false, true, 300.0, 400.0) == null)
+                check(map(s, stamp, 101, true, false, 300.0, 400.0) == null)
+                check(map(s, stamp, 101, true, true, 0.0, 400.0) == null) // left padding
+                check(map(s, stamp, 101, true, true, 300.0, 1000.0) == null) // bottom padding
+                check(map(s, stamp, 101, true, true, Double.NaN, 400.0) == null)
+                check(map(s, stamp, 101, true, true, 1000.1, 400.0) == null)
+                check(map(s.copy(rasterWidth = 39), stamp, 101, true, true, 300.0, 400.0) == null)
+                check(map(s.copy(crop = RectPx(-1, 7, 14, 28)), stamp, 101, true, true, 300.0, 400.0) == null)
+                check(map(s.copy(content = RectPx(20, 26, 102, 47)), stamp, 101, true, true, 300.0, 400.0) == null)
+                check(map(s.copy(clockwiseRotation = 45), stamp, 101, true, true, 300.0, 400.0) == null)
+            }
+            val full = Snapshot(stamp, 100, 40, 50, RectPx(0, 0, 40, 50), 0,
+                40, 50, RectPx(0, 0, 40, 50))
+            check(map(full, stamp, 101, true, true, 0.0, 0.0) == Point(100, 200))
+            check(map(full, stamp, 101, true, true, 1000.0, 1000.0) == Point(139, 249))
+        }
+    }
 
     @Test fun windowScopedCaptureRejectsSecureAndStaleOwnedWindows() {
         val inst = InstrumentationRegistry.getInstrumentation()
@@ -58,6 +101,8 @@ class WindowPrivacyFixtureTest {
         var activity: MainActivity? = null
         var dialog: Dialog? = null
         val green = Color.rgb(27, 142, 91)
+        val blue = Color.rgb(35, 72, 205)
+        lateinit var target: View
         fun mark(stage: String) = Log.i("VisionWindowQA", stage)
         fun await(label: String, timeout: Long = 20_000, condition: () -> Boolean) {
             val end = SystemClock.uptimeMillis() + timeout
@@ -97,6 +142,10 @@ class WindowPrivacyFixtureTest {
                 launched.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 launched.setContentView(FrameLayout(launched).apply {
                     setBackgroundColor(green)
+                    target = View(launched).apply { setBackgroundColor(blue) }
+                    addView(target, FrameLayout.LayoutParams(36, 32, Gravity.START or Gravity.TOP).apply {
+                        leftMargin = 72; topMargin = 104
+                    })
                     addView(TextView(launched).apply {
                         text = "Synthetic fixture A"
                         setTextColor(Color.WHITE)
@@ -121,6 +170,8 @@ class WindowPrivacyFixtureTest {
             check(checkNotNull(service.serviceInfo).capabilities and AccessibilityServiceInfo.CAPABILITY_CAN_TAKE_SCREENSHOT != 0)
             await("No active app-owned fixture") { stamp(service, launched) != null }
             mark("service_bound_debug_only")
+            verifyGeometryContract()
+            mark("geometry_rotations_crop_padding_and_freshness")
 
             fun capture(optIn: Boolean, requested: WindowStamp, executor: Executor,
                         pixelCheck: Boolean, result: AtomicReference<CaptureOutcome>, done: CountDownLatch): Boolean {
@@ -157,6 +208,28 @@ class WindowPrivacyFixtureTest {
                                         check(abs(Color.red(color) - Color.red(green)) <= 8 &&
                                             abs(Color.green(color) - Color.green(green)) <= 8 &&
                                             abs(Color.blue(color) - Color.blue(green)) <= 8)
+                                        val b = requested.bounds
+                                        val location = IntArray(2)
+                                        target.getLocationOnScreen(location)
+                                        val expectedX = location[0] + target.width / 2
+                                        val expectedY = location[1] + target.height / 2
+                                        val stamp = Stamp(requested.packageName, requested.windowId,
+                                            checkNotNull(launched.display).displayId, RectPx(b.left, b.top, b.right, b.bottom),
+                                            requested.rotation, 1L)
+                                        val snap = Snapshot(stamp, started, bitmap.width, bitmap.height,
+                                            RectPx(0, 0, bitmap.width, bitmap.height), 0,
+                                            bitmap.width, bitmap.height, RectPx(0, 0, bitmap.width, bitmap.height))
+                                        val nx = (expectedX - b.left) * 1000.0 / (bitmap.width - 1)
+                                        val ny = (expectedY - b.top) * 1000.0 / (bitmap.height - 1)
+                                        val point = FixtureScreenGeometry.map(snap, stamp,
+                                            SystemClock.uptimeMillis(), true, true, nx, ny)
+                                        check(point == Point(expectedX, expectedY)) { "Window raster/bounds mismatch" }
+                                        val mapped = checkNotNull(point)
+                                        val pixel = bitmap.getPixel(mapped.x - b.left, mapped.y - b.top)
+                                        check(abs(Color.red(pixel) - Color.red(blue)) <= 8 &&
+                                            abs(Color.green(pixel) - Color.green(blue)) <= 8 &&
+                                            abs(Color.blue(pixel) - Color.blue(blue)) <= 8)
+                                        mark("mapped_owned_target_pixel_verified")
                                         result.set(CaptureOutcome(true))
                                     } finally { bitmap.recycle() }
                                 } finally {
