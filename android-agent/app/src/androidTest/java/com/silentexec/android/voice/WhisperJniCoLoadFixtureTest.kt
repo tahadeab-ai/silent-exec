@@ -84,10 +84,10 @@ class WhisperJniCoLoadFixtureTest {
 
         val folder = File(context.filesDir, "whisper-jni-fixture")
         val vad = File(folder, "ggml-silero-v5.1.2.bin")
-        val model = File(folder, "ggml-base-q5_1.bin")
+        val model = File(folder, "ggml-tiny-q5_1.bin")
         val gguf = File(folder, "ci-smollm2.gguf")
         check(sha(vad) == "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf")
-        check(sha(model) == "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898")
+        check(model.length() == 32152673L && sha(model) == "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7")
         check(sha(gguf) == "bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169")
 
         Log.i("WhisperJniQA", "stage=hashes_verified")

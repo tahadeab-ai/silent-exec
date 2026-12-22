@@ -1,9 +1,11 @@
 // Test-only JNI runtime surface. No microphone, App Service, or action execution.
 // Input is a bounded PCM 16 kHz mono float fixture and verified app-owned paths.
 #include <jni.h>
+#include <android/log.h>
 #include <whisper.h>
 
 #include <cmath>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
@@ -55,12 +57,18 @@ ProbeResult transcribe(JNIEnv *env, jstring vad_path, jstring model_path, jstrin
         if (!segments) return {-2, {}};
         const int speech = whisper_vad_segments_n_segments(segments.get());
         if (speech <= 0) return {speech == 0 ? 0 : -2, {}};
+        __android_log_print(ANDROID_LOG_INFO, "WhisperJniQA", "native_stage=vad_positive lang=%s", lang.c_str());
+        // No need to keep the VAD model and its buffers resident during speech decoding.
+        segments.reset();
+        vctx.reset();
 
+        __android_log_print(ANDROID_LOG_INFO, "WhisperJniQA", "native_stage=model_load_start lang=%s", lang.c_str());
         auto ctx_params = whisper_context_default_params();
         ctx_params.use_gpu = false;
         std::unique_ptr<whisper_context, decltype(&whisper_free)> context(
             whisper_init_from_file_with_params(model.c_str(), ctx_params), &whisper_free);
         if (!context) return {-3, {}};
+        __android_log_print(ANDROID_LOG_INFO, "WhisperJniQA", "native_stage=model_load_end lang=%s system=%s", lang.c_str(), whisper_print_system_info());
         auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
         params.language = lang.c_str();
         params.translate = false;
@@ -72,7 +80,24 @@ ProbeResult transcribe(JNIEnv *env, jstring vad_path, jstring model_path, jstrin
         params.print_realtime = false;
         params.print_timestamps = false;
         params.no_timestamps = true;
-        if (whisper_full(context.get(), params, pcm.data(), count) != 0) return {-3, {}};
+        // Test-only bound, not a handset performance claim. Keep the standard
+        // audio context; Tiny is deliberately used instead of Base for this probe.
+        params.max_tokens = 96;
+        using Clock = std::chrono::steady_clock;
+        auto deadline = Clock::now() + std::chrono::seconds(90);
+        params.abort_callback = [](void * user) {
+            return Clock::now() >= *static_cast<const Clock::time_point *>(user);
+        };
+        params.abort_callback_user_data = &deadline;
+        params.encoder_begin_callback = [](whisper_context *, whisper_state *, void *user) {
+            __android_log_print(ANDROID_LOG_INFO, "WhisperJniQA", "native_stage=encoder_begin");
+            return Clock::now() < *static_cast<const Clock::time_point *>(user);
+        };
+        params.encoder_begin_callback_user_data = &deadline;
+        __android_log_print(ANDROID_LOG_INFO, "WhisperJniQA", "native_stage=full_start lang=%s threads=%d", lang.c_str(), params.n_threads);
+        const int status = whisper_full(context.get(), params, pcm.data(), count);
+        __android_log_print(ANDROID_LOG_INFO, "WhisperJniQA", "native_stage=full_end lang=%s status=%d", lang.c_str(), status);
+        if (status != 0 || Clock::now() >= deadline) return {-3, {}};
         const int total = whisper_full_n_segments(context.get());
         std::string text;
         for (int i = 0; i < total; ++i) {

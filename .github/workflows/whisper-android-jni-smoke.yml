@@ -100,6 +100,7 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/android-whisper" --target silentexec_whisper_probe --parallel 4
+          grep -E "^GGML_(NATIVE|SSE42|AVX2?|FMA|F16C|CPU_ALL_VARIANTS):BOOL=" "$RUNNER_TEMP/android-whisper/CMakeCache.txt" || true
           lib="$RUNNER_TEMP/android-whisper/libsilentexec_whisper_probe.so"
           test -s "$lib"
           llvm="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -115,14 +116,14 @@ jobs:
         run: |
           folder="$RUNNER_TEMP/whisper-fixtures"
           python3 scripts/prepare_whisper_jni_fixtures.py "$folder"
-          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 70000000 --retry 1 \
-            "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin" -o "$folder/ggml-base-q5_1.bin"
+          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 40000000 --retry 1 \
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny-q5_1.bin" -o "$folder/ggml-tiny-q5_1.bin"
           curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 1000000 --retry 1 \
             "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin" -o "$folder/ggml-silero-v5.1.2.bin"
           curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 150 --max-filesize 110000000 --retry 1 \
             "https://huggingface.co/lmstudio-community/SmolLM2-135M-Instruct-GGUF/resolve/bc0c9750aafd6018c0bf14262d2e6a58017bf500/SmolLM2-135M-Instruct-Q4_K_M.gguf" -o "$folder/ci-smollm2.gguf"
           cd "$folder"
-          printf '%s  %s\n' 422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898 ggml-base-q5_1.bin 29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf ggml-silero-v5.1.2.bin bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169 ci-smollm2.gguf | sha256sum -c -
+          printf '%s  %s\n' 818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7 ggml-tiny-q5_1.bin 29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf ggml-silero-v5.1.2.bin bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169 ci-smollm2.gguf | sha256sum -c -
       - name: Assemble emulator-only debug APK
         working-directory: android-agent
         shell: bash
@@ -175,6 +176,8 @@ jobs:
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
+          adb shell cat /proc/cpuinfo | grep -m 1 -E "^flags" || true
+          adb shell getconf _NPROCESSORS_ONLN || true
           for attempt in $(seq 1 12); do
             if timeout 5 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable && timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable && timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then offline=1; break; fi
             sleep 2
@@ -188,7 +191,7 @@ jobs:
           app=com.silentexec.android.debug
           fixture="$RUNNER_TEMP/whisper-fixtures"
           adb shell "run-as $app sh -c 'mkdir -p files/whisper-jni-fixture'"
-          for f in ggml-base-q5_1.bin ggml-silero-v5.1.2.bin ci-smollm2.gguf ar_eg-1993.wav en_us-1904.wav cases.json; do
+          for f in ggml-tiny-q5_1.bin ggml-silero-v5.1.2.bin ci-smollm2.gguf ar_eg-1993.wav en_us-1904.wav cases.json; do
             test -s "$fixture/$f"
             timeout 90 "$adb_bin" -s emulator-5554 shell -T "run-as $app sh -c 'cat > files/whisper-jni-fixture/$f'" < "$fixture/$f"
             expected="$(sha256sum "$fixture/$f" | cut -d ' ' -f 1)"
@@ -210,8 +213,11 @@ jobs:
             timeout 15 "$adb_bin" -s emulator-5554 shell dumpsys meminfo "$app" | grep -E 'TOTAL PSS|TOTAL RSS|TOTAL SWAP PSS|No process found' || true
             exit "$status"
           fi
-          grep -Fx 'OK (1 test)' "$report"
           adb logcat -d -v brief -s WhisperJniQA:I > "$RUNNER_TEMP/whisper-jni-proof.log"
+          if ! grep -Fx 'OK (1 test)' "$report"; then
+            tail -n 80 "$RUNNER_TEMP/whisper-jni-proof.log"
+            exit 1
+          fi
           python3 - "$RUNNER_TEMP/whisper-jni-proof.log" <<'PYTHON'
           import re,sys
           logs=open(sys.argv[1]).read().splitlines()
@@ -219,9 +225,13 @@ jobs:
           assert sum("llama_model_generated_after_whisper_released offline" in line for line in logs)==1
           events=[line.split("language=",1)[1] for line in logs if "language=" in line]
           assert len(events)==2
+          for lang in ("ar","en"):
+              assert sum(f"native_stage=vad_positive lang={lang}" in line for line in logs)==1
+              assert sum(f"native_stage=model_load_end lang={lang}" in line for line in logs)==1
+              assert sum(f"native_stage=full_end lang={lang} status=0" in line for line in logs)==1
           pattern=r"(ar|en) word_edits=\d+ words=\d+ char_edits=\d+ chars=\d+ wall_ms=\d+"
           assert all(re.fullmatch(pattern,event) for event in events),events
           assert [event.split()[0] for event in events]==["ar","en"],events
           for event in events: print("WHISPER_ANDROID_JNI_TRANSCRIPT language="+event)
-          print("WHISPER_ANDROID_JNI_COLOAD silence_rejected llama_generated_after_whisper offline")
+          print("WHISPER_ANDROID_JNI_COLOAD model=tiny-q5_1 silence_rejected llama_generated_after_whisper offline")
           PYTHON
