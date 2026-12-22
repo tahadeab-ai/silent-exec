@@ -74,6 +74,7 @@ import com.silentexec.android.ui.components.SkillsManagerSheet
 import com.silentexec.android.ui.components.VoiceModeOverlay
 import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.exec.AgentOrchestrator
+import com.silentexec.android.exec.FastIntentRouter
 import com.silentexec.android.exec.AgentTraceEvent
 import com.silentexec.android.exec.AndroidActionExecutor
 import com.silentexec.android.exec.CompoundIntentGuard
@@ -656,7 +657,11 @@ class MainActivity : AppCompatActivity() {
         uiState.planSteps.clear()
         uiState.traceItems.add(TraceItem.UserGoal(text = clean))
 
-        val currentRuntime = activeRuntimeEngine()
+        val fastIntent = FastIntentRouter.select(
+            clean, settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE,
+            resumedTask != null
+        )
+        val currentRuntime = if (fastIntent == null) activeRuntimeEngine() else null
         val engine = AgentOrchestrator(
             settings = settings,
             approvalAwarePerformer = { cmd, mode, explicitlyApproved ->
@@ -669,10 +674,11 @@ class MainActivity : AppCompatActivity() {
                     executor.executeVerified(cmd, confirmed = (mode == ExecutionMode.SILENT && explicitlyApproved))
                 }
             },
-            llamaEngine = llamaEngine,
+            llamaEngine = llamaEngine.takeIf { fastIntent == null },
             runtimeEngine = currentRuntime,
             context = this,
-            resumedCheckpoint = resumedTask
+            resumedCheckpoint = resumedTask,
+            fastIntent = fastIntent
         )
         activeEngine = engine
         overlayController.show(
@@ -680,7 +686,7 @@ class MainActivity : AppCompatActivity() {
             onCancel = { if (activeEngine === engine) stopAgent() }
         )
         activeAgentJob?.cancel()
-        val usesLocalModel = settings.inferenceSource == InferenceSource.OFFLINE
+        val usesLocalModel = fastIntent == null && settings.inferenceSource == InferenceSource.OFFLINE
         val agentJob = lifecycleScope.launch(Dispatchers.IO) {
             var agentStarted = false
             var preparation = LocalModelPreparation.READY

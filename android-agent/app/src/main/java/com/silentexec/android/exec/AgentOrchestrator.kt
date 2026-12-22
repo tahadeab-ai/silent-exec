@@ -126,7 +126,8 @@ class AgentOrchestrator(
     private val runtimeEngine: ModelRuntimeEngine? = null,
     private val context: Context? = null,
     private val approvalAwarePerformer: ((ActionCommand, ExecutionMode, Boolean) -> ActionExecutionResult)? = null,
-    private val resumedCheckpoint: PersistedTaskState? = null
+    private val resumedCheckpoint: PersistedTaskState? = null,
+    private val fastIntent: FastIntent? = null
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -165,8 +166,16 @@ class AgentOrchestrator(
     ) {
         onEvent(AgentTraceEvent.Started(cleanGoal))
 
+        val direct = fastIntent?.takeIf {
+            FastIntentRouter.select(cleanGoal, enabled = true, resumed = resumedCheckpoint != null) == it
+        }
+        if (fastIntent != null && direct == null) {
+            onEvent(AgentTraceEvent.Failed("Invalid deterministic route; no action dispatched."))
+            return
+        }
+
         // Enforce fast 4096 context for local llama.cpp before Step 1
-        if (settings.inferenceSource == InferenceSource.OFFLINE) {
+        if (direct == null && settings.inferenceSource == InferenceSource.OFFLINE) {
             llamaEngine?.ensureAgentContext4K()
         }
 
@@ -227,6 +236,10 @@ class AgentOrchestrator(
                 onEvent(AgentTraceEvent.Cancelled)
                 return
             }
+            if (direct != null && beforeObs.packageName.isBlank()) {
+                onEvent(AgentTraceEvent.Failed("Cannot verify current foreground; no Settings launch dispatched.", step = step))
+                return
+            }
             val observeMs = System.currentTimeMillis() - obsStartMs
             journal.recordCurrentScreen(beforeObs.packageName, beforeObs.elements)
             if (recoveryDirective == null && journal.stuckWarning() != null) {
@@ -242,7 +255,7 @@ class AgentOrchestrator(
             )
 
             // 2. Plan / Reason (dequeue multi-step plan or infer with <= 2400 chars prompt)
-            onEvent(AgentTraceEvent.Thinking(step))
+            if (direct == null) onEvent(AgentTraceEvent.Thinking(step))
             if (isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
                 return
@@ -275,7 +288,12 @@ class AgentOrchestrator(
                 pendingPlanQueue.clear()
                 queuedPlanObservation = null
             }
-            if (pendingPlanQueue.isNotEmpty()) {
+            if (direct != null) {
+                inferStartMs = System.currentTimeMillis()
+                proposed = ActionCommand(ActionType.OPEN_ANDROID_APP, target = direct.packageName,
+                    platform = Platform.ANDROID, confidence = 1.0)
+                rawOutput = ActionJson.toJson(proposed)
+            } else if (pendingPlanQueue.isNotEmpty()) {
                 inferStartMs = System.currentTimeMillis()
                 proposed = pendingPlanQueue.removeFirst()
                 rawOutput = ActionJson.toJson(proposed)
@@ -372,7 +390,7 @@ class AgentOrchestrator(
                 }
             }
             val inferMs = System.currentTimeMillis() - inferStartMs
-            if (pendingPlanQueue.isEmpty()) {
+            if (direct == null && pendingPlanQueue.isEmpty()) {
                 totalInferMs += inferMs
                 inferCount++
             }
@@ -445,6 +463,12 @@ class AgentOrchestrator(
                 return
             }
 
+            if (direct != null && settings.executionMode != ExecutionMode.DRY_RUN &&
+                beforeObs.packageName == direct.packageName) {
+                finish(AgentTraceEvent.Finished(direct.displayName, 0, AgentCompletionSource.APP_VISIBLE))
+                return
+            }
+
             context?.let { ctx ->
                 workingMemory.scratchpad["last_step"] = "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""})"
                 synchronized(checkpointLock) {
@@ -472,7 +496,7 @@ class AgentOrchestrator(
                         it.currentPackage == beforeObs.packageName
                 }
 
-            if (alreadyInsideTarget) {
+            if (direct == null && alreadyInsideTarget) {
                 pendingPlanQueue.clear()
                 consecutiveRecoveryTurns++
                 if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
@@ -568,6 +592,20 @@ class AgentOrchestrator(
                 }
             }
 
+            if (direct != null) {
+                val latest = observer.observe()
+                if (isCancelled) {
+                    onEvent(AgentTraceEvent.Cancelled)
+                    return
+                }
+                if (latest.packageName != beforeObs.packageName ||
+                    latest.signatureHash != beforeObs.signatureHash ||
+                    SensitiveScreenGuard.evaluate(step, cmd, null, uiStrings = latest.elements) != null) {
+                    onEvent(AgentTraceEvent.Failed("Foreground changed before Settings dispatch.", step = step))
+                    return
+                }
+            }
+
             // 4. Act
             val actStartMs = System.currentTimeMillis()
             val execResult = executeCommand(cmd, approval)
@@ -575,6 +613,22 @@ class AgentOrchestrator(
             onEvent(AgentTraceEvent.Acted(step, cmd, execResult.toAgentActionResult()))
             if (isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
+                return
+            }
+
+            if (direct != null) {
+                if (settings.executionMode == ExecutionMode.DRY_RUN &&
+                    execResult is ActionExecutionResult.Success) {
+                    finish(AgentTraceEvent.Finished(direct.displayName, step, AgentCompletionSource.LAUNCH_PREVIEW))
+                } else if (execResult is ActionExecutionResult.Success && execResult.verified &&
+                    settings.executionMode != ExecutionMode.DRY_RUN &&
+                    !execResult.detail.startsWith("DRY_RUN") &&
+                    observer.observe().packageName == direct.packageName) {
+                    finish(AgentTraceEvent.Finished(direct.displayName, step, AgentCompletionSource.APP_VISIBLE))
+                } else {
+                    onEvent(AgentTraceEvent.Failed("Settings foreground not verified. " +
+                        execResult.toAgentActionResult().message, step = step))
+                }
                 return
             }
 

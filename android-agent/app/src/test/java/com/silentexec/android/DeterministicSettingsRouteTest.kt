@@ -1,0 +1,135 @@
+package com.silentexec.android
+
+import com.silentexec.android.core.ActionType
+import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.exec.ActionExecutionResult
+import com.silentexec.android.exec.AgentCompletionSource
+import com.silentexec.android.exec.AgentOrchestrator
+import com.silentexec.android.exec.AgentTraceEvent
+import com.silentexec.android.exec.FastIntent
+import com.silentexec.android.exec.FastIntentRouter
+import com.silentexec.android.exec.ScreenObservation
+import com.silentexec.android.exec.ScreenObserver
+import org.junit.Assert.*
+import org.junit.Test
+
+class DeterministicSettingsRouteTest {
+    @Test fun routeOnlyExactBilingualFreshGoals() {
+        for (goal in listOf("Open Settings", "open Android settings.", "افتح الإعدادات", "أفتح إعدادات الهاتف؟")) {
+            assertEquals(FastIntent.ANDROID_SETTINGS, FastIntentRouter.select(goal, true, false))
+            assertNull(FastIntentRouter.select(goal, false, false))
+            assertNull(FastIntentRouter.select(goal, true, true))
+        }
+        for (goal in listOf("Don't open Settings", "Open Settings and turn on Wi-Fi",
+            "لا تفتح الإعدادات", "افتح الإعدادات ثم ابحث", "Open WhatsApp", "Open app settings")) {
+            assertNull(FastIntentRouter.select(goal, true, false))
+        }
+    }
+
+    @Test fun mismatchedRouteFailsBeforeObservation() {
+        val events = mutableListOf<AgentTraceEvent>()
+        AgentOrchestrator(
+            settings = AppSettings(),
+            observer = ScreenObserver { error("Mismatched intent must not observe") },
+            verifiedPerformer = { _, _ -> error("Unexpected dispatch") },
+            customDecider = { error("Unexpected planner") },
+            fastIntent = FastIntent.ANDROID_SETTINGS
+        ).run("Open Settings and enable Wi-Fi") { events.add(it) }
+        assertTrue(events.last() is AgentTraceEvent.Failed)
+    }
+
+    @Test fun zeroPlannerCallsAndVerifiedForeground() {
+        var foreground = "fixture"
+        var actions = 0
+        val events = mutableListOf<AgentTraceEvent>()
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+            observer = ScreenObserver { ScreenObservation(foreground, emptyList()) },
+            verifiedPerformer = { cmd, _ ->
+                assertEquals(ActionType.OPEN_ANDROID_APP, cmd.action)
+                assertEquals("com.android.settings", cmd.target)
+                actions++
+                foreground = "com.android.settings"
+                ActionExecutionResult.Success("verified", verified = true)
+            },
+            customDecider = { error("Fast path must not call the planner") },
+            fastIntent = FastIntent.ANDROID_SETTINGS,
+            settleDelayMs = 0L
+        ).run("افتح الإعدادات") { events.add(it) }
+        assertEquals(1, actions)
+        assertEquals(AgentCompletionSource.APP_VISIBLE, (events.last() as AgentTraceEvent.Finished).source)
+        assertTrue(events.none { it is AgentTraceEvent.Thinking })
+    }
+
+    @Test fun previewNeverClaimsForegroundEvenIfAlreadyVisible() {
+        val events = mutableListOf<AgentTraceEvent>()
+        var actions = 0
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            observer = ScreenObserver { ScreenObservation("com.android.settings", emptyList()) },
+            verifiedPerformer = { _, mode ->
+                assertEquals(ExecutionMode.DRY_RUN, mode)
+                actions++
+                ActionExecutionResult.Success("DRY_RUN simulated", verified = true)
+            },
+            customDecider = { error("Unexpected planner") },
+            fastIntent = FastIntent.ANDROID_SETTINGS
+        ).run("Open Settings") { events.add(it) }
+        assertEquals(1, actions)
+        assertEquals(AgentCompletionSource.LAUNCH_PREVIEW, (events.last() as AgentTraceEvent.Finished).source)
+    }
+
+    @Test fun noDispatchWhenAlreadyVisibleOrNoObservationOrSensitiveScreen() {
+        for ((pkg, elements) in listOf("com.android.settings" to emptyList<String>(),
+            "" to emptyList(), "fixture" to listOf("Confirm payment"))) {
+            val events = mutableListOf<AgentTraceEvent>()
+            AgentOrchestrator(
+                settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+                observer = ScreenObserver { ScreenObservation(pkg, elements) },
+                verifiedPerformer = { _, _ -> error("Unexpected dispatch") },
+                customDecider = { error("Unexpected planner") },
+                fastIntent = FastIntent.ANDROID_SETTINGS
+            ).run("Open Settings") { events.add(it) }
+            if (pkg == "com.android.settings") {
+                assertEquals(0, (events.last() as AgentTraceEvent.Finished).stepsTaken)
+            } else assertTrue(events.last() is AgentTraceEvent.Failed)
+        }
+    }
+
+    @Test fun failedVerificationDoesNotReplanOrRetry() {
+        for (verified in listOf(true, false)) {
+            var actions = 0
+            val events = mutableListOf<AgentTraceEvent>()
+            AgentOrchestrator(
+                settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+                observer = ScreenObserver { ScreenObservation("fixture", emptyList()) },
+                verifiedPerformer = { _, _ ->
+                    actions++
+                    ActionExecutionResult.Success("fixture stayed unchanged", verified = verified)
+                },
+                customDecider = { error("Unexpected planner fallback") },
+                fastIntent = FastIntent.ANDROID_SETTINGS
+            ).run("Open Settings") { events.add(it) }
+            assertEquals(1, actions)
+            assertTrue(events.last() is AgentTraceEvent.Failed)
+        }
+    }
+
+    @Test fun cancelAfterDispatchPreventsCompletion() {
+        val events = mutableListOf<AgentTraceEvent>()
+        lateinit var agent: AgentOrchestrator
+        agent = AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+            observer = ScreenObserver { ScreenObservation("fixture", emptyList()) },
+            verifiedPerformer = { _, _ ->
+                agent.cancel()
+                ActionExecutionResult.Success("dispatched", verified = true)
+            },
+            customDecider = { error("Unexpected planner") },
+            fastIntent = FastIntent.ANDROID_SETTINGS
+        )
+        agent.run("Open Settings") { events.add(it) }
+        assertTrue(events.last() is AgentTraceEvent.Cancelled)
+    }
+}
