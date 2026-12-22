@@ -37,7 +37,9 @@ data class ScreenObservation(
     val elements: List<String>,
     val signatureHash: String = "$packageName|${elements.joinToString("\n")}".hashCode().toString(),
     val indexedTargets: Set<Int>? = null,
-    val clickableTargets: Set<Int>? = null
+    val clickableTargets: Set<Int>? = null,
+    // Not included in model prompts; compare exact local identities before numeric dispatch.
+    val planningWindow: IndexedPlanningWindow? = null
 )
 
 fun interface ScreenObserver {
@@ -755,7 +757,8 @@ class AgentOrchestrator(
     // Reuse the same visible-target comparison for queued and immediately dispatched actions.
     private fun ScreenObservation.hasSamePlanningTargets(other: ScreenObservation): Boolean =
         packageName == other.packageName && elements == other.elements &&
-            indexedTargets == other.indexedTargets && clickableTargets == other.clickableTargets
+            indexedTargets == other.indexedTargets && clickableTargets == other.clickableTargets &&
+            planningWindow == other.planningWindow
 
     private fun executeCommand(
         cmd: ActionCommand,
@@ -1051,17 +1054,19 @@ class AgentOrchestrator(
             if (svc == null) {
                 ScreenObservation(packageName = "", elements = emptyList(), indexedTargets = emptySet())
             } else {
-                var pkg = svc.activePackageName()
-                var compressed = svc.extractCompressedUiTree()
+                var planningWindow = svc.extractCompressedPlanningWindow()
+                var pkg = planningWindow?.packageName.orEmpty()
+                var compressed = planningWindow?.elements.orEmpty()
                 if (pkg.isBlank() || compressed.isEmpty()) {
                     val polled = svc.awaitNonSelfWindowWithNodes(
                         selfPkg = svc.applicationContext.packageName,
                         timeoutMs = 2000L,
                         intervalMs = 200L
                     )
-                    pkg = polled.first
-                    compressed = svc.extractCompressedUiTree()
-                    if (compressed.isEmpty() && polled.second.isNotEmpty()) {
+                    planningWindow = svc.extractCompressedPlanningWindow()
+                    pkg = planningWindow?.packageName ?: polled.first
+                    compressed = planningWindow?.elements.orEmpty()
+                    if (compressed.isEmpty() && polled.first == pkg && polled.second.isNotEmpty()) {
                         val compact = TreeCompressor.compressForAgent(
                             nodes = polled.second.mapIndexed { idx, el ->
                                 UiNodeSnapshot(
@@ -1095,7 +1100,8 @@ class AgentOrchestrator(
                     packageName = pkg,
                     elements = compact.nodeMap.values.map { it.formatUltraCompact() },
                     indexedTargets = compact.nodeMap.keys,
-                    clickableTargets = compact.nodeMap.filterValues { it.isClickable }.keys
+                    clickableTargets = compact.nodeMap.filterValues { it.isClickable }.keys,
+                    planningWindow = planningWindow
                 )
             }
         }

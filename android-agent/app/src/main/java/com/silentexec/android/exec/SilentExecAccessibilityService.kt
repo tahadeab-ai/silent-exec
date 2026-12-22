@@ -18,6 +18,14 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+/** Local-only identity of the window and untruncated indexed targets used for planning. */
+data class IndexedPlanningWindow(
+    val packageName: String,
+    val windowId: Int,
+    val orientation: Int,
+    val elements: List<CompressedUiElement>
+)
+
 data class PhoneState(
     val packageName: String,
     val activityName: String,
@@ -292,9 +300,16 @@ class SilentExecAccessibilityService : AccessibilityService() {
      * Extracts a full node snapshot tree with parent links and scroll flags, then runs
      * `TreeCompressor` to fold child labels, deduplicate, and cap at 22 compact lines.
      */
-    fun extractCompressedUiTree(goal: String = ""): List<CompressedUiElement> {
-        return runCatching {
-            val root = resolveTargetWindowRoot() ?: return emptyList()
+    fun extractCompressedUiTree(goal: String = ""): List<CompressedUiElement> =
+        extractCompressedPlanningWindow(goal)?.elements.orEmpty()
+
+    fun extractCompressedPlanningWindow(goal: String = ""): IndexedPlanningWindow? {
+        val observed = runCatching {
+            val root = resolveTargetWindowRoot() ?: return@runCatching null
+            val packageName = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return@runCatching null
+            val windowId = root.windowId
+            if (windowId < 0 || isSelfPackage(packageName)) return@runCatching null
+            val orientation = resources.configuration.orientation
             val dm = resources.displayMetrics
             val snapshots = mutableListOf<UiNodeSnapshot>()
             var nextId = 1
@@ -342,9 +357,14 @@ class SilentExecAccessibilityService : AccessibilityService() {
             walk(root, -1, 0)
             val keywords = goal.split(Regex("\\s+")).filter { it.length >= 2 }
             val compressed = TreeCompressor.compress(snapshots, keywords, dm.heightPixels)
-            lastCompressedElements = compressed
-            compressed
-        }.getOrDefault(emptyList())
+            // Never associate the old tree with a replacement window.
+            val current = resolveTargetWindowRoot() ?: return@runCatching null
+            if (current.windowId != windowId || current.packageName?.toString() != packageName ||
+                resources.configuration.orientation != orientation) return@runCatching null
+            IndexedPlanningWindow(packageName, windowId, orientation, compressed)
+        }.getOrNull()
+        lastCompressedElements = observed?.elements.orEmpty()
+        return observed
     }
 
     /**
