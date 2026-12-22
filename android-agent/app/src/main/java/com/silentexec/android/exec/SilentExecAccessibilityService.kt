@@ -296,9 +296,6 @@ class SilentExecAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastPlanningWindow: IndexedPlanningWindow? = null
 
-    private val lastCompressedElements: List<CompressedUiElement>
-        get() = lastPlanningWindow?.elements.orEmpty()
-
     /**
      * Extracts a full node snapshot tree with parent links and scroll flags, then runs
      * `TreeCompressor` to fold child labels, deduplicate, and cap at 22 compact lines.
@@ -539,13 +536,16 @@ class SilentExecAccessibilityService : AccessibilityService() {
 
         val indexMatch = Regex("""^\[?#?(\d+)]?$""").matchEntire(trimmed)
         if (indexMatch != null) {
-            val targetIndex = indexMatch.groupValues[1].toInt()
-            val element = findElementByIndex(targetIndex) ?: return UiClickOutcome.TargetNotFound(target)
-            val node = findNodeNearBounds(element.bounds)
-            if (node != null) {
-                tryNodeClickChain(node, "#$targetIndex")?.let { return it }
-            }
-            return UiClickOutcome.Failed("No clickable node for index #$targetIndex")
+            val targetIndex = indexMatch.groupValues[1].toIntOrNull()
+                ?: return UiClickOutcome.TargetNotFound(target)
+            val planned = lastPlanningWindow ?: return UiClickOutcome.TargetNotFound(target)
+            val root = rootInActiveWindow ?: return UiClickOutcome.TargetNotFound(target)
+            if (isSelfPackage(planned.packageName)) return UiClickOutcome.Failed("Click window changed")
+            return IndexedClickTarget.click(
+                root = root, planned = planned, index = targetIndex,
+                activeRoot = { rootInActiveWindow },
+                orientation = { resources.configuration.orientation }
+            )
         }
 
         val candidate = findTextCandidateNode(trimmed) ?: run {
@@ -604,65 +604,12 @@ class SilentExecAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun findElementByIndex(targetIndex: Int): UiElementInfo? {
-        val compressed = lastCompressedElements.find { it.index == targetIndex }
-        if (compressed != null) {
-            return UiElementInfo(
-                index = compressed.index,
-                text = compressed.label,
-                contentDescription = "",
-                className = compressed.className,
-                isClickable = compressed.isClickable,
-                isEditable = compressed.isEditable,
-                isScrollable = compressed.isScrollable,
-                bounds = Rect(
-                    compressed.centerX - 10,
-                    compressed.centerY - 10,
-                    compressed.centerX + 10,
-                    compressed.centerY + 10
-                )
-            )
-        }
-        return extractPrunedUiTree().find { it.index == targetIndex }
-    }
-
-    private fun findNodeNearBounds(targetBounds: Rect): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
-        val cx = targetBounds.centerX()
-        val cy = targetBounds.centerY()
-        var best: AccessibilityNodeInfo? = null
-        var bestArea = Int.MAX_VALUE
-        fun visit(node: AccessibilityNodeInfo?) {
-            if (node == null || !node.isVisibleToUser) return
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            if (rect.contains(cx, cy)) {
-                val area = rect.width() * rect.height()
-                if (area in 1 until bestArea) {
-                    best = node
-                    bestArea = area
-                }
-            }
-            for (i in 0 until node.childCount) {
-                visit(node.getChild(i))
-            }
-        }
-        visit(root)
-        return best
-    }
-
     private fun resolveTapCoordinates(target: String): Pair<Float, Float>? {
         val trimmed = target.trim()
         if (trimmed.isEmpty()) return null
-        val indexMatch = Regex("""^\[?#?(\d+)]?$""").matchEntire(trimmed)
-        if (indexMatch != null) {
-            val targetIndex = indexMatch.groupValues[1].toInt()
-            val compressed = lastCompressedElements.find { it.index == targetIndex }
-            if (compressed != null) return compressed.centerX.toFloat() to compressed.centerY.toFloat()
-            val matched = extractPrunedUiTree().find { it.index == targetIndex }
-            if (matched != null) return matched.bounds.centerX().toFloat() to matched.bounds.centerY().toFloat()
-            return null
-        }
+        // A compact index authorizes a specific node, not any element at its
+        // former coordinates. Neither coordinate nor shell fallbacks may reuse it.
+        if (Regex("""^\[?#?(\d+)]?$""").matches(trimmed)) return null
         val candidate = findTextCandidateNode(trimmed) ?: return null
         val bounds = Rect()
         candidate.getBoundsInScreen(bounds)
