@@ -1,0 +1,43 @@
+name: Whisper local bilingual CPU smoke
+on:
+  push:
+    branches: ["test/cloud-whisper-bilingual-smoke"]
+permissions:
+  contents: read
+jobs:
+  bilingual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: 2eeeba56e9edd762b4b38467bab96c2517163158
+          path: whisper-src
+          persist-credentials: false
+      - name: Build pinned MIT CPU engine
+        shell: bash
+        run: |
+          test "$(git -C whisper-src rev-parse HEAD)" = 2eeeba56e9edd762b4b38467bab96c2517163158
+          grep -Fxq "MIT License" whisper-src/LICENSE
+          cmake -S whisper-src -B "$RUNNER_TEMP/whisper-build" -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DGGML_CUDA=OFF -DGGML_NATIVE=OFF
+          cmake --build "$RUNNER_TEMP/whisper-build" --target whisper-cli --parallel 4
+          test -x "$RUNNER_TEMP/whisper-build/bin/whisper-cli"
+      - name: Download exact public multilingual weights
+        shell: bash
+        run: |
+          model="$RUNNER_TEMP/whisper-models"
+          mkdir -p "$model"
+          for f in ggml-tiny-q5_1.bin ggml-base-q5_1.bin; do
+            curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize 70000000 --retry 1 \
+              "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/$f" -o "$model/$f"
+          done
+          cd "$model"
+          printf '%s  %s\n' 818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7 ggml-tiny-q5_1.bin 422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898 ggml-base-q5_1.bin | sha256sum -c -
+      - name: Verify six public clips and compare Tiny and Base (not a phone benchmark)
+        shell: bash
+        run: |
+          python3 scripts/whisper_bilingual_cpu_smoke.py "$RUNNER_TEMP/whisper-build/bin/whisper-cli" "$RUNNER_TEMP/whisper-models" "$RUNNER_TEMP/whisper-qa"
