@@ -156,11 +156,11 @@ jobs:
           logs = open(sys.argv[1]).read().splitlines()
           expected = [
               "service_bound",
+              "en_indexed_click_rejects_invalid_stale_disabled_and_no_coordinate_fallback",
               "en_two_step_unique_id_click_then_verified_text",
-    "en_indexed_click_rejects_invalid_stale_disabled_and_no_coordinate_fallback",
               "en_indexed_input_rejects_stale_disabled_missing_and_ignores_decoy_focus",
+              "ar_indexed_click_rejects_invalid_stale_disabled_and_no_coordinate_fallback",
               "ar_two_step_unique_id_click_then_verified_text",
-    "ar_indexed_click_rejects_invalid_stale_disabled_and_no_coordinate_fallback",
               "ar_indexed_input_rejects_stale_disabled_missing_and_ignores_decoy_focus",
               "stale_ambiguous_disabled_password_rejected_no_model_or_network",
           ]
