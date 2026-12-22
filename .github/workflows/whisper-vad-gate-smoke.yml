@@ -1,0 +1,44 @@
+name: Whisper local VAD gate smoke
+on:
+  push:
+    branches: ["test/cloud-whisper-vad-gate"]
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: 2eeeba56e9edd762b4b38467bab96c2517163158
+          path: whisper-src
+          persist-credentials: false
+      - name: Build pinned CPU ASR and VAD tools
+        shell: bash
+        run: |
+          test "$(git -C whisper-src rev-parse HEAD)" = 2eeeba56e9edd762b4b38467bab96c2517163158
+          grep -Fxq "MIT License" whisper-src/LICENSE
+          cmake -S whisper-src -B "$RUNNER_TEMP/whisper-build" -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DGGML_CUDA=OFF -DGGML_NATIVE=OFF
+          cmake --build "$RUNNER_TEMP/whisper-build" --target whisper-cli whisper-vad-speech-segments --parallel 4
+          test -x "$RUNNER_TEMP/whisper-build/bin/whisper-cli"
+          test -x "$RUNNER_TEMP/whisper-build/bin/whisper-vad-speech-segments"
+      - name: Verify pinned public MIT model files
+        shell: bash
+        run: |
+          model="$RUNNER_TEMP/whisper-models"
+          mkdir -p "$model"
+          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize 70000000 --retry 1 \
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin" -o "$model/ggml-base-q5_1.bin"
+          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 1000000 --retry 1 \
+            "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin" -o "$model/ggml-silero-v5.1.2.bin"
+          cd "$model"
+          printf '%s  %s\n' 422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898 ggml-base-q5_1.bin 29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf ggml-silero-v5.1.2.bin | sha256sum -c -
+      - name: Evaluate explicit speech gate on six real clips and four synthetic negatives
+        shell: bash
+        run: |
+          python3 scripts/whisper_vad_gate_smoke.py "$RUNNER_TEMP/whisper-build/bin/whisper-vad-speech-segments" "$RUNNER_TEMP/whisper-build/bin/whisper-cli" "$RUNNER_TEMP/whisper-models" "$RUNNER_TEMP/whisper-vad-qa"
