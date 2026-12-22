@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, test/android-real-chat-retry]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -135,6 +135,7 @@ jobs:
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
         env:
+          RUN_REAL_CHAT_RETRY: ${{ github.ref == 'refs/heads/test/android-real-chat-retry' }}
           RUN_WARM_GGUF: ${{ inputs.warm_gguf == true }}
           RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
           RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
@@ -400,6 +401,29 @@ jobs:
           adb install --no-streaming "$SMOKE_TEST_APK"
           instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
           adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
+          if [[ "$RUN_REAL_CHAT_RETRY" == true ]]; then
+            path="$RUNNER_TEMP/ci-chat-retry.gguf"
+            expected=bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --max-filesize 110000000 --max-time 150 --output "$path" \
+              'https://huggingface.co/lmstudio-community/SmolLM2-135M-Instruct-GGUF/resolve/bc0c9750aafd6018c0bf14262d2e6a58017bf500/SmolLM2-135M-Instruct-Q4_K_M.gguf'
+            printf '%s  %s\n' "$expected" "$path" | sha256sum -c -
+            timeout 90 "$adb_bin" -s emulator-5554 shell -T \
+              "run-as com.silentexec.android.debug sh -c 'mkdir -p files && cat > files/ci-chat-retry.gguf'" < "$path"
+            observed="$(adb shell run-as com.silentexec.android.debug sha256sum files/ci-chat-retry.gguf | tr -d '\r' | cut -d ' ' -f 1)"
+            [[ "$observed" == "$expected" ]]
+            report="$RUNNER_TEMP/silentexec-real-chat-retry.txt"
+            adb shell am force-stop com.silentexec.android.debug
+            timeout 225 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e realChatRetryFixture true \
+              -e class com.silentexec.android.RealChatRetryFixtureTest "$instrumentation" \
+              | tr -d '\r' | tee "$report"
+            grep -Fx 'OK (1 test)' "$report"
+            for stage in missing_gguf_rejected actual_gguf_reply_after_retry; do
+              grep -Fx "INSTRUMENTATION_STATUS: real_chat_retry=$stage" "$report"
+            done
+            assert_screen_control_off
+            exit 0
+          fi
           if [[ "$RUN_WARM_GGUF" == true ]]; then
             # Test-only, Apache-2.0: SmolLM2 135M/360M with exact HF revisions and digests.
             # No model is added to the APK, persisted as an artifact, or sent to a service.
@@ -758,7 +782,7 @@ jobs:
           PY
 
       - name: Attach synthetic Android UI screenshots
-        if: ${{ inputs.warm_gguf != true }}
+        if: ${{ inputs.warm_gguf != true && github.ref != 'refs/heads/test/android-real-chat-retry' }}
         uses: actions/upload-artifact@v4
         with:
           name: android-permission-ui-evidence
