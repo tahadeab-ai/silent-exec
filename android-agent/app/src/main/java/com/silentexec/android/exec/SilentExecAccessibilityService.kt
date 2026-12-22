@@ -294,7 +294,10 @@ class SilentExecAccessibilityService : AccessibilityService() {
     }
 
     @Volatile
-    private var lastCompressedElements: List<CompressedUiElement> = emptyList()
+    private var lastPlanningWindow: IndexedPlanningWindow? = null
+
+    private val lastCompressedElements: List<CompressedUiElement>
+        get() = lastPlanningWindow?.elements.orEmpty()
 
     /**
      * Extracts a full node snapshot tree with parent links and scroll flags, then runs
@@ -363,7 +366,7 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 resources.configuration.orientation != orientation) return@runCatching null
             IndexedPlanningWindow(packageName, windowId, orientation, compressed)
         }.getOrNull()
-        lastCompressedElements = observed?.elements.orEmpty()
+        lastPlanningWindow = observed
         return observed
     }
 
@@ -735,25 +738,21 @@ class SilentExecAccessibilityService : AccessibilityService() {
             return UiTypeOutcome.Typed(actualText = text, detail = "WhatsApp search input verified")
         }
 
-        // 1. If targetField index provided ("#2", "[2]", "2")
+        // An explicit numeric field never falls through to gestures, focus,
+        // an unrelated editable field, shell input or generic Send/Search.
         if (!targetField.isNullOrBlank()) {
             val indexMatch = Regex("""^\[?#?(\d+)]?$""").matchEntire(targetField.trim())
             if (indexMatch != null) {
-                val targetIndex = indexMatch.groupValues[1].toInt()
-                val compressedMatch = lastCompressedElements.find { it.index == targetIndex }
-                if (compressedMatch != null) {
-                    dispatchTapGesture(compressedMatch.centerX.toFloat(), compressedMatch.centerY.toFloat())
-                    try { Thread.sleep(220) } catch (_: InterruptedException) {}
-                    targetNode = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                } else {
-                    val elements = extractPrunedUiTree()
-                    val matched = elements.find { it.index == targetIndex }
-                    if (matched != null) {
-                        dispatchTapGesture(matched.bounds.centerX().toFloat(), matched.bounds.centerY().toFloat())
-                        try { Thread.sleep(220) } catch (_: InterruptedException) {}
-                        targetNode = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                    }
-                }
+                val index = indexMatch.groupValues[1].toIntOrNull()
+                    ?: return UiTypeOutcome.TargetNotFound(targetField)
+                val planned = lastPlanningWindow ?: return UiTypeOutcome.TargetNotFound(targetField)
+                if (resources.configuration.orientation != planned.orientation ||
+                    isSelfPackage(planned.packageName)) return UiTypeOutcome.Failed("Input window changed")
+                return IndexedInputTarget.type(
+                    root = root, planned = planned, index = index, text = text, pressEnter = pressEnter,
+                    activeRoot = { rootInActiveWindow },
+                    orientation = { resources.configuration.orientation }
+                )
             }
         }
 

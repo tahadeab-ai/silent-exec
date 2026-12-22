@@ -302,6 +302,49 @@ class AgentCompletionSourceTest {
     }
 
     @Test
+    fun typeValidatesExplicitFieldRatherThanNumericContent() {
+        val field = CompressedUiElement(1, "EditText", "Search", 100, 200,
+            false, true, false, false, false, false, "fixture:id/input")
+        val original = IndexedPlanningWindow("fixture", 12, 1, listOf(field))
+        data class Trial(val first: String, val editable: Set<Int>, val moved: Boolean, val expected: Int)
+        val trials = listOf(
+            Trial("""{"action":"type","id":1,"text":"999"}""", setOf(1), false, 1),
+            Trial("""{"action":"type","id":1,"text":"hello"}""", setOf(1), true, 0),
+            Trial("""{"action":"type","id":1,"text":"hello"}""", emptySet(), false, 0),
+            Trial("""{"action":"type","id":8,"text":"hello"}""", setOf(1), false, 0),
+            Trial("""{"action":"type","text":"999"}""", setOf(1), false, 1)
+        )
+        for (trial in trials) {
+            var observations = 0
+            var decisions = 0
+            var typed = 0
+            val events = mutableListOf<AgentTraceEvent>()
+            AgentOrchestrator(
+                settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+                observer = ScreenObserver {
+                    ScreenObservation("fixture", listOf(field.formatUltraCompact()),
+                        indexedTargets = setOf(1), clickableTargets = emptySet(),
+                        planningWindow = if (++observations > 1 && trial.moved)
+                            original.copy(windowId = 13) else original,
+                        editableTargets = trial.editable)
+                },
+                verifiedPerformer = { cmd, _ ->
+                    if (cmd.action == ActionType.UI_TYPE) typed++
+                    ActionExecutionResult.Success("Synthetic input only", verified = true)
+                },
+                customDecider = {
+                    if (++decisions == 1) trial.first
+                    else """{"action":"reply","target":"Search"}"""
+                },
+                maxSteps = 3,
+                settleDelayMs = 0L
+            ).run("Inspect the synthetic input fixture") { events.add(it) }
+            assertEquals(trial.first, trial.expected, typed)
+            assertTrue(events.last() is AgentTraceEvent.Finished)
+        }
+    }
+
+    @Test
     fun inferenceWorkerExitsAfterEachRunIncludingFailures() {
         val currentWorker = AtomicReference<Thread>()
         var failInference = false

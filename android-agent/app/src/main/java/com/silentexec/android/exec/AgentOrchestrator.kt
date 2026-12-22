@@ -25,6 +25,7 @@ import com.silentexec.android.nlp.PlanOrAction
 import com.silentexec.android.nlp.PromptFormatter
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -39,7 +40,8 @@ data class ScreenObservation(
     val indexedTargets: Set<Int>? = null,
     val clickableTargets: Set<Int>? = null,
     // Not included in model prompts; compare exact local identities before numeric dispatch.
-    val planningWindow: IndexedPlanningWindow? = null
+    val planningWindow: IndexedPlanningWindow? = null,
+    val editableTargets: Set<Int>? = null
 )
 
 fun interface ScreenObserver {
@@ -535,11 +537,17 @@ class AgentOrchestrator(
             }
 
             // Numeric IDs are local to the exact observation used for planning.
-            val indexedTarget = if (cmd.action == ActionType.UI_CLICK || cmd.action == ActionType.UI_TYPE) {
-                OBSERVATION_ELEMENT_ID.matchEntire(cmd.target.orEmpty().trim())
-            } else {
-                null
+            // UI_TYPE.target is the text, not the field ID. Validate the same
+            // explicit field/id argument that the Android executor will use.
+            val indexedValue = when (cmd.action) {
+                ActionType.UI_CLICK -> cmd.target
+                ActionType.UI_TYPE -> (cmd.args as? JsonObject)?.let { args ->
+                    (args["field"] as? JsonPrimitive)?.contentOrNull
+                        ?: (args["id"] as? JsonPrimitive)?.contentOrNull
+                }
+                else -> null
             }
+            val indexedTarget = indexedValue?.trim()?.let { OBSERVATION_ELEMENT_ID.matchEntire(it) }
             if (indexedTarget != null) {
                 val dispatchObs = observer.observe()
                 if (isCancelled) {
@@ -551,13 +559,16 @@ class AgentOrchestrator(
                 val isUnknownId = id == null || beforeObs.indexedTargets?.contains(id) == false
                 val isReadOnlyTarget = id != null && cmd.action == ActionType.UI_CLICK &&
                     beforeObs.clickableTargets?.contains(id) == false
-                if (screenChanged || isUnknownId || isReadOnlyTarget) {
+                val isNonEditableTarget = id != null && cmd.action == ActionType.UI_TYPE &&
+                    beforeObs.editableTargets?.contains(id) == false
+                if (screenChanged || isUnknownId || isReadOnlyTarget || isNonEditableTarget) {
                     pendingPlanQueue.clear()
                     consecutiveRecoveryTurns++
                     lastScreenChanged = screenChanged
                     val reason = when {
                         screenChanged -> "The screen changed before dispatch."
                         isUnknownId -> "That element ID is not in the current observation."
+                        isNonEditableTarget -> "That ID is not an editable field."
                         else -> "That ID is not a clickable element. Read visible text without tapping it."
                     }
                     recoveryDirective = "$reason Choose a fresh target from the latest UI."
@@ -758,7 +769,7 @@ class AgentOrchestrator(
     private fun ScreenObservation.hasSamePlanningTargets(other: ScreenObservation): Boolean =
         packageName == other.packageName && elements == other.elements &&
             indexedTargets == other.indexedTargets && clickableTargets == other.clickableTargets &&
-            planningWindow == other.planningWindow
+            planningWindow == other.planningWindow && editableTargets == other.editableTargets
 
     private fun executeCommand(
         cmd: ActionCommand,
@@ -1101,7 +1112,8 @@ class AgentOrchestrator(
                     elements = compact.nodeMap.values.map { it.formatUltraCompact() },
                     indexedTargets = compact.nodeMap.keys,
                     clickableTargets = compact.nodeMap.filterValues { it.isClickable }.keys,
-                    planningWindow = planningWindow
+                    planningWindow = planningWindow,
+                    editableTargets = compact.nodeMap.filterValues { it.isEditable }.keys
                 )
             }
         }
