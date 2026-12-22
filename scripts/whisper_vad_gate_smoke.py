@@ -33,9 +33,13 @@ def parse_segments(output, duration):
     require(len(counts) == 1 and int(counts[0]) == len(rows), "Missing or inconsistent VAD result")
     segments = []
     for i, (index, start, end) in enumerate(rows):
-        a, b = float(start), float(end)
+        # Pinned v1.8.3 samples_to_cs stores centiseconds; the example CLI
+        # prints raw get_segment_t0/t1 values without the /100 used by logs.
+        # Convert once, then validate bounded rounding/window padding.
+        a, b = float(start) / 100.0, float(end) / 100.0
         require(int(index) == i and math.isfinite(a) and math.isfinite(b) and
-                0 <= a < b <= duration + 0.07, "Invalid VAD timestamp")
+                0 <= a < b <= duration + 0.07,
+                f"Invalid VAD timestamp: raw_cs=({start},{end}), clip_s={duration}")
         require(not segments or segments[-1][0] <= a, "VAD segments out of order")
         segments.append((a, b))
     return segments
@@ -81,8 +85,8 @@ def main():
     a = p.parse_args()
     # Parser must not conflate bad/empty/error output with a valid zero-segment detection.
     require(parse_segments("Detected 0 speech segments:\n", 5) == [], "Zero parser")
-    require(parse_segments("Detected 1 speech segments:\nSpeech segment 0: start = 0.10, end = 1.20\n", 5) == [(0.1,1.2)], "Positive parser")
-    for bad in ("", "Detected 2 speech segments:\n", "Detected 1 speech segments:\nSpeech segment 0: start = 2.00, end = 1.00\n"):
+    require(parse_segments("Detected 1 speech segments:\nSpeech segment 0: start = 10.00, end = 120.00\n", 5) == [(0.1,1.2)], "Positive parser")
+    for bad in ("", "Detected 2 speech segments:\n", "Detected 1 speech segments:\nSpeech segment 0: start = 200.00, end = 100.00\n"):
         try:
             parse_segments(bad,5)
         except RuntimeError:
@@ -137,7 +141,7 @@ def main():
     accepted=sum(r["gate_passed"] for r in positive)
     false_accepts=sum(r["gate_passed"] for r in negatives)
     print("WHISPER_VAD_GATE_SMOKE "+json.dumps({"engine_revision":ENGINE_REV,"vad_revision":VAD_REV,
-        "vad_source_commit":VAD_SOURCE_COMMIT,"vad_bytes":VAD_BYTES,"model_revision":MODEL_REV,
+        "vad_source_commit":VAD_SOURCE_COMMIT,"vad_bytes":VAD_BYTES,"segment_unit":"seconds_after_pinned_centisecond_conversion","model_revision":MODEL_REV,
         "dataset_revision":DATA,"speech_accepted":accepted,"speech_total":len(positive),
         "negative_false_accepts":false_accepts,"negative_total":len(negatives),
         "positives":positive,"negatives":negatives,"metrics":metrics},sort_keys=True),flush=True)
