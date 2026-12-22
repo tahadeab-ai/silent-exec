@@ -47,7 +47,10 @@ class SettingsFastPathFixtureTest {
         val originalServices = shell("settings get secure enabled_accessibility_services")
         val originalEnabled = shell("settings get secure accessibility_enabled")
         assertTrue("Expected disposable emulator service state", originalServices in listOf("", "null"))
-        assertTrue("Expected disposable emulator accessibility disabled", originalEnabled in listOf("", "null", "0"))
+        // UiAutomation itself can set ACCESSIBILITY_ENABLED to 1 even when
+        // no persistent accessibility service is enabled. Require the empty
+        // service list above, not a false global accessibility flag.
+        assertTrue("Unexpected accessibility flag", originalEnabled in listOf("", "null", "0", "1"))
         var serviceModified = false
         var activity: MainActivity? = null
         lateinit var vm: SilentExecSessionViewModel
@@ -163,7 +166,7 @@ class SettingsFastPathFixtureTest {
         } finally {
             if (serviceModified) {
                 shell("settings delete secure enabled_accessibility_services")
-                if (originalEnabled == "0") shell("settings put secure accessibility_enabled 0")
+                if (originalEnabled in listOf("0", "1")) shell("settings put secure accessibility_enabled $originalEnabled")
                 else shell("settings delete secure accessibility_enabled")
             }
             inst.runOnMainSync { activity?.finish() }
