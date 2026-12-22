@@ -69,6 +69,7 @@ class WhisperJniCoLoadFixtureTest {
 
     @Test
     fun localArabicEnglishSpeechAndLlamaRunSequentiallyWithoutNetwork() {
+        Log.i("WhisperJniQA", "stage=start")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         check(context.packageName == "com.silentexec.android.debug")
         val net = context.getSystemService(ConnectivityManager::class.java)
@@ -76,7 +77,9 @@ class WhisperJniCoLoadFixtureTest {
         check(OnDeviceLlamaEngine.isNativeLoaded)
         val llama = OnDeviceLlamaEngine(context)
         check(!llama.nativeIsLoaded() && llama.nativeGetModelTrainCtx() == 0)
+        Log.i("WhisperJniQA", "stage=load_whisper_jni")
         System.loadLibrary("silentexec_whisper_probe")
+        Log.i("WhisperJniQA", "stage=loaded_whisper_jni")
         check(!llama.nativeIsLoaded())
 
         val folder = File(context.filesDir, "whisper-jni-fixture")
@@ -87,16 +90,19 @@ class WhisperJniCoLoadFixtureTest {
         check(sha(model) == "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898")
         check(sha(gguf) == "bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169")
 
+        Log.i("WhisperJniQA", "stage=hashes_verified")
         // Deliberately absent decoder model: a valid zero segment VAD result
         // must return empty bytes without trying to load or decode it.
         val absent = File(folder, "missing-model.bin")
         check(!absent.exists())
         val silence = FloatArray(16000 * 5)
         for (lang in listOf("ar", "en")) {
+            Log.i("WhisperJniQA", "stage=silence_start lang=$lang")
             val empty = WhisperAbiProbe.nativeTranscribe(vad.path, absent.path, lang, silence)
             check(empty != null && empty.isEmpty())
             check(WhisperAbiProbe.nativeTranscribe(vad.path, model.path, "invalid", silence) == null)
             check(WhisperAbiProbe.nativeTranscribe(vad.path, model.path, lang, floatArrayOf(Float.NaN)) == null)
+            Log.i("WhisperJniQA", "stage=silence_end lang=$lang")
         }
         Log.i("WhisperJniQA", "silence_rejected_before_missing_decoder_both_languages")
         val cases = JSONArray(File(folder, "cases.json").readText())
@@ -110,8 +116,10 @@ class WhisperJniCoLoadFixtureTest {
             val wav = File(folder,row.getString("file"))
             check(sha(wav) == row.getString("pcm_sha256"))
             val pcm = readPcm(wav)
+            Log.i("WhisperJniQA", "stage=decode_start lang=$lang")
             val started = android.os.SystemClock.elapsedRealtime()
             val bytes = checkNotNull(WhisperAbiProbe.nativeTranscribe(vad.path, model.path, lang, pcm))
+            Log.i("WhisperJniQA", "stage=decode_end lang=$lang")
             val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
             val hyp = normalize(text)
@@ -131,13 +139,17 @@ class WhisperJniCoLoadFixtureTest {
         // loading the separate existing llama runtime and a tiny fixture.
         try {
             check(!llama.nativeIsLoaded())
+            Log.i("WhisperJniQA", "stage=llama_load_start")
             check(llama.loadModel(gguf, threads = 2, nCtx = 2048, kvQuant = KvCacheQuant.Q8_0))
+            Log.i("WhisperJniQA", "stage=llama_load_end")
             check(llama.nativeIsLoaded() && llama.nativeGetModelTrainCtx() > 0)
+            Log.i("WhisperJniQA", "stage=llama_generate_start")
             val reply = llama.generateChatStream(
                 "<|im_start|>user\nSay hello.<|im_end|>\n<|im_start|>assistant\n",
                 maxTokens = 16, temperature = 0f, expectAraReason = false
             ) {}.getOrThrow()
             check(reply.isNotBlank())
+            Log.i("WhisperJniQA", "stage=llama_generate_end")
         } finally {
             llama.unload()
         }

@@ -198,9 +198,18 @@ jobs:
           adb shell am force-stop "$app"
           adb logcat -c
           report="$RUNNER_TEMP/whisper-jni-test.log"
-          timeout 225 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+          # Keep the acceptance checks unchanged. Give emulated CPU decode a
+          # bounded budget and collect stage-specific proof even on timeout.
+          if timeout 360 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
             -e class com.silentexec.android.voice.WhisperJniCoLoadFixtureTest \
-            "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$report"
+            "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$report"; then
+            :
+          else
+            status=$?
+            timeout 15 "$adb_bin" -s emulator-5554 logcat -d -v brief -s WhisperJniQA:I AndroidRuntime:E | tail -n 80 || true
+            timeout 15 "$adb_bin" -s emulator-5554 shell dumpsys meminfo "$app" | grep -E 'TOTAL PSS|TOTAL RSS|TOTAL SWAP PSS|No process found' || true
+            exit "$status"
+          fi
           grep -Fx 'OK (1 test)' "$report"
           adb logcat -d -v brief -s WhisperJniQA:I > "$RUNNER_TEMP/whisper-jni-proof.log"
           python3 - "$RUNNER_TEMP/whisper-jni-proof.log" <<'PYTHON'
