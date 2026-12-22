@@ -1,7 +1,10 @@
 package com.silentexec.android
 
 import android.app.UiAutomation
+import android.content.ComponentName
 import android.content.Intent
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.view.accessibility.AccessibilityManager
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.lifecycle.ViewModelProvider
@@ -26,6 +29,7 @@ class SettingsFastPathFixtureTest {
         val inst = InstrumentationRegistry.getInstrumentation()
         assertEquals("true", InstrumentationRegistry.getArguments().getString("settingsFastPathFixture"))
         val context = inst.targetContext
+        assertEquals("com.silentexec.android.debug", context.packageName)
         val automation = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         val settings = AppSettings(context)
         val originalSource = settings.inferenceSource
@@ -35,6 +39,16 @@ class SettingsFastPathFixtureTest {
         val model = "ci-missing-fastpath-" + java.util.UUID.randomUUID() + ".gguf"
         val file = OnDeviceLlamaEngine.resolveCanonicalModelFile(context, model)
         assertFalse(file.exists())
+        val serviceComponent = ComponentName(context, SilentExecAccessibilityService::class.java)
+        val a11y = requireNotNull(context.getSystemService(AccessibilityManager::class.java))
+        fun shell(command: String): String = automation.executeShellCommand(command).let { descriptor ->
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes().toString(Charsets.UTF_8).trim() }
+        }
+        val originalServices = shell("settings get secure enabled_accessibility_services")
+        val originalEnabled = shell("settings get secure accessibility_enabled")
+        assertTrue("Expected disposable emulator service state", originalServices in listOf("", "null"))
+        assertTrue("Expected disposable emulator accessibility disabled", originalEnabled in listOf("", "null", "0"))
+        var serviceModified = false
         var activity: MainActivity? = null
         lateinit var vm: SilentExecSessionViewModel
 
@@ -49,11 +63,14 @@ class SettingsFastPathFixtureTest {
         }
         fun foreground(): String = automation.rootInActiveWindow?.packageName?.toString().orEmpty()
         fun backToHost() {
-            automation.executeShellCommand("am start -W --activity-reorder-to-front -n ${context.packageName}/com.silentexec.android.ui.MainActivity")
-                .let { descriptor -> android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() } }
+            shell("am start -W --activity-reorder-to-front -n ${context.packageName}/com.silentexec.android.ui.MainActivity")
             await("SilentExec not foreground") { foreground() == context.packageName }
             await("Active launch observer could not verify host") {
-                SilentExecAccessibilityService.get()?.observeFastLaunchForeground()?.packageName == context.packageName
+                var packageName: String? = null
+                inst.runOnMainSync {
+                    packageName = SilentExecAccessibilityService.get()?.observeFastLaunchForeground()?.packageName
+                }
+                packageName == context.packageName
             }
         }
         try {
@@ -64,7 +81,29 @@ class SettingsFastPathFixtureTest {
             val launched = inst.startActivitySync(Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
             activity = launched
-            await("Accessibility service not connected") { SilentExecAccessibilityService.get() != null }
+            // am instrument restarts the target process. Enabling the service before that
+            // restart races Android's service binding and can leave it disconnected.
+            // Enable only now, after UiAutomation requested DONT_SUPPRESS and the app launched.
+            fun isOurService(info: AccessibilityServiceInfo): Boolean {
+                val service = info.resolveInfo?.serviceInfo ?: return false
+                return ComponentName(service.packageName, service.name) == serviceComponent
+            }
+            assertTrue("Fixture service is not installed", a11y.installedAccessibilityServiceList.any(::isOurService))
+            serviceModified = true
+            shell("settings put secure enabled_accessibility_services ${serviceComponent.flattenToString()}")
+            shell("settings put secure accessibility_enabled 1")
+            assertEquals(serviceComponent.flattenToString(), shell("settings get secure enabled_accessibility_services"))
+            assertEquals("1", shell("settings get secure accessibility_enabled"))
+            await("AccessibilityManager did not enable fixture service") {
+                a11y.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any(::isOurService)
+            }
+            mark("service_enabled_after_instrumentation_start")
+            await("Accessibility service not connected in target process", 30_000) {
+                var connected = false
+                inst.runOnMainSync { connected = SilentExecAccessibilityService.get() != null }
+                connected
+            }
+            mark("service_bound_in_target_process")
             inst.runOnMainSync {
                 vm = ViewModelProvider(launched)[SilentExecSessionViewModel::class.java]
                 vm.uiState.showPermissionsHub = false
@@ -122,6 +161,11 @@ class SettingsFastPathFixtureTest {
             mark("arabic_settings_visible_no_model")
             backToHost()
         } finally {
+            if (serviceModified) {
+                shell("settings delete secure enabled_accessibility_services")
+                if (originalEnabled == "0") shell("settings put secure accessibility_enabled 0")
+                else shell("settings delete secure accessibility_enabled")
+            }
             inst.runOnMainSync { activity?.finish() }
             settings.inferenceSource = originalSource
             settings.activeModelFile = originalModel

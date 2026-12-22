@@ -256,11 +256,8 @@ jobs:
             adb install --no-streaming "$SMOKE_TEST_APK"
             instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
             adb shell am force-stop com.silentexec.android.debug
-            # This is a disposable offline emulator, never the owner's device.
-            # Restore the service in the same bounded branch-only test.
-            service='com.silentexec.android.debug/com.silentexec.android.exec.SilentExecAccessibilityService'
-            adb shell settings put secure enabled_accessibility_services "$service"
-            adb shell settings put secure accessibility_enabled 1
+            # The instrumentation enables the fixture only after the target process
+            # has started. A pre-instrumentation enable races the process restart.
             report="$RUNNER_TEMP/silentexec-settings-fast-path.txt"
             set +e
             timeout 150 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e settingsFastPathFixture true \
@@ -268,12 +265,13 @@ jobs:
               | tr -d '\r' | tee "$report"
             fixture_status=${PIPESTATUS[0]}
             set -e
-            adb shell settings put secure enabled_accessibility_services null
+            # Emergency same-emulator cleanup even if the instrumentation aborted.
+            adb shell settings delete secure enabled_accessibility_services
             adb shell settings put secure accessibility_enabled 0
             assert_screen_control_off
             test "$fixture_status" -eq 0
             grep -Fx 'OK (1 test)' "$report"
-            for stage in preview_no_launch_no_model english_settings_visible_no_model arabic_settings_visible_no_model; do
+            for stage in service_enabled_after_instrumentation_start service_bound_in_target_process preview_no_launch_no_model english_settings_visible_no_model arabic_settings_visible_no_model; do
               grep -Fx "INSTRUMENTATION_STATUS: settings_fast_path=$stage" "$report"
             done
             exit 0
