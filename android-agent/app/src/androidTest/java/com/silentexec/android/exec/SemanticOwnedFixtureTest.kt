@@ -174,9 +174,17 @@ class SemanticOwnedFixtureTest {
                     val fresh=checkNotNull(observe())
                     val n=fresh.nodes.single { it.id==id }
                     val b=n.bounds
-                    return IndexedPlanningWindow(ctx.packageName,fresh.stamp.id,launched.resources.configuration.orientation,
-                        listOf(CompressedUiElement(1,n.role.substringAfterLast('.'),search,
-                            (b[0]+b[2])/2,(b[1]+b[3])/2,n.clickable,false,false,false,false,false,n.id)))
+                    // Android buttons may expose transformed text (e.g. SEARCH)
+                    // while retaining the mixed-case content description. Build
+                    // the identity from observed fields using the real compressor,
+                    // not a fabricated label from the test's desired instruction.
+                    check(n.label.equals(search,ignoreCase=true) || n.description.equals(search,ignoreCase=true))
+                    val elements=TreeCompressor.compress(listOf(UiNodeSnapshot(
+                        id=1,className=n.role,text=n.label,contentDescription=n.description,resourceId=n.id,
+                        left=b[0],top=b[1],right=b[2],bottom=b[3],isVisible=n.visible,
+                        isClickable=n.clickable,isEditable=n.editable)))
+                    check(elements.single().resourceId==id && elements.single().isClickable)
+                    return IndexedPlanningWindow(ctx.packageName,fresh.stamp.id,launched.resources.configuration.orientation,elements)
                 }
                 fun applyClick(plan:IndexedPlanningWindow,index:Int=1):UiClickOutcome {
                     var result:UiClickOutcome?=null
@@ -220,7 +228,10 @@ class SemanticOwnedFixtureTest {
                 inst.runOnMainSync { check(clicked==0); dialog?.dismiss(); dialog=null }
                 await("Original window not restored") { observe()?.nodes?.any { it.id==id }==true }
                 val freshClick=clickPlan()
-                check(applyClick(freshClick) is UiClickOutcome.Dispatched)
+                val clickOutcome=applyClick(freshClick)
+                check(clickOutcome is UiClickOutcome.Dispatched) {
+                    "Synthetic indexed click failed: outcome=$clickOutcome plan=$freshClick observed=${observe()?.nodes?.filter { it.id==id }}"
+                }
                 await("Verified next screen missing input") { observe()?.nodes?.any { it.id==resource(R.id.qa_semantic_input) && it.editable }==true }
                 inst.runOnMainSync { check(clicked==1) }
                 val input=proposal(Target(resource(R.id.qa_semantic_input),null,Kind.TYPE))
