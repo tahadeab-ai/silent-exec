@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, test/android-settings-fast-path]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -135,6 +135,7 @@ jobs:
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
         env:
+          RUN_SETTINGS_FAST_PATH: ${{ github.ref == 'refs/heads/test/android-settings-fast-path' }}
           RUN_WARM_GGUF: ${{ inputs.warm_gguf == true }}
           RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
           RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
@@ -249,6 +250,34 @@ jobs:
               return 1
             fi
           }
+
+          if [[ "$RUN_SETTINGS_FAST_PATH" == true ]]; then
+            assert_screen_control_off
+            adb install --no-streaming "$SMOKE_TEST_APK"
+            instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
+            adb shell am force-stop com.silentexec.android.debug
+            # This is a disposable offline emulator, never the owner's device.
+            # Restore the service in the same bounded branch-only test.
+            service='com.silentexec.android.debug/com.silentexec.android.exec.SilentExecAccessibilityService'
+            adb shell settings put secure enabled_accessibility_services "$service"
+            adb shell settings put secure accessibility_enabled 1
+            report="$RUNNER_TEMP/silentexec-settings-fast-path.txt"
+            set +e
+            timeout 150 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e settingsFastPathFixture true \
+              -e class com.silentexec.android.SettingsFastPathFixtureTest "$instrumentation" \
+              | tr -d '\r' | tee "$report"
+            fixture_status=${PIPESTATUS[0]}
+            set -e
+            adb shell settings put secure enabled_accessibility_services null
+            adb shell settings put secure accessibility_enabled 0
+            assert_screen_control_off
+            test "$fixture_status" -eq 0
+            grep -Fx 'OK (1 test)' "$report"
+            for stage in preview_no_launch_no_model english_settings_visible_no_model arabic_settings_visible_no_model; do
+              grep -Fx "INSTRUMENTATION_STATUS: settings_fast_path=$stage" "$report"
+            done
+            exit 0
+          fi
 
           # Interact only with the fresh application's mode switch. No task or provider is used.
           wait_control() {
@@ -758,7 +787,7 @@ jobs:
           PY
 
       - name: Attach synthetic Android UI screenshots
-        if: ${{ inputs.warm_gguf != true }}
+        if: ${{ inputs.warm_gguf != true && github.ref != 'refs/heads/test/android-settings-fast-path' }}
         uses: actions/upload-artifact@v4
         with:
           name: android-permission-ui-evidence

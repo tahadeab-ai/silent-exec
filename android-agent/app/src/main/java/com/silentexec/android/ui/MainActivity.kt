@@ -75,6 +75,8 @@ import com.silentexec.android.ui.components.VoiceModeOverlay
 import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.FastIntentRouter
+import com.silentexec.android.exec.ScreenObserver
+import com.silentexec.android.exec.ScreenObservation
 import com.silentexec.android.exec.AgentTraceEvent
 import com.silentexec.android.exec.AndroidActionExecutor
 import com.silentexec.android.exec.CompoundIntentGuard
@@ -664,6 +666,10 @@ class MainActivity : AppCompatActivity() {
         val currentRuntime = if (fastIntent == null) activeRuntimeEngine() else null
         val engine = AgentOrchestrator(
             settings = settings,
+            observer = if (fastIntent == null) AgentOrchestrator.defaultObserver() else ScreenObserver {
+                SilentExecAccessibilityService.get()?.observeFastLaunchForeground()
+                    ?: ScreenObservation("", emptyList())
+            },
             approvalAwarePerformer = { cmd, mode, explicitlyApproved ->
                 if (mode == ExecutionMode.DRY_RUN) {
                     ActionExecutionResult.Success(

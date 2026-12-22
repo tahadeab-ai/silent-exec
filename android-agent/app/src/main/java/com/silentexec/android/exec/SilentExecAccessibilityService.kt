@@ -428,6 +428,51 @@ class SilentExecAccessibilityService : AccessibilityService() {
         return extractPrunedUiTree().map { it.formatForPrompt() }
     }
 
+    /**
+     * A launch-only route must see the actual active application, including SilentExec.
+     * The normal semantic observer deliberately excludes the host and may fall back to
+     * a non-active window. Never use that fallback as proof of launch foreground.
+     * Only return package/window identity and a local signature, not screen text.
+     */
+    fun observeFastLaunchForeground(): ScreenObservation {
+        return runCatching {
+            val unavailable = ScreenObservation("", emptyList())
+            val root = rootInActiveWindow ?: return unavailable
+            val win = root.window ?: return unavailable
+            val pkg = root.packageName?.toString().orEmpty()
+            if (pkg.isBlank() || win.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+                !win.isActive || root.childCount == 0) return unavailable
+
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            val visible = mutableListOf<UiElementInfo>()
+            var visited = 0
+            while (queue.isNotEmpty()) {
+                if (++visited > 256) return unavailable
+                val node = queue.removeFirst()
+                if (!node.isVisibleToUser) continue
+                if (node.isPassword) return unavailable
+                val text = node.text?.toString().orEmpty()
+                val description = node.contentDescription?.toString().orEmpty()
+                visible.add(UiElementInfo(
+                    index = visited, text = text, contentDescription = description,
+                    className = node.className?.toString().orEmpty(),
+                    isClickable = node.isClickable, isEditable = node.isEditable,
+                    isScrollable = node.isScrollable, bounds = Rect(),
+                    resourceId = node.viewIdResourceName.orEmpty()
+                ))
+                for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+            }
+            if (visible.isEmpty() ||
+                SensitiveScreenGuard.evaluate(1, null, null, uiElements = visible) != null) {
+                return unavailable
+            }
+            // This launch never targets screen coordinates or node IDs. The window
+            // identity is sufficient; the sensitive-content guard runs again before dispatch.
+            ScreenObservation(pkg, emptyList(), signatureHash = "$pkg|${win.id}")
+        }.getOrElse { ScreenObservation("", emptyList()) }
+    }
+
     fun activePackageName(): String {
         val resolvedPkg = resolveTargetWindowRoot()?.packageName?.toString().orEmpty()
         if (resolvedPkg.isNotEmpty()) return resolvedPkg
