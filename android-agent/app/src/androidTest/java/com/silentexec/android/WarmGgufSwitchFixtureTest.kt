@@ -58,7 +58,8 @@ class WarmGgufSwitchFixtureTest {
 
             val ctx = runtime.getActiveContextSize()
             assertEquals(KvCacheQuant.FP16, runtime.loadedKvRequest)
-            runtime.reloadContextConfig(ctx, KvCacheQuant.Q8_0).getOrThrow()
+            val (kvReloadCtx, _) = runtime.reloadContextConfig(ctx, KvCacheQuant.Q8_0).getOrThrow()
+            assertEquals(runtime.getActiveContextSize(), kvReloadCtx)
             assertTrue(runtime.isLoadedFor(a))
             assertEquals(ctx, runtime.getActiveContextSize())
             // This records a successful native reload request, not the cache type
@@ -67,7 +68,8 @@ class WarmGgufSwitchFixtureTest {
             evidence("same_context_kv_request_reloaded")
 
             val chatCtx = 6144
-            runtime.reloadContextConfig(chatCtx, KvCacheQuant.Q8_0).getOrThrow()
+            val (chatReloadCtx, _) = runtime.reloadContextConfig(chatCtx, KvCacheQuant.Q8_0).getOrThrow()
+            assertEquals(runtime.getActiveContextSize(), chatReloadCtx)
             assertEquals(chatCtx, runtime.getActiveContextSize())
             runtime.ensureAgentContext4K()
             assertTrue(runtime.isLoadedFor(a))

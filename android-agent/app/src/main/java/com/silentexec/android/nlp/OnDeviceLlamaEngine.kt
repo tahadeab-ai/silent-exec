@@ -419,9 +419,9 @@ class OnDeviceLlamaEngine(
                 val err = runCatching { nativeGetLastError() }.getOrDefault("Failed to reload context")
                 throw IllegalStateException(err)
             }
-        } else {
-            activeRuntimeCtx = safeCtx
+            return@runCatching loadedGgufContextResult(safeCtx, getActiveContextSize(), warning)
         }
+        activeRuntimeCtx = safeCtx
         safeCtx to warning
     }
 

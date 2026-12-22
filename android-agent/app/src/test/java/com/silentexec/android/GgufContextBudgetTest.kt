@@ -1,5 +1,6 @@
 package com.silentexec.android
 
+import com.silentexec.android.nlp.loadedGgufContextResult
 import com.silentexec.android.nlp.selectGgufContextForBudget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -31,6 +32,27 @@ class GgufContextBudgetTest {
         assertEquals(4096, selectGgufContextForBudget(6144, 767, ::estimate))
         assertEquals(2048, selectGgufContextForBudget(6144, 511, ::estimate))
         assertNull(selectGgufContextForBudget(6144, 255, ::estimate))
+    }
+
+    @Test
+    fun reportsObservedNativeFallbackInsteadOfPreparedContext() {
+        val (effective, warning) = loadedGgufContextResult(6144, 2048, null)
+        assertEquals(2048, effective)
+        assertEquals("The GGUF runtime is using 2048 tokens (prepared for 6144).", warning)
+    }
+
+    @Test
+    fun keepsBudgetWarningWhenNativeContextMatchesPlan() {
+        assertEquals(4096 to "RAM guard.", loadedGgufContextResult(4096, 4096, "RAM guard."))
+        assertEquals(4096 to null, loadedGgufContextResult(4096, 4096, null))
+    }
+
+    @Test
+    fun reportsBothBudgetAndRuntimeAdjustments() {
+        assertEquals(
+            2048 to "RAM guard. The GGUF runtime is using 2048 tokens (prepared for 4096).",
+            loadedGgufContextResult(4096, 2048, "RAM guard.")
+        )
     }
 
     @Test
