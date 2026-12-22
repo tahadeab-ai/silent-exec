@@ -200,7 +200,7 @@ class SemanticOwnedFixtureTest {
                 lateinit var decoy: EditText
                 inst.runOnMainSync {
                     decoy=EditText(launched).apply {
-                        id=R.id.qa_semantic_duplicate
+                        this.id=R.id.qa_semantic_duplicate
                         contentDescription="Decoy"
                         setText("untouched")
                     }
