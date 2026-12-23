@@ -340,8 +340,15 @@ class DeterministicOwnedSearchTest {
                         val compressed = TreeCompressor.compress(listOf(snapshot(parent, 1, -1), snapshot(labelNode, 2, 1)))
                         val element = compressed.singleOrNull { it.resourceId == searchId } ?: return@runOnMainSync
                         if (element.label != expected) return@runOnMainSync
-                        plan = IndexedPlanningWindow(ctx.packageName, root.windowId,
+                        val candidate = IndexedPlanningWindow(ctx.packageName, root.windowId,
                             launched.resources.configuration.orientation, listOf(element))
+                        // Read the actual node against the shared folding boundary.
+                        // This isolates the relative fold rule without relying on the OS's tree shape.
+                        check(IndexedDispatchLabel.read(parent, candidate, 39) == expected)
+                        check(IndexedDispatchLabel.read(parent, candidate, 40) ==
+                            TreeCompressor.ownLabel(parent.text?.toString().orEmpty(),
+                                parent.contentDescription?.toString().orEmpty()))
+                        plan = candidate
                     }
                     return plan
                 }
@@ -365,6 +372,135 @@ class DeterministicOwnedSearchTest {
                 }
                 await("Folded indexed click not dispatched to parent") { foldedClicks.get() == 1 }
                 mark("${locale}_folded_parent_revalidated")
+                if (!arabic) {
+                    val boundaryClicks = AtomicInteger()
+                    lateinit var boundaryField: EditText
+                    lateinit var boundaryHolder: LinearLayout
+
+                    fun installBoundary(wrappers: Int) {
+                        inst.runOnMainSync {
+                            val outer = LinearLayout(launched).apply {
+                                orientation = LinearLayout.VERTICAL
+                                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                            }
+                            var holder = outer
+                            repeat(wrappers) {
+                                val next = LinearLayout(launched).apply {
+                                    orientation = LinearLayout.VERTICAL
+                                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                                }
+                                holder.addView(next, LinearLayout.LayoutParams(-1, -2))
+                                holder = next
+                            }
+                            boundaryHolder = holder
+                            holder.addView(Button(launched).apply {
+                                id = R.id.qa_semantic_search
+                                text = "Boundary action"
+                                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                                setOnClickListener { boundaryClicks.incrementAndGet() }
+                            })
+                            boundaryField = EditText(launched).apply {
+                                id = R.id.qa_semantic_input
+                                setText("initial")
+                                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                            }
+                            holder.addView(boundaryField)
+                            launched.setContentView(outer)
+                        }
+                    }
+
+                    fun depthOf(root: AccessibilityNodeInfo, resource: String): Int? {
+                        fun walk(node: AccessibilityNodeInfo?, depth: Int): Int? {
+                            if (node == null || depth > 60) return null
+                            if (node.viewIdResourceName == resource) return depth
+                            for (i in 0 until node.childCount) {
+                                walk(node.getChild(i), depth + 1)?.let { return it }
+                            }
+                            return null
+                        }
+                        return walk(root, 0)
+                    }
+
+                    fun boundaryPlan(): IndexedPlanningWindow? {
+                        var plan: IndexedPlanningWindow? = null
+                        inst.runOnMainSync {
+                            val root = svc.rootInActiveWindow ?: return@runOnMainSync
+                            if (root.packageName?.toString() != ctx.packageName) return@runOnMainSync
+                            val nodes = listOf(searchId, inputId).mapIndexed { index, id ->
+                                val n = root.findAccessibilityNodeInfosByViewId(id).singleOrNull()
+                                    ?: return@runOnMainSync
+                                val b = Rect().also { n.getBoundsInScreen(it) }
+                                UiNodeSnapshot(index + 1, className = n.className?.toString().orEmpty(),
+                                    text = n.text?.toString().orEmpty(), contentDescription = n.contentDescription?.toString().orEmpty(),
+                                    resourceId = id, left = b.left, top = b.top, right = b.right, bottom = b.bottom,
+                                    isVisible = n.isVisibleToUser, isClickable = n.isClickable, isEditable = n.isEditable)
+                            }
+                            if (nodes.any { !it.isVisible || it.width <= 0 || it.height <= 0 }) return@runOnMainSync
+                            plan = IndexedPlanningWindow(ctx.packageName, root.windowId,
+                                launched.resources.configuration.orientation, TreeCompressor.compress(nodes))
+                        }
+                        return plan
+                    }
+                    installBoundary(0)
+                    await("Boundary controls not exposed") { boundaryPlan()?.elements?.size == 2 }
+                    var initialDepth = -1
+                    inst.runOnMainSync {
+                        initialDepth = checkNotNull(depthOf(checkNotNull(svc.rootInActiveWindow), searchId))
+                    }
+                    installBoundary(IndexedTreeLimits.MAX_DEPTH - initialDepth)
+                    await("Near-limit controls not exposed") {
+                        var valid = false
+                        inst.runOnMainSync {
+                            val root = svc.rootInActiveWindow
+                            valid = root != null && depthOf(root, searchId) == IndexedTreeLimits.MAX_DEPTH &&
+                                depthOf(root, inputId) == IndexedTreeLimits.MAX_DEPTH
+                        }
+                        valid && boundaryPlan()?.elements?.size == 2
+                    }
+                    val boundary = checkNotNull(boundaryPlan())
+                    fun index(id: String) = boundary.elements.single { it.resourceId == id }.index
+                    inst.runOnMainSync {
+                        // Both targets are valid at the exact absolute limit while the tree is complete.
+                        val root = checkNotNull(svc.rootInActiveWindow)
+                        check(IndexedClickTarget.click(root, boundary, index(searchId),
+                            { svc.rootInActiveWindow }, { launched.resources.configuration.orientation }) is UiClickOutcome.Dispatched)
+                        check(IndexedInputTarget.type(root, boundary, index(inputId), "boundary text", false,
+                            { svc.rootInActiveWindow }, { launched.resources.configuration.orientation }) is UiTypeOutcome.Typed)
+                        check(boundaryField.text.toString() == "boundary text")
+                    }
+                    await("Boundary click not dispatched") { boundaryClicks.get() == 1 }
+                    inst.runOnMainSync {
+                        val extra = LinearLayout(launched).apply {
+                            orientation = LinearLayout.VERTICAL
+                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                            addView(TextView(launched).apply {
+                                id = R.id.qa_semantic_duplicate
+                                text = "Beyond the planning boundary"
+                                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                            })
+                        }
+                        boundaryHolder.addView(extra)
+                    }
+                    await("Beyond-limit child not exposed") {
+                        var visible = false
+                        inst.runOnMainSync {
+                            val root = svc.rootInActiveWindow
+                            visible = root != null && depthOf(root, decoyId) == IndexedTreeLimits.MAX_DEPTH + 1
+                        }
+                        visible
+                    }
+                    val partial = checkNotNull(boundaryPlan())
+                    inst.runOnMainSync {
+                        val root = checkNotNull(svc.rootInActiveWindow)
+                        val click = IndexedClickTarget.click(root, partial, partial.elements.single { it.resourceId == searchId }.index,
+                            { svc.rootInActiveWindow }, { launched.resources.configuration.orientation })
+                        val input = IndexedInputTarget.type(root, partial, partial.elements.single { it.resourceId == inputId }.index,
+                            "must not type", false, { svc.rootInActiveWindow }, { launched.resources.configuration.orientation })
+                        check(click !is UiClickOutcome.Dispatched && input !is UiTypeOutcome.Typed)
+                        check(boundaryClicks.get() == 1 && boundaryField.text.toString() == "boundary text")
+                    }
+                    mark("depth_boundary_click_and_input_verified")
+                }
             }
             check(connectivity.activeNetwork == null)
             mark("owned_only_offline_no_model_callback")

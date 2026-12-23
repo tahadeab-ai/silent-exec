@@ -172,6 +172,7 @@ jobs:
               "en_stop_after_click_prevents_type",
               "en_changed_query_prevents_success_claim",
               "en_folded_parent_revalidated",
+              "depth_boundary_click_and_input_verified",
               "ar_two_real_indexed_steps_zero_model_calls",
               "ar_stale_window_blocks_dispatch",
               "ar_stop_after_click_prevents_type",

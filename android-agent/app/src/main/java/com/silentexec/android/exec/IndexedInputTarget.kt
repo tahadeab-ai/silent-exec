@@ -17,6 +17,7 @@ internal object IndexedInputTarget {
         node: AccessibilityNodeInfo,
         planned: IndexedPlanningWindow,
         target: CompressedUiElement,
+        depth: Int,
         checkLabel: Boolean
     ): Boolean {
         if (!sameWindow(node, planned) || !node.isVisibleToUser || !node.isEnabled ||
@@ -27,7 +28,7 @@ internal object IndexedInputTarget {
         if (bounds.width() <= 0 || bounds.height() <= 0 ||
             bounds.centerX() != target.centerX || bounds.centerY() != target.centerY) return false
         if (!checkLabel) return true
-        val label = IndexedDispatchLabel.read(node, planned) ?: return false
+        val label = IndexedDispatchLabel.read(node, planned, depth) ?: return false
         return label == target.label
     }
 
@@ -45,25 +46,15 @@ internal object IndexedInputTarget {
             ?: return UiTypeOutcome.TargetNotFound(label)
         if (!sameWindow(root, planned) || orientation() != planned.orientation)
             return UiTypeOutcome.Failed("Input window changed")
-        // Bounded scan; an incomplete traversal cannot establish uniqueness.
-        val candidates = mutableListOf<AccessibilityNodeInfo>()
-        var visited = 0
-        var incomplete = false
-        fun visit(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || candidates.size > 1 || incomplete) return
-            if (depth > 40 || ++visited > 2000) {
-                incomplete = true
-                return
+        // Re-scan the active root after refreshing to reject moved or ambiguous targets.
+        fun find(rootNode: AccessibilityNodeInfo?, checkLabel: Boolean) =
+            IndexedDispatchLabel.findUnique(rootNode, planned) { node, depth ->
+                matches(node, planned, target, depth, checkLabel)
             }
-            if (!node.isVisibleToUser) return
-            if (matches(node, planned, target, checkLabel = true)) candidates.add(node)
-            for (i in 0 until node.childCount) visit(node.getChild(i), depth + 1)
-        }
-        visit(root, 0)
-        val field = candidates.singleOrNull()?.takeUnless { incomplete }
-            ?: return UiTypeOutcome.TargetNotFound(label)
-        if (!field.refresh() || !matches(field, planned, target, checkLabel = true) ||
-            !sameWindow(activeRoot(), planned) || orientation() != planned.orientation)
+        val (original, depth) = find(root, true) ?: return UiTypeOutcome.TargetNotFound(label)
+        if (!original.refresh()) return UiTypeOutcome.Failed("Input field changed")
+        val (field, freshDepth) = find(activeRoot(), true) ?: return UiTypeOutcome.Failed("Input field changed")
+        if (field != original || freshDepth != depth || orientation() != planned.orientation)
             return UiTypeOutcome.Failed("Input field changed")
         // Never type and then emulate a different submit button if Enter is unsupported.
         if (pressEnter && (Build.VERSION.SDK_INT < 30 || field.actionList.none {
@@ -76,9 +67,11 @@ internal object IndexedInputTarget {
             field.text?.toString() != text)
             return UiTypeOutcome.Failed("Selected input could not be verified")
         if (pressEnter) {
-            if (!matches(field, planned, target, checkLabel = false) ||
-                !sameWindow(activeRoot(), planned) || orientation() != planned.orientation ||
-                !field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id))
+            val (submitField, submitDepth) = find(activeRoot(), false)
+                ?: return UiTypeOutcome.Failed("Text entered; Enter could not be verified")
+            if (submitField != field || submitDepth != depth ||
+                submitField.text?.toString() != text || orientation() != planned.orientation ||
+                !submitField.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id))
                 return UiTypeOutcome.Failed("Text entered; Enter could not be verified")
         }
         return UiTypeOutcome.Typed(text, "Selected indexed input verified")
