@@ -785,7 +785,7 @@ jobs:
           PY
 
       - name: Attach synthetic Android UI screenshots
-        if: ${{ inputs.warm_gguf != true && github.ref != 'refs/heads/test/android-settings-fast-path' }}
+        if: ${{ inputs.warm_gguf != true && github.ref != 'refs/heads/test/android-settings-fast-path' && github.ref != 'refs/heads/test/android-exact-launch-fast-path' }}
         uses: actions/upload-artifact@v4
         with:
           name: android-permission-ui-evidence
