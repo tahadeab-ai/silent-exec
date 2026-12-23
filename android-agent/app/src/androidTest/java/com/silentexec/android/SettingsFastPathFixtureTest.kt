@@ -184,6 +184,18 @@ class SettingsFastPathFixtureTest {
             runGoal("افتح واتساب", true, ExecutionMode.INTERACTIVE, null)
             assertEquals(context.packageName, foreground())
             mark("arabic_missing_whatsapp_no_model")
+            // Never open or contact an installed third-party application in
+            // the offline test. Verify exact missing package and preview only.
+            assertFalse(shell("pm path com.google.android.youtube").contains("package:"))
+            runGoal("Open YouTube", false, ExecutionMode.DRY_RUN, AgentCompletionSource.LAUNCH_PREVIEW)
+            assertEquals(context.packageName, foreground())
+            mark("youtube_preview_no_launch_no_model")
+            runGoal("Open YouTube", false, ExecutionMode.INTERACTIVE, null)
+            assertEquals(context.packageName, foreground())
+            mark("english_missing_youtube_no_model")
+            runGoal("افتح اليوتيوب", true, ExecutionMode.INTERACTIVE, null)
+            assertEquals(context.packageName, foreground())
+            mark("arabic_missing_youtube_no_model")
         } finally {
             if (serviceModified) {
                 shell("settings delete secure enabled_accessibility_services")

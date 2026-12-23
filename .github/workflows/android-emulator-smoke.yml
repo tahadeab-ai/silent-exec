@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, test/android-settings-fast-path, test/android-exact-launch-fast-path]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, test/android-settings-fast-path, test/android-exact-launch-fast-path, test/android-youtube-fast-path]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -135,7 +135,7 @@ jobs:
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
         env:
-          RUN_SETTINGS_FAST_PATH: ${{ (github.ref == 'refs/heads/test/android-settings-fast-path' || github.ref == 'refs/heads/test/android-exact-launch-fast-path') }}
+          RUN_SETTINGS_FAST_PATH: ${{ (github.ref == 'refs/heads/test/android-settings-fast-path' || github.ref == 'refs/heads/test/android-exact-launch-fast-path' || github.ref == 'refs/heads/test/android-youtube-fast-path') }}
           RUN_WARM_GGUF: ${{ inputs.warm_gguf == true }}
           RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
           RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
@@ -274,6 +274,10 @@ jobs:
             for stage in service_enabled_after_instrumentation_start service_bound_in_target_process preview_no_launch_no_model english_settings_visible_no_model arabic_settings_visible_no_model whatsapp_preview_no_launch_no_model english_missing_whatsapp_no_model arabic_missing_whatsapp_no_model; do
               grep -Fx "INSTRUMENTATION_STATUS: settings_fast_path=$stage" "$report"
             done
+            for stage in youtube_preview_no_launch_no_model english_missing_youtube_no_model arabic_missing_youtube_no_model; do
+              grep -Fx "INSTRUMENTATION_STATUS: settings_fast_path=$stage" "$report"
+            done
+            grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
             exit 0
           fi
 
@@ -785,7 +789,7 @@ jobs:
           PY
 
       - name: Attach synthetic Android UI screenshots
-        if: ${{ inputs.warm_gguf != true && github.ref != 'refs/heads/test/android-settings-fast-path' && github.ref != 'refs/heads/test/android-exact-launch-fast-path' }}
+        if: ${{ inputs.warm_gguf != true && github.ref != 'refs/heads/test/android-settings-fast-path' && github.ref != 'refs/heads/test/android-exact-launch-fast-path' && github.ref != 'refs/heads/test/android-youtube-fast-path' }}
         uses: actions/upload-artifact@v4
         with:
           name: android-permission-ui-evidence

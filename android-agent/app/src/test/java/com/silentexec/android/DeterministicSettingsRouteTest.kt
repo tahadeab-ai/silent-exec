@@ -56,6 +56,43 @@ class DeterministicSettingsRouteTest {
         }
     }
 
+    @Test fun youtubeLaunchOnlyDoesNotLoadModelOrFuzzyMatchPackage() {
+        for (goal in listOf("Open YouTube", "Launch Youtube.", "افتح يوتيوب", "أفتح اليوتيوب؟", "شغل اليوتيوب")) {
+            assertEquals(FastIntent.YOUTUBE, FastIntentRouter.select(goal, true, false))
+            assertNull(FastIntentRouter.select(goal, false, false))
+            assertNull(FastIntentRouter.select(goal, true, true))
+            var foreground = "fixture"
+            var actions = 0
+            val events = mutableListOf<AgentTraceEvent>()
+            AgentOrchestrator(
+                settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+                observer = ScreenObserver { ScreenObservation(foreground, emptyList()) },
+                verifiedPerformer = { cmd, _ ->
+                    assertEquals(ActionType.OPEN_ANDROID_APP, cmd.action)
+                    assertEquals("com.google.android.youtube", cmd.target)
+                    assertNull(cmd.args)
+                    actions++
+                    foreground = "com.google.android.youtube"
+                    ActionExecutionResult.Success("verified", verified = true)
+                },
+                customDecider = { error("YouTube exact launch must not invoke inference") },
+                fastIntent = FastIntent.YOUTUBE,
+                settleDelayMs = 0L
+            ).run(goal) { events.add(it) }
+            assertEquals(1, actions)
+            assertEquals(AgentCompletionSource.APP_VISIBLE, (events.last() as AgentTraceEvent.Finished).source)
+            assertTrue(events.none { it is AgentTraceEvent.Thinking })
+        }
+        for (goal in listOf("Don't open YouTube", "Open YouTube and search for cats",
+            "افتح اليوتيوب وابحث عن أحمد", "لا تفتح يوتيوب", "Open YouTube Music", "Open YouTube settings")) {
+            assertNull(FastIntentRouter.select(goal, true, false))
+        }
+        assertTrue(FastIntentRouter.requiresExactPackage("com.google.android.youtube"))
+        assertTrue(FastIntentRouter.requiresExactPackage("com.android.settings"))
+        assertTrue(FastIntentRouter.requiresExactPackage("com.whatsapp"))
+        assertFalse(FastIntentRouter.requiresExactPackage("youtube"))
+    }
+
     @Test fun whatsappAlreadyVisibleStillHonorsSensitiveScreenGuard() {
         val events = mutableListOf<AgentTraceEvent>()
         AgentOrchestrator(
