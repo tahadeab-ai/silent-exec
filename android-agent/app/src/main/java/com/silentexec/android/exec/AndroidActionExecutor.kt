@@ -417,7 +417,7 @@ class AndroidActionExecutor(
             }?.let { intent.setClassName(it.packageName, it.name) }
         } else pm.getLaunchIntentForPackage(target.trim())
         // 2. Fuzzy match application label
-        if (launchIntent == null && targetNorm !in setOf("com.whatsapp", FastIntent.ANDROID_SETTINGS.packageName)) {
+        if (launchIntent == null && !FastIntentRouter.requiresExactPackage(targetNorm)) {
             val match = resolveInfos.firstOrNull { ri ->
                 val label = ri.loadLabel(pm).toString().lowercase()
                 label == targetNorm || label.contains(targetNorm) || targetNorm.contains(label)
@@ -434,7 +434,7 @@ class AndroidActionExecutor(
             if (expectedPackage.isNullOrBlank()) {
                 return AndroidExecutionResult.Error("open_android_app", "Launch intent did not resolve to an explicit package")
             }
-            if (targetNorm in setOf(FastIntent.ANDROID_SETTINGS.packageName, FastIntent.WHATSAPP.packageName) && expectedPackage != targetNorm) {
+            if (FastIntentRouter.requiresExactPackage(targetNorm) && expectedPackage != targetNorm) {
                 return AndroidExecutionResult.Error("open_android_app", "Application resolved to a different package")
             }
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

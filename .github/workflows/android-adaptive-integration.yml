@@ -208,10 +208,17 @@ jobs:
             service_enabled_after_instrumentation_start service_bound_in_target_process \
             english_compound_preview_without_model english_compound_missing_exact_package_without_model \
             arabic_compound_preview_without_model arabic_compound_missing_exact_package_without_model
+          # The disposable Google APIs image may include YouTube. Test only
+          # its unavailable state without opening or contacting a third-party app.
+          if adb shell pm path com.google.android.youtube | grep -q '^package:'; then
+            adb shell pm disable-user --user 0 com.google.android.youtube
+            adb shell pm list packages -d | tr -d '\r' | grep -Fx 'package:com.google.android.youtube'
+          fi
           run_admission_fixture exact-launch settingsFastPathFixture com.silentexec.android.SettingsFastPathFixtureTest settings_fast_path \
             service_enabled_after_instrumentation_start service_bound_in_target_process preview_no_launch_no_model \
             english_settings_visible_no_model arabic_settings_visible_no_model whatsapp_preview_no_launch_no_model \
-            english_missing_whatsapp_no_model arabic_missing_whatsapp_no_model
+            english_missing_whatsapp_no_model arabic_missing_whatsapp_no_model \
+            youtube_preview_no_launch_no_model english_unavailable_youtube_no_model arabic_unavailable_youtube_no_model
           test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
           test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0
           run_admission_fixture local-speech localSpeechCapabilityFixture com.silentexec.android.voice.LocalSpeechCapabilityFixtureTest local_speech_capability \

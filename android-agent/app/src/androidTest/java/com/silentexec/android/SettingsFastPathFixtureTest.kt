@@ -184,6 +184,22 @@ class SettingsFastPathFixtureTest {
             runGoal("افتح واتساب", true, ExecutionMode.INTERACTIVE, null)
             assertEquals(context.packageName, foreground())
             mark("arabic_missing_whatsapp_no_model")
+            // The hosted Google APIs image may include YouTube. The CI
+            // runner disables that stock app on the disposable emulator.
+            // Refuse to dispatch if the package is actually launchable.
+            val youtubePresent = shell("pm path com.google.android.youtube").contains("package:")
+            val youtubeDisabled = shell("pm list packages -d").lineSequence()
+                .any { it.trim() == "package:com.google.android.youtube" }
+            assertTrue("YouTube must be absent or disabled in the offline fixture", !youtubePresent || youtubeDisabled)
+            runGoal("Open YouTube", false, ExecutionMode.DRY_RUN, AgentCompletionSource.LAUNCH_PREVIEW)
+            assertEquals(context.packageName, foreground())
+            mark("youtube_preview_no_launch_no_model")
+            runGoal("Open YouTube", false, ExecutionMode.INTERACTIVE, null)
+            assertEquals(context.packageName, foreground())
+            mark("english_unavailable_youtube_no_model")
+            runGoal("افتح اليوتيوب", true, ExecutionMode.INTERACTIVE, null)
+            assertEquals(context.packageName, foreground())
+            mark("arabic_unavailable_youtube_no_model")
         } finally {
             if (serviceModified) {
                 shell("settings delete secure enabled_accessibility_services")
