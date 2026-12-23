@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="qa_semantic_search" type="id" />
+    <item name="qa_semantic_input" type="id" />
+    <item name="qa_semantic_duplicate" type="id" />
+</resources>
