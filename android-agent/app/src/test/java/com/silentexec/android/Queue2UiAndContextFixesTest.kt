@@ -200,8 +200,15 @@ class Queue2UiAndContextFixesTest {
         assertEquals(16384, engine.configuredContextSize)
         assertEquals(4096, engine.activeRuntimeCtx)
 
-        // After Agent finishes, Chat's 16K context is restored automatically
-        engine.restoreChatContextAfterAgent()
+        // A no-fit RAM failure leaves the request pending; a later Chat retry
+        // reconciles it instead of treating the smaller Agent state as restored.
+        assertFalse(engine.restoreChatContextAfterAgent { requested, _ ->
+            assertEquals(16384, requested)
+            Result.failure(IllegalStateException("Synthetic no-fit RAM"))
+        })
+        assertEquals(4096, engine.activeRuntimeCtx)
+        assertEquals(16384, engine.configuredContextSize)
+        assertTrue(engine.restoreChatContextAfterAgent())
         assertEquals(16384, engine.configuredContextSize)
         assertEquals(16384, engine.activeRuntimeCtx)
 

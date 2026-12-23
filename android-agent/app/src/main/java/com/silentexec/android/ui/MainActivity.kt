@@ -654,20 +654,26 @@ class MainActivity : AppCompatActivity() {
             return false
         }
 
+        val modelFreeResume = resumedTask?.modelFree == true
+        val localFastEnabled = settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE
+        val ordinaryResume = resumedTask != null && !modelFreeResume
+        val fastIntent = FastIntentRouter.select(clean, localFastEnabled, ordinaryResume)
+        val deterministicSearch = WhatsAppSearchPlanner.parse(clean, localFastEnabled, ordinaryResume) != null
+        val usesDeterministic = fastIntent != null || deterministicSearch
+        if (modelFreeResume && !usesDeterministic) {
+            val notice = if (uiState.isArabic) {
+                "هذه المهمة محلية دون نموذج. فعّل المسار السريع ووضع عدم الاتصال لاستئنافها."
+            } else "This model-free task requires Offline mode and Fast Path to resume."
+            Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
+            return false
+        }
+
         uiState.composerText = ""
         uiState.isRunning = true
         uiState.runningSessionId = chatState.activeSessionId
         uiState.planSteps.clear()
         uiState.traceItems.add(TraceItem.UserGoal(text = clean))
 
-        val fastIntent = FastIntentRouter.select(
-            clean, settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE,
-            resumedTask != null
-        )
-        val deterministicSearch = WhatsAppSearchPlanner.parse(clean,
-            settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE,
-            resumedTask != null) != null
-        val usesDeterministic = fastIntent != null || deterministicSearch
         val currentRuntime = if (usesDeterministic) null else activeRuntimeEngine()
         val engine = AgentOrchestrator(
             settings = settings,
@@ -743,11 +749,14 @@ class MainActivity : AppCompatActivity() {
                 )
                 if (!ran) reportUnavailable()
             } finally {
-                if (usesLocalModel && agentStarted) {
-                    llamaEngine.restoreChatContextAfterAgent()
+                if (usesLocalModel && agentStarted && currentRuntime?.runtimeType == ModelRuntimeType.LLAMA_CPP) {
+                    val restoredChatContext = llamaEngine.restoreChatContextAfterAgent()
                     mainHandler.post {
                         if (activeEngine == null || activeEngine === engine) {
                             chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
+                            if (!restoredChatContext) chatState.contextWarning = if (uiState.isArabic) {
+                                "تعذر استعادة سياق المحادثة؛ ستتم إعادة المحاولة عند إرسال رسالة."
+                            } else "Chat context could not be restored; it will be retried on the next message."
                         }
                     }
                 }
@@ -1179,7 +1188,9 @@ class MainActivity : AppCompatActivity() {
             }
             return res.isSuccess
         } else {
-            if (llamaEngine.isLoadedFor(file)) return true
+            if (llamaEngine.isLoadedFor(file)) {
+                return !publishChatUi || llamaEngine.restoreChatContextAfterAgent()
+            }
             liteRtLmRuntime.unload()
             llamaEngine.setModelFile(file)
             val validationError = llamaEngine.validateModelFile(file)
@@ -1198,7 +1209,8 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
-            return res.isSuccess && llamaEngine.isLoadedFor(file)
+            return res.isSuccess && llamaEngine.isLoadedFor(file) &&
+                (!publishChatUi || llamaEngine.restoreChatContextAfterAgent())
         }
     }
 
@@ -1787,7 +1799,7 @@ class MainActivity : AppCompatActivity() {
             .map { (if (it.role == ChatRole.USER) "user" else "assistant") to it.content }
 
         val araReasonChat = activeRuntime.runtimeType == ModelRuntimeType.LLAMA_CPP && isAraReasonChatSelected()
-        val araReasonPath = if (araReasonChat) {
+        val expectedModelPath = if (activeRuntime.runtimeType == ModelRuntimeType.LLAMA_CPP) {
             OnDeviceLlamaEngine.resolveCanonicalModelFile(this, settings.activeModelFile).absolutePath
         } else {
             null
@@ -1946,6 +1958,7 @@ class MainActivity : AppCompatActivity() {
                     isCancelled = { chatCancelled.get() }
                 )
             } else {
+                val expectedModelGeneration = expectedModelPath?.let { llamaEngine.nativeGetLoadedModelGeneration(it) } ?: 0L
                 val activeCtx = llamaEngine.getActiveContextSize().coerceAtLeast(2048)
                 val modelMaxCtx = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
                 mainHandler.post {
@@ -1958,7 +1971,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     PromptFormatter.detectFamily(
                         embeddedTemplate = llamaEngine.getEmbeddedChatTemplate(),
-                        modelNameOrPath = llamaEngine.getConfiguredModelName()
+                        modelNameOrPath = selectedModelFile
                     )
                 }
                 val prompt = PromptFormatter.buildMultiTurnPromptForFamily(
@@ -1974,7 +1987,8 @@ class MainActivity : AppCompatActivity() {
                     maxTokens = maxOut,
                     temperature = temperature,
                     expectAraReason = araReasonChat,
-                    expectedAraReasonPath = araReasonPath,
+                    expectedModelPath = expectedModelPath,
+                    expectedModelGeneration = expectedModelGeneration,
                     onToken = { tok -> handleStreamToken(tok) }
                 )
             }

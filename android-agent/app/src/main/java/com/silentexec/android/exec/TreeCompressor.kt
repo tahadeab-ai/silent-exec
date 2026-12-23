@@ -163,14 +163,7 @@ object TreeCompressor {
 
             val ownLabel = bestLabel(node)
             val childLabels = foldedLabels[node.id].orEmpty()
-            val combinedLabel = buildList {
-                if (ownLabel.isNotBlank()) add(ownLabel)
-                for (cl in childLabels) {
-                    if (cl != ownLabel && none { it.equals(cl, ignoreCase = true) }) {
-                        add(cl)
-                    }
-                }
-            }.joinToString(" | ")
+            val combinedLabel = combineLabels(ownLabel, childLabels)
 
             if (!node.isActionable && combinedLabel.isBlank()) continue
 
@@ -238,9 +231,18 @@ object TreeCompressor {
         return compressLines(snapshots, goal, viewportHeight)
     }
 
-    private fun bestLabel(node: UiNodeSnapshot): String {
-        val t = node.text.trim()
-        val d = node.contentDescription.trim()
+    private fun bestLabel(node: UiNodeSnapshot): String = ownLabel(node.text, node.contentDescription)
+
+    internal fun combineLabels(own: String, children: Iterable<String>): String = buildList {
+        if (own.isNotBlank()) add(own)
+        for (child in children) {
+            if (child.isNotBlank() && child != own && none { it.equals(child, ignoreCase = true) }) add(child)
+        }
+    }.joinToString(" | ")
+
+    internal fun ownLabel(text: String, description: String): String {
+        val t = text.trim()
+        val d = description.trim()
         return when {
             t.isNotBlank() && d.isNotBlank() && !t.equals(d, ignoreCase = true) -> "$t ($d)"
             t.isNotBlank() -> t

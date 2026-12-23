@@ -29,7 +29,8 @@ static std::vector<llama_token> g_cached_tokens;
 static std::string g_last_error;
 // Protected by g_llama_mutex, like the loaded model itself.
 static bool g_loaded_ara_reason = false;
-static std::string g_loaded_ara_reason_path;
+static std::string g_loaded_model_path;
+static jlong g_loaded_model_generation = 0;
 
 static void clear_kv_cache_locked() {
     g_cached_tokens.clear();
@@ -44,7 +45,7 @@ static void clear_kv_cache_locked() {
 static void release_llama_state_locked() {
     g_is_loaded.store(false);
     g_loaded_ara_reason = false;
-    g_loaded_ara_reason_path.clear();
+    g_loaded_model_path.clear();
     g_active_ctx.store(0);
     if (g_ctx != nullptr) {
         clear_kv_cache_locked();
@@ -191,7 +192,8 @@ static jboolean load_model_internal(
     const uint32_t loaded_ctx = llama_n_ctx(g_ctx);
     g_active_ctx.store(static_cast<int>(loaded_ctx));
     g_loaded_ara_reason = ara_reason == JNI_TRUE;
-    if (g_loaded_ara_reason) g_loaded_ara_reason_path = path_str;
+    g_loaded_model_path = path_str;
+    ++g_loaded_model_generation;
     g_is_loaded.store(true);
     LOGI("Model loaded successfully (n_ctx=%u, n_batch=256, n_threads=%d, kv_mode=%d)",
          loaded_ctx, safe_threads, kv_quant_mode);
@@ -821,6 +823,19 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStream(
     return to_jbyte_array(env, result);
 }
 
+JNIEXPORT jlong JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGetLoadedModelGeneration(
+    JNIEnv* env, jobject /* this */, jstring expected_model_path
+) {
+    if (env == nullptr || expected_model_path == nullptr) return 0;
+    const char* path = env->GetStringUTFChars(expected_model_path, nullptr);
+    if (path == nullptr) return 0;
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
+    const bool matches = g_model != nullptr && g_loaded_model_path == path;
+    env->ReleaseStringUTFChars(expected_model_path, path);
+    return matches ? g_loaded_model_generation : 0;
+}
+
 JNIEXPORT jbyteArray JNICALL
 Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp(
     JNIEnv* env,
@@ -830,7 +845,8 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp
     jint max_tokens,
     jfloat temperature,
     jint ara_reason_mode,
-    jstring expected_ara_reason_path,
+    jstring expected_model_path,
+    jlong expected_model_generation,
     jobject callback
 ) {
     if (env == nullptr) {
@@ -857,14 +873,13 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp
     }
 
     std::lock_guard<std::mutex> lock(g_llama_mutex);
-    // A shared Ara profile does not make two files interchangeable. Check the
-    // requested file with the same lock held for generation.
-    if (expected_ara_reason_path != nullptr) {
-        const char* path = env->GetStringUTFChars(expected_ara_reason_path, nullptr);
+    // Bind the prompt to the exact native load observed before formatting.
+    if (expected_model_path != nullptr) {
+        const char* path = env->GetStringUTFChars(expected_model_path, nullptr);
         if (path == nullptr) return nullptr;
-        const bool matches = g_model != nullptr && g_loaded_ara_reason &&
-                             g_loaded_ara_reason_path == path;
-        env->ReleaseStringUTFChars(expected_ara_reason_path, path);
+        const bool matches = g_model != nullptr && g_loaded_model_path == path &&
+                             expected_model_generation > 0 && g_loaded_model_generation == expected_model_generation;
+        env->ReleaseStringUTFChars(expected_model_path, path);
         if (!matches) {
             return to_jbyte_array(env, "{\"error\":\"The local chat model changed. Retry the message.\"}");
         }

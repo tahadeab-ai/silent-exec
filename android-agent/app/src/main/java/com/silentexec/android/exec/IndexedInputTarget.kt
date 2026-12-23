@@ -27,14 +27,7 @@ internal object IndexedInputTarget {
         if (bounds.width() <= 0 || bounds.height() <= 0 ||
             bounds.centerX() != target.centerX || bounds.centerY() != target.centerY) return false
         if (!checkLabel) return true
-        val text = node.text?.toString()?.trim().orEmpty()
-        val desc = node.contentDescription?.toString()?.trim().orEmpty()
-        val label = when {
-            text.isNotBlank() && desc.isNotBlank() && !text.equals(desc, ignoreCase = true) -> "$text ($desc)"
-            text.isNotBlank() -> text
-            else -> desc
-        }
-        // Folded labels without a direct match are ambiguous: ask for a fresh target.
+        val label = IndexedDispatchLabel.read(node, planned) ?: return false
         return label == target.label
     }
 

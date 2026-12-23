@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -197,11 +198,12 @@ class VoiceController(
         stopListening()
         val clean = stripMarkdownForSpeech(rawText)
         if (clean.isBlank() || !ttsReady) {
+            if (clean.isNotBlank()) reportLocalVoiceUnavailable(detectLocale(clean))
             if (state.phase == VoicePhase.PAUSED_GENERATING) state.phase = VoicePhase.IDLE
             return
         }
-        val engine = tts ?: return
         val locale = detectLocale(clean)
+        val engine = tts ?: run { reportLocalVoiceUnavailable(locale); return }
         val voiceSelected = runCatching {
             val voices = engine.voices.orEmpty()
             val selected = LocalSpeechRuntime.selectVoice(
@@ -219,16 +221,25 @@ class VoiceController(
         if (!voiceSelected) {
             stopSpeaking()
             if (state.phase == VoicePhase.PAUSED_GENERATING) state.phase = VoicePhase.IDLE
-            state.errorMessage = if (locale.language == "ar") "لا يوجد صوت محلي متاح لهذه اللغة."
-                else "No installed offline voice is available for this language."
+            reportLocalVoiceUnavailable(locale)
             return
         }
+        state.errorMessage = null
         engine.setSpeechRate(state.speechRate.coerceIn(0.75f, 1.75f))
         val utteranceId = playback.start()
         state.phase = VoicePhase.SPEAKING
         val queued = runCatching { engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, utteranceId) }
             .getOrDefault(TextToSpeech.ERROR)
         if (queued != TextToSpeech.SUCCESS) finishPlaybackOnMain(utteranceId)
+    }
+
+    private fun reportLocalVoiceUnavailable(locale: Locale) {
+        val message = if (locale.language == "ar") "لا يوجد صوت محلي متاح لهذه اللغة."
+            else "No installed offline voice is available for this language."
+        state.errorMessage = message
+        if (!state.isOverlayOpen) mainHandler.post {
+            Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun finishPlaybackOnMain(utteranceId: String?) {

@@ -88,8 +88,9 @@ internal object WhatsAppSearchPlanner {
         val allElements = window.elements
         val compact = TreeCompressor.compressElementsForAgent(allElements).nodeMap
 
-        if (phase == Phase.ENTER_QUERY) {
-            val matches = allElements.filter { it.isEditable && it.resourceId in searchFields }
+        val visibleFields = allElements.filter { it.isEditable && it.resourceId in searchFields }
+        if (phase == Phase.ENTER_QUERY || visibleFields.isNotEmpty()) {
+            val matches = visibleFields
             if (matches.size != 1) return Decision.Stop("Unique search field unavailable")
             val matching = compact.entries.filter { (_, el) -> el.isEditable && el.resourceId == matches.single().resourceId }
             val id = matching.singleOrNull()?.key

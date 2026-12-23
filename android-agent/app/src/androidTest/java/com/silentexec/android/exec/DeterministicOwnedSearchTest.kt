@@ -118,7 +118,7 @@ class DeterministicOwnedSearchTest {
                     if (!complete || current.windowId != window.id || current.packageName?.toString() != ctx.packageName ||
                         launched.resources.configuration.orientation != orientation) return@runOnMainSync
                     val physicalElements = TreeCompressor.compress(nodes, maxElements = TreeCompressor.MAX_AGENT_ELEMENTS)
-                    val physical = IndexedPlanningWindow(ctx.packageName, window.id, orientation, physicalElements)
+                    val physical = IndexedPlanningWindow(ctx.packageName, window.id, orientation, physicalElements, foldChildLabels = false)
                     val logical = physicalElements.map {
                         val id = when (it.resourceId) {
                             searchId -> "$logicalPackage:id/menuitem_search"
@@ -131,7 +131,7 @@ class DeterministicOwnedSearchTest {
                     val observation = ScreenObservation(logicalPackage, logical.map { it.formatUltraCompact() },
                         indexedTargets = logical.map { it.index }.toSet(),
                         clickableTargets = logical.filter { it.isClickable }.map { it.index }.toSet(),
-                        planningWindow = IndexedPlanningWindow(logicalPackage, window.id, orientation, logical),
+                        planningWindow = IndexedPlanningWindow(logicalPackage, window.id, orientation, logical, foldChildLabels = false),
                         editableTargets = logical.filter { it.isEditable }.map { it.index }.toSet())
                     result = Bound(physical, observation)
                 }
@@ -296,6 +296,75 @@ class DeterministicOwnedSearchTest {
                         }
                     }
                 }
+
+                // A real actionable parent without its own text must retain the
+                // child's planning label. A changed child must not replay the old index.
+                val foldedClicks = AtomicInteger()
+                lateinit var child: TextView
+                inst.runOnMainSync {
+                    val container = LinearLayout(launched).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutDirection = if (arabic) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                    }
+                    child = TextView(launched).apply {
+                        text = searchLabel
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                    }
+                    val parent = LinearLayout(launched).apply {
+                        id = R.id.qa_semantic_search
+                        orientation = LinearLayout.VERTICAL
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                        setOnClickListener { foldedClicks.incrementAndGet() }
+                        addView(child, LinearLayout.LayoutParams(-1, 120))
+                    }
+                    container.addView(parent)
+                    launched.setContentView(container)
+                }
+                fun foldedPlan(expected: String): IndexedPlanningWindow? {
+                    var plan: IndexedPlanningWindow? = null
+                    inst.runOnMainSync {
+                        val root = svc.rootInActiveWindow ?: return@runOnMainSync
+                        if (root.packageName?.toString() != ctx.packageName) return@runOnMainSync
+                        val parent = root.findAccessibilityNodeInfosByViewId(searchId).singleOrNull() ?: return@runOnMainSync
+                        val labelNode = parent.getChild(0) ?: return@runOnMainSync
+                        if (labelNode.text?.toString() != expected || !parent.isClickable ||
+                            labelNode.isClickable || labelNode.isEditable || labelNode.isCheckable || labelNode.isScrollable)
+                            return@runOnMainSync
+                        fun snapshot(n: AccessibilityNodeInfo, id: Int, ancestor: Int): UiNodeSnapshot {
+                            val bounds = Rect().also { n.getBoundsInScreen(it) }
+                            return UiNodeSnapshot(id, ancestor, n.className?.toString().orEmpty(),
+                                n.text?.toString().orEmpty(), n.contentDescription?.toString().orEmpty(),
+                                n.viewIdResourceName.orEmpty(), bounds.left, bounds.top, bounds.right, bounds.bottom,
+                                n.isVisibleToUser, n.isClickable, n.isEditable, n.isScrollable, n.isCheckable)
+                        }
+                        val compressed = TreeCompressor.compress(listOf(snapshot(parent, 1, -1), snapshot(labelNode, 2, 1)))
+                        val element = compressed.singleOrNull { it.resourceId == searchId } ?: return@runOnMainSync
+                        if (element.label != expected) return@runOnMainSync
+                        plan = IndexedPlanningWindow(ctx.packageName, root.windowId,
+                            launched.resources.configuration.orientation, listOf(element))
+                    }
+                    return plan
+                }
+                await("Folded child was not exposed by the fixture") { foldedPlan(searchLabel) != null }
+                val stalePlan = checkNotNull(foldedPlan(searchLabel))
+                val changedLabel = if (arabic) "بحث جديد" else "New search"
+                inst.runOnMainSync { child.text = changedLabel }
+                await("Changed folded label not visible") { foldedPlan(changedLabel) != null }
+                inst.runOnMainSync {
+                    val root = checkNotNull(svc.rootInActiveWindow)
+                    val stale = IndexedClickTarget.click(root, stalePlan, stalePlan.elements.single().index,
+                        { svc.rootInActiveWindow }, { launched.resources.configuration.orientation })
+                    check(stale !is UiClickOutcome.Dispatched && foldedClicks.get() == 0)
+                }
+                val newPlan = checkNotNull(foldedPlan(changedLabel))
+                inst.runOnMainSync {
+                    val root = checkNotNull(svc.rootInActiveWindow)
+                    val fresh = IndexedClickTarget.click(root, newPlan, newPlan.elements.single().index,
+                        { svc.rootInActiveWindow }, { launched.resources.configuration.orientation })
+                    check(fresh is UiClickOutcome.Dispatched)
+                }
+                await("Folded indexed click not dispatched to parent") { foldedClicks.get() == 1 }
+                mark("${locale}_folded_parent_revalidated")
             }
             check(connectivity.activeNetwork == null)
             mark("owned_only_offline_no_model_callback")

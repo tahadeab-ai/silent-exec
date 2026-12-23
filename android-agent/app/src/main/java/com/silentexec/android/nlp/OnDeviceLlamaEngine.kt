@@ -246,13 +246,15 @@ class OnDeviceLlamaEngine(
         maxTokens: Int,
         callback: TokenCallback?
     ): ByteArray
+    external fun nativeGetLoadedModelGeneration(expectedModelPath: String): Long
     external fun nativeGenerateStreamWithTemp(
         prompt: String,
         grammarText: String,
         maxTokens: Int,
         temperature: Float,
         araReasonMode: Int,
-        expectedAraReasonPath: String?,
+        expectedModelPath: String?,
+        expectedModelGeneration: Long,
         callback: TokenCallback?
     ): ByteArray
 
@@ -399,10 +401,11 @@ class OnDeviceLlamaEngine(
     @Synchronized
     fun reloadContextConfig(nCtx: Int, kvQuant: KvCacheQuant): Result<Pair<Int, String?>> = runCatching {
         val requested = nCtx.coerceIn(512, 262144)
-        val (safeCtx, warning) = clampContextForAvailableRam(requested, kvQuant)
-        if (safeCtx == null) throw IllegalStateException(checkNotNull(warning))
         configuredContextSize = requested
         configuredKvQuant = kvQuant
+        if (savedChatContextBeforeAgent != null) savedChatContextBeforeAgent = requested
+        val (safeCtx, warning) = clampContextForAvailableRam(requested, kvQuant)
+        if (safeCtx == null) throw IllegalStateException(checkNotNull(warning))
         val activeFile = configuredModelFile
         if (activeFile == null) {
             activeRuntimeCtx = safeCtx
@@ -451,13 +454,20 @@ class OnDeviceLlamaEngine(
     /**
      * Restores Chat's `n_ctx` automatically after an Agent run finishes.
      */
+    fun restoreChatContextAfterAgent(): Boolean = restoreChatContextAfterAgent(::reloadContextConfig)
+
     @Synchronized
-    fun restoreChatContextAfterAgent() {
-        val targetChatCtx = savedChatContextBeforeAgent ?: configuredContextSize
-        savedChatContextBeforeAgent = null
-        if (activeRuntimeCtx != targetChatCtx || (isLoaded() && getActiveContextSize() != targetChatCtx)) {
-            reloadContextConfig(targetChatCtx, configuredKvQuant)
+    internal fun restoreChatContextAfterAgent(
+        restore: (Int, KvCacheQuant) -> Result<Pair<Int, String?>>
+    ): Boolean {
+        val targetChatCtx = savedChatContextBeforeAgent ?: return true
+        val result = restore(targetChatCtx, configuredKvQuant)
+        if (result.isSuccess) {
+            savedChatContextBeforeAgent = null
+            return true
         }
+        CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Chat context restore pending")
+        return false
     }
 
     /**
@@ -494,12 +504,12 @@ class OnDeviceLlamaEngine(
             CrashDiagnosticStore.recordEvent("LLAMA_CTX_CLAMP", warn)
         }
         val targetStamp = GgufFileStamp.read(modelFile) ?: return false
+        if (updateContextRequest) configuredContextSize = nCtx.coerceIn(512, 262144)
         if (isLoaded() && loadedFileStamp == targetStamp && getActiveContextSize() == safeCtx && loadedKvRequest == kvQuant) {
             return true
         }
         configuredModelFile = modelFile
         configuredThreads = threads
-        if (updateContextRequest) configuredContextSize = safeCtx
         activeRuntimeCtx = safeCtx
         configuredKvQuant = kvQuant
         CrashDiagnosticStore.updateRuntimeSnapshot(activeModel = modelFile.name)
@@ -764,11 +774,13 @@ class OnDeviceLlamaEngine(
         maxTokens: Int = 2048,
         temperature: Float = 0.7f,
         expectAraReason: Boolean? = null,
-        expectedAraReasonPath: String? = null,
+        expectedModelPath: String? = null,
+        expectedModelGeneration: Long = 0,
         onToken: (String) -> Unit
     ): Result<String> {
         return runCatching {
-            ensureLoadedBlocking()
+            if (expectedModelPath == null) ensureLoadedBlocking()
+            else check(expectedModelGeneration > 0) { "The local chat model changed. Retry the message." }
             checkAvailableRamOrThrow()
 
             val effectiveMaxTokens = resolveChatMaxTokens(maxTokens)
@@ -789,7 +801,8 @@ class OnDeviceLlamaEngine(
                         false -> 0
                         null -> -1
                     },
-                    expectedAraReasonPath = expectedAraReasonPath,
+                    expectedModelPath = expectedModelPath,
+                    expectedModelGeneration = expectedModelGeneration,
                     callback = TokenCallback { tokBytes ->
                         val decoded = String(tokBytes, Charsets.UTF_8)
                         if (decoded.isNotEmpty()) {

@@ -67,10 +67,20 @@ jobs:
           for workflow in android-ci.yml android-emulator-smoke.yml; do
             runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
               -f head_sha="$commit" -f branch=main -F per_page=20)"
-            conclusion="$(jq -r '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")] | first | .conclusion // ""' <<< "$runs")"
-            if [[ "$conclusion" != success ]]; then
-              echo "The latest $workflow check on main must pass for $commit." >&2
+            eligible='[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")]'
+            if [[ "$workflow" == android-emulator-smoke.yml ]]; then
+              eligible+=' | map(select(.display_title == "Android core emulator suite"))'
+            fi
+            latest="$(jq -c "$eligible | first // {}" <<< "$runs")"
+            if [[ "$(jq -r '.conclusion // ""' <<< "$latest")" != success ]]; then
+              echo "The latest required $workflow check on main must pass for $commit." >&2
               exit 1
+            fi
+            if [[ "$workflow" == android-emulator-smoke.yml ]]; then
+              run_id="$(jq -er '.id' <<< "$latest")"
+              jobs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs" -F per_page=100)"
+              jq -e '[.jobs[] | select(.conclusion == "success") | .steps[] | select(.name == "Core emulator suite verified" and .conclusion == "success" and .status == "completed")] | length == 1' <<< "$jobs" >/dev/null ||
+                { echo "Required core emulator completion step missing for $commit." >&2; exit 1; }
             fi
           done
 

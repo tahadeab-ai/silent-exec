@@ -55,6 +55,17 @@ class WarmGgufSwitchFixtureTest {
             prepare(a).getOrThrow()
             assertTrue(runtime.isLoadedFor(a) && runtime.nativeGetModelTrainCtx() > 0)
             evidence("native_a_loaded")
+            val firstGeneration = runtime.nativeGetLoadedModelGeneration(a.absolutePath)
+            assertTrue(firstGeneration > 0L)
+            fun rejects(path: File, generation: Long) {
+                var tokens = 0
+                val output = String(runtime.nativeGenerateStreamWithTemp(
+                    "Synthetic fixture", "", 1, 0f, 0, path.absolutePath, generation,
+                    OnDeviceLlamaEngine.TokenCallback { tokens++ }
+                ), Charsets.UTF_8)
+                assertTrue(output.contains("The local chat model changed"))
+                assertEquals(0, tokens)
+            }
 
             val ctx = runtime.getActiveContextSize()
             assertEquals(KvCacheQuant.FP16, runtime.loadedKvRequest)
@@ -66,6 +77,9 @@ class WarmGgufSwitchFixtureTest {
             // ultimately selected inside llama.cpp after any native fallback.
             assertEquals(KvCacheQuant.Q8_0, runtime.loadedKvRequest)
             evidence("same_context_kv_request_reloaded")
+            assertTrue(runtime.nativeGetLoadedModelGeneration(a.absolutePath) != firstGeneration)
+            rejects(a, firstGeneration)
+            evidence("same_path_stale_generation_rejected")
 
             val chatCtx = 6144
             val (chatReloadCtx, _) = runtime.reloadContextConfig(chatCtx, KvCacheQuant.Q8_0).getOrThrow()
@@ -75,7 +89,7 @@ class WarmGgufSwitchFixtureTest {
             assertTrue(runtime.isLoadedFor(a))
             assertEquals(4096, runtime.getActiveContextSize())
             assertEquals(chatCtx, runtime.configuredContextSize)
-            runtime.restoreChatContextAfterAgent()
+            assertTrue(runtime.restoreChatContextAfterAgent())
             assertTrue(runtime.isLoadedFor(a))
             assertEquals(chatCtx, runtime.getActiveContextSize())
             assertEquals(chatCtx, runtime.configuredContextSize)
@@ -94,6 +108,10 @@ class WarmGgufSwitchFixtureTest {
             assertTrue(runtime.isLoadedFor(b) && runtime.nativeGetModelTrainCtx() > 0)
             assertFalse("Previous model must no longer count as ready", runtime.isLoadedFor(a))
             evidence("native_b_loaded")
+            assertEquals(0L, runtime.nativeGetLoadedModelGeneration(a.absolutePath))
+            assertTrue(runtime.nativeGetLoadedModelGeneration(b.absolutePath) > firstGeneration)
+            rejects(a, firstGeneration)
+            evidence("replaced_model_generation_rejected")
         } finally {
             runtime.unload()
         }

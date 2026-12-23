@@ -20,6 +20,7 @@ import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.InferenceEngine
 import com.silentexec.android.nlp.ModelRuntimeEngine
+import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PlanOrAction
 import com.silentexec.android.nlp.PromptFormatter
@@ -198,21 +199,27 @@ class AgentOrchestrator(
         onEvent(AgentTraceEvent.Started(cleanGoal))
 
         val direct = fastIntent?.takeIf {
-            FastIntentRouter.select(cleanGoal, enabled = true, resumed = resumedCheckpoint != null) == it
+            FastIntentRouter.select(cleanGoal, enabled = true, resumed = resumedCheckpoint != null && !resumedCheckpoint.modelFree) == it
         }
         if (fastIntent != null && direct == null) {
             onEvent(AgentTraceEvent.Failed("Invalid deterministic route; no action dispatched."))
             return
         }
 
-        val deterministicName = WhatsAppSearchPlanner.parse(cleanGoal, deterministicSearchEnabled, resumedCheckpoint != null)
+        val deterministicName = WhatsAppSearchPlanner.parse(cleanGoal, deterministicSearchEnabled, resumedCheckpoint != null && !resumedCheckpoint.modelFree)
         var deterministicPhase = WhatsAppSearchPlanner.Phase.ENTER_APP
+        if (resumedCheckpoint?.modelFree == true &&
+            (settings.inferenceSource != InferenceSource.OFFLINE || (direct == null && deterministicName == null))) {
+            onEvent(AgentTraceEvent.Failed("Model-free checkpoint requires its local deterministic route."))
+            return
+        }
         if (direct != null && deterministicName != null) {
             onEvent(AgentTraceEvent.Failed("Ambiguous deterministic routes; no action dispatched."))
             return
         }
         // Neither deterministic route needs model preparation.
-        if (direct == null && deterministicName == null && settings.inferenceSource == InferenceSource.OFFLINE) {
+        if (direct == null && deterministicName == null && settings.inferenceSource == InferenceSource.OFFLINE &&
+            runtimeEngine?.runtimeType != ModelRuntimeType.LITERT_LM) {
             llamaEngine?.ensureAgentContext4K()
         }
 
@@ -527,7 +534,8 @@ class AgentOrchestrator(
                         goal = cleanGoal,
                         workingMemory = workingMemory,
                         stepHistory = stepHistory.toList(),
-                        checkpointId = java.util.UUID.randomUUID().toString()
+                        checkpointId = java.util.UUID.randomUUID().toString(),
+                        modelFree = direct != null || deterministicName != null
                     )
                     TaskStateStore.save(ctx, checkpoint)
                     ownedCheckpoint = checkpoint

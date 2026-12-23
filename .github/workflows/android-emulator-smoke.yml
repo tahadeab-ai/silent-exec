@@ -1,4 +1,5 @@
 name: Android Emulator Smoke
+run-name: ${{ inputs.warm_gguf == true && 'Android warm GGUF only' || 'Android core emulator suite' }}
 
 on:
   push:
@@ -424,7 +425,7 @@ jobs:
               -e class com.silentexec.android.WarmGgufSwitchFixtureTest "$instrumentation" \
               | tr -d '\r' | tee "$report"
             grep -Fx 'OK (1 test)' "$report"
-            for stage in native_a_loaded missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded; do
+            for stage in native_a_loaded same_path_stale_generation_rejected missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded replaced_model_generation_rejected; do
               grep -Fx "INSTRUMENTATION_STATUS: warm_gguf=$stage" "$report"
             done
             assert_screen_control_off
@@ -765,3 +766,8 @@ jobs:
           path: ${{ runner.temp }}/silentexec-ui-evidence/*.png
           if-no-files-found: error
           retention-days: 7
+
+
+      - name: Core emulator suite verified
+        if: ${{ inputs.warm_gguf != true }}
+        run: echo "All core emulator assertions and evidence steps completed."

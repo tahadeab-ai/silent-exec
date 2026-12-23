@@ -11,7 +11,8 @@ data class PersistedTaskState(
     val workingMemory: AgentWorkingMemory,
     val stepHistory: List<String> = emptyList(),
     val updatedAtMs: Long = System.currentTimeMillis(),
-    val checkpointId: String? = null
+    val checkpointId: String? = null,
+    val modelFree: Boolean = false
 ) {
     fun isSameCheckpoint(other: PersistedTaskState?): Boolean =
         if (checkpointId != null) checkpointId == other?.checkpointId else this == other
