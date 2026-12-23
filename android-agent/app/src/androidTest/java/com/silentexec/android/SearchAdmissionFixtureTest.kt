@@ -91,6 +91,23 @@ class SearchAdmissionFixtureTest {
             assertTrue(TaskStateStore.clearIfCurrent(context, local))
             assertFalse(prefs.contains(localKey))
             assertNull(TaskStateStore.load(context))
+
+            // Reproduce SharedPreferences' memory-first failure semantics:
+            // the injected adapter applies the editor but reports failure.
+            // Subsequent production reads must not offer this checkpoint.
+            assertTrue(prefs.edit().putString(legacyKey, schema.encodeToString(local)).commit())
+            assertNull(TaskStateStore.loadFromPreferences(prefs) { editor ->
+                assertTrue(editor.commit())
+                false
+            })
+            assertFalse(prefs.contains(legacyKey))
+            assertTrue(prefs.contains(localKey))
+            assertNull("A failed migration must stay blocked in the process", TaskStateStore.load(context))
+            assertFalse(TaskStateStore.clearIfCurrent(context, local))
+            TaskStateStore.save(context, local)
+            assertEquals("An explicit successful save restores resumability", local, TaskStateStore.load(context))
+            assertTrue(TaskStateStore.clearIfCurrent(context, local))
+            assertNull(TaskStateStore.load(context))
         } finally {
             if (old == null) TaskStateStore.clear(context) else TaskStateStore.save(context, old)
         }

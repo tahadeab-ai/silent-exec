@@ -1,6 +1,7 @@
 package com.silentexec.android.core
 
 import android.content.Context
+import android.content.SharedPreferences
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -39,6 +40,11 @@ object TaskStateStore {
     @Volatile
     private var inMemoryFallback: String? = null
 
+    // SharedPreferences updates its process map before attempting disk I/O.
+    // A migration reporting failure must not become resumable on a later read
+    // of that same in-memory value. Accessed under this object's monitor.
+    private var failedLocalMigrationRaw: String? = null
+
     @Synchronized
     fun save(context: Context?, state: PersistedTaskState) {
         val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return
@@ -55,7 +61,7 @@ object TaskStateStore {
             } else {
                 editor.remove(KEY_LOCAL_TASK_V1).putString(KEY_ACTIVE_TASK, encoded)
             }
-            editor.commit()
+            if (editor.commit()) failedLocalMigrationRaw = null
         }
     }
 
@@ -66,7 +72,16 @@ object TaskStateStore {
     fun load(context: Context?): PersistedTaskState? {
         if (context == null) return decode(inMemoryFallback)
         return runCatching {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            loadFromPreferences(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+        }.getOrNull()
+    }
+
+    @Synchronized
+    internal fun loadFromPreferences(
+        prefs: SharedPreferences,
+        commitMigration: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): PersistedTaskState? {
+        return runCatching {
             // Read an atomic snapshot, rather than two independently timed reads.
             val entries = prefs.all
             val legacyRaw = entries[KEY_ACTIVE_TASK] as? String
@@ -77,20 +92,28 @@ object TaskStateStore {
                     // An earlier development build may have used the legacy key
                     // for local-only checkpoints. Migrate without exposing a
                     // transient dual-slot state. Do not resume on failed migration.
-                    val migrated = prefs.edit()
+                    failedLocalMigrationRaw = legacyRaw
+                    val migrated = commitMigration(prefs.edit()
                         .remove(KEY_ACTIVE_TASK)
-                        .putString(KEY_LOCAL_TASK_V1, legacyRaw)
-                        .commit()
-                    return if (migrated) legacy else null
+                        .putString(KEY_LOCAL_TASK_V1, legacyRaw))
+                    if (!migrated) return null
+                    failedLocalMigrationRaw = null
+                    return legacy
                 }
                 // An older build may have saved an ordinary checkpoint while
                 // unaware of our slot. It owns the current state; retire the
                 // dormant local-only checkpoint so it cannot later resurrect.
                 if (entries.containsKey(KEY_LOCAL_TASK_V1)) {
                     if (!prefs.edit().remove(KEY_LOCAL_TASK_V1).commit()) return null
+                    failedLocalMigrationRaw = null
                 }
                 return legacy
             }
+            if (localRaw != null && localRaw == failedLocalMigrationRaw) return null
+            // A legacy build cannot retire this versioned slot after an old
+            // task is both saved and cleared. Such a data-preserving downgrade
+            // is not a supported recovery path; only explicit offline Resume
+            // may consume a local checkpoint after returning to this build.
             decode(localRaw)?.takeIf { it.modelFree }
         }.getOrNull()
     }
@@ -117,7 +140,7 @@ object TaskStateStore {
                 .edit()
                 .remove(KEY_ACTIVE_TASK)
                 .remove(KEY_LOCAL_TASK_V1)
-                .commit()
+                .commit().also { if (it) failedLocalMigrationRaw = null }
         }.getOrDefault(false)
     }
 }
