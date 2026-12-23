@@ -1,0 +1,310 @@
+package com.silentexec.android.exec
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Dialog
+import android.app.UiAutomation
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.Rect
+import android.net.ConnectivityManager
+import android.os.SystemClock
+import android.util.Log
+import android.view.View
+import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.test.platform.app.InstrumentationRegistry
+import com.silentexec.android.R
+import com.silentexec.android.core.ActionType
+import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.ui.MainActivity
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * The test adapter maps only application-owned synthetic resource identities
+ * into the logical search namespace. The actual indexed Android dispatch uses
+ * the original package/window/resource identities, never the logical namespace.
+ * No third-party package is installed, opened, or controlled.
+ */
+class DeterministicOwnedSearchTest {
+    private data class Bound(val physical: IndexedPlanningWindow, val logical: ScreenObservation)
+
+    @Test fun searchRouteDispatchesRealOwnedIndexedActionsWithoutModel() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        check(ctx.packageName == "com.silentexec.android.debug")
+        check(InstrumentationRegistry.getArguments().getString("ownedSearchFixture") == "true")
+        val connectivity = checkNotNull(ctx.getSystemService(ConnectivityManager::class.java))
+        check(connectivity.activeNetwork == null)
+        val auto = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val component = ComponentName(ctx, SilentExecAccessibilityService::class.java)
+        val manager = checkNotNull(ctx.getSystemService(AccessibilityManager::class.java))
+        fun shell(cmd: String) = auto.executeShellCommand(cmd).let {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use { input -> input.readBytes().toString(Charsets.UTF_8).trim() }
+        }
+        val oldServices = shell("settings get secure enabled_accessibility_services")
+        val oldEnabled = shell("settings get secure accessibility_enabled")
+        check(oldServices in listOf("", "null"))
+        check(oldEnabled in listOf("", "null", "0", "1"))
+        fun await(label: String, timeout: Long = 15_000, predicate: () -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + timeout
+            while (SystemClock.uptimeMillis() < deadline) {
+                if (predicate()) return
+                SystemClock.sleep(100)
+            }
+            error(label)
+        }
+        fun mark(value: String) = Log.i("OwnedSearchQA", value)
+        var activity: MainActivity? = null
+        var dialog: Dialog? = null
+        var changed = false
+        try {
+            val launched = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+            activity = launched
+            changed = true
+            shell("settings put secure enabled_accessibility_services ${component.flattenToString()}")
+            shell("settings put secure accessibility_enabled 1")
+            await("Owned accessibility service unavailable", 30_000) {
+                manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
+                    val s = it.resolveInfo?.serviceInfo
+                    s != null && ComponentName(s.packageName, s.name) == component
+                } && SilentExecAccessibilityService.get() != null
+            }
+            val svc = checkNotNull(SilentExecAccessibilityService.get())
+            mark("service_bound")
+            val searchId = ctx.resources.getResourceName(R.id.qa_semantic_search)
+            val inputId = ctx.resources.getResourceName(R.id.qa_semantic_input)
+            val decoyId = ctx.resources.getResourceName(R.id.qa_semantic_duplicate)
+            val ownedIds = setOf(searchId, inputId, decoyId)
+            val logicalPackage = "com.whatsapp"
+
+            fun readBound(): Bound? {
+                var result: Bound? = null
+                inst.runOnMainSync {
+                    val root = svc.rootInActiveWindow ?: return@runOnMainSync
+                    val window = root.window ?: return@runOnMainSync
+                    if (root.packageName?.toString() != ctx.packageName || !window.isActive ||
+                        window.type != AccessibilityWindowInfo.TYPE_APPLICATION || window.id != root.windowId)
+                        return@runOnMainSync
+                    val orientation = launched.resources.configuration.orientation
+                    val nodes = mutableListOf<UiNodeSnapshot>()
+                    var visited = 0
+                    var complete = true
+                    fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+                        if (node == null || !complete) return
+                        if (depth > 40 || ++visited > 2000) { complete = false; return }
+                        if (node.isVisibleToUser && node.packageName?.toString() == ctx.packageName &&
+                            node.windowId == window.id && node.viewIdResourceName in ownedIds) {
+                            val b = Rect(); node.getBoundsInScreen(b)
+                            nodes.add(UiNodeSnapshot(id = nodes.size + 1, className = node.className?.toString().orEmpty(),
+                                text = node.text?.toString().orEmpty(), contentDescription = node.contentDescription?.toString().orEmpty(),
+                                resourceId = node.viewIdResourceName.orEmpty(), left = b.left, top = b.top, right = b.right, bottom = b.bottom,
+                                isClickable = node.isClickable, isEditable = node.isEditable))
+                        }
+                        for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
+                    }
+                    walk(root, 0)
+                    val current = svc.rootInActiveWindow ?: return@runOnMainSync
+                    if (!complete || current.windowId != window.id || current.packageName?.toString() != ctx.packageName ||
+                        launched.resources.configuration.orientation != orientation) return@runOnMainSync
+                    val physicalElements = TreeCompressor.compress(nodes, maxElements = TreeCompressor.MAX_AGENT_ELEMENTS)
+                    val physical = IndexedPlanningWindow(ctx.packageName, window.id, orientation, physicalElements)
+                    val logical = physicalElements.map {
+                        val id = when (it.resourceId) {
+                            searchId -> "$logicalPackage:id/menuitem_search"
+                            inputId -> "$logicalPackage:id/search_src_text"
+                            decoyId -> if (it.isEditable) "$logicalPackage:id/compose_text" else "$logicalPackage:id/other_control"
+                            else -> error("Not an owned resource")
+                        }
+                        it.copy(resourceId = id)
+                    }
+                    val observation = ScreenObservation(logicalPackage, logical.map { it.formatUltraCompact() },
+                        indexedTargets = logical.map { it.index }.toSet(),
+                        clickableTargets = logical.filter { it.isClickable }.map { it.index }.toSet(),
+                        planningWindow = IndexedPlanningWindow(logicalPackage, window.id, orientation, logical),
+                        editableTargets = logical.filter { it.isEditable }.map { it.index }.toSet())
+                    result = Bound(physical, observation)
+                }
+                return result
+            }
+
+            for (arabic in listOf(false, true)) {
+                val locale = if (arabic) "ar" else "en"
+                val searchLabel = if (arabic) "بحث" else "Search"
+                val name = if (arabic) "أحمد اختبار" else "Ahmed fixture"
+                val goal = if (arabic) "افتح واتساب وابحث عن $name" else "Open WhatsApp and search for $name"
+                for (case in listOf("success", "stale", "cancel", "changed_input")) {
+                    val correctClicks = AtomicInteger()
+                    val decoyClicks = AtomicInteger()
+                    val modelCalls = AtomicInteger()
+                    lateinit var field: EditText
+                    lateinit var decoy: EditText
+                    lateinit var layout: LinearLayout
+                    inst.runOnMainSync {
+                        layout = LinearLayout(launched).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutDirection = if (arabic) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                        }
+                        val other = Button(launched).apply {
+                            id = R.id.qa_semantic_duplicate
+                            text = searchLabel
+                            contentDescription = searchLabel
+                            setOnClickListener { decoyClicks.incrementAndGet() }
+                        }
+                        val button = Button(launched).apply {
+                            id = R.id.qa_semantic_search
+                            text = searchLabel
+                            contentDescription = searchLabel
+                            setOnClickListener {
+                                correctClicks.incrementAndGet()
+                                layout.removeAllViews()
+                                field = EditText(launched).apply {
+                                    id = R.id.qa_semantic_input
+                                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                                    setText("")
+                                }
+                                decoy = EditText(launched).apply {
+                                    id = R.id.qa_semantic_duplicate
+                                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                                    setText("untouched")
+                                }
+                                layout.addView(field)
+                                layout.addView(decoy)
+                                decoy.requestFocus()
+                            }
+                        }
+                        layout.addView(other)
+                        layout.addView(button)
+                        launched.setContentView(layout)
+                    }
+                    await("Owned search controls missing") {
+                        readBound()?.physical?.elements?.count { it.resourceId == searchId || it.resourceId == decoyId } == 2
+                    }
+                    var latest: Bound? = null
+                    val actions = mutableListOf<ActionType>()
+                    val events = mutableListOf<AgentTraceEvent>()
+                    lateinit var agent: AgentOrchestrator
+                    agent = AgentOrchestrator(
+                        settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE; inferenceSource = InferenceSource.OFFLINE },
+                        observer = ScreenObserver {
+                            latest = readBound()
+                            latest?.logical ?: ScreenObservation("", emptyList())
+                        },
+                        verifiedPerformer = { command, _ ->
+                            val bound = checkNotNull(latest)
+                            val indexValue = when (command.action) {
+                                ActionType.UI_CLICK -> command.target
+                                ActionType.UI_TYPE -> (command.args as JsonObject)["field"]?.jsonPrimitive?.content
+                                else -> error("Only owned click and type are permitted")
+                            }
+                            val index = checkNotNull(indexValue).removePrefix("#").toInt()
+                            val target = checkNotNull(bound.physical.elements.singleOrNull { it.index == index })
+                            actions.add(command.action)
+                            when (command.action) {
+                                ActionType.UI_CLICK -> {
+                                    check(target.resourceId == searchId)
+                                    var outcome: UiClickOutcome? = null
+                                    inst.runOnMainSync {
+                                        val actual = checkNotNull(svc.rootInActiveWindow)
+                                        check(actual.packageName?.toString() == ctx.packageName)
+                                        outcome = IndexedClickTarget.click(actual, bound.physical, index,
+                                            { svc.rootInActiveWindow }, { launched.resources.configuration.orientation })
+                                    }
+                                    check(outcome is UiClickOutcome.Dispatched) { "Owned click failed: $outcome" }
+                                    await("Actual click did not open search field") {
+                                        readBound()?.physical?.elements?.any { it.resourceId == inputId && it.isEditable } == true
+                                    }
+                                    check(correctClicks.get() == 1 && decoyClicks.get() == 0)
+                                    ActionExecutionResult.Success("Owned click changed to indexed search field", true)
+                                }
+                                ActionType.UI_TYPE -> {
+                                    check(target.resourceId == inputId && command.target == name)
+                                    check(!(command.args as JsonObject).containsKey("enter"))
+                                    var outcome: UiTypeOutcome? = null
+                                    inst.runOnMainSync {
+                                        val actual = checkNotNull(svc.rootInActiveWindow)
+                                        check(actual.packageName?.toString() == ctx.packageName)
+                                        outcome = IndexedInputTarget.type(actual, bound.physical, index, name, false,
+                                            { svc.rootInActiveWindow }, { launched.resources.configuration.orientation })
+                                        check(field.text.toString() == name && decoy.text.toString() == "untouched")
+                                    }
+                                    check((outcome as? UiTypeOutcome.Typed)?.actualText == name) { "Owned type failed: $outcome" }
+                                    await("Actual indexed field text missing") {
+                                        readBound()?.physical?.elements?.any { it.resourceId == inputId && it.label == name } == true
+                                    }
+                                    ActionExecutionResult.Success("Owned indexed search text verified", true)
+                                }
+                                else -> error("Unexpected action")
+                            }
+                        },
+                        customDecider = { modelCalls.incrementAndGet(); error("Model must not run") },
+                        settleDelayMs = 0L,
+                        deterministicSearchEnabled = true
+                    )
+                    agent.run(goal) { event ->
+                        events.add(event)
+                        if (event is AgentTraceEvent.ConfirmRequired) event.respond(true)
+                        if (case == "stale" && event is AgentTraceEvent.Reasoned && event.command.action == ActionType.UI_CLICK) {
+                            val original = checkNotNull(latest).physical.windowId
+                            inst.runOnMainSync {
+                                dialog = Dialog(launched).apply {
+                                    setContentView(TextView(launched).apply { text = "Synthetic replacement window" })
+                                    show()
+                                }
+                            }
+                            await("Fixture window did not change") { readBound()?.physical?.windowId?.let { it != original } == true }
+                        }
+                        if (case == "cancel" && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_CLICK) agent.cancel()
+                        if (case == "changed_input" && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_TYPE) {
+                            inst.runOnMainSync { field.setText("$name extra") }
+                            await("Fixture text did not change") {
+                                readBound()?.physical?.elements?.any { it.resourceId == inputId && it.label == "$name extra" } == true
+                            }
+                        }
+                    }
+                    check(modelCalls.get() == 0 && decoyClicks.get() == 0)
+                    when (case) {
+                        "success" -> {
+                            check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE))
+                            val finished = events.last() as AgentTraceEvent.Finished
+                            check(finished.source == AgentCompletionSource.SEARCH_ENTERED && finished.summary == name)
+                            mark("${locale}_two_real_indexed_steps_zero_model_calls")
+                        }
+                        "stale" -> {
+                            check(actions.isEmpty() && correctClicks.get() == 0 && events.last() is AgentTraceEvent.Failed)
+                            inst.runOnMainSync { dialog?.dismiss(); dialog = null }
+                            mark("${locale}_stale_window_blocks_dispatch")
+                        }
+                        "cancel" -> {
+                            check(actions == listOf(ActionType.UI_CLICK) && events.last() is AgentTraceEvent.Cancelled)
+                            inst.runOnMainSync { check(field.text.isEmpty() && decoy.text.toString() == "untouched") }
+                            mark("${locale}_stop_after_click_prevents_type")
+                        }
+                        "changed_input" -> {
+                            check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE) && events.last() is AgentTraceEvent.Failed)
+                            mark("${locale}_changed_query_prevents_success_claim")
+                        }
+                    }
+                }
+            }
+            check(connectivity.activeNetwork == null)
+            mark("owned_only_offline_no_model_callback")
+        } finally {
+            inst.runOnMainSync { dialog?.dismiss(); activity?.finish() }
+            if (changed) {
+                if (oldServices in listOf("", "null")) shell("settings delete secure enabled_accessibility_services") else shell("settings put secure enabled_accessibility_services $oldServices")
+                if (oldEnabled in listOf("", "null")) shell("settings delete secure accessibility_enabled") else shell("settings put secure accessibility_enabled $oldEnabled")
+            }
+        }
+    }
+}
