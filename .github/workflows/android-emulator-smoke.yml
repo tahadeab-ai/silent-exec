@@ -3,7 +3,7 @@ run-name: ${{ inputs.warm_gguf == true && 'Android warm GGUF only' || 'Android c
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, fix/android-adaptive-reviewed]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, fix/android-adaptive-reviewed, test/android-litert-identity]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'

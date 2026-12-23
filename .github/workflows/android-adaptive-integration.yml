@@ -2,7 +2,7 @@ name: Adaptive Android integration emulator
 
 on:
   push:
-    branches: [main, fix/android-adaptive-reviewed, test/android-adaptive-integration]
+    branches: [main, fix/android-adaptive-reviewed, test/android-adaptive-integration, test/android-litert-identity]
     paths:
       - '.github/workflows/android-adaptive-integration.yml'
       - 'android-agent/app/src/main/**'
