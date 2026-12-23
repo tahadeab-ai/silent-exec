@@ -69,6 +69,28 @@ class WarmGgufSwitchFixtureTest {
 
             val ctx = runtime.getActiveContextSize()
             assertEquals(KvCacheQuant.FP16, runtime.loadedKvRequest)
+            // Simulate a RAM budget with no fitting context. Exact warm reuse
+            // must not consult that budget or change the native generation.
+            var budgetCalls = 0
+            val reused = runtime.reloadContextConfig(ctx, KvCacheQuant.FP16) { _, _ ->
+                budgetCalls++
+                null to "Synthetic no-fit RAM"
+            }.getOrThrow()
+            assertEquals(ctx, reused.first)
+            assertNull(reused.second)
+            assertEquals(0, budgetCalls)
+            assertEquals(firstGeneration, runtime.nativeGetLoadedModelGeneration(a.absolutePath))
+            assertTrue(runtime.isLoadedFor(a))
+            // A different KV request really requires a new allocation, so the
+            // same no-fit budget still refuses it without evicting the model.
+            assertTrue(runtime.reloadContextConfig(ctx, KvCacheQuant.Q8_0) { _, _ ->
+                budgetCalls++
+                null to "Synthetic no-fit RAM"
+            }.isFailure)
+            assertEquals(1, budgetCalls)
+            assertEquals(firstGeneration, runtime.nativeGetLoadedModelGeneration(a.absolutePath))
+            assertEquals(KvCacheQuant.FP16, runtime.loadedKvRequest)
+            evidence("matching_context_reused_before_budget")
             val (kvReloadCtx, _) = runtime.reloadContextConfig(ctx, KvCacheQuant.Q8_0).getOrThrow()
             assertEquals(runtime.getActiveContextSize(), kvReloadCtx)
             assertTrue(runtime.isLoadedFor(a))

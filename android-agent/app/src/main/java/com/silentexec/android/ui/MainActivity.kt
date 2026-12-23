@@ -109,6 +109,7 @@ import com.silentexec.android.ui.screens.ChatScreen
 import com.silentexec.android.ui.screens.ModelsProvidersScreen
 import com.silentexec.android.ui.screens.SettingsScreen
 import com.silentexec.android.ui.theme.SilentExecTheme
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -1391,17 +1392,28 @@ class MainActivity : AppCompatActivity() {
             uiState.diagnosticReportPreview = araReasonAgentBlockedMessage()
             return
         }
+        if (sessionVm.agentModelWork.blocksDiagnostic(uiState.isRunning) ||
+            chatState.isStreaming || chatState.isModelLoading) {
+            uiState.diagnosticReportPreview = if (uiState.isArabic) {
+                "انتظر انتهاء المهمة أو تحميل النموذج قبل تشغيل اختبار JSON."
+            } else "Wait for the current task or model preparation to finish before running JSON Test."
+            return
+        }
         uiState.diagnosticReportPreview = if (uiState.isArabic) {
             "جارٍ تشغيل اختبار JSON للوكيل..."
         } else {
             "Running Agent JSON Test..."
         }
-        lifecycleScope.launch(Dispatchers.IO) {
+        val diagnosticJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             val startMs = System.currentTimeMillis()
             val runtime = activeRuntimeEngine()
             val outcome = runCatching {
                 if (settings.inferenceSource == InferenceSource.OFFLINE) {
-                    check(awaitAgentModelLoad(modelLoadExecutor) { ensureLocalModelLoadedBlocking() }) {
+                    // This is an Agent-format diagnostic, not a Chat request.
+                    // It must not consume a pending Chat context restoration.
+                    check(awaitTrackedDiagnosticModelLoad(modelLoadExecutor, sessionVm.agentModelWork) {
+                        ensureLocalModelLoadedBlocking(publishChatUi = false)
+                    }) {
                         "The local model is not ready."
                     }
                 }
@@ -1427,6 +1439,10 @@ class MainActivity : AppCompatActivity() {
                 uiState.diagnosticReportPreview = outcome
             }
         }
+        // Register before starting on IO. A later main-thread Agent admission
+        // must wait until this diagnostic, including native cleanup, drains.
+        sessionVm.agentModelWork.track(diagnosticJob)
+        diagnosticJob.start()
     }
 
     private fun copyDiagnosticReport() {

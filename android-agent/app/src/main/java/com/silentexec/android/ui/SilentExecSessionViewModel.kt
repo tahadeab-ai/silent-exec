@@ -82,6 +82,11 @@ internal class AgentModelWork {
     // isActive becomes false at cancellation, before synchronous work has drained.
     fun hasOutstandingWork(): Boolean = outstanding.any { !it.isCompleted }
 
+    // Diagnostic admission and Agent admission are called from the main
+    // thread. The tracked work also survives UI Stop and Activity recreation.
+    fun blocksDiagnostic(agentRunning: Boolean): Boolean =
+        agentRunning || hasOutstandingWork()
+
     fun blocksAraReasonSelection(filename: String, agentRunning: Boolean): Boolean =
         ModelCatalog.isAraReasonGguf(filename) && (agentRunning || outstanding.isNotEmpty())
 }

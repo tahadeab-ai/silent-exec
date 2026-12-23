@@ -398,15 +398,29 @@ class OnDeviceLlamaEngine(
      * Preserves `configuredContextSize` (the user's requested setting) even when RAM-clamped;
      * updates `activeRuntimeCtx` to the actual clamped runtime value.
      */
+    fun reloadContextConfig(nCtx: Int, kvQuant: KvCacheQuant): Result<Pair<Int, String?>> =
+        reloadContextConfig(nCtx, kvQuant, ::clampContextForAvailableRam)
+
     @Synchronized
-    fun reloadContextConfig(nCtx: Int, kvQuant: KvCacheQuant): Result<Pair<Int, String?>> = runCatching {
+    internal fun reloadContextConfig(
+        nCtx: Int,
+        kvQuant: KvCacheQuant,
+        budget: (Int, KvCacheQuant) -> Pair<Int?, String?>
+    ): Result<Pair<Int, String?>> = runCatching {
         val requested = nCtx.coerceIn(512, 262144)
         configuredContextSize = requested
         configuredKvQuant = kvQuant
         if (savedChatContextBeforeAgent != null) savedChatContextBeforeAgent = requested
-        val (safeCtx, warning) = clampContextForAvailableRam(requested, kvQuant)
-        if (safeCtx == null) throw IllegalStateException(checkNotNull(warning))
         val activeFile = configuredModelFile
+        // A matching context is already allocated. Free RAM is relevant only
+        // when selecting a context for a new allocation/reload.
+        if (activeFile != null && isLoadedFor(activeFile) &&
+            getActiveContextSize() == requested && loadedKvRequest == kvQuant) {
+            activeRuntimeCtx = requested
+            return@runCatching (requested to null)
+        }
+        val (safeCtx, warning) = budget(requested, kvQuant)
+        if (safeCtx == null) throw IllegalStateException(checkNotNull(warning))
         if (activeFile == null) {
             activeRuntimeCtx = safeCtx
             return@runCatching (safeCtx to warning)

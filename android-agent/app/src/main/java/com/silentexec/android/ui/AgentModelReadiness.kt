@@ -2,6 +2,8 @@ package com.silentexec.android.ui
 
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -19,6 +21,39 @@ internal suspend fun awaitAgentModelLoad(
 ): Boolean = awaitLocalModelPreparation(executor, timeoutMs, load) == LocalModelPreparation.READY
 
 internal enum class LocalModelPreparation { READY, UNAVAILABLE, TIMED_OUT }
+
+/** Keep the actual diagnostic preparation worker reserved until it really exits.
+ * A timed-out waiter or destroyed Activity must not allow another Agent to
+ * overtake a native load that ignored interruption.
+ */
+internal suspend fun awaitTrackedDiagnosticModelLoad(
+    executor: ExecutorService,
+    work: AgentModelWork,
+    timeoutMs: Long = MODEL_PREPARATION_WAIT_MS,
+    load: () -> Boolean
+): Boolean {
+    val lease = CompletableDeferred<Unit>()
+    val phase = AtomicInteger(0) // 0 queued, 1 executing, 2 finished/cancelled
+    work.track(lease)
+    return try {
+        awaitAgentModelLoad(executor, timeoutMs) {
+            if (!phase.compareAndSet(0, 1)) {
+                false
+            } else {
+                try {
+                    load()
+                } finally {
+                    phase.set(2)
+                    lease.complete(Unit)
+                }
+            }
+        }
+    } finally {
+        // Release a cancelled request that never reached the worker. If the
+        // worker started, only its own finally may release the lease.
+        if (phase.compareAndSet(0, 2)) lease.complete(Unit)
+    }
+}
 
 internal suspend fun awaitLocalModelPreparation(
     executor: ExecutorService,

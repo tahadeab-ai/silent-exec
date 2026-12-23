@@ -2,15 +2,22 @@ package com.silentexec.android
 
 import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.ui.AgentModelWork
+import com.silentexec.android.ui.awaitTrackedDiagnosticModelLoad
 import com.silentexec.android.ui.ChatUiState
 import com.silentexec.android.ui.screens.submitAgentComposerDraft
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -76,6 +83,74 @@ class AgentModelWorkTest {
         worker.join()
         assertFalse(work.hasOutstandingWork())
     }
+    @Test
+    fun diagnosticWaitsForAgentAndRetainsNativeLeaseAfterTimeout() = runBlocking {
+        val work = AgentModelWork()
+        assertTrue(work.blocksDiagnostic(agentRunning = true))
+        assertFalse(work.blocksDiagnostic(agentRunning = false))
+        val agent = CompletableDeferred<Unit>()
+        work.track(agent)
+        assertTrue(work.blocksDiagnostic(agentRunning = false))
+        agent.complete(Unit)
+        assertFalse(work.blocksDiagnostic(agentRunning = false))
+
+        val executor = Executors.newSingleThreadExecutor()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            val diagnostic = async(start = CoroutineStart.UNDISPATCHED) {
+                awaitTrackedDiagnosticModelLoad(executor, work, timeoutMs = 1000) {
+                    entered.countDown()
+                    // Simulate synchronous native load that ignores interruption.
+                    while (release.count > 0) {
+                        try { release.await() } catch (_: InterruptedException) { }
+                    }
+                    true
+                }
+            }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            assertTrue(work.blocksDiagnostic(agentRunning = false))
+            assertFalse(diagnostic.await())
+            assertTrue("Do not admit Agent or another diagnostic while native load drains",
+                work.hasOutstandingWork())
+            release.countDown()
+            withTimeout(3000) {
+                while (work.hasOutstandingWork()) delay(10)
+            }
+            assertFalse(work.blocksDiagnostic(agentRunning = false))
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun timedOutQueuedDiagnosticReleasesLeaseAndCannotLoadLater() = runBlocking {
+        val work = AgentModelWork()
+        val executor = Executors.newSingleThreadExecutor()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val loads = AtomicInteger()
+        try {
+            executor.submit {
+                entered.countDown()
+                release.await()
+            }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            assertFalse(awaitTrackedDiagnosticModelLoad(executor, work, timeoutMs = 100) {
+                loads.incrementAndGet()
+                true
+            })
+            assertFalse(work.hasOutstandingWork())
+            release.countDown()
+            executor.submit { }.get(3, TimeUnit.SECONDS)
+            assertEquals(0, loads.get())
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
     @Test
     fun rejectedAgentSubmissionKeepsDraftAndAcceptedSubmissionClearsIt() {
         val state = ChatUiState().apply { composerText = "  Inspect synthetic fixture  " }
