@@ -54,7 +54,8 @@ internal object IndexedInputTarget {
         val (original, depth) = find(root, true) ?: return UiTypeOutcome.TargetNotFound(label)
         if (!original.refresh()) return UiTypeOutcome.Failed("Input field changed")
         val (field, freshDepth) = find(activeRoot(), true) ?: return UiTypeOutcome.Failed("Input field changed")
-        if (field != original || freshDepth != depth || orientation() != planned.orientation)
+        if (field != original || freshDepth != depth || !sameWindow(activeRoot(), planned) ||
+            orientation() != planned.orientation)
             return UiTypeOutcome.Failed("Input field changed")
         // Never type and then emulate a different submit button if Enter is unsupported.
         if (pressEnter && (Build.VERSION.SDK_INT < 30 || field.actionList.none {
@@ -70,7 +71,8 @@ internal object IndexedInputTarget {
             val (submitField, submitDepth) = find(activeRoot(), false)
                 ?: return UiTypeOutcome.Failed("Text entered; Enter could not be verified")
             if (submitField != field || submitDepth != depth ||
-                submitField.text?.toString() != text || orientation() != planned.orientation ||
+                submitField.text?.toString() != text || !sameWindow(activeRoot(), planned) ||
+                orientation() != planned.orientation ||
                 !submitField.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id))
                 return UiTypeOutcome.Failed("Text entered; Enter could not be verified")
         }

@@ -460,8 +460,21 @@ class DeterministicOwnedSearchTest {
                     val boundary = checkNotNull(boundaryPlan())
                     fun index(id: String) = boundary.elements.single { it.resourceId == id }.index
                     inst.runOnMainSync {
-                        // Both targets are valid at the exact absolute limit while the tree is complete.
+                        // A window that disappears after the fresh scan must not dispatch.
                         val root = checkNotNull(svc.rootInActiveWindow)
+                        var clickReads = 0
+                        val switchedClick = IndexedClickTarget.click(root, boundary, index(searchId),
+                            { if (clickReads++ == 0) svc.rootInActiveWindow else null },
+                            { launched.resources.configuration.orientation })
+                        check(clickReads >= 2 && switchedClick !is UiClickOutcome.Dispatched)
+                        var inputReads = 0
+                        val switchedInput = IndexedInputTarget.type(root, boundary, index(inputId), "must not type", false,
+                            { if (inputReads++ == 0) svc.rootInActiveWindow else null },
+                            { launched.resources.configuration.orientation })
+                        check(inputReads >= 2 && switchedInput !is UiTypeOutcome.Typed)
+                        check(boundaryClicks.get() == 0 && boundaryField.text.toString() == "initial")
+                        mark("window_switch_after_rescan_rejected")
+                        // Both targets are valid at the exact absolute limit while the tree is complete.
                         check(IndexedClickTarget.click(root, boundary, index(searchId),
                             { svc.rootInActiveWindow }, { launched.resources.configuration.orientation }) is UiClickOutcome.Dispatched)
                         check(IndexedInputTarget.type(root, boundary, index(inputId), "boundary text", false,

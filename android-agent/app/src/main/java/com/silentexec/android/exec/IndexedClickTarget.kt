@@ -44,7 +44,8 @@ internal object IndexedClickTarget {
         val (node, depth) = find(root) ?: return UiClickOutcome.TargetNotFound(label)
         if (!node.refresh()) return UiClickOutcome.Failed("Selected click target changed")
         val (fresh, freshDepth) = find(activeRoot()) ?: return UiClickOutcome.Failed("Selected click target changed")
-        if (fresh != node || freshDepth != depth || orientation() != planned.orientation)
+        if (fresh != node || freshDepth != depth || !sameWindow(activeRoot(), planned) ||
+            orientation() != planned.orientation)
             return UiClickOutcome.Failed("Selected click target changed")
         val wasChecked = fresh.isCheckable && fresh.isChecked
         val wasSelected = fresh.isSelected
