@@ -1,7 +1,5 @@
 package com.silentexec.android
 
-import android.app.Activity
-import android.app.Application
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -12,6 +10,7 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.exec.SilentExecAccessibilityService
 import com.silentexec.android.ui.AgentTab
+import com.silentexec.android.ui.ChatHistoryStore
 import com.silentexec.android.ui.ChatRole
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
@@ -22,7 +21,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -30,13 +28,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 /** Controlled local SSE server deliberately completes an old request during a new turn.
- * Exercises real Activity recreation, retained Compose state and late loopback completion, not model accuracy.
+ * Exercises real New Chat and history selection with late loopback completion, not model accuracy.
  */
 class ChatRequestFenceUiTest {
     @Test
-    fun recreatedActivityPreservesDraftAndRejectsLateCompletion() {
+    fun sessionSwitchRejectsLateCompletionAndKeepsSeparateHistory() {
         val inst = InstrumentationRegistry.getInstrumentation()
-        assertEquals("true", InstrumentationRegistry.getArguments().getString("chatRecreateFixture"))
+        assertEquals("true", InstrumentationRegistry.getArguments().getString("chatSessionFixture"))
         assertNull(SilentExecAccessibilityService.get())
         val context = inst.targetContext
         val settings = AppSettings(context)
@@ -78,7 +76,7 @@ class ChatRequestFenceUiTest {
                     while (queue.isNotEmpty()) {
                         val node = queue.removeFirst()
                         if (node.packageName?.toString() == context.packageName &&
-                            (node.text?.toString() == label || node.contentDescription?.toString() == label)) {
+                            (node.text?.toString()?.lineSequence()?.any { it == label } == true || node.contentDescription?.toString() == label)) {
                             val button = generateSequence(node) { it.parent }.firstOrNull {
                                 it.packageName?.toString() == context.packageName &&
                                     it.isClickable && it.isVisibleToUser && it.isEnabled
@@ -127,7 +125,12 @@ class ChatRequestFenceUiTest {
                 assertTrue(read > 0)
                 offset += read
             }
-            assertTrue(String(body, Charsets.UTF_8).contains(if (index == 1) firstPrompt else nextPrompt))
+            val requestBody = String(body, Charsets.UTF_8)
+            assertTrue(requestBody.contains(if (index == 1) firstPrompt else nextPrompt))
+            if (index == 2) {
+                assertFalse("New conversation received old conversation prompt", requestBody.contains(firstPrompt))
+                assertFalse("New conversation received old conversation reply", requestBody.contains("Old partial"))
+            }
             val output = peer.getOutputStream()
             fun write(value: String) {
                 output.write(value.toByteArray(Charsets.UTF_8))
@@ -182,79 +185,84 @@ class ChatRequestFenceUiTest {
             lateinit var oldJob: Job
             inst.runOnMainSync { oldJob = checkNotNull(vm.activeChatJob) }
             evidence("old_partial_visible")
-            val app = context.applicationContext as Application
-            val recreated = CompletableDeferred<MainActivity>()
-            val callbacks = object : Application.ActivityLifecycleCallbacks {
-                override fun onActivityCreated(a: Activity, state: Bundle?) {}
-                override fun onActivityStarted(a: Activity) {}
-                override fun onActivityResumed(a: Activity) {
-                    if (a is MainActivity && a !== launched) recreated.complete(a)
-                }
-                override fun onActivityPaused(a: Activity) {}
-                override fun onActivityStopped(a: Activity) {}
-                override fun onActivitySaveInstanceState(a: Activity, state: Bundle) {}
-                override fun onActivityDestroyed(a: Activity) {}
+            var firstSession = ""
+            inst.runOnMainSync { firstSession = vm.chatState.activeSessionId }
+            clickControl("New Chat")
+            awaitState("New Chat did not create an isolated session") {
+                vm.chatState.activeSessionId != firstSession && vm.chatState.messages.isEmpty() &&
+                    !vm.chatState.isStreaming && vm.activeChatJob == null &&
+                    vm.chatState.sessions.any { it.id == firstSession &&
+                        it.messages.map { m -> m.content } == listOf(firstPrompt, "Old partial") &&
+                        it.messages.none { m -> m.isStreaming } }
             }
-            var initialSession = ""
-            val draft = "Unsent synthetic draft."
-            inst.runOnMainSync {
-                initialSession = vm.chatState.activeSessionId
-                vm.chatState.composerText = draft
-                app.registerActivityLifecycleCallbacks(callbacks)
-                launched.recreate()
-            }
-            val replacement = try {
-                runBlocking { withTimeout(12_000) { recreated.await() } }
-            } finally {
-                inst.runOnMainSync { app.unregisterActivityLifecycleCallbacks(callbacks) }
-            }
-            activity = replacement
-            inst.runOnMainSync {
-                assertSame(vm, ViewModelProvider(replacement)[SilentExecSessionViewModel::class.java])
-                assertEquals(initialSession, vm.chatState.activeSessionId)
-                assertEquals(draft, vm.chatState.composerText)
-            }
-            awaitState("Recreation did not freeze the prior turn") {
-                !vm.chatState.isStreaming && vm.chatState.messages.last().content == "Old partial" &&
-                    !vm.chatState.messages.last().isStreaming && vm.activeChatJob == null
-            }
-            evidence("recreated_activity_retained_partial_and_draft")
-            // Hold the old response open until the replacement is demonstrably streaming.
+            var secondSession = ""
+            inst.runOnMainSync { secondSession = vm.chatState.activeSessionId }
+            evidence("new_session_retained_old_partial")
             assertFalse("Old request drained before replacement", oldJob.isCompleted)
             send(nextPrompt)
-            awaitState("Replacement not visibly streaming") {
-                vm.chatState.isStreaming && vm.chatState.messages.size == 4 &&
+            awaitState("Replacement not visibly streaming in a separate conversation") {
+                vm.chatState.activeSessionId == secondSession &&
+                    vm.chatState.isStreaming && vm.chatState.messages.size == 2 &&
                     vm.chatState.messages.last().content == "New partial"
             }
             releaseOld.countDown()
             runBlocking { withTimeout(12_000) { oldJob.join() } }
             inst.waitForIdleSync()
             inst.runOnMainSync {
+                assertEquals(secondSession, vm.chatState.activeSessionId)
                 val turns = vm.chatState.messages
                 assertTrue(vm.chatState.isStreaming && turns.last().isStreaming)
-                assertEquals("Old partial", turns[1].content)
-                assertEquals("New partial", turns[3].content)
+                assertEquals(listOf(nextPrompt, "New partial"), turns.map { it.content })
+                assertEquals(listOf(firstPrompt, "Old partial"),
+                    vm.chatState.sessions.single { it.id == firstSession }.messages.map { it.content })
                 assertNotNull(vm.activeChatJob)
             }
             evidence("late_old_completion_did_not_retire_replacement")
             releaseNew.countDown()
             awaitState("Replacement failed to finish") {
-                !vm.chatState.isStreaming && vm.chatState.messages.size == 4 &&
-                    vm.chatState.messages.last().content == "New partial finished"
+                !vm.chatState.isStreaming && vm.chatState.activeSessionId == secondSession &&
+                    vm.chatState.messages.map { it.content } == listOf(nextPrompt, "New partial finished")
             }
             inst.runOnMainSync {
-                val turns = vm.chatState.messages
-                assertEquals(listOf(ChatRole.USER, ChatRole.ASSISTANT, ChatRole.USER, ChatRole.ASSISTANT), turns.map { it.role })
-                assertEquals(firstPrompt, turns[0].content)
-                assertEquals("Old partial", turns[1].content)
-                assertEquals(nextPrompt, turns[2].content)
-                assertTrue(turns.none { it.isStreaming })
+                assertEquals(listOf(ChatRole.USER, ChatRole.ASSISTANT), vm.chatState.messages.map { it.role })
+                assertTrue(vm.chatState.messages.none { it.isStreaming })
                 assertNull(vm.activeChatJob)
             }
+            evidence("new_session_completed_without_old_turn")
+            clickControl("Chat History")
+            clickControl(firstPrompt)
+            awaitState("History did not restore first conversation") {
+                vm.chatState.activeSessionId == firstSession &&
+                    vm.chatState.messages.map { it.content } == listOf(firstPrompt, "Old partial") &&
+                    vm.chatState.messages.none { it.isStreaming }
+            }
+            clickControl("Chat History")
+            clickControl(nextPrompt)
+            awaitState("History did not restore second conversation") {
+                vm.chatState.activeSessionId == secondSession &&
+                    vm.chatState.messages.map { it.content } == listOf(nextPrompt, "New partial finished") &&
+                    vm.chatState.messages.none { it.isStreaming }
+            }
+            // Observe actual debounced persistence, without forcing a write or touching user data.
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            var persisted = false
+            while (SystemClock.uptimeMillis() < deadline) {
+                val sessions = ChatHistoryStore.loadSessions(context)
+                val first = sessions.singleOrNull { it.id == firstSession }
+                val second = sessions.singleOrNull { it.id == secondSession }
+                if (first?.messages?.map { it.content } == listOf(firstPrompt, "Old partial") &&
+                    second?.messages?.map { it.content } == listOf(nextPrompt, "New partial finished") &&
+                    sessions.size == 2 && sessions.all { it.messages.none { m -> m.isStreaming } }) {
+                    persisted = true
+                    break
+                }
+                SystemClock.sleep(50)
+            }
+            assertTrue("Two independent conversations were not persisted", persisted)
+            evidence("history_restored_and_persisted_both_sessions")
             accept.get(5, TimeUnit.SECONDS).forEach { it.get(5, TimeUnit.SECONDS) }
             assertEquals(2, requests.get())
             assertNull(SilentExecAccessibilityService.get())
-            evidence("replacement_completed_prior_turn_unchanged")
         } finally {
             releaseOld.countDown()
             releaseNew.countDown()
