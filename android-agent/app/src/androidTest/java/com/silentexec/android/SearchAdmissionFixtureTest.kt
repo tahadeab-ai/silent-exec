@@ -2,6 +2,7 @@ package com.silentexec.android
 
 import android.app.UiAutomation
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.view.accessibility.AccessibilityManager
@@ -11,6 +12,9 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.AgentWorkingMemory
+import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
@@ -18,14 +22,80 @@ import com.silentexec.android.exec.AgentCompletionSource
 import com.silentexec.android.exec.SilentExecAccessibilityService
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.ui.AgentTab
+import com.silentexec.android.ui.ChatMessage
+import com.silentexec.android.ui.ChatRole
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import com.silentexec.android.ui.TraceItem
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Test
 
 /** Real MainActivity + strict accessibility foreground + absent WhatsApp, only on the opt-in disposable CI emulator. */
 class SearchAdmissionFixtureTest {
+    // The exact pre-modelFree schema reads only the old SharedPreferences key.
+    // Unknown JSON fields were ignored by that version.
+    @Serializable
+    private data class LegacyCheckpoint(
+        val goal: String,
+        val workingMemory: AgentWorkingMemory,
+        val stepHistory: List<String> = emptyList(),
+        val updatedAtMs: Long = System.currentTimeMillis(),
+        val checkpointId: String? = null
+    )
+
+    private fun verifyCheckpointHandback(context: Context) {
+        val prefs = context.getSharedPreferences("silentexec_task_state", Context.MODE_PRIVATE)
+        val legacyKey = "active_task_json"
+        val localKey = "active_model_free_task_v1_json"
+        val schema = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val old = TaskStateStore.load(context)
+        val goal = "Open WhatsApp and search for synthetic fixture"
+        val local = PersistedTaskState(goal, AgentWorkingMemory(goal), checkpointId = "local-fixture", modelFree = true)
+        val ordinary = local.copy(goal = "Synthetic ordinary fixture", checkpointId = "ordinary-fixture", modelFree = false)
+        fun oldReader(): LegacyCheckpoint? = prefs.getString(legacyKey, null)?.let {
+            schema.decodeFromString<LegacyCheckpoint>(it)
+        }
+        try {
+            TaskStateStore.clear(context)
+            TaskStateStore.save(context, ordinary)
+            assertEquals(ordinary.goal, oldReader()?.goal)
+            assertEquals(ordinary.checkpointId, oldReader()?.checkpointId)
+            assertFalse(prefs.contains(localKey))
+            TaskStateStore.save(context, local)
+            assertNull("Older schema must not see the local-only goal", oldReader())
+            assertEquals(local, TaskStateStore.load(context))
+            assertFalse(TaskStateStore.clearIfCurrent(context, ordinary))
+            assertFalse(TaskStateStore.clearIfCurrent(context, local.copy(modelFree = false)))
+            assertEquals(local, TaskStateStore.load(context))
+            // Old-build ordinary write wins after handback and retires the
+            // dormant local slot. The old writer cannot know the new key.
+            val oldWrite = LegacyCheckpoint(ordinary.goal, ordinary.workingMemory,
+                ordinary.stepHistory, ordinary.updatedAtMs, ordinary.checkpointId)
+            assertTrue(prefs.edit().putString(legacyKey, schema.encodeToString(oldWrite)).commit())
+            assertEquals(ordinary, TaskStateStore.load(context))
+            assertFalse(prefs.contains(localKey))
+            assertFalse(TaskStateStore.clearIfCurrent(context, local))
+            assertTrue(TaskStateStore.clearIfCurrent(context, ordinary))
+            assertNull(oldReader())
+            assertNull(TaskStateStore.load(context))
+            // Simulate the unreleased candidate that saved modelFree in the
+            // old slot: first new-build load migrates it atomically.
+            assertTrue(prefs.edit().putString(legacyKey, schema.encodeToString(local)).commit())
+            assertEquals(local.goal, oldReader()?.goal)
+            assertEquals(local, TaskStateStore.load(context))
+            assertNull(oldReader())
+            assertTrue(TaskStateStore.clearIfCurrent(context, local))
+            assertFalse(prefs.contains(localKey))
+            assertNull(TaskStateStore.load(context))
+        } finally {
+            if (old == null) TaskStateStore.clear(context) else TaskStateStore.save(context, old)
+        }
+    }
+
     @Test fun bilingualSearchMissingAppAndPreviewWithoutModel() {
         val inst = InstrumentationRegistry.getInstrumentation()
         assertEquals("true", InstrumentationRegistry.getArguments().getString("searchAdmissionFixture"))
@@ -79,6 +149,7 @@ class SearchAdmissionFixtureTest {
             }
         }
         try {
+            verifyCheckpointHandback(context)
             settings.inferenceSource = InferenceSource.OFFLINE
             settings.activeModelFile = model
             settings.fastRouterEnabled = true
@@ -116,6 +187,51 @@ class SearchAdmissionFixtureTest {
                 vm.chatState.isAgentMode = true
             }
             backToHost()
+
+            // Exercise MainActivity admission with an actual retained work
+            // lease. No task or external action can begin while it is held.
+            inst.runOnMainSync {
+                val chatLease = CompletableDeferred<Unit>()
+                val mutationLease = CompletableDeferred<Unit>()
+                vm.chatState.composerText = "owned fixture draft"
+                vm.chatModelWork.track(chatLease)
+                try {
+                    assertFalse(launched.tryStartFloatingAgentGoal("Open Settings"))
+                    assertFalse(vm.uiState.isRunning)
+                    assertEquals("owned fixture draft", vm.chatState.composerText)
+                } finally {
+                    chatLease.complete(Unit)
+                }
+                vm.agentModelWork.track(mutationLease)
+                val originalMessages = vm.chatState.messages.toList()
+                val fixtureMessages = listOf(
+                    ChatMessage(role = ChatRole.USER, content = "Synthetic prompt"),
+                    ChatMessage(role = ChatRole.ASSISTANT, content = "Synthetic answer")
+                )
+                try {
+                    assertFalse(launched.tryStartFloatingAgentGoal("Open Settings"))
+                    assertFalse(vm.uiState.isRunning)
+                    assertEquals("owned fixture draft", vm.chatState.composerText)
+                    vm.uiState.activeTab = AgentTab.SETTINGS
+                    vm.chatState.messages.clear()
+                    vm.chatState.messages.addAll(fixtureMessages)
+                    launched.runModelSpeedTest()
+                    launched.regenerateChatMessage(fixtureMessages.last().id)
+                    assertEquals(AgentTab.SETTINGS, vm.uiState.activeTab)
+                    assertEquals(fixtureMessages, vm.chatState.messages.toList())
+                    assertEquals("owned fixture draft", vm.chatState.composerText)
+                    assertFalse(vm.chatState.isStreaming)
+                    assertFalse(vm.llamaEngine.isLoaded())
+                    assertFalse(vm.liteRtLmRuntime.isLoaded())
+                } finally {
+                    mutationLease.complete(Unit)
+                    vm.chatState.messages.clear()
+                    vm.chatState.messages.addAll(originalMessages)
+                    vm.uiState.activeTab = AgentTab.AGENT
+                    vm.chatState.composerText = ""
+                    vm.uiState.traceItems.clear()
+                }
+            }
 
             fun runGoal(goal: String, arabic: Boolean, mode: ExecutionMode, expected: AgentCompletionSource?) {
                 inst.runOnMainSync {

@@ -2,6 +2,8 @@ package com.silentexec.android
 
 import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.ui.AgentModelWork
+import com.silentexec.android.ui.LocalModelPreparation
+import com.silentexec.android.ui.awaitTrackedLocalModelPreparation
 import com.silentexec.android.ui.awaitTrackedDiagnosticModelLoad
 import com.silentexec.android.ui.ChatUiState
 import com.silentexec.android.ui.screens.submitAgentComposerDraft
@@ -166,6 +168,59 @@ class AgentModelWorkTest {
         }
         assertEquals(listOf("Inspect synthetic fixture", "Inspect synthetic fixture"), goals)
         assertEquals("", state.composerText)
+    }
+
+    @Test
+    fun runtimeMutationAndAgentAdmissionWaitForSettingAndChatOwners() {
+        val agent = AgentModelWork()
+        val chat = AgentModelWork()
+        fun blocked(running: Boolean = false, streaming: Boolean = false) =
+            agent.blocksRuntimeMutation(running, streaming, chat)
+        assertFalse(blocked())
+        assertTrue(blocked(running = true))
+        assertTrue(blocked(streaming = true))
+        val settingLease = CompletableDeferred<Unit>()
+        agent.track(settingLease)
+        assertTrue(blocked())
+        settingLease.complete(Unit)
+        assertFalse(blocked())
+        val oldChatLease = CompletableDeferred<Unit>()
+        val newerChatLease = CompletableDeferred<Unit>()
+        chat.track(oldChatLease)
+        chat.track(newerChatLease)
+        newerChatLease.complete(Unit)
+        assertTrue("Do not admit Agent until the previous Chat worker drains", blocked())
+        oldChatLease.complete(Unit)
+        assertFalse(blocked())
+    }
+
+    @Test
+    fun timedOutLocalChatPreparationStillBlocksRuntimeMutationUntilNativeReturns() = runBlocking {
+        val agent = AgentModelWork()
+        val chat = AgentModelWork()
+        val executor = Executors.newSingleThreadExecutor()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            val request = async(start = CoroutineStart.UNDISPATCHED) {
+                awaitTrackedLocalModelPreparation(executor, chat, timeoutMs = 1000) {
+                    entered.countDown()
+                    while (release.count > 0) {
+                        try { release.await() } catch (_: InterruptedException) { }
+                    }
+                    true
+                }
+            }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            assertEquals(LocalModelPreparation.TIMED_OUT, request.await())
+            assertTrue(agent.blocksRuntimeMutation(false, false, chat))
+            release.countDown()
+            withTimeout(3000) { while (chat.hasOutstandingWork()) delay(10) }
+            assertFalse(agent.blocksRuntimeMutation(false, false, chat))
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
     }
 
 }

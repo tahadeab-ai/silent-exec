@@ -49,6 +49,7 @@ class SilentExecSessionViewModel : ViewModel() {
     var activeEngine: AgentOrchestrator? = null
     var activeAgentJob: Job? = null
     internal val agentModelWork = AgentModelWork()
+    internal val chatModelWork = AgentModelWork()
     var activeChatJob: Job? = null
 
     internal var onClearedHookForTest: (() -> Unit)? = null
@@ -86,6 +87,9 @@ internal class AgentModelWork {
     // thread. The tracked work also survives UI Stop and Activity recreation.
     fun blocksDiagnostic(agentRunning: Boolean): Boolean =
         agentRunning || hasOutstandingWork()
+
+    fun blocksRuntimeMutation(agentRunning: Boolean, chatBusy: Boolean, chatWork: AgentModelWork): Boolean =
+        blocksDiagnostic(agentRunning) || chatBusy || chatWork.hasOutstandingWork()
 
     fun blocksAraReasonSelection(filename: String, agentRunning: Boolean): Boolean =
         ModelCatalog.isAraReasonGguf(filename) && (agentRunning || outstanding.isNotEmpty())

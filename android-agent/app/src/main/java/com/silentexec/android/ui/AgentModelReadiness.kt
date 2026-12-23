@@ -31,12 +31,19 @@ internal suspend fun awaitTrackedDiagnosticModelLoad(
     work: AgentModelWork,
     timeoutMs: Long = MODEL_PREPARATION_WAIT_MS,
     load: () -> Boolean
-): Boolean {
+): Boolean = awaitTrackedLocalModelPreparation(executor, work, timeoutMs, load) == LocalModelPreparation.READY
+
+internal suspend fun awaitTrackedLocalModelPreparation(
+    executor: ExecutorService,
+    work: AgentModelWork,
+    timeoutMs: Long = MODEL_PREPARATION_WAIT_MS,
+    load: () -> Boolean
+): LocalModelPreparation {
     val lease = CompletableDeferred<Unit>()
     val phase = AtomicInteger(0) // 0 queued, 1 executing, 2 finished/cancelled
     work.track(lease)
     return try {
-        awaitAgentModelLoad(executor, timeoutMs) {
+        awaitLocalModelPreparation(executor, timeoutMs) {
             if (!phase.compareAndSet(0, 1)) {
                 false
             } else {
