@@ -50,11 +50,15 @@ class SilentExecSessionViewModel : ViewModel() {
     var activeAgentJob: Job? = null
     internal val agentModelWork = AgentModelWork()
     var activeChatJob: Job? = null
+    internal val chatRequests = ChatRequestFence()
 
     internal var onClearedHookForTest: (() -> Unit)? = null
 
     fun handleActivityDestroy(isChangingConfigurations: Boolean) {
         if (!isChangingConfigurations) {
+            chatRequests.cancel()
+            activeChatJob?.cancel()
+            activeChatJob = null
             activeAgentJob?.cancel()
             activeAgentJob = null
             activeEngine?.cancel()

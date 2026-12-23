@@ -111,7 +111,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
@@ -168,7 +167,8 @@ class MainActivity : AppCompatActivity() {
         get() = sessionVm.activeChatJob
         set(value) { sessionVm.activeChatJob = value }
     private var thinkingTickerJob: Job? = null
-    private val chatCancelled = AtomicBoolean(false)
+    private val chatRequests get() = sessionVm.chatRequests
+    private var activityChatRequestId: String? = null
     private val sessionSaver by lazy {
         DebouncedSessionSaver<List<ChatSession>>(debounceMs = 450L) { snapshot ->
             ChatHistoryStore.saveSessions(applicationContext, snapshot)
@@ -490,6 +490,12 @@ class MainActivity : AppCompatActivity() {
             val reason = if (uiState.isArabic) "أُوقفت المهمة عند إعادة إنشاء الشاشة. راجع ما تم قبل إعادة المحاولة."
                 else "Task stopped when the screen was recreated. Review the completed steps before retrying."
             stopAgent(reason)
+        }
+        // The stream belongs to this Activity's lifecycle coroutine. Freeze its
+        // partial response before recreation/cancellation can post late callbacks.
+        activityChatRequestId?.takeIf(chatRequests::isCurrent)?.let {
+            stopChatStreaming()
+            sessionSaver.flushNow()
         }
         super.onDestroy()
         if (activeInstance === this) {
@@ -1105,11 +1111,13 @@ class MainActivity : AppCompatActivity() {
         "Waiting for the local model timed out. It may still be loading; wait a moment, then retry."
     }
 
-    private fun ensureLocalModelLoadedBlocking(publishChatUi: Boolean = true): Boolean {
+    private fun ensureLocalModelLoadedBlocking(publishChatUi: Boolean = true, chatRequestId: String? = null): Boolean {
         // Agent preparation has its own owner-checked progress and errors. Its
         // native load may outlive Stop, so it must never enqueue Chat UI updates.
         fun postChatUi(update: () -> Unit) {
-            if (publishChatUi) mainHandler.post { update() }
+            if (publishChatUi) mainHandler.post {
+                if (chatRequestId == null || chatRequests.isCurrent(chatRequestId)) update()
+            }
         }
 
         val selectedModelFile = settings.activeModelFile
@@ -1487,14 +1495,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopChatStreaming() {
-        chatCancelled.set(true)
+        val hadActiveChat = chatRequests.cancel()
+        activityChatRequestId = null
         activeChatJob?.cancel()
         activeChatJob = null
-        llamaEngine.cancel()
+        if (hadActiveChat) {
+            llamaEngine.cancel()
+            liteRtLmRuntime.cancel()
+            chatState.isModelLoading = false
+        }
         chatState.isStreaming = false
         val lastIdx = chatState.messages.lastIndex
         if (lastIdx >= 0 && chatState.messages[lastIdx].isStreaming) {
-            chatState.messages[lastIdx] = chatState.messages[lastIdx].copy(isStreaming = false)
+            chatState.messages[lastIdx] = chatState.messages[lastIdx].copy(isStreaming = false, isThinking = false)
             persistCurrentChatSession()
         }
     }
@@ -1735,9 +1748,10 @@ class MainActivity : AppCompatActivity() {
         usedSkills: List<String> = emptyList(),
         activeRuntime: ModelRuntimeEngine = activeRuntimeEngine()
     ) {
-        chatCancelled.set(false)
-        chatState.isStreaming = true
         val assistantMsgId = UUID.randomUUID().toString()
+        chatRequests.begin(assistantMsgId)
+        activityChatRequestId = assistantMsgId
+        chatState.isStreaming = true
         chatState.messages.add(
             ChatMessage(
                 id = assistantMsgId,
@@ -1801,15 +1815,19 @@ class MainActivity : AppCompatActivity() {
                         currentModel = {
                             settings.activeModelFile.takeIf { settings.inferenceSource == InferenceSource.OFFLINE }
                         },
-                        prepare = { ensureLocalModelLoadedBlocking() }
+                        prepare = { ensureLocalModelLoadedBlocking(chatRequestId = assistantMsgId) }
                     )
                 }
-                if (chatCancelled.get()) return@launch
+                if (!chatRequests.isCurrent(assistantMsgId)) return@launch
                 if (preparation != LocalModelPreparation.READY) {
                     mainHandler.post {
+                        if (!chatRequests.finish(assistantMsgId)) return@post
+                        activityChatRequestId = null
+                        activeChatJob = null
+                        chatState.isStreaming = false
+                        chatState.isModelLoading = false
                         val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId && it.isStreaming }
                         if (idx >= 0) {
-                            chatState.isStreaming = false
                             chatState.messages[idx] = ChatMessage(
                                 id = assistantMsgId,
                                 role = ChatRole.SYSTEM_ERROR,
@@ -1850,7 +1868,8 @@ class MainActivity : AppCompatActivity() {
                     thinkDurationSec = (System.nanoTime() - thinkStartNs) / 1_000_000_000.0
                 }
                 mainHandler.post {
-                    val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
+                    if (!chatRequests.isCurrent(assistantMsgId)) return@post
+                    val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId && it.isStreaming }
                     if (idx >= 0) {
                         chatState.messages[idx] = chatState.messages[idx].copy(
                             content = parsedState.answerContent,
@@ -1863,6 +1882,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             fun handleStreamToken(tok: String) {
+                if (!chatRequests.isCurrent(assistantMsgId)) return
                 if (firstTokenNs == 0L) {
                     firstTokenNs = System.nanoTime()
                     val ttftMs = ((firstTokenNs - startNs).coerceAtLeast(0L)) / 1_000_000L
@@ -1873,8 +1893,10 @@ class MainActivity : AppCompatActivity() {
                 tokenBatcher.append(tok)
             }
 
+            if (!chatRequests.isCurrent(assistantMsgId)) return@launch
             val result = if (activeRuntime.runtimeType == ModelRuntimeType.LITERT_LM) {
                 mainHandler.post {
+                    if (!chatRequests.isCurrent(assistantMsgId)) return@post
                     chatState.activeEngineContextLimit = activeRuntime.activeContextLimit()
                     chatState.activeModelMaxContext = activeRuntime.modelMaxContext()
                 }
@@ -1893,7 +1915,7 @@ class MainActivity : AppCompatActivity() {
                     maxTokens = maxOut,
                     enableThinking = settings.thinkingModeEnabled,
                     onToken = { tok -> handleStreamToken(tok) },
-                    isCancelled = { chatCancelled.get() }
+                    isCancelled = { !chatRequests.isCurrent(assistantMsgId) }
                 )
             } else if (useCloud) {
                 val trimmedHistory = PromptFormatter.trimHistoryToBudget(
@@ -1915,12 +1937,13 @@ class MainActivity : AppCompatActivity() {
                     maxTokens = maxOut,
                     imageDataUrls = imageDataUrls,
                     onToken = { tok -> handleStreamToken(tok) },
-                    isCancelled = { chatCancelled.get() }
+                    isCancelled = { !chatRequests.isCurrent(assistantMsgId) }
                 )
             } else {
                 val activeCtx = llamaEngine.getActiveContextSize().coerceAtLeast(2048)
                 val modelMaxCtx = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
                 mainHandler.post {
+                    if (!chatRequests.isCurrent(assistantMsgId)) return@post
                     chatState.activeEngineContextLimit = activeCtx
                     chatState.activeModelMaxContext = modelMaxCtx
                 }
@@ -1961,8 +1984,15 @@ class MainActivity : AppCompatActivity() {
             val ramGbStr = if (ramMb != null) String.format(Locale.US, "%.1fGB", ramMb / 1024.0) else "N/A"
 
             mainHandler.post {
+                // Stop or a newer request invalidates every delayed callback,
+                // including terminal success/failure and automatic speech.
+                if (!chatRequests.finish(assistantMsgId)) return@post
+                activityChatRequestId = null
+                activeChatJob = null
                 chatState.isStreaming = false
-                val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
+                chatState.isModelLoading = false
+                val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId && it.isStreaming }
+                if (idx < 0) return@post
                 result.fold(
                     onSuccess = { fullText ->
                         val finalRaw = rawBuffer.toString().ifBlank { fullText }
