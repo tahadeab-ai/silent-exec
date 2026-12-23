@@ -42,6 +42,26 @@ internal object WhatsAppSearchPlanner {
         return name
     }
 
+    /** Strict corroboration after an independently verified indexed ACTION_SET_TEXT. */
+    fun queryObserved(name: String, command: ActionCommand, before: ScreenObservation, after: ScreenObservation): Boolean {
+        if (command.action != ActionType.UI_TYPE || command.target != name ||
+            before.packageName != PACKAGE || after.packageName != PACKAGE) return false
+        val initial = before.planningWindow ?: return false
+        val current = after.planningWindow ?: return false
+        if (initial.packageName != PACKAGE || current.packageName != PACKAGE ||
+            initial.windowId < 0 || initial.windowId != current.windowId ||
+            initial.orientation != current.orientation) return false
+        val field = ((command.args as? JsonObject)?.get("field") as? JsonPrimitive)?.content
+            ?.removePrefix("#")?.toIntOrNull() ?: return false
+        val target = TreeCompressor.compressElementsForAgent(initial.elements).nodeMap[field] ?: return false
+        if (!target.isEditable || target.resourceId !in searchFields) return false
+        val observed = current.elements.filter { it.isEditable && it.resourceId in searchFields }.singleOrNull()
+            ?: return false
+        // Label corroboration is conservative: descriptions/folded labels that
+        // do not exactly match the verified typed text stop rather than guess.
+        return observed.resourceId == target.resourceId && observed.label == name
+    }
+
     /**
      * For the initial package launch only, no numeric target is selected.
      * For click/type, a current, same-package, unambiguous resource ID is

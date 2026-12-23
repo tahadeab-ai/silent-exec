@@ -130,7 +130,9 @@ class AgentOrchestrator(
     private val runtimeEngine: ModelRuntimeEngine? = null,
     private val context: Context? = null,
     private val approvalAwarePerformer: ((ActionCommand, ExecutionMode, Boolean) -> ActionExecutionResult)? = null,
-    private val resumedCheckpoint: PersistedTaskState? = null
+    private val resumedCheckpoint: PersistedTaskState? = null,
+    // Prototype remains opt-in on an isolated test branch until device acceptance.
+    private val deterministicSearchEnabled: Boolean = false
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -169,8 +171,10 @@ class AgentOrchestrator(
     ) {
         onEvent(AgentTraceEvent.Started(cleanGoal))
 
-        // Enforce fast 4096 context for local llama.cpp before Step 1
-        if (settings.inferenceSource == InferenceSource.OFFLINE) {
+        val deterministicName = WhatsAppSearchPlanner.parse(cleanGoal, deterministicSearchEnabled, resumedCheckpoint != null)
+        var deterministicPhase = WhatsAppSearchPlanner.Phase.ENTER_APP
+        // Keep the legacy model path unchanged; deterministic search never prepares context.
+        if (deterministicName == null && settings.inferenceSource == InferenceSource.OFFLINE) {
             llamaEngine?.ensureAgentContext4K()
         }
 
@@ -254,7 +258,7 @@ class AgentOrchestrator(
             val compactScreen = beforeObs.elements
                 .take(TreeCompressor.MAX_AGENT_ELEMENTS)
                 .joinToString(" ")
-            val prompt = PromptFormatter.buildCompactAgentPrompt(
+            val prompt = if (deterministicName != null) "" else PromptFormatter.buildCompactAgentPrompt(
                 userGoal = cleanGoal,
                 foregroundPkg = beforeObs.packageName,
                 compactScreen = compactScreen,
@@ -279,7 +283,20 @@ class AgentOrchestrator(
                 pendingPlanQueue.clear()
                 queuedPlanObservation = null
             }
-            if (pendingPlanQueue.isNotEmpty()) {
+            val deterministicAdvance = deterministicName?.let { name ->
+                when (val decision = WhatsAppSearchPlanner.plan(name, deterministicPhase, beforeObs)) {
+                    is WhatsAppSearchPlanner.Decision.Advance -> decision
+                    is WhatsAppSearchPlanner.Decision.Stop -> {
+                        onEvent(AgentTraceEvent.Failed("WhatsApp search stopped: ${decision.reason}", step = step))
+                        return
+                    }
+                }
+            }
+            if (deterministicAdvance != null) {
+                inferStartMs = System.currentTimeMillis()
+                proposed = deterministicAdvance.action
+                rawOutput = ActionJson.toJson(proposed)
+            } else if (pendingPlanQueue.isNotEmpty()) {
                 inferStartMs = System.currentTimeMillis()
                 proposed = pendingPlanQueue.removeFirst()
                 rawOutput = ActionJson.toJson(proposed)
@@ -348,7 +365,7 @@ class AgentOrchestrator(
                 }
             }
             // Validate the proposed operation against the current screen and user intent.
-            val cmd = if (searchName == null && !whatsappOnly) proposed else {
+            val cmd = if (deterministicAdvance != null || (searchName == null && !whatsappOnly)) proposed else {
                 pendingPlanQueue.clear()
                 val inApp = beforeObs.packageName == "com.whatsapp"
                 val launch = proposed.action in setOf(ActionType.OPEN_ANDROID_APP, ActionType.LAUNCH_APP) &&
@@ -376,7 +393,7 @@ class AgentOrchestrator(
                 }
             }
             val inferMs = System.currentTimeMillis() - inferStartMs
-            if (pendingPlanQueue.isEmpty()) {
+            if (deterministicAdvance == null && pendingPlanQueue.isEmpty()) {
                 totalInferMs += inferMs
                 inferCount++
             }
@@ -562,6 +579,10 @@ class AgentOrchestrator(
                 val isNonEditableTarget = id != null && cmd.action == ActionType.UI_TYPE &&
                     beforeObs.editableTargets?.contains(id) == false
                 if (screenChanged || isUnknownId || isReadOnlyTarget || isNonEditableTarget) {
+                    if (deterministicAdvance != null) {
+                        onEvent(AgentTraceEvent.Failed("Search target changed before dispatch; no stale action executed.", step = step))
+                        return
+                    }
                     pendingPlanQueue.clear()
                     consecutiveRecoveryTurns++
                     lastScreenChanged = screenChanged
@@ -589,6 +610,38 @@ class AgentOrchestrator(
             if (isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
                 return
+            }
+
+            if (deterministicAdvance != null && deterministicName != null) {
+                if (execResult !is ActionExecutionResult.Success || !execResult.verified) {
+                    onEvent(AgentTraceEvent.Failed("WhatsApp search action could not be verified.", step = step))
+                    return
+                }
+                if (settings.executionMode == ExecutionMode.DRY_RUN || execResult.detail.startsWith("DRY_RUN")) {
+                    finish(AgentTraceEvent.Finished("WhatsApp search preview", step, AgentCompletionSource.LAUNCH_PREVIEW))
+                    return
+                }
+                val nextPhase = deterministicAdvance.nextPhase
+                if (nextPhase == null) {
+                    // The indexed executor verifies the exact node text; a fresh
+                    // observation must still identify the same search-only field.
+                    val after = observer.observe()
+                    if (isCancelled) {
+                        onEvent(AgentTraceEvent.Cancelled)
+                        return
+                    }
+                    if (!WhatsAppSearchPlanner.queryObserved(deterministicName, cmd, beforeObs, after)) {
+                        onEvent(AgentTraceEvent.Failed("Search input or window could not be verified.", step = step))
+                        return
+                    }
+                    finish(AgentTraceEvent.Finished(deterministicName, step, AgentCompletionSource.SEARCH_ENTERED))
+                    return
+                }
+                deterministicPhase = nextPhase
+                stepHistory.add("Step $step: verified search route ${cmd.action.wireName} -> ok")
+                if (settleDelayMs > 0L) IdleWaiter.awaitSettled(
+                    maxWaitMs = settleDelayMs.coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS), isCancelled = { isCancelled })
+                continue
             }
 
             if (searchName != null) {
