@@ -2,7 +2,18 @@ name: Adaptive Android integration emulator
 
 on:
   push:
-    branches: [test/android-adaptive-integration]
+    branches: [main, fix/android-adaptive-reviewed, test/android-adaptive-integration]
+    paths:
+      - '.github/workflows/android-adaptive-integration.yml'
+      - 'android-agent/app/src/main/**'
+      - 'android-agent/app/src/androidTest/**'
+      - 'android-agent/app/src/debug/**'
+      - 'android-agent/app/build.gradle.kts'
+      - 'android-agent/*.gradle.kts'
+      - 'android-agent/gradle/**'
+      - 'android-agent/gradle.properties'
+      - 'android-agent/gradlew'
+  workflow_dispatch:
 
 permissions:
   contents: read
