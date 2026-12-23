@@ -22,9 +22,50 @@ class DeterministicSettingsRouteTest {
             assertNull(FastIntentRouter.select(goal, true, true))
         }
         for (goal in listOf("Don't open Settings", "Open Settings and turn on Wi-Fi",
-            "لا تفتح الإعدادات", "افتح الإعدادات ثم ابحث", "Open WhatsApp", "Open app settings")) {
+            "لا تفتح الإعدادات", "افتح الإعدادات ثم ابحث", "Open WhatsApp and search for Ahmad", "افتح واتساب وابحث عن أحمد", "لا تفتح واتساب", "Open WhatsApp Business", "Open app settings")) {
             assertNull(FastIntentRouter.select(goal, true, false))
         }
+    }
+
+    @Test fun whatsappLaunchOnlyUsesExactPackageWithoutInference() {
+        for (goal in listOf("Open WhatsApp", "Launch WhatsApp.", "افتح واتساب", "شغل الواتس اب؟")) {
+            assertEquals(FastIntent.WHATSAPP, FastIntentRouter.select(goal, true, false))
+            assertNull(FastIntentRouter.select(goal, false, false))
+            assertNull(FastIntentRouter.select(goal, true, true))
+            var foreground = "fixture"
+            var actions = 0
+            val events = mutableListOf<AgentTraceEvent>()
+            AgentOrchestrator(
+                settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+                observer = ScreenObserver { ScreenObservation(foreground, emptyList()) },
+                verifiedPerformer = { cmd, _ ->
+                    assertEquals(ActionType.OPEN_ANDROID_APP, cmd.action)
+                    assertEquals("com.whatsapp", cmd.target)
+                    assertNull(cmd.args)
+                    actions++
+                    foreground = "com.whatsapp"
+                    ActionExecutionResult.Success("verified", verified = true)
+                },
+                customDecider = { error("Direct launch must not invoke inference") },
+                fastIntent = FastIntent.WHATSAPP,
+                settleDelayMs = 0L
+            ).run(goal) { events.add(it) }
+            assertEquals(1, actions)
+            assertEquals(AgentCompletionSource.APP_VISIBLE, (events.last() as AgentTraceEvent.Finished).source)
+            assertTrue(events.none { it is AgentTraceEvent.Thinking })
+        }
+    }
+
+    @Test fun whatsappAlreadyVisibleStillHonorsSensitiveScreenGuard() {
+        val events = mutableListOf<AgentTraceEvent>()
+        AgentOrchestrator(
+            settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+            observer = ScreenObserver { ScreenObservation("com.whatsapp", listOf("Confirm payment")) },
+            verifiedPerformer = { _, _ -> error("Sensitive screen must not dispatch") },
+            customDecider = { error("Unexpected planner") },
+            fastIntent = FastIntent.WHATSAPP
+        ).run("Open WhatsApp") { events.add(it) }
+        assertTrue(events.last() is AgentTraceEvent.Failed)
     }
 
     @Test fun mismatchedRouteFailsBeforeObservation() {

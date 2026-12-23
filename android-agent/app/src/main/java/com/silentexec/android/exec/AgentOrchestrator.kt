@@ -259,7 +259,7 @@ class AgentOrchestrator(
                 return
             }
             if (direct != null && beforeObs.packageName.isBlank()) {
-                onEvent(AgentTraceEvent.Failed("Cannot verify current foreground; no Settings launch dispatched.", step = step))
+                onEvent(AgentTraceEvent.Failed("Cannot verify current foreground; no direct launch dispatched.", step = step))
                 return
             }
             val observeMs = System.currentTimeMillis() - obsStartMs
@@ -300,7 +300,7 @@ class AgentOrchestrator(
             val inferStartMs: Long
             val rawOutput: String
             val proposed: ActionCommand
-            if (whatsappOnly && beforeObs.packageName == "com.whatsapp" && settings.executionMode != ExecutionMode.DRY_RUN) {
+            if (direct == null && whatsappOnly && beforeObs.packageName == "com.whatsapp" && settings.executionMode != ExecutionMode.DRY_RUN) {
                 finish(AgentTraceEvent.Finished("WhatsApp", step - 1, AgentCompletionSource.APP_VISIBLE))
                 return
             }
@@ -384,7 +384,7 @@ class AgentOrchestrator(
                 }
             }
             // Validate the proposed operation against the current screen and user intent.
-            val cmd = if (searchName == null && !whatsappOnly) proposed else {
+            val cmd = if (direct != null || (searchName == null && !whatsappOnly)) proposed else {
                 pendingPlanQueue.clear()
                 val inApp = beforeObs.packageName == "com.whatsapp"
                 val launch = proposed.action in setOf(ActionType.OPEN_ANDROID_APP, ActionType.LAUNCH_APP) &&
@@ -623,7 +623,7 @@ class AgentOrchestrator(
                 if (latest.packageName != beforeObs.packageName ||
                     latest.signatureHash != beforeObs.signatureHash ||
                     SensitiveScreenGuard.evaluate(step, cmd, null, uiStrings = latest.elements) != null) {
-                    onEvent(AgentTraceEvent.Failed("Foreground changed before Settings dispatch.", step = step))
+                    onEvent(AgentTraceEvent.Failed("Foreground changed before direct launch dispatch.", step = step))
                     return
                 }
             }
@@ -650,7 +650,7 @@ class AgentOrchestrator(
                 } else if (isCancelled) {
                     onEvent(AgentTraceEvent.Cancelled)
                 } else {
-                    onEvent(AgentTraceEvent.Failed("Settings foreground not independently verified. " +
+                    onEvent(AgentTraceEvent.Failed("${direct.displayName} foreground not independently verified. " +
                         execResult.toAgentActionResult().message, step = step))
                 }
                 return

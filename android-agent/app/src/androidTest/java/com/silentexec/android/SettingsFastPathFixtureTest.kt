@@ -115,7 +115,7 @@ class SettingsFastPathFixtureTest {
             }
             backToHost()
 
-            fun runGoal(goal: String, arabic: Boolean, mode: ExecutionMode, expected: AgentCompletionSource) {
+            fun runGoal(goal: String, arabic: Boolean, mode: ExecutionMode, expected: AgentCompletionSource?) {
                 inst.runOnMainSync {
                     settings.executionMode = mode
                     vm.uiState.isArabic = arabic
@@ -135,13 +135,21 @@ class SettingsFastPathFixtureTest {
                 inst.runOnMainSync {
                     val traces = vm.uiState.traceItems.toList()
                     val errors = traces.filterIsInstance<TraceItem.Error>()
-                    assertTrue("Agent error: ${errors.map { it.message }}", errors.isEmpty())
-                    val summary = traces.filterIsInstance<TraceItem.Summary>().single()
-                    assertEquals(expected, summary.source)
-                    assertEquals(1, summary.stepsTaken)
+                    val summaries = traces.filterIsInstance<TraceItem.Summary>()
                     val actions = traces.filterIsInstance<TraceItem.ActionResult>()
                     assertEquals(1, actions.size)
-                    assertTrue(actions.single().success)
+                    if (expected == null) {
+                        assertTrue("Missing application must fail", errors.isNotEmpty())
+                        assertTrue("Missing exact package", errors.any { it.message.contains("not found", ignoreCase = true) })
+                        assertTrue(summaries.isEmpty())
+                        assertFalse(actions.single().success)
+                    } else {
+                        assertTrue("Agent error: ${errors.map { it.message }}", errors.isEmpty())
+                        val summary = summaries.single()
+                        assertEquals(expected, summary.source)
+                        assertEquals(1, summary.stepsTaken)
+                        assertTrue(actions.single().success)
+                    }
                     assertFalse(vm.llamaEngine.isLoaded())
                     assertFalse(vm.liteRtLmRuntime.isLoaded())
                     val forbidden = setOf("LLAMA_LOAD", "LLAMA_AGENT_CTX", "AGENT_STEP", "LLAMA_INFER", "AGENT_OUTPUT")
@@ -163,6 +171,19 @@ class SettingsFastPathFixtureTest {
             await("Arabic Settings foreground not verified by independent UI automation") { foreground() == "com.android.settings" }
             mark("arabic_settings_visible_no_model")
             backToHost()
+
+            // No real WhatsApp is installed or contacted. Only the absence
+            // contract is verified against a disposable offline emulator.
+            assertFalse(shell("pm path com.whatsapp").contains("package:"))
+            runGoal("Open WhatsApp", false, ExecutionMode.DRY_RUN, AgentCompletionSource.LAUNCH_PREVIEW)
+            assertEquals(context.packageName, foreground())
+            mark("whatsapp_preview_no_launch_no_model")
+            runGoal("Open WhatsApp", false, ExecutionMode.INTERACTIVE, null)
+            assertEquals(context.packageName, foreground())
+            mark("english_missing_whatsapp_no_model")
+            runGoal("افتح واتساب", true, ExecutionMode.INTERACTIVE, null)
+            assertEquals(context.packageName, foreground())
+            mark("arabic_missing_whatsapp_no_model")
         } finally {
             if (serviceModified) {
                 shell("settings delete secure enabled_accessibility_services")

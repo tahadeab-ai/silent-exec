@@ -434,8 +434,8 @@ class AndroidActionExecutor(
             if (expectedPackage.isNullOrBlank()) {
                 return AndroidExecutionResult.Error("open_android_app", "Launch intent did not resolve to an explicit package")
             }
-            if (targetNorm == FastIntent.ANDROID_SETTINGS.packageName && expectedPackage != targetNorm) {
-                return AndroidExecutionResult.Error("open_android_app", "Settings resolved to a different package")
+            if (targetNorm in setOf(FastIntent.ANDROID_SETTINGS.packageName, FastIntent.WHATSAPP.packageName) && expectedPackage != targetNorm) {
+                return AndroidExecutionResult.Error("open_android_app", "Application resolved to a different package")
             }
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ctx.startActivity(launchIntent)
