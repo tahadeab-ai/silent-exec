@@ -2,7 +2,7 @@ name: Android Emulator Smoke
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, test/android-real-chat-retry, test/android-real-chat-stop]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, test/android-real-chat-retry, test/android-real-chat-stop, test/android-native-cancel-retry]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -135,7 +135,7 @@ jobs:
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
         env:
-          RUN_REAL_CHAT_RETRY: ${{ github.ref == 'refs/heads/test/android-real-chat-stop' }}
+          RUN_REAL_CHAT_RETRY: ${{ github.ref == 'refs/heads/test/android-native-cancel-retry' }}
           RUN_WARM_GGUF: ${{ inputs.warm_gguf == true }}
           RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
           RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
@@ -414,12 +414,12 @@ jobs:
             [[ "$observed" == "$expected" ]]
             report="$RUNNER_TEMP/silentexec-real-chat-retry.txt"
             adb shell am force-stop com.silentexec.android.debug
-            timeout 270 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e realChatStopFixture true \
-              -e class com.silentexec.android.RealChatStopFixtureTest "$instrumentation" \
+            timeout 270 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e nativeCancelFixture true \
+              -e class com.silentexec.android.NativeCancelRetryFixtureTest "$instrumentation" \
               | tr -d '\r' | tee "$report"
             grep -Fx 'OK (1 test)' "$report"
-            for stage in actual_gguf_streaming_before_stop user_stop_accepted new_gguf_reply_preserved_cancelled_turn; do
-              grep -Fx "INSTRUMENTATION_STATUS: real_chat_stop=$stage" "$report"
+            for stage in warm_actual_reply native_cancel_at_callback actual_retry_same_loaded_model; do
+              grep -Fx "INSTRUMENTATION_STATUS: native_cancel_retry=$stage" "$report"
             done
             assert_screen_control_off
             exit 0
