@@ -256,6 +256,13 @@ jobs:
             adb install --no-streaming "$SMOKE_TEST_APK"
             instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
             adb shell am force-stop com.silentexec.android.debug
+            # Fresh disposable hosted emulator only: some Google APIs images
+            # ship YouTube. Disable it for user 0 so the exact unavailable-app
+            # path can be checked without opening or contacting that app.
+            if adb shell pm path com.google.android.youtube | grep -q '^package:'; then
+              adb shell pm disable-user --user 0 com.google.android.youtube
+              adb shell pm list packages -d | tr -d '\r' | grep -Fx 'package:com.google.android.youtube'
+            fi
             # The instrumentation enables the fixture only after the target process
             # has started. A pre-instrumentation enable races the process restart.
             report="$RUNNER_TEMP/silentexec-settings-fast-path.txt"
@@ -274,7 +281,7 @@ jobs:
             for stage in service_enabled_after_instrumentation_start service_bound_in_target_process preview_no_launch_no_model english_settings_visible_no_model arabic_settings_visible_no_model whatsapp_preview_no_launch_no_model english_missing_whatsapp_no_model arabic_missing_whatsapp_no_model; do
               grep -Fx "INSTRUMENTATION_STATUS: settings_fast_path=$stage" "$report"
             done
-            for stage in youtube_preview_no_launch_no_model english_missing_youtube_no_model arabic_missing_youtube_no_model; do
+            for stage in youtube_preview_no_launch_no_model english_unavailable_youtube_no_model arabic_unavailable_youtube_no_model; do
               grep -Fx "INSTRUMENTATION_STATUS: settings_fast_path=$stage" "$report"
             done
             grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
