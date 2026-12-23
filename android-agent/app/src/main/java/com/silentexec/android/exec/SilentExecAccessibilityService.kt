@@ -300,6 +300,86 @@ class SilentExecAccessibilityService : AccessibilityService() {
      * Extracts a full node snapshot tree with parent links and scroll flags, then runs
      * `TreeCompressor` to fold child labels, deduplicate, and cap at 22 compact lines.
      */
+    /**
+     * Strict local search-route observer. Never substitute an inactive window.
+     * Scan the actual active window for sensitive UI, but return only package
+     * identity and the exact allowlisted search nodes. No screenshot, model,
+     * cloud call, or text from unrelated screen content is returned.
+     */
+    internal fun observeDeterministicSearch(): ScreenObservation {
+        val unavailable = ScreenObservation("", emptyList())
+        lastPlanningWindow = null
+        return runCatching {
+            val root = rootInActiveWindow ?: return@runCatching unavailable
+            val window = root.window ?: return@runCatching unavailable
+            val pkg = root.packageName?.toString().orEmpty()
+            val orientation = resources.configuration.orientation
+            if (pkg.isBlank() || root.childCount == 0 || window.id != root.windowId ||
+                window.type != AccessibilityWindowInfo.TYPE_APPLICATION || !window.isActive) return@runCatching unavailable
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            val visible = mutableListOf<UiElementInfo>()
+            val relevant = mutableListOf<UiNodeSnapshot>()
+            var buttonCount = 0
+            var fieldCount = 0
+            var exactFieldText: String? = null
+            var visited = 0
+            while (queue.isNotEmpty()) {
+                if (++visited > 256) return@runCatching unavailable
+                val node = queue.removeFirst()
+                if (!node.isVisibleToUser) continue
+                if (node.isPassword || node.packageName?.toString() != pkg ||
+                    node.windowId != window.id) return@runCatching unavailable
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                val id = node.viewIdResourceName.orEmpty()
+                val text = node.text?.toString().orEmpty()
+                val desc = node.contentDescription?.toString().orEmpty()
+                val clazz = node.className?.toString().orEmpty()
+                visible.add(UiElementInfo(visited, text, desc, clazz, node.isClickable,
+                    node.isEditable, node.isScrollable, Rect(), id))
+                if (pkg == "com.whatsapp" &&
+                    (WhatsAppSearchPlanner.isSearchButtonId(id) || WhatsAppSearchPlanner.isSearchFieldId(id))) {
+                    // Count the whole bounded window before compression, which
+                    // otherwise may deduplicate identical controls.
+                    if (WhatsAppSearchPlanner.isSearchButtonId(id)) buttonCount++ else {
+                        fieldCount++
+                        exactFieldText = text
+                    }
+                    if (!node.isEnabled || bounds.width() <= 0 || bounds.height() <= 0 ||
+                        (WhatsAppSearchPlanner.isSearchButtonId(id) && (!node.isClickable || node.isEditable)) ||
+                        (WhatsAppSearchPlanner.isSearchFieldId(id) && !node.isEditable)) return@runCatching unavailable
+                    relevant.add(UiNodeSnapshot(id = visited, className = clazz, text = text, contentDescription = desc,
+                        resourceId = id, left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom,
+                        isClickable = node.isClickable, isEditable = node.isEditable))
+                }
+                for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+            }
+            if (visible.isEmpty() || buttonCount > 1 || fieldCount > 1 ||
+                SensitiveScreenGuard.evaluate(1, null, null, uiElements = visible) != null)
+                return@runCatching unavailable
+            val current = rootInActiveWindow ?: return@runCatching unavailable
+            val active = current.window ?: return@runCatching unavailable
+            if (current.packageName?.toString() != pkg || current.windowId != window.id ||
+                active.id != window.id || !active.isActive || active.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+                resources.configuration.orientation != orientation) return@runCatching unavailable
+            val identity = "$pkg|${window.id}|$orientation"
+            if (pkg != "com.whatsapp") return@runCatching ScreenObservation(pkg, emptyList(), signatureHash = identity)
+            val elements = TreeCompressor.compress(relevant, maxElements = TreeCompressor.MAX_AGENT_ELEMENTS)
+            val planned = IndexedPlanningWindow(pkg, window.id, orientation, elements)
+            lastPlanningWindow = planned
+            ScreenObservation(pkg, elements.map { it.formatUltraCompact() }, signatureHash = identity,
+                indexedTargets = elements.map { it.index }.toSet(),
+                clickableTargets = elements.filter { it.isClickable }.map { it.index }.toSet(),
+                planningWindow = planned,
+                editableTargets = elements.filter { it.isEditable }.map { it.index }.toSet(),
+                exactSearchFieldText = exactFieldText)
+        }.getOrElse {
+            lastPlanningWindow = null
+            unavailable
+        }
+    }
+
     fun extractCompressedUiTree(goal: String = ""): List<CompressedUiElement> =
         extractCompressedPlanningWindow(goal)?.elements.orEmpty()
 

@@ -41,7 +41,10 @@ data class ScreenObservation(
     val clickableTargets: Set<Int>? = null,
     // Not included in model prompts; compare exact local identities before numeric dispatch.
     val planningWindow: IndexedPlanningWindow? = null,
-    val editableTargets: Set<Int>? = null
+    val editableTargets: Set<Int>? = null,
+    // Present only for the strict local search observer's verified input.
+    // Never include this in prompt construction or screen diagnostics.
+    val exactSearchFieldText: String? = null
 )
 
 fun interface ScreenObserver {
@@ -602,6 +605,22 @@ class AgentOrchestrator(
                 }
             }
 
+            // A launch is also tied to the verified foreground identity.
+            // Never launch from an unrelated or newly sensitive window after
+            // observation/approval. The dedicated observer fails closed.
+            if (deterministicAdvance != null && cmd.action == ActionType.OPEN_ANDROID_APP) {
+                val fresh = observer.observe()
+                if (isCancelled) {
+                    onEvent(AgentTraceEvent.Cancelled)
+                    return
+                }
+                if (fresh.packageName.isBlank() || fresh.signatureHash != beforeObs.signatureHash ||
+                    !fresh.hasSamePlanningTargets(beforeObs)) {
+                    onEvent(AgentTraceEvent.Failed("Search launch foreground changed; no action dispatched.", step = step))
+                    return
+                }
+            }
+
             // 4. Act
             val actStartMs = System.currentTimeMillis()
             val execResult = executeCommand(cmd, approval)
@@ -614,7 +633,10 @@ class AgentOrchestrator(
 
             if (deterministicAdvance != null && deterministicName != null) {
                 if (execResult !is ActionExecutionResult.Success || !execResult.verified) {
-                    onEvent(AgentTraceEvent.Failed("WhatsApp search action could not be verified.", step = step))
+                    val reason = if (cmd.action == ActionType.OPEN_ANDROID_APP) {
+                        "WhatsApp search could not open the exact application: " + execResult.toAgentActionResult().message
+                    } else "WhatsApp search action could not be verified."
+                    onEvent(AgentTraceEvent.Failed(reason, step = step))
                     return
                 }
                 if (settings.executionMode == ExecutionMode.DRY_RUN || execResult.detail.startsWith("DRY_RUN")) {
@@ -822,7 +844,8 @@ class AgentOrchestrator(
     private fun ScreenObservation.hasSamePlanningTargets(other: ScreenObservation): Boolean =
         packageName == other.packageName && elements == other.elements &&
             indexedTargets == other.indexedTargets && clickableTargets == other.clickableTargets &&
-            planningWindow == other.planningWindow && editableTargets == other.editableTargets
+            planningWindow == other.planningWindow && editableTargets == other.editableTargets &&
+            exactSearchFieldText == other.exactSearchFieldText
 
     private fun executeCommand(
         cmd: ActionCommand,

@@ -74,6 +74,9 @@ import com.silentexec.android.ui.components.SkillsManagerSheet
 import com.silentexec.android.ui.components.VoiceModeOverlay
 import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.exec.AgentOrchestrator
+import com.silentexec.android.exec.WhatsAppSearchPlanner
+import com.silentexec.android.exec.ScreenObserver
+import com.silentexec.android.exec.ScreenObservation
 import com.silentexec.android.exec.AgentTraceEvent
 import com.silentexec.android.exec.AndroidActionExecutor
 import com.silentexec.android.exec.CompoundIntentGuard
@@ -656,9 +659,16 @@ class MainActivity : AppCompatActivity() {
         uiState.planSteps.clear()
         uiState.traceItems.add(TraceItem.UserGoal(text = clean))
 
-        val currentRuntime = activeRuntimeEngine()
+        val deterministicSearch = WhatsAppSearchPlanner.parse(clean,
+            settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE,
+            resumedTask != null) != null
+        val currentRuntime = if (deterministicSearch) null else activeRuntimeEngine()
         val engine = AgentOrchestrator(
             settings = settings,
+            observer = if (!deterministicSearch) AgentOrchestrator.defaultObserver() else ScreenObserver {
+                SilentExecAccessibilityService.get()?.observeDeterministicSearch()
+                    ?: ScreenObservation("", emptyList())
+            },
             approvalAwarePerformer = { cmd, mode, explicitlyApproved ->
                 if (mode == ExecutionMode.DRY_RUN) {
                     ActionExecutionResult.Success(
@@ -669,10 +679,11 @@ class MainActivity : AppCompatActivity() {
                     executor.executeVerified(cmd, confirmed = (mode == ExecutionMode.SILENT && explicitlyApproved))
                 }
             },
-            llamaEngine = llamaEngine,
+            llamaEngine = llamaEngine.takeUnless { deterministicSearch },
             runtimeEngine = currentRuntime,
             context = this,
-            resumedCheckpoint = resumedTask
+            resumedCheckpoint = resumedTask,
+            deterministicSearchEnabled = deterministicSearch
         )
         activeEngine = engine
         overlayController.show(
@@ -680,7 +691,7 @@ class MainActivity : AppCompatActivity() {
             onCancel = { if (activeEngine === engine) stopAgent() }
         )
         activeAgentJob?.cancel()
-        val usesLocalModel = settings.inferenceSource == InferenceSource.OFFLINE
+        val usesLocalModel = !deterministicSearch && settings.inferenceSource == InferenceSource.OFFLINE
         val agentJob = lifecycleScope.launch(Dispatchers.IO) {
             var agentStarted = false
             val reportUnavailable = {

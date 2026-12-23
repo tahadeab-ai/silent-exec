@@ -29,6 +29,9 @@ internal object WhatsAppSearchPlanner {
     private val searchFields = setOf("com.whatsapp:id/search_src_text", "com.whatsapp:id/search_input",
         "com.whatsapp:id/search_field", "com.whatsapp:id/search_edit_text")
 
+    internal fun isSearchButtonId(resourceId: String): Boolean = resourceId in searchButtons
+    internal fun isSearchFieldId(resourceId: String): Boolean = resourceId in searchFields
+
     enum class Phase { ENTER_APP, OPEN_SEARCH, ENTER_QUERY }
     sealed interface Decision {
         data class Advance(val action: ActionCommand, val nextPhase: Phase?) : Decision
@@ -57,9 +60,10 @@ internal object WhatsAppSearchPlanner {
         if (!target.isEditable || target.resourceId !in searchFields) return false
         val observed = current.elements.filter { it.isEditable && it.resourceId in searchFields }.singleOrNull()
             ?: return false
-        // Label corroboration is conservative: descriptions/folded labels that
-        // do not exactly match the verified typed text stop rather than guess.
-        return observed.resourceId == target.resourceId && observed.label == name
+        // Strict active-window observation exposes the exact text locally;
+        // synthetic tests using only compressed nodes may corroborate via label.
+        val actualText = after.exactSearchFieldText ?: observed.label
+        return observed.resourceId == target.resourceId && actualText == name
     }
 
     /**

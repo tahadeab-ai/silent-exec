@@ -41,6 +41,7 @@ class DeterministicSearchOrchestrationTest {
         name: String,
         mode: ExecutionMode = ExecutionMode.INTERACTIVE,
         stale: Boolean = false,
+        staleLaunch: Boolean = false,
         wrongQuery: Boolean = false,
         changedWindow: Boolean = false,
         unverified: Boolean = false,
@@ -51,12 +52,14 @@ class DeterministicSearchOrchestrationTest {
         val events = mutableListOf<AgentTraceEvent>()
         var stage = if (alreadyOpen) 1 else 0
         var buttonReads = 0
+        var launchReads = 0
         lateinit var agent: AgentOrchestrator
         agent = AgentOrchestrator(
             settings = AppSettings().apply { executionMode = mode; inferenceSource = InferenceSource.OFFLINE },
             observer = ScreenObserver {
                 when (stage) {
-                    0 -> ScreenObservation("fixture", emptyList())
+                    0 -> ScreenObservation("fixture", emptyList(),
+                        signatureHash = if (staleLaunch && ++launchReads > 1) "fixture|replacement" else "fixture|original")
                     1 -> if (stale && ++buttonReads > 1) state(listOf(node(1, "other", "Search"), node(2, "send", "بحث"))) else buttonState()
                     2 -> inputState()
                     else -> inputState(if (wrongQuery) "$name extra" else name, if (changedWindow) 10 else 9)
@@ -107,6 +110,12 @@ class DeterministicSearchOrchestrationTest {
         val (actions, events) = fixture("Open WhatsApp and search for Ahmad", "Ahmad", alreadyOpen = true)
         assertEquals(listOf(ActionType.UI_CLICK, ActionType.UI_TYPE), actions.map { it.action })
         assertEquals(AgentCompletionSource.SEARCH_ENTERED, (events.last() as AgentTraceEvent.Finished).source)
+    }
+
+    @Test fun changedForegroundBeforeLaunchCannotDispatch() {
+        val (actions, events) = fixture("Open WhatsApp and search for Ahmad", "Ahmad", staleLaunch = true)
+        assertTrue(actions.isEmpty())
+        assertTrue(events.last() is AgentTraceEvent.Failed)
     }
 
     @Test fun staleControlCannotDispatchEvenIfIndexStillExists() {
