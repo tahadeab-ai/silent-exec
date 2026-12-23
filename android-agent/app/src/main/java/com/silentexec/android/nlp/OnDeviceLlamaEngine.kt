@@ -600,6 +600,11 @@ class OnDeviceLlamaEngine(
         return isLoaded() && loadedFileStamp == requested
     }
 
+    /** Snapshot only an unchanged, currently loaded GGUF for best-effort runtime handback. */
+    internal fun loadedStampForRecovery(): GgufFileStamp? =
+        loadedFileStamp?.takeIf { isLoaded() && GgufFileStamp.read(File(it.canonicalPath)) == it }
+
+
     /**
      * Releases model and context memory safely.
      */

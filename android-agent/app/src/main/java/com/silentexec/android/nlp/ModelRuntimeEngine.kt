@@ -9,12 +9,11 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.silentexec.android.core.CrashDiagnosticStore
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 enum class ModelRuntimeType(val id: String, val badgeLabel: String) {
     LLAMA_CPP("llama_cpp", "GGUF (llama.cpp)"),
@@ -213,7 +212,6 @@ class LiteRtLmRuntime(
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "litertlm-runtime").apply { isDaemon = true }
     }
-    private val dispatcher = executor.asCoroutineDispatcher()
 
     @Volatile
     private var engine: Engine? = null
@@ -222,15 +220,14 @@ class LiteRtLmRuntime(
     private var conversation: Conversation? = null
 
     @Volatile
-    private var activeModelPath: String? = null
+    private var activeModelStamp: GgufFileStamp? = null
 
     @Volatile
     private var loadedContextSize: Int = 4096
 
-    @Volatile
-    private var cancelRequested: Boolean = false
+    // A queued request cannot clear a cancellation belonging to an earlier one.
+    private val cancellationEpoch = AtomicLong(0L)
 
-    private val lock = Any()
     private val isClosing = AtomicBoolean(false)
 
     override fun isLoaded(): Boolean = engine != null && !isClosing.get()
@@ -238,43 +235,80 @@ class LiteRtLmRuntime(
     override fun activeContextLimit(): Int = loadedContextSize
     override fun modelMaxContext(): Int = loadedContextSize
 
-    override fun loadModel(modelFile: File, threads: Int, contextSize: Int): Result<Unit> = runCatching {
-        require(modelFile.exists() && modelFile.isFile) {
-            "LiteRT-LM model file not found: ${modelFile.absolutePath}"
+    /** Return an identity only for a live engine whose source file is still unchanged. */
+    internal fun loadedStamp(): GgufFileStamp? {
+        val observedEngine = engine ?: return null
+        val stamp = activeModelStamp ?: return null
+        return stamp.takeIf {
+            isLoaded() && liteRtModelStamp(File(it.canonicalPath)) == it &&
+                engine === observedEngine && activeModelStamp === stamp && !isClosing.get()
         }
-        unload()
-        isClosing.set(false)
-        loadedContextSize = contextSize.coerceIn(1024, 32768)
+    }
 
-        runBlocking(dispatcher) {
-            synchronized(lock) {
-                val selectedBackend = if (preferGpu) Backend.GPU() else Backend.CPU()
-                val initialized = try {
-                    val cfg = EngineConfig(
-                        modelPath = modelFile.absolutePath,
-                        backend = selectedBackend
-                    )
-                    Engine(cfg).also { it.initialize() }
-                } catch (gpuErr: Throwable) {
-                    if (preferGpu) {
-                        CrashDiagnosticStore.recordEvent(
-                            "LITERTLM",
-                            "GPU backend init failed (${gpuErr.message}), falling back to CPU"
-                        )
-                        val cpuCfg = EngineConfig(
-                            modelPath = modelFile.absolutePath,
-                            backend = Backend.CPU()
-                        )
-                        Engine(cpuCfg).also { it.initialize() }
-                    } else {
-                        throw gpuErr
-                    }
+    internal fun isLoadedFor(file: File): Boolean =
+        liteRtModelStamp(file)?.let { loadedStamp() == it } == true
+
+    // Model replacement and unload are serialized. Keep at most one initialized
+    // engine, and preserve a known-good engine when preflight fails.
+    override fun loadModel(modelFile: File, threads: Int, contextSize: Int): Result<Unit> = runCatching {
+        val requested = liteRtModelStamp(modelFile)
+            ?: throw IllegalArgumentException("LiteRT-LM model file is missing, unreadable or empty")
+        awaitLiteRtWorker(executor) {
+            // All lifecycle decisions belong to the worker, not an outer
+            // monitor held while waiting for it.
+            check(liteRtModelStamp(modelFile) == requested) { "LiteRT-LM model file changed before load" }
+            if (loadedStamp() == requested) return@awaitLiteRtWorker Unit
+            val previous = loadedStamp()
+            val previousContext = loadedContextSize
+            releaseEngineOnDispatcher()
+            try {
+                initializeOnDispatcher(requested, contextSize)
+            } catch (loadError: Throwable) {
+                // No simultaneous heavyweight engines. If native initialization
+                // rejects the candidate, restore the old file only if it still
+                // has its original identity. The new request still fails.
+                if (previous != null && liteRtModelStamp(File(previous.canonicalPath)) == previous) {
+                    runCatching { initializeOnDispatcher(previous, previousContext) }
+                        .onFailure { CrashDiagnosticStore.recordEvent("LITERTLM", "Previous model restoration failed") }
                 }
-                engine = initialized
-                activeModelPath = modelFile.absolutePath
-                CrashDiagnosticStore.recordEvent("LITERTLM", "Loaded ${modelFile.name}")
+                throw loadError
             }
         }
+    }
+
+    private fun initializeOnDispatcher(stamp: GgufFileStamp, contextSize: Int) {
+        val file = File(stamp.canonicalPath)
+        check(liteRtModelStamp(file) == stamp) { "LiteRT-LM model file changed before initialization" }
+        fun init(backend: Backend): Engine {
+            val candidate = Engine(EngineConfig(modelPath = stamp.canonicalPath, backend = backend))
+            try {
+                candidate.initialize()
+                return candidate
+            } catch (error: Throwable) {
+                runCatching { candidate.close() }
+                throw error
+            }
+        }
+        val selectedBackend = if (preferGpu) Backend.GPU() else Backend.CPU()
+        val initialized = try {
+            init(selectedBackend)
+        } catch (gpuErr: Throwable) {
+            if (preferGpu) {
+                CrashDiagnosticStore.recordEvent(
+                    "LITERTLM", "GPU backend init failed; falling back to CPU"
+                )
+                init(Backend.CPU())
+            } else throw gpuErr
+        }
+        if (liteRtModelStamp(file) != stamp) {
+            runCatching { initialized.close() }
+            throw IllegalStateException("LiteRT-LM model file changed during initialization")
+        }
+        loadedContextSize = contextSize.coerceIn(1024, 32768)
+        activeModelStamp = stamp
+        engine = initialized
+        isClosing.set(false)
+        CrashDiagnosticStore.recordEvent("LITERTLM", "Loaded ${file.name}")
     }
 
     override fun generateStream(
@@ -286,10 +320,17 @@ class LiteRtLmRuntime(
         onToken: (String) -> Unit,
         isCancelled: () -> Boolean
     ): Result<String> = runCatching {
+        val requestEpoch = cancellationEpoch.get()
+        fun cancelled() = cancellationEpoch.get() != requestEpoch || isCancelled()
         val activeEngine = engine ?: throw IllegalStateException("LiteRT-LM model is not loaded")
-        cancelRequested = false
+        val expectedStamp = loadedStamp() ?: throw IllegalStateException("LiteRT-LM model identity changed")
 
-        runBlocking(dispatcher) {
+        awaitLiteRtStream(executor) {
+            // A queued generation cannot use a newer engine or a changed file.
+            check(engine === activeEngine && loadedStamp() == expectedStamp) {
+                "LiteRT-LM model changed before generation"
+            }
+            check(!cancelled()) { "LiteRT-LM generation cancelled before start" }
             val convConfig = ConversationConfig(
                 systemInstruction = if (systemPrompt.isNotBlank()) Contents.of(systemPrompt) else null,
                 samplerConfig = SamplerConfig(
@@ -323,7 +364,9 @@ class LiteRtLmRuntime(
 
             val sb = StringBuilder()
             conv.sendMessageAsync(contents).collect { chunk ->
-                if (cancelRequested || isCancelled()) {
+                // Suppress output immediately on cancellation but drain the
+                // native stream before another load or close can start.
+                if (cancelled()) {
                     return@collect
                 }
                 val textChunk = chunk.toString()
@@ -354,7 +397,7 @@ class LiteRtLmRuntime(
     }
 
     override fun cancel() {
-        cancelRequested = true
+        cancellationEpoch.incrementAndGet()
     }
 
     private fun closeConversationSafely() {
@@ -365,16 +408,21 @@ class LiteRtLmRuntime(
         }
     }
 
+    private fun releaseEngineOnDispatcher() {
+        isClosing.set(true)
+        closeConversationSafely()
+        val eng = engine
+        engine = null
+        activeModelStamp = null
+        if (eng != null) runCatching { eng.close() }
+    }
+
     override fun unload() {
-        if (!isClosing.compareAndSet(false, true)) return
-        synchronized(lock) {
-            closeConversationSafely()
-            val eng = engine
-            engine = null
-            activeModelPath = null
-            if (eng != null) {
-                runCatching { eng.close() }
-            }
+        // Cancel is nonblocking. Native close waits on the same worker as
+        // generation and initialization; no monitor is held by the waiter.
+        cancel()
+        awaitLiteRtWorker(executor) {
+            releaseEngineOnDispatcher()
         }
     }
 }

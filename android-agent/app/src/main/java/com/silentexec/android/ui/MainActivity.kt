@@ -93,6 +93,9 @@ import com.silentexec.android.net.UpdateCheckResult
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.KvCacheQuant
 import com.silentexec.android.nlp.LiteRtLmRuntime
+import com.silentexec.android.nlp.GgufFileStamp
+import com.silentexec.android.nlp.ensureSelectedLiteRtModel
+import com.silentexec.android.nlp.liteRtModelStamp
 import com.silentexec.android.nlp.LlamaCppRuntime
 import com.silentexec.android.nlp.ModelPromptFamily
 import com.silentexec.android.nlp.ModelRuntimeEngine
@@ -1158,7 +1161,7 @@ class MainActivity : AppCompatActivity() {
         settings.providerPreset = "LOCAL_GGUF"
         settings.inferenceSource = InferenceSource.OFFLINE
         settings.activeModelFile = model.release.filename
-        llamaEngine.setModelFile(file)
+        if (ModelRuntimeType.fromFilename(file.name) == ModelRuntimeType.LLAMA_CPP) llamaEngine.setModelFile(file)
         uiState.inferenceSource = InferenceSource.OFFLINE
         uiState.activeModelFile = model.release.filename
         CrashDiagnosticStore.updateRuntimeSnapshot(activeModel = model.release.filename)
@@ -1214,35 +1217,63 @@ class MainActivity : AppCompatActivity() {
             llamaEngine.unload()
         }
         if (runtimeType == ModelRuntimeType.LITERT_LM) {
-            if (liteRtLmRuntime.isLoaded()) return true
-            if (!file.exists()) return false
-            llamaEngine.unload()
-            postChatUi { chatState.isModelLoading = true }
-            val startMs = System.currentTimeMillis()
-            val res = liteRtLmRuntime.loadModel(
-                modelFile = file,
-                contextSize = settings.contextWindowSize.coerceIn(2048, 8192)
-            )
-            PerformanceMetrics.recordModelLoadMs(System.currentTimeMillis() - startMs, selectedModelFile)
-            postChatUi {
-                chatState.isModelLoading = false
-                chatState.activeEngineContextLimit = liteRtLmRuntime.activeContextLimit()
-                chatState.activeModelMaxContext = liteRtLmRuntime.modelMaxContext()
-                res.onFailure { err ->
-                    uiState.traceItems.add(
-                        TraceItem.Error(message = err.message ?: "Failed to load LiteRT-LM model")
-                    )
+            // The same selected, unchanged file is required both for warm
+            // reuse and after initialization. Invalid selection must not
+            // unload an already working runtime.
+            if (liteRtModelStamp(file) == null) return false
+            val ready = ensureSelectedLiteRtModel(file, liteRtLmRuntime::loadedStamp) { expected ->
+                if (liteRtModelStamp(file) != expected) return@ensureSelectedLiteRtModel false
+                val previousGguf = llamaEngine.loadedStampForRecovery()
+                    .takeUnless { liteRtLmRuntime.isLoaded() }
+                llamaEngine.unload()
+                postChatUi { chatState.isModelLoading = true }
+                val startMs = System.currentTimeMillis()
+                val res = liteRtLmRuntime.loadModel(
+                    modelFile = file,
+                    contextSize = settings.contextWindowSize.coerceIn(2048, 8192)
+                )
+                val matches = res.isSuccess && liteRtLmRuntime.loadedStamp() == expected &&
+                    liteRtModelStamp(file) == expected
+                if (!matches && previousGguf != null) {
+                    // Native format errors cannot be predicted by a file stamp.
+                    // Release the failed candidate first, then try to restore the
+                    // original unchanged GGUF; still reject this LiteRT request.
+                    liteRtLmRuntime.unload()
+                    val previousFile = File(previousGguf.canonicalPath)
+                    if (GgufFileStamp.read(previousFile) == previousGguf) {
+                        val restored = llamaEngine.loadModelOnCurrentWorker(previousFile)
+                        if (restored.isFailure || !llamaEngine.isLoadedFor(previousFile)) {
+                            CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Previous runtime restoration failed")
+                        }
+                    }
                 }
+                PerformanceMetrics.recordModelLoadMs(System.currentTimeMillis() - startMs, selectedModelFile)
+                postChatUi {
+                    chatState.isModelLoading = false
+                    if (matches) {
+                        chatState.activeEngineContextLimit = liteRtLmRuntime.activeContextLimit()
+                        chatState.activeModelMaxContext = liteRtLmRuntime.modelMaxContext()
+                    } else {
+                        chatState.contextWarning = if (uiState.isArabic) {
+                            "تعذر تجهيز نموذج LiteRT-LM المحدد."
+                        } else "The selected LiteRT-LM model could not be prepared."
+                        res.onFailure { err ->
+                            uiState.traceItems.add(TraceItem.Error(message = err.message ?: "Failed to load LiteRT-LM model"))
+                        }
+                    }
+                }
+                matches
             }
-            return res.isSuccess
+            if (ready && llamaEngine.isLoaded()) llamaEngine.unload()
+            return ready && liteRtLmRuntime.isLoadedFor(file)
         } else {
             if (llamaEngine.isLoadedFor(file)) {
                 return !publishChatUi || llamaEngine.restoreChatContextAfterAgent()
             }
-            liteRtLmRuntime.unload()
-            llamaEngine.setModelFile(file)
             val validationError = llamaEngine.validateModelFile(file)
             if (validationError != null || !OnDeviceLlamaEngine.isNativeLoaded) return false
+            liteRtLmRuntime.unload()
+            llamaEngine.setModelFile(file)
             postChatUi { chatState.isModelLoading = true }
             val startMs = System.currentTimeMillis()
             // Keep native loading on the preparation worker. Cancelling the
