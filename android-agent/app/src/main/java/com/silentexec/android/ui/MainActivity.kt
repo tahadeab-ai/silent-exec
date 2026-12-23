@@ -120,7 +120,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
@@ -177,7 +176,6 @@ class MainActivity : AppCompatActivity() {
         get() = sessionVm.activeChatJob
         set(value) { sessionVm.activeChatJob = value }
     private var thinkingTickerJob: Job? = null
-    private val chatCancelled = AtomicBoolean(false)
     private val sessionSaver by lazy {
         DebouncedSessionSaver<List<ChatSession>>(debounceMs = 450L) { snapshot ->
             ChatHistoryStore.saveSessions(applicationContext, snapshot)
@@ -514,6 +512,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         cloudAttachmentConfirmation?.dismiss()
+        // The Activity owns its Chat coroutine. On recreation or finish,
+        // finalize the visible partial response before retiring its callbacks.
+        if (activeChatJob != null && chatState.isStreaming) {
+            stopChatStreaming()
+            sessionSaver.flushNow()
+        }
         if (isChangingConfigurations && activeEngine != null) {
             val reason = if (uiState.isArabic) "أُوقفت المهمة عند إعادة إنشاء الشاشة. راجع ما تم قبل إعادة المحاولة."
                 else "Task stopped when the screen was recreated. Review the completed steps before retrying."
@@ -1639,14 +1643,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopChatStreaming() {
-        chatCancelled.set(true)
-        activeChatJob?.cancel()
+        // Cancel the owning job and LiteRT's request epoch. Both operations
+        // return immediately; tracked native work may still drain.
+        val stopping = activeChatJob
+        if (stopping != null && !stopping.isCompleted) {
+            stopping.cancel()
+            liteRtLmRuntime.cancel()
+            llamaEngine.cancel()
+        }
         activeChatJob = null
-        llamaEngine.cancel()
         chatState.isStreaming = false
         val lastIdx = chatState.messages.lastIndex
         if (lastIdx >= 0 && chatState.messages[lastIdx].isStreaming) {
-            chatState.messages[lastIdx] = chatState.messages[lastIdx].copy(isStreaming = false)
+            chatState.messages[lastIdx] = chatState.messages[lastIdx].copy(isStreaming = false, isThinking = false)
             persistCurrentChatSession()
         }
     }
@@ -1907,7 +1916,6 @@ class MainActivity : AppCompatActivity() {
         usedSkills: List<String> = emptyList(),
         activeRuntime: ModelRuntimeEngine = activeRuntimeEngine()
     ) {
-        chatCancelled.set(false)
         chatState.isStreaming = true
         val assistantMsgId = UUID.randomUUID().toString()
         chatState.messages.add(
@@ -1964,8 +1972,16 @@ class MainActivity : AppCompatActivity() {
         val cloudApiKey = settings.openAiApiKey
         val providerPreset = uiState.selectedPresetId
 
+        val requestSessionId = chatState.activeSessionId
         activeChatJob?.cancel()
         val chatJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            // This immutable Job identity cannot be reset by a later Chat request.
+            val requestJob = checkNotNull(coroutineContext[Job])
+            fun requestCancelled(): Boolean = requestJob.isCancelled
+            // Only called from mainHandler callbacks. Normal completion keeps
+            // isCancelled false even after the producer coroutine has exited.
+            fun ownsChatUi(): Boolean =
+                ownsChatRequest(requestJob, activeChatJob, requestSessionId, chatState.activeSessionId)
             if (!useCloud) {
                 val preparation = awaitTrackedLocalModelPreparation(modelLoadExecutor, sessionVm.chatModelWork) {
                     localChatModelReady(
@@ -1976,9 +1992,10 @@ class MainActivity : AppCompatActivity() {
                         prepare = { ensureLocalModelLoadedBlocking() }
                     )
                 }
-                if (chatCancelled.get()) return@launch
+                if (requestCancelled()) return@launch
                 if (preparation != LocalModelPreparation.READY) {
                     mainHandler.post {
+                        if (!ownsChatUi()) return@post
                         val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId && it.isStreaming }
                         if (idx >= 0) {
                             chatState.isStreaming = false
@@ -2022,7 +2039,8 @@ class MainActivity : AppCompatActivity() {
                     thinkDurationSec = (System.nanoTime() - thinkStartNs) / 1_000_000_000.0
                 }
                 mainHandler.post {
-                    val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
+                    if (!ownsChatUi()) return@post
+                    val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId && it.isStreaming }
                     if (idx >= 0) {
                         chatState.messages[idx] = chatState.messages[idx].copy(
                             content = parsedState.answerContent,
@@ -2035,6 +2053,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             fun handleStreamToken(tok: String) {
+                if (requestCancelled()) return
                 if (firstTokenNs == 0L) {
                     firstTokenNs = System.nanoTime()
                     val ttftMs = ((firstTokenNs - startNs).coerceAtLeast(0L)) / 1_000_000L
@@ -2045,8 +2064,10 @@ class MainActivity : AppCompatActivity() {
                 tokenBatcher.append(tok)
             }
 
+            if (requestCancelled()) return@launch
             val result = if (activeRuntime.runtimeType == ModelRuntimeType.LITERT_LM) {
                 mainHandler.post {
+                    if (!ownsChatUi()) return@post
                     chatState.activeEngineContextLimit = activeRuntime.activeContextLimit()
                     chatState.activeModelMaxContext = activeRuntime.modelMaxContext()
                 }
@@ -2065,7 +2086,7 @@ class MainActivity : AppCompatActivity() {
                     maxTokens = maxOut,
                     enableThinking = settings.thinkingModeEnabled,
                     onToken = { tok -> handleStreamToken(tok) },
-                    isCancelled = { chatCancelled.get() }
+                    isCancelled = { requestCancelled() }
                 )
             } else if (useCloud) {
                 val trimmedHistory = PromptFormatter.trimHistoryToBudget(
@@ -2087,13 +2108,14 @@ class MainActivity : AppCompatActivity() {
                     maxTokens = maxOut,
                     imageDataUrls = imageDataUrls,
                     onToken = { tok -> handleStreamToken(tok) },
-                    isCancelled = { chatCancelled.get() }
+                    isCancelled = { requestCancelled() }
                 )
             } else {
                 val expectedModelGeneration = expectedModelPath?.let { llamaEngine.nativeGetLoadedModelGeneration(it) } ?: 0L
                 val activeCtx = llamaEngine.getActiveContextSize().coerceAtLeast(2048)
                 val modelMaxCtx = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
                 mainHandler.post {
+                    if (!ownsChatUi()) return@post
                     chatState.activeEngineContextLimit = activeCtx
                     chatState.activeModelMaxContext = modelMaxCtx
                 }
@@ -2135,8 +2157,10 @@ class MainActivity : AppCompatActivity() {
             val ramGbStr = if (ramMb != null) String.format(Locale.US, "%.1fGB", ramMb / 1024.0) else "N/A"
 
             mainHandler.post {
+                if (!ownsChatUi()) return@post
+                val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId && it.isStreaming }
+                if (idx < 0) return@post
                 chatState.isStreaming = false
-                val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
                 result.fold(
                     onSuccess = { fullText ->
                         val finalRaw = rawBuffer.toString().ifBlank { fullText }

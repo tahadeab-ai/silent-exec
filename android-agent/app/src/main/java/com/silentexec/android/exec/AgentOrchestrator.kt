@@ -19,6 +19,7 @@ import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.InferenceEngine
+import com.silentexec.android.nlp.LiteRtLmRuntime
 import com.silentexec.android.nlp.ModelRuntimeEngine
 import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
@@ -30,9 +31,11 @@ import kotlinx.serialization.json.contentOrNull
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ScreenObservation(
     val packageName: String,
@@ -146,10 +149,20 @@ class AgentOrchestrator(
     private var isCancelled: Boolean = false
 
     private val checkpointLock = Any()
+    @Volatile
+    private var activeInferenceFuture: Future<String>? = null
+
+    private fun cancelInference() {
+        // LiteRT cancellation only updates its request epoch; no native join
+        // or close is performed on the UI thread.
+        runtimeEngine?.takeIf { it.runtimeType == ModelRuntimeType.LITERT_LM }?.cancel()
+        llamaEngine?.cancel()
+    }
 
     fun cancel() {
         synchronized(checkpointLock) { isCancelled = true }
-        llamaEngine?.cancel()
+        cancelInference()
+        activeInferenceFuture?.cancel(true)
     }
 
     fun run(
@@ -166,7 +179,9 @@ class AgentOrchestrator(
         try {
             runWithWorker(cleanGoal, inferenceWorker, onEvent)
         } finally {
-            inferenceWorker.shutdownNow()
+            // UI terminal events have already been emitted. Keep the caller's
+            // tracked job alive until native inference and cleanup really stop.
+            shutdownAgentInferenceAndDrain(inferenceWorker)
         }
     }
 
@@ -1022,17 +1037,35 @@ class AgentOrchestrator(
         timeoutMs: Long
     ): String {
         customDecider?.let { return it(prompt) }
-        val future = inferenceWorker.submit<String> { decideNextJson(prompt) }
+        val attemptCancelled = AtomicBoolean(false)
+        fun cancelled() = isCancelled || attemptCancelled.get()
+        val future = inferenceWorker.submit<String> {
+            check(!cancelled() && !Thread.currentThread().isInterrupted) { "Inference cancelled before start" }
+            decideNextJson(prompt, ::cancelled)
+        }
+        activeInferenceFuture = future
+        // Stop can arrive between submit() and publication of the Future.
+        if (isCancelled) future.cancel(true)
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
-            llamaEngine?.cancel()
+            attemptCancelled.set(true)
+            cancelInference()
             future.cancel(true)
             throw IllegalStateException("Step timed out after ${timeoutMs / 1000}s")
+        } catch (error: InterruptedException) {
+            attemptCancelled.set(true)
+            cancelInference()
+            future.cancel(true)
+            Thread.currentThread().interrupt()
+            throw error
+        } finally {
+            activeInferenceFuture = null
         }
     }
 
-    private fun decideNextJson(prompt: String): String {
+    private fun decideNextJson(prompt: String, cancelled: () -> Boolean): String {
+        check(!cancelled()) { "Inference cancelled before start" }
         customDecider?.let { return it(prompt) }
 
         if (settings.inferenceSource == InferenceSource.OPENAI_COMPAT) {
@@ -1067,6 +1100,17 @@ class AgentOrchestrator(
             )
         }
 
+        if (runtimeEngine != null && runtimeEngine.runtimeType == ModelRuntimeType.LITERT_LM && !runtimeEngine.isLoaded()) {
+            throw IllegalStateException("Selected LiteRT-LM runtime is not loaded")
+        }
+        if (runtimeEngine is LiteRtLmRuntime) {
+            return runtimeEngine.generateActionJsonForOwner(
+                systemPrompt = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT,
+                userPrompt = prompt,
+                maxTokens = AGENT_MAX_TOKENS,
+                isCancelled = cancelled
+            ).getOrThrow()
+        }
         if (runtimeEngine != null && runtimeEngine.isLoaded()) {
             return runtimeEngine.generateActionJson(
                 systemPrompt = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT,

@@ -384,6 +384,13 @@ class LiteRtLmRuntime(
         userPrompt: String,
         grammarText: String,
         maxTokens: Int
+    ): Result<String> = generateActionJsonForOwner(systemPrompt, userPrompt, maxTokens) { false }
+
+    internal fun generateActionJsonForOwner(
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int,
+        isCancelled: () -> Boolean
     ): Result<String> {
         val result = generateStream(
             messages = listOf(RuntimeMessage(role = "user", text = userPrompt)),
@@ -391,7 +398,8 @@ class LiteRtLmRuntime(
             temperature = 0.1f,
             maxTokens = maxTokens,
             enableThinking = false,
-            onToken = {}
+            onToken = {},
+            isCancelled = isCancelled
         )
         return result.map { PromptFormatter.extractActionJson(it) }
     }
