@@ -74,12 +74,14 @@ class VoiceController(
     }
 
     fun startListening(preferArabic: Boolean) {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            state.errorMessage = if (preferArabic) "التعرف الصوتي غير متوفر على الجهاز" else "Speech recognition not available"
-            return
-        }
         stopSpeaking()
         cancelListening()
+        if (!LocalSpeechRuntime.isRecognitionAvailable(context)) {
+            state.phase = VoicePhase.IDLE
+            state.errorMessage = if (preferArabic) "التعرف الصوتي المحلي غير متاح. استخدم الكتابة أو فعّل محركًا محليًا متوافقًا."
+                else "On-device speech recognition is unavailable. Type or enable a compatible local recognizer."
+            return
+        }
         state.errorMessage = null
         state.liveTranscript = ""
         state.rmsAmplitude = 0f
@@ -90,14 +92,14 @@ class VoiceController(
             startPlatformCapture = { token -> startPlatformListening(preferArabic, token) },
             onStartFailure = {
                 cancelListening()
-                state.errorMessage = if (preferArabic) "تعذّر بدء الإملاء. تحقّق من إذن الميكروفون وحاول مجددًا."
-                    else "Could not start dictation. Check microphone permission and try again."
+                state.errorMessage = if (preferArabic) "تعذّر بدء الإملاء المحلي. تحقّق من إذن الميكروفون والمحرك المحلي."
+                    else "Could not start offline dictation. Check microphone permission and the local recognizer."
             },
         )
     }
 
     private fun startPlatformListening(preferArabic: Boolean, captureToken: Any) {
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+        val recognizer = LocalSpeechRuntime.createRecognizer(context)
         speechRecognizer = recognizer
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
@@ -121,7 +123,10 @@ class VoiceController(
                 state.errorMessage = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH -> if (preferArabic) "لم يتم التعرف على كلام" else "No speech match"
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> if (preferArabic) "انتهى وقت الاستماع" else "Speech timeout"
-                    else -> "Voice error ($error)"
+                    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+                        if (preferArabic) "اللغة غير متاحة محليًا. ثبّت حزمة اللغة أو استخدم الكتابة."
+                        else "This language is unavailable offline. Install its language pack or type."
+                    else -> if (preferArabic) "خطأ في التعرف الصوتي المحلي ($error)" else "Local speech error ($error)"
                 }
             }
 
@@ -154,6 +159,7 @@ class VoiceController(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, targetLang)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, targetLang)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
@@ -196,12 +202,28 @@ class VoiceController(
         }
         val engine = tts ?: return
         val locale = detectLocale(clean)
-        engine.language = locale
+        val voiceSelected = runCatching {
+            val voices = engine.voices.orEmpty()
+            val selected = LocalSpeechRuntime.selectVoice(
+                voices.map(LocalSpeechRuntime::describe), locale, state.selectedVoiceName
+            ) ?: return@runCatching false
+            val matchingVoice = voices.firstOrNull {
+                it.name == selected.name && LocalSpeechRuntime.isEmbedded(it) &&
+                    it.locale.language == locale.language
+            } ?: return@runCatching false
+            if (engine.setVoice(matchingVoice) != TextToSpeech.SUCCESS) return@runCatching false
+            val active = engine.voice ?: return@runCatching false
+            active.name == matchingVoice.name && active.locale.language == locale.language &&
+                LocalSpeechRuntime.isEmbedded(active)
+        }.getOrDefault(false)
+        if (!voiceSelected) {
+            stopSpeaking()
+            if (state.phase == VoicePhase.PAUSED_GENERATING) state.phase = VoicePhase.IDLE
+            state.errorMessage = if (locale.language == "ar") "لا يوجد صوت محلي متاح لهذه اللغة."
+                else "No installed offline voice is available for this language."
+            return
+        }
         engine.setSpeechRate(state.speechRate.coerceIn(0.75f, 1.75f))
-        val matchingVoice = engine.voices?.firstOrNull {
-            state.selectedVoiceName.isNotBlank() && it.name == state.selectedVoiceName && it.locale.language == locale.language
-        } ?: engine.voices?.firstOrNull { it.locale.language == locale.language }
-        matchingVoice?.let { engine.voice = it }
         val utteranceId = playback.start()
         state.phase = VoicePhase.SPEAKING
         val queued = runCatching { engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, utteranceId) }
@@ -228,7 +250,9 @@ class VoiceController(
     fun availableVoices(): List<Voice> {
         if (!ttsReady) return emptyList()
         return runCatching {
-            tts?.voices?.filter { it.locale.language == "ar" || it.locale.language == "en" }?.sortedBy { it.name }
+            tts?.voices?.filter {
+                LocalSpeechRuntime.isEmbedded(it) && (it.locale.language == "ar" || it.locale.language == "en")
+            }?.sortedBy { it.name }
                 ?: emptyList()
         }.getOrDefault(emptyList())
     }

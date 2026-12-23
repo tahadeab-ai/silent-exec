@@ -75,6 +75,7 @@ import com.silentexec.android.ui.components.VoiceModeOverlay
 import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.FastIntentRouter
+import com.silentexec.android.exec.WhatsAppSearchPlanner
 import com.silentexec.android.exec.ScreenObserver
 import com.silentexec.android.exec.ScreenObservation
 import com.silentexec.android.exec.AgentTraceEvent
@@ -663,12 +664,23 @@ class MainActivity : AppCompatActivity() {
             clean, settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE,
             resumedTask != null
         )
-        val currentRuntime = if (fastIntent == null) activeRuntimeEngine() else null
+        val deterministicSearch = WhatsAppSearchPlanner.parse(clean,
+            settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE,
+            resumedTask != null) != null
+        val usesDeterministic = fastIntent != null || deterministicSearch
+        val currentRuntime = if (usesDeterministic) null else activeRuntimeEngine()
         val engine = AgentOrchestrator(
             settings = settings,
-            observer = if (fastIntent == null) AgentOrchestrator.defaultObserver() else ScreenObserver {
-                SilentExecAccessibilityService.get()?.observeFastLaunchForeground()
-                    ?: ScreenObservation("", emptyList())
+            observer = when {
+                deterministicSearch -> ScreenObserver {
+                    SilentExecAccessibilityService.get()?.observeDeterministicSearch()
+                        ?: ScreenObservation("", emptyList())
+                }
+                fastIntent != null -> ScreenObserver {
+                    SilentExecAccessibilityService.get()?.observeFastLaunchForeground()
+                        ?: ScreenObservation("", emptyList())
+                }
+                else -> AgentOrchestrator.defaultObserver()
             },
             approvalAwarePerformer = { cmd, mode, explicitlyApproved ->
                 if (mode == ExecutionMode.DRY_RUN) {
@@ -680,14 +692,15 @@ class MainActivity : AppCompatActivity() {
                     executor.executeVerified(cmd, confirmed = (mode == ExecutionMode.SILENT && explicitlyApproved))
                 }
             },
-            llamaEngine = llamaEngine.takeIf { fastIntent == null },
+            llamaEngine = llamaEngine.takeUnless { usesDeterministic },
             runtimeEngine = currentRuntime,
             context = this,
             resumedCheckpoint = resumedTask,
             fastIntent = fastIntent,
             fastLaunchForeground = {
                 SilentExecAccessibilityService.get()?.verifyFastLaunchActivePackage().orEmpty()
-            }
+            },
+            deterministicSearchEnabled = deterministicSearch
         )
         activeEngine = engine
         overlayController.show(
@@ -695,7 +708,7 @@ class MainActivity : AppCompatActivity() {
             onCancel = { if (activeEngine === engine) stopAgent() }
         )
         activeAgentJob?.cancel()
-        val usesLocalModel = fastIntent == null && settings.inferenceSource == InferenceSource.OFFLINE
+        val usesLocalModel = !usesDeterministic && settings.inferenceSource == InferenceSource.OFFLINE
         val agentJob = lifecycleScope.launch(Dispatchers.IO) {
             var agentStarted = false
             var preparation = LocalModelPreparation.READY
