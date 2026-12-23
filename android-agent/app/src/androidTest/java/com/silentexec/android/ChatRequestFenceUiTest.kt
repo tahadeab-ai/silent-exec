@@ -1,5 +1,7 @@
 package com.silentexec.android
 
+import android.app.Activity
+import android.app.Application
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -20,6 +22,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -27,13 +30,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 /** Controlled local SSE server deliberately completes an old request during a new turn.
- * Exercises real Compose Send/Stop, CloudApiClient, batching and retained state, not model accuracy.
+ * Exercises real Activity recreation, retained Compose state and late loopback completion, not model accuracy.
  */
 class ChatRequestFenceUiTest {
     @Test
-    fun stoppedRequestCannotRetireAnActiveReplacement() {
+    fun recreatedActivityPreservesDraftAndRejectsLateCompletion() {
         val inst = InstrumentationRegistry.getInstrumentation()
-        assertEquals("true", InstrumentationRegistry.getArguments().getString("chatFenceFixture"))
+        assertEquals("true", InstrumentationRegistry.getArguments().getString("chatRecreateFixture"))
         assertNull(SilentExecAccessibilityService.get())
         val context = inst.targetContext
         val settings = AppSettings(context)
@@ -42,6 +45,7 @@ class ChatRequestFenceUiTest {
         val oldBase = settings.openAiApiBase
         val oldModel = settings.openAiApiModel
         val oldThinking = settings.thinkingModeEnabled
+        val oldLanguage = settings.language
         val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         server.soTimeout = 35_000
         val pool = Executors.newFixedThreadPool(3)
@@ -157,6 +161,7 @@ class ChatRequestFenceUiTest {
             settings.openAiApiBase = "http://127.0.0.1:${server.localPort}/v1"
             settings.openAiApiModel = "synthetic-fence"
             settings.thinkingModeEnabled = true
+            settings.setLanguageAndApply("en")
             val launched = inst.startActivitySync(Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
             activity = launched
@@ -177,11 +182,43 @@ class ChatRequestFenceUiTest {
             lateinit var oldJob: Job
             inst.runOnMainSync { oldJob = checkNotNull(vm.activeChatJob) }
             evidence("old_partial_visible")
-            clickControl("Stop")
-            awaitState("Stop did not freeze the prior turn") {
-                !vm.chatState.isStreaming && vm.chatState.messages.last().content == "Old partial" &&
-                    !vm.chatState.messages.last().isStreaming
+            val app = context.applicationContext as Application
+            val recreated = CompletableDeferred<MainActivity>()
+            val callbacks = object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(a: Activity, state: Bundle?) {}
+                override fun onActivityStarted(a: Activity) {}
+                override fun onActivityResumed(a: Activity) {
+                    if (a is MainActivity && a !== launched) recreated.complete(a)
+                }
+                override fun onActivityPaused(a: Activity) {}
+                override fun onActivityStopped(a: Activity) {}
+                override fun onActivitySaveInstanceState(a: Activity, state: Bundle) {}
+                override fun onActivityDestroyed(a: Activity) {}
             }
+            var initialSession = ""
+            val draft = "Unsent synthetic draft."
+            inst.runOnMainSync {
+                initialSession = vm.chatState.activeSessionId
+                vm.chatState.composerText = draft
+                app.registerActivityLifecycleCallbacks(callbacks)
+                launched.recreate()
+            }
+            val replacement = try {
+                runBlocking { withTimeout(12_000) { recreated.await() } }
+            } finally {
+                inst.runOnMainSync { app.unregisterActivityLifecycleCallbacks(callbacks) }
+            }
+            activity = replacement
+            inst.runOnMainSync {
+                assertSame(vm, ViewModelProvider(replacement)[SilentExecSessionViewModel::class.java])
+                assertEquals(initialSession, vm.chatState.activeSessionId)
+                assertEquals(draft, vm.chatState.composerText)
+            }
+            awaitState("Recreation did not freeze the prior turn") {
+                !vm.chatState.isStreaming && vm.chatState.messages.last().content == "Old partial" &&
+                    !vm.chatState.messages.last().isStreaming && vm.activeChatJob == null
+            }
+            evidence("recreated_activity_retained_partial_and_draft")
             // Hold the old response open until the replacement is demonstrably streaming.
             assertFalse("Old request drained before replacement", oldJob.isCompleted)
             send(nextPrompt)
@@ -228,6 +265,7 @@ class ChatRequestFenceUiTest {
             settings.openAiApiBase = oldBase
             settings.openAiApiModel = oldModel
             settings.thinkingModeEnabled = oldThinking
+            settings.setLanguageAndApply(oldLanguage)
         }
     }
 }
