@@ -81,7 +81,8 @@ private suspend fun awaitSubmittedLoad(executor: ExecutorService, load: () -> Bo
                 } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
                     false
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
+                    // A native linkage/initialization Error must also complete the waiter.
                     false
                 }
                 continuation.resume(ready)

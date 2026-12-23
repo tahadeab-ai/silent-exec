@@ -222,7 +222,7 @@ class LiteRtLmRuntime(
     private var conversation: Conversation? = null
 
     @Volatile
-    private var activeModelPath: String? = null
+    private var activeModelStamp: GgufFileStamp? = null
 
     @Volatile
     private var loadedContextSize: Int = 4096
@@ -235,13 +235,19 @@ class LiteRtLmRuntime(
 
     override fun isLoaded(): Boolean = engine != null && !isClosing.get()
 
+    internal fun isLoadedFor(file: File): Boolean {
+        val observedEngine = engine ?: return false
+        val observedStamp = activeModelStamp ?: return false
+        return isLiteRtModelMatch(file, observedStamp) &&
+            engine === observedEngine && activeModelStamp === observedStamp && !isClosing.get()
+    }
+
     override fun activeContextLimit(): Int = loadedContextSize
     override fun modelMaxContext(): Int = loadedContextSize
 
     override fun loadModel(modelFile: File, threads: Int, contextSize: Int): Result<Unit> = runCatching {
-        require(modelFile.exists() && modelFile.isFile) {
-            "LiteRT-LM model file not found: ${modelFile.absolutePath}"
-        }
+        val requestedStamp = GgufFileStamp.read(modelFile)?.takeIf { modelFile.canRead() }
+            ?: throw IllegalArgumentException("LiteRT-LM model file is missing, empty or unreadable")
         unload()
         isClosing.set(false)
         loadedContextSize = contextSize.coerceIn(1024, 32768)
@@ -270,8 +276,12 @@ class LiteRtLmRuntime(
                         throw gpuErr
                     }
                 }
+                if (!isLiteRtModelMatch(modelFile, requestedStamp)) {
+                    runCatching { initialized.close() }
+                    throw IllegalStateException("LiteRT-LM model changed during initialization")
+                }
+                activeModelStamp = requestedStamp
                 engine = initialized
-                activeModelPath = modelFile.absolutePath
                 CrashDiagnosticStore.recordEvent("LITERTLM", "Loaded ${modelFile.name}")
             }
         }
@@ -371,13 +381,18 @@ class LiteRtLmRuntime(
             closeConversationSafely()
             val eng = engine
             engine = null
-            activeModelPath = null
+            activeModelStamp = null
             if (eng != null) {
                 runCatching { eng.close() }
             }
         }
     }
 }
+
+// Only a stable observed file may reuse an initialized engine. This is a
+// reload identity hint, not a cryptographic verification of model contents.
+internal fun isLiteRtModelMatch(file: File, loaded: GgufFileStamp?): Boolean =
+    loaded != null && runCatching { file.canRead() && GgufFileStamp.read(file) == loaded }.getOrDefault(false)
 
 /**
  * Runtime 3: Remote OpenAI-compatible Cloud APIs (Gemini, Groq, OpenRouter, OpenAI)

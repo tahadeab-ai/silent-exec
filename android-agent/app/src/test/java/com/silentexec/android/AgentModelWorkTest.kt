@@ -127,6 +127,21 @@ class AgentModelWorkTest {
     }
 
     @Test
+    fun nativeLinkageErrorCompletesPreparationAndReleasesLease() = runBlocking {
+        val work = AgentModelWork()
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val result = awaitTrackedLocalModelPreparation(executor, work, timeoutMs = 2000) {
+                throw UnsatisfiedLinkError("synthetic failed native load")
+            }
+            assertEquals(LocalModelPreparation.UNAVAILABLE, result)
+            assertFalse(work.hasOutstandingWork())
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
     fun timedOutQueuedDiagnosticReleasesLeaseAndCannotLoadLater() = runBlocking {
         val work = AgentModelWork()
         val executor = Executors.newSingleThreadExecutor()

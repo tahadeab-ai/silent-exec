@@ -1214,8 +1214,8 @@ class MainActivity : AppCompatActivity() {
             llamaEngine.unload()
         }
         if (runtimeType == ModelRuntimeType.LITERT_LM) {
-            if (liteRtLmRuntime.isLoaded()) return true
-            if (!file.exists()) return false
+            if (liteRtLmRuntime.isLoadedFor(file)) return true
+            if (!file.isFile || file.length() <= 0L || !file.canRead()) return false
             llamaEngine.unload()
             postChatUi { chatState.isModelLoading = true }
             val startMs = System.currentTimeMillis()
@@ -1234,7 +1234,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
-            return res.isSuccess
+            return res.isSuccess && liteRtLmRuntime.isLoadedFor(file)
         } else {
             if (llamaEngine.isLoadedFor(file)) {
                 return !publishChatUi || llamaEngine.restoreChatContextAfterAgent()
@@ -1900,7 +1900,7 @@ class MainActivity : AppCompatActivity() {
             .map { (if (it.role == ChatRole.USER) "user" else "assistant") to it.content }
 
         val araReasonChat = activeRuntime.runtimeType == ModelRuntimeType.LLAMA_CPP && isAraReasonChatSelected()
-        val expectedModelPath = if (activeRuntime.runtimeType == ModelRuntimeType.LLAMA_CPP) {
+        val expectedModelPath = if (activeRuntime.runtimeType != ModelRuntimeType.REMOTE_OPENAI) {
             OnDeviceLlamaEngine.resolveCanonicalModelFile(this, settings.activeModelFile).absolutePath
         } else {
             null
@@ -2027,7 +2027,9 @@ class MainActivity : AppCompatActivity() {
                     imageBytesList = imageBytesList,
                     imageDataUrls = imageDataUrls
                 )
-                activeRuntime.generateStream(
+                if (expectedModelPath == null || !liteRtLmRuntime.isLoadedFor(File(expectedModelPath))) {
+                    Result.failure(IllegalStateException(localReadinessError))
+                } else activeRuntime.generateStream(
                     messages = runtimeMessages,
                     systemPrompt = systemPrompt,
                     temperature = temperature,
