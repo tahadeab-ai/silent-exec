@@ -308,6 +308,59 @@ class SearchAdmissionFixtureTest {
             runGoal("افتح واتساب وابحث عن أحمد", true, ExecutionMode.INTERACTIVE, null)
             assertEquals(context.packageName, foreground())
             mark("arabic_compound_missing_exact_package_without_model")
+
+            // Create an app-owned legacy-only file after the first Activity
+            // startup. Hold a real retained lease across recreation: the file
+            // must not move until the old owner drains, then recover without
+            // another Activity restart or a model load.
+            val legacyDir = java.io.File(context.filesDir, "models")
+            val targetDir = com.silentexec.android.net.ModelDownloader.resolveModelsDir(context)
+            assertNotEquals(legacyDir.absolutePath, targetDir.absolutePath)
+            assertTrue(legacyDir.isDirectory || legacyDir.mkdirs())
+            val legacy = java.io.File(legacyDir, "ci-legacy-${java.util.UUID.randomUUID()}.gguf")
+            val target = java.io.File(targetDir, legacy.name)
+            val bytes = byteArrayOf(7, 31, 99, 0, 23, 127)
+            val retainedLease = CompletableDeferred<Unit>()
+            try {
+                assertFalse(target.exists())
+                legacy.writeBytes(bytes)
+                inst.runOnMainSync {
+                    vm.chatModelWork.track(retainedLease)
+                    launched.recreate()
+                }
+                await("Recreated Activity did not start") {
+                    var current: MainActivity? = null
+                    inst.runOnMainSync { current = MainActivity.activeInstance }
+                    current != null && current !== launched
+                }
+                inst.runOnMainSync {
+                    val current = checkNotNull(MainActivity.activeInstance)
+                    activity = current
+                    assertSame(vm, ViewModelProvider(current)[SilentExecSessionViewModel::class.java])
+                    assertFalse(current.tryStartFloatingAgentGoal("Open Settings"))
+                }
+                SystemClock.sleep(750)
+                assertTrue("Migration moved a file while a retained owner was busy", legacy.isFile)
+                assertFalse(target.exists())
+                mark("legacy_migration_waits_for_retained_owner")
+                retainedLease.complete(Unit)
+                await("Legacy migration did not retry after runtime drain") {
+                    target.isFile && !legacy.exists() && target.readBytes().contentEquals(bytes)
+                }
+                await("Migration lease did not release") {
+                    !vm.agentModelWork.hasOutstandingWork()
+                }
+                inst.runOnMainSync {
+                    assertFalse(vm.llamaEngine.isLoaded())
+                    assertFalse(vm.liteRtLmRuntime.isLoaded())
+                }
+                mark("legacy_migration_recovered_after_owner_drain")
+            } finally {
+                retainedLease.complete(Unit)
+                legacy.delete()
+                target.delete()
+            }
+
             assertNull(checkNotNull(context.getSystemService(ConnectivityManager::class.java)).activeNetwork)
         } finally {
             if (serviceModified) {

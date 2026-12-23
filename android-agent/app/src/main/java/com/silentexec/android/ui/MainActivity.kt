@@ -247,24 +247,7 @@ class MainActivity : AppCompatActivity() {
 
         syncStateFromSettings()
         uiState.bindSession(chatState.activeSessionId)
-        val legacyModels = File(filesDir, "models")
-        val targetModels = ModelDownloader.resolveModelsDir(this)
-        // Legacy migration is another possible file write. On recreation,
-        // defer it rather than compete with a retained runtime owner.
-        if (!sessionVm.agentModelWork.blocksRuntimeMutation(
-                uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork
-            ) && legacyModels.absolutePath != targetModels.absolutePath &&
-            legacyModels.listFiles()?.any {
-                it.isFile && (it.extension.equals("gguf", true) || it.extension.equals("litertlm", true))
-            } == true
-        ) {
-            val migrationJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-                val migrated = ModelDownloader.migrateLegacyModels(legacyModels, targetModels)
-                if (migrated.isNotEmpty()) mainHandler.post { refreshModelsList() }
-            }
-            sessionVm.agentModelWork.track(migrationJob)
-            migrationJob.start()
-        }
+        scheduleLegacyModelMigration()
         // Lazy on-demand model loading & background pre-first-frame I/O:
         // Do NOT block main thread with disk I/O or SkillRegistry asset copy before first frame.
         setContent {
@@ -1065,6 +1048,36 @@ class MainActivity : AppCompatActivity() {
                     onFailure = { e -> "✕ ${e.message ?: "Connection failed"}" }
                 )
             }
+        }
+    }
+
+    // Wait only when a real legacy candidate exists. The waiting coroutine is
+    // Activity-owned and untracked so it does not itself prevent runtime drain.
+    // Admission and reservation are consecutive, on the main thread.
+    private fun scheduleLegacyModelMigration() {
+        val legacyModels = File(filesDir, "models")
+        val targetModels = ModelDownloader.resolveModelsDir(this)
+        if (legacyModels.absolutePath == targetModels.absolutePath ||
+            legacyModels.listFiles()?.any {
+                it.isFile && (it.extension.equals("gguf", true) || it.extension.equals("litertlm", true))
+            } != true
+        ) return
+        lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            while (sessionVm.agentModelWork.blocksRuntimeMutation(
+                    uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork
+                )) {
+                // A cancelled native worker can still own the runtime. This
+                // suspends rather than blocking the UI and ends on destruction.
+                delay(250)
+            }
+            val migrationJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                val migrated = ModelDownloader.migrateLegacyModels(legacyModels, targetModels)
+                if (migrated.isNotEmpty()) {
+                    kotlinx.coroutines.withContext(Dispatchers.Main) { refreshModelsList() }
+                }
+            }
+            sessionVm.agentModelWork.track(migrationJob)
+            migrationJob.start()
         }
     }
 
