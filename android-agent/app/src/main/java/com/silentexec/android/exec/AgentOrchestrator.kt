@@ -27,6 +27,7 @@ import com.silentexec.android.nlp.PromptFormatter
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -387,7 +388,12 @@ class AgentOrchestrator(
                 val initialRaw = try {
                     decideNextJsonWithTimeout(inferenceWorker, prompt, stepTimeoutMs)
                 } catch (t: Throwable) {
-                    onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
+                    if (isCancelled) onEvent(AgentTraceEvent.Cancelled)
+                    else onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
+                    return
+                }
+                if (isCancelled) {
+                    onEvent(AgentTraceEvent.Cancelled)
                     return
                 }
                 CrashDiagnosticStore.recordEvent("AGENT_OUTPUT", "Step $step output received")
@@ -397,13 +403,20 @@ class AgentOrchestrator(
                     rawOutput = initialRaw
                     firstParsed.getOrThrow()
                 } else {
+                    // Stop may arrive while parsing a completed first result;
+                    // do not start repair after cancellation.
+                    if (isCancelled) {
+                        onEvent(AgentTraceEvent.Cancelled)
+                        return
+                    }
                     // 1 in-loop JSON repair retry before failing
                     val repairPrompt = "Fix malformed JSON and reply ONLY 1 valid ActionCommand JSON. " +
                         "Invalid output: ${initialRaw.take(240)}\n$prompt"
                     val repairedRaw = try {
                         decideNextJsonWithTimeout(inferenceWorker, repairPrompt, stepTimeoutMs)
                     } catch (t: Throwable) {
-                        onEvent(
+                        if (isCancelled) onEvent(AgentTraceEvent.Cancelled)
+                        else onEvent(
                             AgentTraceEvent.Failed(
                                 message = "Invalid action JSON at Step $step: ${firstParsed.exceptionOrNull()?.message}",
                                 rawOutput = initialRaw,
@@ -412,11 +425,16 @@ class AgentOrchestrator(
                         )
                         return
                     }
+                    if (isCancelled) {
+                        onEvent(AgentTraceEvent.Cancelled)
+                        return
+                    }
                     rawOutput = repairedRaw
                     try {
                         PromptFormatter.parsePlanOrSingleAction(repairedRaw)
                     } catch (t: Throwable) {
-                        onEvent(
+                        if (isCancelled) onEvent(AgentTraceEvent.Cancelled)
+                        else onEvent(
                             AgentTraceEvent.Failed(
                                 message = "Invalid action JSON at Step $step after repair retry: ${t.message}",
                                 rawOutput = repairedRaw,
@@ -427,6 +445,10 @@ class AgentOrchestrator(
                     }
                 }
 
+                if (isCancelled) {
+                    onEvent(AgentTraceEvent.Cancelled)
+                    return
+                }
                 proposed = when (parsed) {
                     is PlanOrAction.Action -> parsed.actionCommand
                     is PlanOrAction.Plan -> {
@@ -1044,8 +1066,13 @@ class AgentOrchestrator(
         prompt: String,
         timeoutMs: Long
     ): String {
+        if (isCancelled) throw CancellationException("Agent cancelled")
         customDecider?.let { return it(prompt) }
-        val future = inferenceWorker.submit<String> { decideNextJson(prompt) }
+        val future = inferenceWorker.submit<String> {
+            // Stop can also win between submission and worker entry.
+            if (isCancelled) throw CancellationException("Agent cancelled")
+            decideNextJson(prompt)
+        }
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
