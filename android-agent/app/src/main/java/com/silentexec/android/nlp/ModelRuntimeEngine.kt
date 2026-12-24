@@ -249,7 +249,7 @@ class LiteRtLmRuntime(
         check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
         val requestedStamp = GgufFileStamp.read(modelFile)?.takeIf { modelFile.canRead() }
             ?: throw IllegalArgumentException("LiteRT-LM model file is missing, empty or unreadable")
-        unload()
+        releaseForBackendSwitch().getOrThrow()
         check(!terminalClosure.started && !releaseUncertain) { "Previous LiteRT-LM cleanup is uncertain" }
         isClosing.set(false)
         loadedContextSize = contextSize.coerceIn(1024, 32768)
@@ -415,9 +415,19 @@ class LiteRtLmRuntime(
     }
 
     override fun unload() {
-        if (terminalClosure.started || !isClosing.compareAndSet(false, true)) return
+        releaseForBackendSwitch()
+    }
+
+    /** Called by an owning worker after prior inference has drained. */
+    internal fun releaseForBackendSwitch(): Result<Unit> = runCatching {
         synchronized(lock) {
-            runCatching { releaseEngineResources() }
+            check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
+            isClosing.set(true)
+            cancelRequested = true
+            if (engine != null || conversation != null) {
+                releaseEngineResources()
+            }
+            check(!releaseUncertain) { "Previous LiteRT-LM cleanup is uncertain" }
         }
     }
 

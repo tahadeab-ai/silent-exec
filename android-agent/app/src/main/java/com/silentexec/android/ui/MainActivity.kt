@@ -1210,6 +1210,21 @@ class MainActivity : AppCompatActivity() {
             if (publishChatUi) mainHandler.post { update() }
         }
 
+        // A failed unload must not be treated as free memory or a safe
+        // handover to another backend. Propagate false to all preparation
+        // callers and publish a specific error when preparing Chat.
+        fun releasePreviousRuntime(release: () -> Result<Unit>): Boolean {
+            if (release().isSuccess) return true
+            postChatUi {
+                uiState.traceItems.add(
+                    TraceItem.Error(message = if (uiState.isArabic)
+                        "تعذّر تحرير النموذج المحلي السابق بأمان. أعد تشغيل التطبيق."
+                    else "The previous local model could not be released safely. Restart the app.")
+                )
+            }
+            return false
+        }
+
         val selectedModelFile = settings.activeModelFile
         if (settings.inferenceSource != InferenceSource.OFFLINE || selectedModelFile.isBlank()) {
             return true
@@ -1224,12 +1239,12 @@ class MainActivity : AppCompatActivity() {
                 postChatUi { uiState.traceItems.add(TraceItem.Error(message = validationError)) }
                 return false
             }
-            llamaEngine.unload()
+            if (!releasePreviousRuntime(llamaEngine::releaseForBackendSwitch)) return false
         }
         if (runtimeType == ModelRuntimeType.LITERT_LM) {
             if (liteRtLmRuntime.isLoadedFor(file)) return true
             if (!file.isFile || file.length() <= 0L || !file.canRead()) return false
-            llamaEngine.unload()
+            if (!releasePreviousRuntime(llamaEngine::releaseForBackendSwitch)) return false
             postChatUi { chatState.isModelLoading = true }
             val startMs = System.currentTimeMillis()
             val res = liteRtLmRuntime.loadModel(
@@ -1252,7 +1267,7 @@ class MainActivity : AppCompatActivity() {
             if (llamaEngine.isLoadedFor(file)) {
                 return !publishChatUi || llamaEngine.restoreChatContextAfterAgent()
             }
-            liteRtLmRuntime.unload()
+            if (!releasePreviousRuntime(liteRtLmRuntime::releaseForBackendSwitch)) return false
             llamaEngine.setModelFile(file)
             val validationError = llamaEngine.validateModelFile(file)
             if (validationError != null || !OnDeviceLlamaEngine.isNativeLoaded) return false

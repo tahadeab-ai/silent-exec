@@ -547,8 +547,14 @@ class OnDeviceLlamaEngine(
             val initialized = nativeLoadClassifiedModel(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId, araReason)
             val ok = initialized && GgufFileStamp.read(modelFile) == targetStamp
             if (initialized && !ok) {
-                nativeUnload()
-                nativeStateMayNeedRelease = false
+                try {
+                    nativeUnload()
+                    check(!nativeIsLoaded()) { "GGUF native state is still loaded" }
+                    nativeStateMayNeedRelease = false
+                } catch (failure: Throwable) {
+                    releaseUncertain = true
+                    throw failure
+                }
                 CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Model file changed during load")
                 return false
             }
@@ -617,20 +623,28 @@ class OnDeviceLlamaEngine(
     /**
      * Releases model and context memory safely.
      */
-    @Synchronized
     override fun unload() {
-        if (terminalClosure.started) return
+        releaseForBackendSwitch()
+    }
+
+    /** A backend switch must not proceed after uncertain native release. */
+    @Synchronized
+    internal fun releaseForBackendSwitch(): Result<Unit> = runCatching {
+        check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
         cachedLoaded = false
         loadedFileStamp = null
         loadedKvRequest = null
-        if (isNativeLoaded) {
+        loadedAraReasonFilename = null
+        if (nativeStateMayNeedRelease) {
             try {
+                check(isNativeLoaded) { "GGUF native library unavailable" }
                 nativeUnload()
+                check(!nativeIsLoaded()) { "GGUF native state is still loaded" }
                 nativeStateMayNeedRelease = false
-                loadedAraReasonFilename = null
                 CrashDiagnosticStore.recordEvent("LLAMA_UNLOAD", "Model unloaded")
-            } catch (_: Throwable) {
+            } catch (failure: Throwable) {
                 releaseUncertain = true
+                throw failure
             }
         }
     }

@@ -46,8 +46,15 @@ class TerminalRuntimeClosureTest {
         // retirement requires the process-owner Android integration fixture.
         val gguf = OnDeviceLlamaEngine()
         val liteRt = LiteRtLmRuntime()
+        // Releasing an idle backend repeatedly is harmless, unlike final retirement.
+        repeat(2) {
+            gguf.releaseForBackendSwitch().getOrThrow()
+            liteRt.releaseForBackendSwitch().getOrThrow()
+        }
         gguf.closeAfterOwnerDrain().getOrThrow()
         liteRt.closeAfterOwnerDrain().getOrThrow()
+        assertTrue(gguf.releaseForBackendSwitch().isFailure)
+        assertTrue(liteRt.releaseForBackendSwitch().isFailure)
         assertFalse(gguf.isLoaded())
         assertFalse(liteRt.isLoaded())
         assertTrue(gguf.loadModelOnCurrentWorker(File("retired-fixture.gguf")).isFailure)
