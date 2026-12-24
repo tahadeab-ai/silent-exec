@@ -56,4 +56,26 @@ class LatestQueryFilterTest {
         filter.submit(listOf("fixture"), "fixture")
         filter.close()
     }
+
+    @Test fun duplicateSnapshotAndNormalizedQueryDoNotQueueOrResetPendingResult() {
+        val queued = mutableListOf<Runnable>()
+        val submitted = mutableListOf<Pair<List<String>, String>>()
+        val publications = mutableListOf<List<String>>()
+        val filter = LatestQueryFilter<String>(
+            Executor { queued.add(it) }, { item, query -> item.contains(query) },
+            { publications.add(it) }, { items, query -> submitted.add(items to query) }
+        )
+        val mutableInput = mutableListOf("old", "new")
+        filter.submit(mutableInput, " OLD ")
+        filter.submit(listOf("old", "new"), "old")
+        mutableInput[0] = "changed"
+        assertEquals(1, queued.size)
+        assertEquals(listOf(listOf("old", "new") to "old"), submitted)
+        queued.single().run()
+        assertEquals(listOf(listOf("old")), publications)
+        filter.submit(mutableInput, "old")
+        queued.last().run()
+        assertEquals(listOf(listOf("old"), emptyList<String>()), publications)
+    }
+
 }

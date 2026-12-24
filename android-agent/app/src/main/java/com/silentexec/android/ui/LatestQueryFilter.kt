@@ -11,18 +11,23 @@ import java.util.concurrent.RejectedExecutionException
 internal class LatestQueryFilter<T>(
     private val executor: Executor,
     private val matches: (T, String) -> Boolean,
-    private val publish: (List<T>) -> Unit
+    private val publish: (List<T>) -> Unit,
+    private val onSubmitted: (List<T>, String) -> Unit = { _, _ -> }
 ) {
     private val lock = Any()
     private var revision = 0L
     private var closed = false
+    private var latestRequest: Pair<List<T>, String>? = null
 
     fun submit(items: List<T>, query: String) {
         val snapshot = items.toList()
         val normalized = query.trim().lowercase()
         val submitted = synchronized(lock) {
-            if (closed) return
+            val request = snapshot to normalized
+            if (closed || latestRequest == request) return
+            latestRequest = request
             val id = ++revision
+            onSubmitted(snapshot, normalized)
             if (normalized.isEmpty()) {
                 publish(snapshot)
                 return
@@ -41,12 +46,14 @@ internal class LatestQueryFilter<T>(
         } catch (_: RejectedExecutionException) {
             // The owning ViewModel may have shut down its worker after admission.
             // Do not publish a stale/unfiltered result or crash during teardown.
+            synchronized(lock) { if (revision == submitted) latestRequest = null }
         }
     }
 
     fun close() {
         synchronized(lock) {
             closed = true
+            latestRequest = null
             revision++
         }
     }

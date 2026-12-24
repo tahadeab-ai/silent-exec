@@ -13,6 +13,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.Executors
 
+data class DrawerFilterState(
+    val source: List<ChatSession> = emptyList(),
+    val query: String = "",
+    val matches: List<ChatSession>? = null
+)
+
 /**
  * Retains session state and model instances across Activity recreation.
  * Activity-owned agent jobs stop on recreation and are not automatically replayed.
@@ -30,8 +36,8 @@ class SilentExecSessionViewModel : ViewModel() {
     private val _agentStateFlow = MutableStateFlow(uiState)
     val agentStateFlow: StateFlow<AgentUiState> = _agentStateFlow.asStateFlow()
 
-    private val _filteredDrawerSessions = MutableStateFlow<List<ChatSession>>(emptyList())
-    val filteredDrawerSessions: StateFlow<List<ChatSession>> = _filteredDrawerSessions.asStateFlow()
+    private val _drawerFilterState = MutableStateFlow(DrawerFilterState())
+    val drawerFilterState: StateFlow<DrawerFilterState> = _drawerFilterState.asStateFlow()
     private val drawerFilterExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "drawer-filter").apply { isDaemon = true }
     }
@@ -42,7 +48,8 @@ class SilentExecSessionViewModel : ViewModel() {
             session.title.lowercase().contains(query) ||
                 session.messages.any { it.content.lowercase().contains(query) }
         },
-        publish = { _filteredDrawerSessions.value = it }
+        publish = { _drawerFilterState.value = _drawerFilterState.value.copy(matches = it) },
+        onSubmitted = { sessions, query -> _drawerFilterState.value = DrawerFilterState(sessions, query) }
     )
 
     fun updateDrawerSessions(sessions: List<ChatSession>, query: String) {
