@@ -25,7 +25,7 @@ class ChatStreamingOwnershipTest {
     @Test fun oldCompletionCannotReplaceStoppedReplyOrClearNewReply() {
         val state = ChatUiState()
         val old = ChatMessage(id = "old", role = ChatRole.ASSISTANT, content = "Keep me", isStreaming = true)
-        val newer = ChatMessage(id = "new", role = ChatRole.ASSISTANT, isStreaming = true)
+        val newer = ChatMessage(id = "new", role = ChatRole.ASSISTANT, content = "", isStreaming = true)
         state.beginStreamingReply(old)
         assertTrue(state.finishStreamingReply(old.id))
         state.beginStreamingReply(newer)
