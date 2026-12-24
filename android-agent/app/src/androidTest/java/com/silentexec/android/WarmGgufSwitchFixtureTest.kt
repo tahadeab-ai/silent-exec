@@ -196,10 +196,20 @@ class WarmGgufSwitchFixtureTest {
     private fun verifyFinalActivityOwnerRetirement(a: File, evidence: (String) -> Unit) {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
-        fun launch(): MainActivity = inst.startActivitySync(
+        fun launch(draft: String? = null): MainActivity = inst.startActivitySync(
             Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                .apply {
+                    if (draft != null) {
+                        action = MainActivity.ACTION_EXECUTE_COMMAND
+                        putExtra(MainActivity.EXTRA_COMMAND, draft)
+                    }
+                }
         ) as MainActivity
+        // Invoke the actual Activity callback on main, without launching another
+        // app or relying on asynchronous singleTop instrumentation delivery.
+        val deliverIntent = MainActivity::class.java.getDeclaredMethod("onNewIntent", Intent::class.java)
+            .apply { isAccessible = true }
         fun await(label: String, timeout: Long = 20_000, condition: () -> Boolean) {
             val deadline = SystemClock.uptimeMillis() + timeout
             while (SystemClock.uptimeMillis() < deadline) {
@@ -268,7 +278,7 @@ class WarmGgufSwitchFixtureTest {
             assertTrue(oldVm.llamaEngine.nativeIsLoaded())
             assertEquals(oldGeneration, oldVm.llamaEngine.nativeGetLoadedModelGeneration(a.absolutePath))
 
-            val next = launch()
+            val next = launch("fixture waiting first draft")
             nextActivity = next
             inst.runOnMainSync {
                 nextVm = ViewModelProvider(next)[SilentExecSessionViewModel::class.java]
@@ -278,6 +288,15 @@ class WarmGgufSwitchFixtureTest {
                 assertFalse(next.tryStartFloatingAgentGoal("Open Settings"))
                 assertFalse(nextVm.agentModelWork.track(nextLease))
                 assertEquals("fixture replacement draft", nextVm.chatState.composerText)
+                assertFalse(nextVm.uiState.isRunning)
+                // Existing unsent draft remains untouched during ownership wait.
+                nextVm.chatState.composerText = ""
+                deliverIntent.invoke(next, Intent())
+                val later = Intent(MainActivity.ACTION_EXECUTE_COMMAND)
+                    .putExtra(MainActivity.EXTRA_COMMAND, "fixture waiting later command")
+                deliverIntent.invoke(next, later)
+                assertFalse(later.hasExtra(MainActivity.EXTRA_COMMAND))
+                assertTrue(nextVm.chatState.composerText.isEmpty())
                 assertFalse(nextVm.uiState.isRunning)
             }
             assertFalse("Cleanup overtook the held worker", cleanedOld.await(300, TimeUnit.MILLISECONDS))
@@ -293,7 +312,18 @@ class WarmGgufSwitchFixtureTest {
             assertEquals(0L, nextVm.llamaEngine.nativeGetLoadedModelGeneration(a.absolutePath))
             assertFalse(oldVm.hasRuntimeAdmission())
             inst.runOnMainSync {
-                assertEquals("fixture replacement draft", nextVm.chatState.composerText)
+                assertEquals("fixture waiting first draft", nextVm.chatState.composerText)
+                assertFalse(nextVm.uiState.isRunning)
+                assertNull(nextVm.activeEngine)
+                assertFalse(next.intent.hasExtra(MainActivity.EXTRA_COMMAND))
+                val later = Intent(MainActivity.ACTION_EXECUTE_COMMAND)
+                    .putExtra(MainActivity.EXTRA_COMMAND, "fixture must not replace")
+                deliverIntent.invoke(next, later)
+                assertFalse(later.hasExtra(MainActivity.EXTRA_COMMAND))
+                assertEquals("fixture waiting first draft", nextVm.chatState.composerText)
+                deliverIntent.invoke(next, Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "fixture shared text"))
+                assertEquals("fixture shared text", nextVm.chatState.composerText)
+                assertFalse(nextVm.uiState.isRunning)
                 assertFalse(oldVm.agentModelWork.track(CompletableDeferred<Unit>()))
                 assertFalse(old.tryStartFloatingAgentGoal("Open Settings"))
                 assertTrue(nextVm.agentModelWork.track(nextLease))
