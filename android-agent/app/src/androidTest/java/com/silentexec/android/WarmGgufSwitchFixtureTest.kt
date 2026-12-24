@@ -1,10 +1,14 @@
 package com.silentexec.android
 
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.ViewModelProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.ChatSession
@@ -266,7 +270,7 @@ class WarmGgufSwitchFixtureTest {
                 nextVm.onClearedHookForTest = { cleanedNext.countDown() }
             }
             evidence("actual_gguf_unloaded_before_replacement_admission")
-            verifyDrawerLatestQuery(nextVm, evidence)
+            verifyDrawerLatestQuery(next, nextVm, evidence)
 
             // The replacement owns a fresh model instance; require genuine JNI load.
             try {
@@ -301,7 +305,7 @@ class WarmGgufSwitchFixtureTest {
 
     // Exercise the real Compose drawer of the already-admitted replacement
     // Activity. Holding its actual worker makes stale publication deterministic.
-    private fun verifyDrawerLatestQuery(vm: SilentExecSessionViewModel, evidence: (String) -> Unit) {
+    private fun verifyDrawerLatestQuery(activity: MainActivity, vm: SilentExecSessionViewModel, evidence: (String) -> Unit) {
         val inst = InstrumentationRegistry.getInstrumentation()
         val packageName = inst.targetContext.packageName
         fun nodes(): List<AccessibilityNodeInfo> {
@@ -317,12 +321,31 @@ class WarmGgufSwitchFixtureTest {
             return found
         }
         fun await(label: String, predicate: () -> Boolean) {
-            val deadline = SystemClock.uptimeMillis() + 8_000
+            val deadline = SystemClock.uptimeMillis() + if (label == "history control") 12_000 else 8_000
             while (SystemClock.uptimeMillis() < deadline) {
                 if (predicate()) return
                 SystemClock.sleep(100)
             }
-            throw AssertionError("Drawer fixture: " + label)
+            // Bounded, synthetic-only hierarchy evidence. Do not log arbitrary
+            // page text, chat contents, credentials or model data.
+            val fixtureLabels = listOf("Chat History", "Search chats...", "Searching chats…",
+                "Fixture Alpha", "Fixture Beta", "alpha-token", "beta-token", "Chat", "Models",
+                "Settings", "Permissions", "Permissions Hub", "سجل المحادثات")
+            val visibleNodes = nodes()
+            val summary = visibleNodes.take(35).joinToString("; ") { node ->
+                val bounds = Rect().also(node::getBoundsInScreen)
+                val allowed = fixtureLabels.filter {
+                    node.text?.toString()?.contains(it) == true ||
+                        node.contentDescription?.toString()?.contains(it) == true
+                }.joinToString("|")
+                "${node.className}[$allowed] click=${node.isClickable} edit=${node.isEditable} " +
+                    "enabled=${node.isEnabled} bounds=$bounds"
+            }
+            val rootPackage = inst.uiAutomation.rootInActiveWindow?.packageName?.toString()
+            inst.sendStatus(2, Bundle().apply {
+                putString("drawer_failure", "$label; root=$rootPackage; visible=${visibleNodes.size}; $summary".take(3800))
+            })
+            throw AssertionError("Drawer fixture: $label (root=$rootPackage, visible=${visibleNodes.size})")
         }
         fun visible(label: String): Boolean = nodes().any {
             it.text?.toString()?.contains(label) == true || it.contentDescription?.toString()?.contains(label) == true
@@ -345,6 +368,21 @@ class WarmGgufSwitchFixtureTest {
             assertTrue("Search text edit was rejected",
                 checkNotNull(editable).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
         }
+        fun tap(node: AccessibilityNodeInfo) {
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            assertTrue("Drawer control has no visible bounds", !bounds.isEmpty)
+            val down = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                try {
+                    assertTrue("Drawer touch input was not delivered", inst.uiAutomation.injectInputEvent(event, true))
+                } finally {
+                    event.recycle()
+                }
+            }
+        }
         val alpha = ChatSession(id = "drawer-fixture-a", title = "Fixture Alpha",
             messages = listOf(ChatMessage(role = ChatRole.USER, content = "alpha-token")))
         val beta = ChatSession(id = "drawer-fixture-b", title = "Fixture Beta",
@@ -365,16 +403,26 @@ class WarmGgufSwitchFixtureTest {
                 vm.chatState.isAgentMode = false
                 vm.chatState.sessions.clear()
                 vm.chatState.sessions.addAll(listOf(alpha, beta))
+                // The compact IME toolbar intentionally hides the history icon.
+                // Establish the same no-keyboard Chat route as the existing history UI test.
+                activity.currentFocus?.clearFocus()
+                WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                    .hide(WindowInsetsCompat.Type.ime())
             }
+            inst.waitForIdleSync()
             var menu: AccessibilityNodeInfo? = null
             await("history control") {
                 menu = nodes().firstOrNull {
-                    it.contentDescription?.toString() == "Chat History" && it.isClickable && it.isEnabled
+                    it.text?.toString()?.contains("Chat History") == true ||
+                        it.contentDescription?.toString()?.contains("Chat History") == true
                 }
                 menu != null
             }
-            assertTrue(checkNotNull(menu).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            // Compose sometimes exposes the label on a non-clickable child of
+            // IconButton. Match the established history fixture: tap its bounds.
+            tap(checkNotNull(menu))
             await("both unfiltered rows") { visible(alpha.title) && visible(beta.title) }
+            evidence("drawer_history_control_opened_actual_rows")
             executor.execute {
                 entered.countDown()
                 check(release.await(35, TimeUnit.SECONDS))
