@@ -6,6 +6,13 @@ import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.content.ComponentName
+import android.content.Intent
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.view.accessibility.AccessibilityManager
+import android.util.Log
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Base64
@@ -94,11 +101,19 @@ class SilentExecAccessibilityService : AccessibilityService() {
     private var lastActivityName: String = ""
 
     private val displaySettingsEvidence = DisplaySettingsEvidence()
+    private val displayDelivery = DisplaySettingsDeliveryLease<DisplaySettingsEvidence.Ticket>(
+        readTimeout = ::readDisplayDeliveryTimeout,
+        writeTimeout = ::setDisplayDeliveryTimeout
+    )
+    private val displayDeliveryHandler = Handler(Looper.getMainLooper())
+    private var retryingDisplayRestore: DisplaySettingsEvidence.Ticket? = null
+    @Volatile private var deliveryServiceEnded = false
 
     override fun onServiceConnected() {
         runCatching {
             super.onServiceConnected()
             instance = WeakReference(this)
+            synchronized(this) { deliveryServiceEnded = false }
         }
     }
 
@@ -113,7 +128,11 @@ class SilentExecAccessibilityService : AccessibilityService() {
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 val cls = event.className?.toString().orEmpty()
                 val pkg = event.packageName?.toString().orEmpty()
-                displaySettingsEvidence.record(pkg, cls, event.windowId, event.eventTime)
+                val ownOverlayWindow = if (pkg == applicationContext.packageName &&
+                    displayDelivery.current() != null && isExactOwnAccessibilityOverlay(event.windowId, pkg)) {
+                    activeDisplaySettingsWindowId()
+                } else -1
+                displaySettingsEvidence.record(pkg, cls, event.windowId, event.eventTime, ownOverlayWindow)
                 if (cls.isNotBlank() && pkg != applicationContext.packageName) {
                     lastActivityName = cls
                 }
@@ -122,13 +141,25 @@ class SilentExecAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        // Service interrupted
+        displayDelivery.current()?.let(::endDisplaySettingsLaunch)
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        finishDisplayDeliveryService()
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        displaySettingsEvidence.clear()
+        finishDisplayDeliveryService()
         super.onDestroy()
-        instance.clear()
+        if (instance.get() === this) instance.clear()
+    }
+
+    @Synchronized private fun finishDisplayDeliveryService() {
+        displayDelivery.current()?.let { endDisplaySettingsLaunch(it) }
+        deliveryServiceEnded = true
+        displayDeliveryHandler.removeCallbacksAndMessages(null)
+        displaySettingsEvidence.clear()
     }
 
     private fun isSelfPackage(pkg: String): Boolean {
@@ -595,14 +626,98 @@ class SilentExecAccessibilityService : AccessibilityService() {
         root.packageName?.toString().orEmpty()
     }.getOrDefault("")
 
-    internal fun beginDisplaySettingsLaunch(activityClasses: Set<String>): DisplaySettingsEvidence.Ticket? =
-        displaySettingsEvidence.arm(activityClasses, SystemClock.uptimeMillis())
+    // The framework can coalesce same-type events after the latest one. The
+    // exact activity event must arrive during this bounded ticket; keep the
+    // ordinary 100ms policy for all other work.
+    private fun readDisplayDeliveryTimeout(): Long? = runCatching {
+        if (SilentExecAccessibilityService.get() !== this) return null
+        val local = serviceInfo?.notificationTimeout ?: return null
+        val component = ComponentName(this, SilentExecAccessibilityService::class.java)
+        val manager = getSystemService(AccessibilityManager::class.java) ?: return null
+        val actual = manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            .singleOrNull { info ->
+                val service = info.resolveInfo?.serviceInfo
+                service != null && ComponentName(service.packageName, service.name) == component
+            }?.notificationTimeout
+        local.takeIf { it == actual }
+    }.getOrNull()
 
-    internal fun markDisplaySettingsDispatch(ticket: DisplaySettingsEvidence.Ticket): Boolean =
-        displaySettingsEvidence.markDispatched(ticket, SystemClock.uptimeMillis())
+    private fun setDisplayDeliveryTimeout(value: Long): Boolean = runCatching {
+        if (SilentExecAccessibilityService.get() !== this) return false
+        val config = serviceInfo ?: return false
+        config.notificationTimeout = value
+        serviceInfo = config
+        true
+    }.getOrDefault(false)
 
-    internal fun endDisplaySettingsLaunch(ticket: DisplaySettingsEvidence.Ticket) =
+    private fun isExactOwnAccessibilityOverlay(id: Int, pkg: String): Boolean = runCatching {
+        if (id < 0 || pkg != applicationContext.packageName) return false
+        val candidates = windows.orEmpty()
+        try {
+            val window = candidates.singleOrNull { it.id == id } ?: return false
+            if (window.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY || window.isActive) return false
+            val root = window.root ?: return false
+            try { root.windowId == id && root.packageName?.toString() == pkg }
+            finally { root.recycle() }
+        } finally { candidates.forEach { it.recycle() } }
+    }.getOrDefault(false)
+
+    @Synchronized internal fun beginDisplaySettingsLaunch(activityClasses: Set<String>): DisplaySettingsEvidence.Ticket? {
+        if (deliveryServiceEnded || SilentExecAccessibilityService.get() !== this) return null
+        // A failed restore owns the policy until it is positively confirmed.
+        displayDelivery.current()?.let { previous ->
+            if (displayDelivery.pendingRestore(previous)) endDisplaySettingsLaunch(previous)
+            if (displayDelivery.current() != null) return null
+        }
+        val ticket = displaySettingsEvidence.arm(activityClasses, SystemClock.uptimeMillis()) ?: return null
+        if (!displayDelivery.reserve(ticket)) {
+            endDisplaySettingsLaunch(ticket)
+            return null
+        }
+        // Bounded watchdog covers lost callers as well as the executor's finally.
+        displayDeliveryHandler.postDelayed({ endDisplaySettingsLaunch(ticket) },
+            (ticket.armedAt + DisplaySettingsEvidence.MAX_REQUEST_MS - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+        return ticket
+    }
+
+    internal fun isDisplaySettingsDeliveryReady(ticket: DisplaySettingsEvidence.Ticket): Boolean =
+        !deliveryServiceEnded && displayDelivery.ready(ticket)
+
+    @Synchronized internal fun markDisplaySettingsDispatch(ticket: DisplaySettingsEvidence.Ticket): Boolean =
+        isDisplaySettingsDeliveryReady(ticket) &&
+            displaySettingsEvidence.markDispatched(ticket, SystemClock.uptimeMillis())
+
+    @Synchronized internal fun endDisplaySettingsLaunch(ticket: DisplaySettingsEvidence.Ticket): Boolean {
         displaySettingsEvidence.end(ticket)
+        val restored = displayDelivery.restore(ticket)
+        if (!restored && !deliveryServiceEnded && retryingDisplayRestore !== ticket) {
+            retryingDisplayRestore = ticket
+            scheduleDisplayRestore(ticket, 5)
+        }
+        return restored
+    }
+
+    internal fun isDisplaySettingsDeliveryRestored(ticket: DisplaySettingsEvidence.Ticket): Boolean =
+        displayDelivery.current() !== ticket
+
+    private fun scheduleDisplayRestore(ticket: DisplaySettingsEvidence.Ticket, attempts: Int) {
+        displayDeliveryHandler.postDelayed({
+            synchronized(this) {
+                if (retryingDisplayRestore !== ticket) return@synchronized
+                if (!displayDelivery.pendingRestore(ticket) || deliveryServiceEnded ||
+                    SilentExecAccessibilityService.get() !== this) {
+                    retryingDisplayRestore = null
+                    return@synchronized
+                }
+                if (displayDelivery.restore(ticket)) retryingDisplayRestore = null
+                else if (attempts > 1) scheduleDisplayRestore(ticket, attempts - 1)
+                else {
+                    retryingDisplayRestore = null
+                    Log.w("SilentExec", "Display delivery policy restoration not confirmed")
+                }
+            }
+        }, 100L)
+    }
 
     private fun activeDisplaySettingsWindowId(): Int = runCatching {
         val root = rootInActiveWindow ?: return -1
@@ -615,12 +730,14 @@ class SilentExecAccessibilityService : AccessibilityService() {
 
     /** Only an event belonging to this launch and the fresh active window can verify a panel. */
     internal fun verifyDisplaySettingsLaunch(ticket: DisplaySettingsEvidence.Ticket): Boolean {
+        if (!isDisplaySettingsDeliveryReady(ticket)) return false
         val first = activeDisplaySettingsWindowId()
         if (!displaySettingsEvidence.matches(ticket, DisplaySettingsEvidence.PACKAGE,
                 first, SystemClock.uptimeMillis())) return false
         val second = activeDisplaySettingsWindowId()
-        return first == second && displaySettingsEvidence.matches(ticket, DisplaySettingsEvidence.PACKAGE,
-            second, SystemClock.uptimeMillis())
+        return first == second && isDisplaySettingsDeliveryReady(ticket) &&
+            displaySettingsEvidence.matches(ticket, DisplaySettingsEvidence.PACKAGE,
+                second, SystemClock.uptimeMillis())
     }
 
     fun activePackageName(): String {

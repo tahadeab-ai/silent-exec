@@ -37,10 +37,16 @@ internal class DisplaySettingsEvidence {
     }
 
     @Synchronized
-    fun record(packageName: String, activityClass: String, windowId: Int, eventTime: Long) {
+    fun record(packageName: String, activityClass: String, windowId: Int, eventTime: Long,
+               verifiedOwnOverlayActiveSettingsWindow: Int = -1) {
         val ticket = active ?: return
         val boundary = dispatchedAt ?: return
         if (eventTime <= boundary || eventTime < lastEventTime) return
+        // A certified non-focusable owner overlay is not an application transition.
+        // It cannot create proof; if an existing proof belongs to a different active
+        // application window, use normal invalidation instead.
+        if (verifiedOwnOverlayActiveSettingsWindow >= 0 &&
+            (proof == null || proof?.windowId == verifiedOwnOverlayActiveSettingsWindow)) return
         if (packageName == PACKAGE && activityClass in ticket.activityClasses && windowId >= 0) {
             proof = Proof(activityClass, windowId, eventTime)
             lastEventTime = eventTime

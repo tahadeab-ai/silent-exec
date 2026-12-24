@@ -225,11 +225,22 @@ class AndroidActionExecutor(
             ?: return ActionExecutionResult.VerificationFailed("Accessibility service not connected")
         if (cancelled()) return ActionExecutionResult.Blocked("Task cancelled")
         val ticket = service.beginDisplaySettingsLaunch(display.activityClasses)
-            ?: return ActionExecutionResult.Blocked("Another Display settings verification is pending")
-        try {
+            ?: return ActionExecutionResult.VerificationFailed("Display settings event delivery unavailable or pending")
+        val deadline = ticket.armedAt + DisplaySettingsEvidence.MAX_REQUEST_MS
+        fun runTicket(): ActionExecutionResult {
             if (cancelled()) return ActionExecutionResult.Blocked("Task cancelled")
             if (SilentExecAccessibilityService.get() !== service) {
                 return ActionExecutionResult.VerificationFailed("Accessibility service changed before launch")
+            }
+            // The service's actual delivery policy must be confirmed before launch.
+            // This wait is on the executor, never under the service lock or on main.
+            val admissionDeadline = minOf(deadline, ticket.armedAt + 500L)
+            while (!service.isDisplaySettingsDeliveryReady(ticket)) {
+                if (cancelled()) return ActionExecutionResult.Blocked("Task cancelled")
+                if (SilentExecAccessibilityService.get() !== service || SystemClock.uptimeMillis() >= admissionDeadline) {
+                    return ActionExecutionResult.VerificationFailed("Display settings event delivery unavailable")
+                }
+                Thread.sleep(25L)
             }
             // One explicit dispatch. Events at/before this timestamp are never proof.
             if (!service.markDisplaySettingsDispatch(ticket)) {
@@ -237,7 +248,6 @@ class AndroidActionExecutor(
             }
             if (cancelled()) return ActionExecutionResult.Blocked("Task cancelled")
             ctx.startActivity(display.intent)
-            val deadline = ticket.armedAt + DisplaySettingsEvidence.MAX_REQUEST_MS
             while (SystemClock.uptimeMillis() <= deadline) {
                 if (cancelled()) return ActionExecutionResult.Blocked("Task cancelled")
                 if (SilentExecAccessibilityService.get() !== service) {
@@ -253,14 +263,32 @@ class AndroidActionExecutor(
                 Thread.sleep(75)
             }
             return ActionExecutionResult.VerificationFailed("Display settings panel not independently verified")
+        }
+        var restored = false
+        val result = try {
+            runTicket()
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            return ActionExecutionResult.Blocked("Task cancelled")
+            ActionExecutionResult.Blocked("Task cancelled")
         } catch (_: Exception) {
-            return ActionExecutionResult.ExecutionFailed("Display settings launch failed")
+            ActionExecutionResult.ExecutionFailed("Display settings launch failed")
         } finally {
-            service.endDisplaySettingsLaunch(ticket)
+            restored = service.endDisplaySettingsLaunch(ticket)
         }
+        // Give the already scheduled restoration a chance to confirm before
+        // the same overall deadline, without delaying cancellation.
+        while (!restored && !cancelled() && SystemClock.uptimeMillis() < deadline) {
+            restored = service.isDisplaySettingsDeliveryRestored(ticket)
+            if (restored) break
+            try { Thread.sleep(25L) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+        }
+        if (!restored && !service.isDisplaySettingsDeliveryRestored(ticket)) {
+            return ActionExecutionResult.VerificationFailed("Display settings delivery policy restoration not confirmed")
+        }
+        return result
     }
 
     fun execute(cmd: ActionCommand, confirmed: Boolean = false): AndroidExecutionResult {
