@@ -2,14 +2,15 @@ package com.silentexec.android.ui
 
 import androidx.lifecycle.ViewModel
 import com.silentexec.android.core.ModelCatalog
+import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.nlp.LiteRtLmRuntime
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
+import com.silentexec.android.nlp.runAllRuntimeCleanupSteps
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /**
@@ -21,6 +22,10 @@ class SilentExecSessionViewModel : ViewModel() {
     val chatState = ChatUiState()
     val llamaEngine = OnDeviceLlamaEngine()
     val liteRtLmRuntime = LiteRtLmRuntime()
+    private val runtimeOwner = SessionRuntimeOwner(SessionProcessRuntime.gate, SessionProcessRuntime.cleanupExecutor)
+
+    internal fun tryAcquireRuntimeOwner(): Boolean = runtimeOwner.tryAcquire()
+    internal fun hasRuntimeAdmission(): Boolean = runtimeOwner.isActive()
 
     private val _agentStateFlow = MutableStateFlow(uiState)
     val agentStateFlow: StateFlow<AgentUiState> = _agentStateFlow.asStateFlow()
@@ -48,21 +53,44 @@ class SilentExecSessionViewModel : ViewModel() {
 
     var activeEngine: AgentOrchestrator? = null
     var activeAgentJob: Job? = null
-    internal val agentModelWork = AgentModelWork()
-    internal val chatModelWork = AgentModelWork()
+    internal val agentModelWork = AgentModelWork(runtimeOwner::reserve)
+    internal val chatModelWork = AgentModelWork(runtimeOwner::reserve)
     var activeChatJob: Job? = null
 
     internal var onClearedHookForTest: (() -> Unit)? = null
 
     fun handleActivityDestroy(isChangingConfigurations: Boolean) {
-        if (!isChangingConfigurations) {
-            activeAgentJob?.cancel()
-            activeAgentJob = null
-            activeEngine?.cancel()
-            llamaEngine.cancel()
-            llamaEngine.unload()
-            onClearedHookForTest?.invoke()
-        }
+        if (isChangingConfigurations) return
+        runtimeOwner.retire(
+            cancelOwnedWork = {
+                // Admission is already closed; current worker leases remain
+                // held until their real return, not just UI cancellation.
+                val engine = activeEngine
+                activeEngine = null
+                runCatching { activeAgentJob?.cancel() }
+                activeAgentJob = null
+                runCatching { activeChatJob?.cancel() }
+                activeChatJob = null
+                runCatching { engine?.cancel() }
+                runCatching { llamaEngine.cancel() }
+                runCatching { liteRtLmRuntime.cancel() }
+            },
+            closeOwnedRuntimes = {
+                runCatching {
+                    runAllRuntimeCleanupSteps(
+                        { llamaEngine.closeAfterOwnerDrain().getOrThrow() },
+                        { liteRtLmRuntime.closeAfterOwnerDrain().getOrThrow() }
+                    )
+                }
+            },
+            completed = { result ->
+                runCatching {
+                    CrashDiagnosticStore.recordEvent("RUNTIME_RETIRE", if (result.isSuccess)
+                        "Session runtime released" else "Session runtime release failed; restart required")
+                }
+                onClearedHookForTest?.invoke()
+            }
+        )
     }
 
     override fun onCleared() {
@@ -72,16 +100,28 @@ class SilentExecSessionViewModel : ViewModel() {
 }
 
 /** Tracks execution and cleanup that can outlive a stopped task's UI. */
-internal class AgentModelWork {
-    private val outstanding = ConcurrentHashMap.newKeySet<Job>()
+internal class AgentModelWork(private val reserve: (() -> AutoCloseable?)? = null) {
+    private val lock = Any()
+    private val outstanding = mutableSetOf<Job>()
 
-    fun track(job: Job) {
-        outstanding.add(job)
-        job.invokeOnCompletion { outstanding.remove(job) }
+    /** Reserve the actual worker before dispatching it. */
+    fun track(job: Job): Boolean {
+        val lease: AutoCloseable?
+        synchronized(lock) {
+            if (job in outstanding) return true
+            lease = reserve?.invoke()
+            if (reserve != null && lease == null) return false
+            outstanding.add(job)
+        }
+        job.invokeOnCompletion {
+            synchronized(lock) { outstanding.remove(job) }
+            lease?.close()
+        }
+        return true
     }
 
-    // isActive becomes false at cancellation, before synchronous work has drained.
-    fun hasOutstandingWork(): Boolean = outstanding.any { !it.isCompleted }
+    // Cancellation is not drain. Keep the reservation until completion runs.
+    fun hasOutstandingWork(): Boolean = synchronized(lock) { outstanding.isNotEmpty() }
 
     // Diagnostic admission and Agent admission are called from the main
     // thread. The tracked work also survives UI Stop and Activity recreation.
@@ -92,5 +132,5 @@ internal class AgentModelWork {
         blocksDiagnostic(agentRunning) || chatBusy || chatWork.hasOutstandingWork()
 
     fun blocksAraReasonSelection(filename: String, agentRunning: Boolean): Boolean =
-        ModelCatalog.isAraReasonGguf(filename) && (agentRunning || outstanding.isNotEmpty())
+        ModelCatalog.isAraReasonGguf(filename) && (agentRunning || hasOutstandingWork())
 }

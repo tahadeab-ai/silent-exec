@@ -41,7 +41,7 @@ internal suspend fun awaitTrackedLocalModelPreparation(
 ): LocalModelPreparation {
     val lease = CompletableDeferred<Unit>()
     val phase = AtomicInteger(0) // 0 queued, 1 executing, 2 finished/cancelled
-    work.track(lease)
+    if (!work.track(lease)) return LocalModelPreparation.UNAVAILABLE
     return try {
         awaitLocalModelPreparation(executor, timeoutMs) {
             if (!phase.compareAndSet(0, 1)) {

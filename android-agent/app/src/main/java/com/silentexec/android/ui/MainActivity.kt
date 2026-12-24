@@ -145,6 +145,13 @@ class MainActivity : AppCompatActivity() {
     private val llamaRuntime by lazy { LlamaCppRuntime(llamaEngine) }
     private val liteRtLmRuntime: LiteRtLmRuntime get() = sessionVm.liteRtLmRuntime
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var ownedActivityInitialized = false
+
+    // Callbacks queued before a final retirement cannot mutate the replacement
+    // session or call native getters. Configuration recreation keeps the VM.
+    private fun postOwned(update: () -> Unit) {
+        mainHandler.post { if (sessionVm.hasRuntimeAdmission()) update() }
+    }
     private val modelLoadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var voiceController: VoiceController? = null
     private var cloudAttachmentConfirmation: AlertDialog? = null
@@ -183,7 +190,7 @@ class MainActivity : AppCompatActivity() {
 
     private val shizukuPermissionListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == 1002) {
-            mainHandler.post {
+            postOwned {
                 val granted = grantResult == PackageManager.PERMISSION_GRANTED
                 uiState.shizukuAuthorized = granted && ShizukuInputFallback.isAvailable()
                 Toast.makeText(
@@ -230,10 +237,42 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        activeInstance = this
         settings = AppSettings(this)
         settings.applyLocale()
         settings.applyTheme()
+        if (sessionVm.tryAcquireRuntimeOwner()) {
+            initializeOwnedActivity()
+        } else {
+            // A previous VM may still be draining native work. Do not touch
+            // its process-wide model, start a new model, or replay an intent.
+            val ar = settings.language != "en"
+            setContent {
+                SilentExecTheme(themeMode = settings.themeMode, isArabic = ar) {
+                    Scaffold { padding ->
+                        Text(
+                            if (ar) "انتظر حتى ينتهي تحرير النموذج السابق. إذا استمر الانتظار، أعد تشغيل التطبيق."
+                            else "Waiting for the previous model to finish releasing. If this persists, restart the app.",
+                            modifier = Modifier.padding(padding).padding(24.dp)
+                        )
+                    }
+                }
+            }
+            lifecycleScope.launch {
+                while (!sessionVm.tryAcquireRuntimeOwner()) delay(250)
+                if (!isFinishing && !isDestroyed) {
+                    initializeOwnedActivity()
+                    if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                        refreshOwnedForeground()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun initializeOwnedActivity() {
+        check(sessionVm.hasRuntimeAdmission())
+        ownedActivityInitialized = true
+        activeInstance = this
         llamaEngine.attachContext(this)
         llamaEngine.strictGbnfGrammar = settings.strictGbnfGrammar
         CrashDiagnosticStore.installUncaughtExceptionHandler(this)
@@ -424,7 +463,7 @@ class MainActivity : AppCompatActivity() {
                 inferenceSource = settings.inferenceSource.name
             )
             val localFiles = modelDownloader.listDownloadedModels().map { it.name }.toSet()
-            mainHandler.post {
+            postOwned {
                 if (chatState.sessions.isEmpty() && loaded.isNotEmpty()) {
                     chatState.sessions.clear()
                     chatState.sessions.addAll(loaded)
@@ -443,6 +482,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (ownedActivityInitialized) refreshOwnedForeground()
+    }
+
+    private fun refreshOwnedForeground() {
         refreshPermissionStates()
         uiState.developerDebugOverlay = settings.developerDebugOverlay
         overlayController.setAppForeground(true)
@@ -471,6 +514,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        if (!ownedActivityInitialized) return
         voiceController?.let { controller ->
             if (controller.state.isOverlayOpen) {
                 controller.cancelListening()
@@ -484,20 +528,26 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIncomingIntent(intent)
+        if (ownedActivityInitialized) handleIncomingIntent(intent)
+        else setIntent(intent)
     }
 
     override fun onStop() {
         super.onStop()
-        sessionSaver.flushNow()
+        if (ownedActivityInitialized) sessionSaver.flushNow()
     }
 
     override fun onDestroy() {
         cloudAttachmentConfirmation?.dismiss()
-        if (isChangingConfigurations && activeEngine != null) {
+        if (ownedActivityInitialized && isChangingConfigurations && activeEngine != null) {
             val reason = if (uiState.isArabic) "أُوقفت المهمة عند إعادة إنشاء الشاشة. راجع ما تم قبل إعادة المحاولة."
                 else "Task stopped when the screen was recreated. Review the completed steps before retrying."
             stopAgent(reason)
+        }
+        if (!isChangingConfigurations) {
+            chatCancelled.set(true)
+            // Close process admission before clearing the Activity or VM.
+            sessionVm.handleActivityDestroy(isChangingConfigurations = false)
         }
         super.onDestroy()
         // This executor belongs to this Activity, not its retained ViewModel.
@@ -508,9 +558,8 @@ class MainActivity : AppCompatActivity() {
         }
         runCatching { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         voiceController?.destroy()
-        if (!isChangingConfigurations) {
+        if (!isChangingConfigurations && ::overlayController.isInitialized) {
             overlayController.hide()
-            sessionVm.handleActivityDestroy(isChangingConfigurations = false)
         }
     }
 
@@ -628,6 +677,7 @@ class MainActivity : AppCompatActivity() {
     // All admissions and setting mutations run on the main thread; workers
     // keep their leases until actual completion, including after UI cancellation.
     private fun warnIfRuntimeBusy(): Boolean {
+        if (!sessionVm.hasRuntimeAdmission()) return true
         if (!sessionVm.agentModelWork.blocksRuntimeMutation(
                 uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork
             )) return false
@@ -641,6 +691,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runAgentGoal(goal: String, resumedTask: PersistedTaskState? = null): Boolean {
+        if (!sessionVm.hasRuntimeAdmission()) return false
         val clean = goal.trim()
         if (clean.isEmpty()) return false
         if (isAraReasonChatSelected()) {
@@ -747,7 +798,7 @@ class MainActivity : AppCompatActivity() {
             var agentStarted = false
             var preparation = LocalModelPreparation.READY
             val reportUnavailable = {
-                mainHandler.post {
+                postOwned {
                     val message = if (preparation == LocalModelPreparation.TIMED_OUT) {
                         localModelWaitTimeoutMessage()
                     } else if (uiState.isArabic) {
@@ -771,7 +822,7 @@ class MainActivity : AppCompatActivity() {
                     run = {
                         agentStarted = true
                         engine.run(clean) { event ->
-                            mainHandler.post { handleAgentEvent(engine, event) }
+                            postOwned { handleAgentEvent(engine, event) }
                         }
                     }
                 )
@@ -779,7 +830,7 @@ class MainActivity : AppCompatActivity() {
             } finally {
                 if (usesLocalModel && agentStarted && currentRuntime?.runtimeType == ModelRuntimeType.LLAMA_CPP) {
                     val restoredChatContext = llamaEngine.restoreChatContextAfterAgent()
-                    mainHandler.post {
+                    postOwned {
                         if (activeEngine == null || activeEngine === engine) {
                             chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
                             if (!restoredChatContext) chatState.contextWarning = if (uiState.isArabic) {
@@ -792,7 +843,15 @@ class MainActivity : AppCompatActivity() {
         }
         // Register the actual outer worker before it can reserve preparation
         // or begin inference on Dispatchers.IO.
-        sessionVm.agentModelWork.track(agentJob)
+        if (!sessionVm.agentModelWork.track(agentJob)) {
+            agentJob.cancel()
+            activeEngine = null
+            uiState.isRunning = false
+            uiState.runningSessionId = null
+            uiState.composerText = clean
+            overlayController.hide()
+            return false
+        }
         activeAgentJob = agentJob
         agentJob.start()
         return true
@@ -970,13 +1029,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun cancelAgentLoop() {
-        mainHandler.post { stopAgent() }
+        postOwned { stopAgent() }
     }
 
     @androidx.annotation.MainThread
     internal fun tryStartFloatingAgentGoal(command: String): Boolean = runAgentGoal(command)
 
     private fun stopAgent(reason: String? = null) {
+        if (!sessionVm.hasRuntimeAdmission()) return
         val engine = activeEngine ?: return
         activeEngine = null
         // cancel() fences off subsequent checkpoint writes before taking the snapshot.
@@ -1047,7 +1107,7 @@ class MainActivity : AppCompatActivity() {
                 userPrompt = "ping",
                 useToolCalling = false
             )
-            mainHandler.post {
+            postOwned {
                 uiState.isTestingConnection = false
                 uiState.connectionTestMessage = res.fold(
                     onSuccess = { if (uiState.isArabic) "✓ الاتصال ناجح" else "✓ Connection succeeded" },
@@ -1082,8 +1142,8 @@ class MainActivity : AppCompatActivity() {
                     kotlinx.coroutines.withContext(Dispatchers.Main) { refreshModelsList() }
                 }
             }
-            sessionVm.agentModelWork.track(migrationJob)
-            migrationJob.start()
+            if (sessionVm.agentModelWork.track(migrationJob)) migrationJob.start()
+            else migrationJob.cancel()
         }
     }
 
@@ -1119,19 +1179,24 @@ class MainActivity : AppCompatActivity() {
         // A completed download can replace the model file. Do not admit a
         // new runtime owner until the downloader actually returns.
         val downloadLease = CompletableDeferred<Unit>()
-        sessionVm.agentModelWork.track(downloadLease)
+        if (!sessionVm.agentModelWork.track(downloadLease)) {
+            if (pinned) pendingPinnedModelDownloads.remove(filename)
+            return
+        }
         thread(name = "gguf-download") {
             val res = runCatching { modelDownloader.downloadModelItemWithState(
                 item = model.release,
                 onStateUpdate = { state ->
                     val pct = if (state.totalBytes > 0) ((state.downloadedBytes * 100) / state.totalBytes).toInt() else 0
-                    mainHandler.post {
+                    postOwned {
                         updateModelStatus(filename, state.status, pct, state.speedMBps, state.etaSeconds)
                     }
                 }
             ).getOrThrow() }
             mainHandler.post {
+                // Completion must run even if the Activity/VM retired.
                 downloadLease.complete(Unit)
+                if (!sessionVm.hasRuntimeAdmission()) return@post
                 if (pinned) pendingPinnedModelDownloads.remove(filename)
                 res.fold(
                     onSuccess = {
@@ -1189,7 +1254,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadActiveModelIfAvailable() {
         val lease = CompletableDeferred<Unit>()
-        sessionVm.agentModelWork.track(lease)
+        if (!sessionVm.agentModelWork.track(lease)) return
         try {
             modelLoadExecutor.execute {
                 try {
@@ -1213,7 +1278,7 @@ class MainActivity : AppCompatActivity() {
         // Agent preparation has its own owner-checked progress and errors. Its
         // native load may outlive Stop, so it must never enqueue Chat UI updates.
         fun postChatUi(update: () -> Unit) {
-            if (publishChatUi) mainHandler.post { update() }
+            if (publishChatUi) postOwned { update() }
         }
 
         // A failed unload must not be treated as free memory or a safe
@@ -1346,8 +1411,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        sessionVm.agentModelWork.track(importJob)
-        importJob.start()
+        if (sessionVm.agentModelWork.track(importJob)) importJob.start()
+        else importJob.cancel()
     }
 
     private fun checkForAppUpdate() {
@@ -1355,7 +1420,7 @@ class MainActivity : AppCompatActivity() {
         uiState.updateMessage = null
         thread(name = "app-update-check") {
             val res = appUpdater.checkForUpdate()
-            mainHandler.post {
+            postOwned {
                 uiState.isCheckingUpdate = false
                 res.fold(
                     onSuccess = { result ->
@@ -1391,9 +1456,9 @@ class MainActivity : AppCompatActivity() {
         uiState.updateDownloadProgress = 0
         thread(name = "app-update-download") {
             val res = appUpdater.downloadAndInstallUpdate(release) { pct ->
-                mainHandler.post { uiState.updateDownloadProgress = pct }
+                postOwned { uiState.updateDownloadProgress = pct }
             }
-            mainHandler.post {
+            postOwned {
                 uiState.updateDownloadProgress = null
                 res.fold(
                     onSuccess = { appUpdater.installApk(it) },
@@ -1486,6 +1551,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runAgentJsonDiagnosticTest() {
+        if (!sessionVm.hasRuntimeAdmission()) return
         if (isAraReasonChatSelected()) {
             uiState.diagnosticReportPreview = araReasonAgentBlockedMessage()
             return
@@ -1534,14 +1600,14 @@ class MainActivity : AppCompatActivity() {
                 val elapsed = System.currentTimeMillis() - startMs
                 "[Agent JSON Test FAIL | ${elapsed}ms]\nError: ${err.message}"
             }
-            mainHandler.post {
+            postOwned {
                 uiState.diagnosticReportPreview = outcome
             }
         }
         // Register before starting on IO. A later main-thread Agent admission
         // must wait until this diagnostic, including native cleanup, drains.
-        sessionVm.agentModelWork.track(diagnosticJob)
-        diagnosticJob.start()
+        if (sessionVm.agentModelWork.track(diagnosticJob)) diagnosticJob.start()
+        else diagnosticJob.cancel()
     }
 
     private fun copyDiagnosticReport() {
@@ -1642,6 +1708,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopChatStreaming() {
+        if (!sessionVm.hasRuntimeAdmission()) return
         chatCancelled.set(true)
         activeChatJob?.cancel()
         activeChatJob = null
@@ -1662,13 +1729,14 @@ class MainActivity : AppCompatActivity() {
         if (settings.inferenceSource == InferenceSource.OFFLINE && llamaEngine.isLoaded()) {
             val reloadJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
                 val res = llamaEngine.reloadContextConfig(nCtx, KvCacheQuant.fromString(settings.kvCacheQuant))
-                mainHandler.post {
+                val maxContext = if (res.isSuccess) runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0) else 0
+                postOwned {
                     res.fold(
                         onSuccess = { (safeCtx, warning) ->
                             // Never overwrite user's saved settings.contextWindowSize when RAM-clamped;
                             // track activeEngineContextLimit as transient runtime state instead.
                             chatState.activeEngineContextLimit = safeCtx
-                            chatState.activeModelMaxContext = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
+                            chatState.activeModelMaxContext = maxContext
                             chatState.contextWarning = warning
                         },
                         onFailure = { err ->
@@ -1677,8 +1745,8 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
-            sessionVm.agentModelWork.track(reloadJob)
-            reloadJob.start()
+            if (sessionVm.agentModelWork.track(reloadJob)) reloadJob.start()
+            else reloadJob.cancel()
         }
     }
 
@@ -1695,13 +1763,14 @@ class MainActivity : AppCompatActivity() {
         if (settings.inferenceSource == InferenceSource.OFFLINE && llamaEngine.isLoaded()) {
             val reloadJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
                 val res = llamaEngine.reloadContextConfig(settings.contextWindowSize, KvCacheQuant.fromString(quant))
-                mainHandler.post {
+                val maxContext = if (res.isSuccess) runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0) else 0
+                postOwned {
                     res.fold(
                         onSuccess = { (safeCtx, warning) ->
                             // Never overwrite user's saved settings.contextWindowSize when RAM-clamped;
                             // track activeEngineContextLimit as transient runtime state instead.
                             chatState.activeEngineContextLimit = safeCtx
-                            chatState.activeModelMaxContext = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
+                            chatState.activeModelMaxContext = maxContext
                             chatState.contextWarning = warning
                         },
                         onFailure = { err ->
@@ -1710,8 +1779,8 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
-            sessionVm.agentModelWork.track(reloadJob)
-            reloadJob.start()
+            if (sessionVm.agentModelWork.track(reloadJob)) reloadJob.start()
+            else reloadJob.cancel()
         }
     }
 
@@ -1728,7 +1797,7 @@ class MainActivity : AppCompatActivity() {
     private fun attachDocumentUri(uri: Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
             val res = AttachmentExtractor.extractDocument(this@MainActivity, uri)
-            mainHandler.post {
+            postOwned {
                 res.fold(
                     onSuccess = { chatState.pendingAttachments.add(it) },
                     onFailure = { err ->
@@ -1742,7 +1811,7 @@ class MainActivity : AppCompatActivity() {
     private fun attachImageUri(uri: Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
             val res = AttachmentExtractor.extractImage(this@MainActivity, uri)
-            mainHandler.post {
+            postOwned {
                 res.fold(
                     onSuccess = { chatState.pendingAttachments.add(it) },
                     onFailure = { err ->
@@ -1767,6 +1836,7 @@ class MainActivity : AppCompatActivity() {
 
     @androidx.annotation.MainThread
     internal fun regenerateChatMessage(assistantMsgId: String) {
+        if (!sessionVm.hasRuntimeAdmission()) return
         if (chatState.isStreaming || sessionVm.agentModelWork.blocksDiagnostic(uiState.isRunning)) return
         val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
         if (idx <= 0) return
@@ -1788,6 +1858,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendChatMessage(userText: String, confirmedCloudAttachments: Boolean = false) {
+        if (!sessionVm.hasRuntimeAdmission()) {
+            if (chatState.composerText.isBlank()) chatState.composerText = userText
+            return
+        }
         val clean = userText.trim()
         if (clean.isEmpty() && chatState.pendingAttachments.isEmpty()) return
         if (chatState.isAgentMode) {
@@ -1910,6 +1984,7 @@ class MainActivity : AppCompatActivity() {
         usedSkills: List<String> = emptyList(),
         activeRuntime: ModelRuntimeEngine = activeRuntimeEngine()
     ) {
+        if (!sessionVm.hasRuntimeAdmission()) return
         chatCancelled.set(false)
         chatState.isStreaming = true
         val assistantMsgId = UUID.randomUUID().toString()
@@ -1981,7 +2056,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (chatCancelled.get()) return@launch
                 if (preparation != LocalModelPreparation.READY) {
-                    mainHandler.post {
+                    postOwned {
                         val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId && it.isStreaming }
                         if (idx >= 0) {
                             chatState.isStreaming = false
@@ -2024,7 +2099,7 @@ class MainActivity : AppCompatActivity() {
                 if (!parsedState.isThinking && thinkStartNs > 0L && thinkDurationSec == null) {
                     thinkDurationSec = (System.nanoTime() - thinkStartNs) / 1_000_000_000.0
                 }
-                mainHandler.post {
+                postOwned {
                     val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
                     if (idx >= 0) {
                         chatState.messages[idx] = chatState.messages[idx].copy(
@@ -2049,7 +2124,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             val result = if (activeRuntime.runtimeType == ModelRuntimeType.LITERT_LM) {
-                mainHandler.post {
+                postOwned {
                     chatState.activeEngineContextLimit = activeRuntime.activeContextLimit()
                     chatState.activeModelMaxContext = activeRuntime.modelMaxContext()
                 }
@@ -2098,7 +2173,7 @@ class MainActivity : AppCompatActivity() {
                 val expectedModelGeneration = expectedModelPath?.let { llamaEngine.nativeGetLoadedModelGeneration(it) } ?: 0L
                 val activeCtx = llamaEngine.getActiveContextSize().coerceAtLeast(2048)
                 val modelMaxCtx = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
-                mainHandler.post {
+                postOwned {
                     chatState.activeEngineContextLimit = activeCtx
                     chatState.activeModelMaxContext = modelMaxCtx
                 }
@@ -2139,7 +2214,7 @@ class MainActivity : AppCompatActivity() {
             val ramMb = llamaEngine.getFreeRamMb()
             val ramGbStr = if (ramMb != null) String.format(Locale.US, "%.1fGB", ramMb / 1024.0) else "N/A"
 
-            mainHandler.post {
+            postOwned {
                 chatState.isStreaming = false
                 val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
                 result.fold(
@@ -2186,7 +2261,12 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         }
-        sessionVm.chatModelWork.track(chatJob)
+        if (!sessionVm.chatModelWork.track(chatJob)) {
+            chatJob.cancel()
+            chatState.isStreaming = false
+            chatState.messages.removeAll { it.id == assistantMsgId }
+            return
+        }
         activeChatJob = chatJob
         chatJob.start()
     }
