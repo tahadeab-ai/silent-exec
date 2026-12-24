@@ -28,6 +28,14 @@ import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import com.silentexec.android.ui.TraceItem
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -321,11 +329,16 @@ class SearchAdmissionFixtureTest {
             val target = java.io.File(targetDir, legacy.name)
             val bytes = byteArrayOf(7, 31, 99, 0, 23, 127)
             val retainedLease = CompletableDeferred<Unit>()
+            val interruptedReply = ChatMessage(role = ChatRole.ASSISTANT, content = "Synthetic partial reply", isStreaming = true)
+            var successor: MainActivity? = null
+            var recreationRequested = false
             try {
                 assertFalse(target.exists())
                 legacy.writeBytes(bytes)
                 inst.runOnMainSync {
                     vm.chatModelWork.track(retainedLease)
+                    vm.chatState.beginStreamingReply(interruptedReply)
+                    recreationRequested = true
                     launched.recreate()
                 }
                 await("Recreated Activity did not start") {
@@ -336,9 +349,15 @@ class SearchAdmissionFixtureTest {
                 inst.runOnMainSync {
                     val current = checkNotNull(MainActivity.activeInstance)
                     activity = current
+                    successor = current
                     assertSame(vm, ViewModelProvider(current)[SilentExecSessionViewModel::class.java])
+                    assertFalse(vm.chatState.isStreaming)
+                    val partial = vm.chatState.messages.single { it.id == interruptedReply.id }
+                    assertEquals(interruptedReply.content, partial.content)
+                    assertFalse(partial.isStreaming)
                     assertFalse(current.tryStartFloatingAgentGoal("Open Settings"))
                 }
+                mark("recreated_chat_releases_owned_partial_reply")
                 SystemClock.sleep(750)
                 assertTrue("Migration moved a file while a retained owner was busy", legacy.isFile)
                 assertFalse(target.exists())
@@ -347,8 +366,10 @@ class SearchAdmissionFixtureTest {
                 await("Legacy migration did not retry after runtime drain") {
                     target.isFile && !legacy.exists() && target.readBytes().contentEquals(bytes)
                 }
-                await("Migration lease did not release") {
-                    !vm.agentModelWork.hasOutstandingWork()
+                await("Migration coordinator did not complete") {
+                    var complete = false
+                    inst.runOnMainSync { complete = successor?.legacyMigrationCoordinator?.isCompleted == true }
+                    complete && !vm.agentModelWork.hasOutstandingWork()
                 }
                 inst.runOnMainSync {
                     assertFalse(vm.llamaEngine.isLoaded())
@@ -356,9 +377,111 @@ class SearchAdmissionFixtureTest {
                 }
                 mark("legacy_migration_recovered_after_owner_drain")
             } finally {
+                // Cancel the actual waiting coordinator before releasing the
+                // held lease. On early recreation failure we cannot prove a
+                // successor is not about to schedule migration; leave only
+                // synthetic files in the disposable emulator rather than race.
+                val cleanup = runCatching {
+                    var coordinator: kotlinx.coroutines.Job? = null
+                    inst.runOnMainSync {
+                        coordinator = successor?.legacyMigrationCoordinator
+                        coordinator?.cancel()
+                    }
+                    retainedLease.complete(Unit)
+                    if (!recreationRequested) true else coordinator?.let { job ->
+                        runBlocking { withTimeoutOrNull(15_000) { job.join(); true } } == true
+                    } ?: false
+                }.getOrDefault(false)
                 retainedLease.complete(Unit)
-                legacy.delete()
-                target.delete()
+                if (cleanup) {
+                    legacy.delete()
+                    target.delete()
+                } else mark("legacy_fixture_cleanup_deferred")
+            }
+
+            // Reproduce a blocking migration that returns after its initiating
+            // Activity is cancelled. Use a previously absent catalog filename
+            // so the successor's actual model-card inventory is observable;
+            // these deliberately tiny fixture bytes are never activated.
+            val inventoryCard = com.silentexec.android.net.GitHubReleaseClient.CURATED_EDGE_MODELS.first {
+                it.expectedSha256 == null && it.filename != settings.activeModelFile &&
+                    !java.io.File(legacyDir, it.filename).exists() && !java.io.File(targetDir, it.filename).exists()
+            }
+            val oldSourceFile = java.io.File(legacyDir, inventoryCard.filename)
+            val newTargetFile = java.io.File(targetDir, inventoryCard.filename)
+            val movingStarted = CountDownLatch(1)
+            val allowMove = CountDownLatch(1)
+            var newest: MainActivity? = null
+            var migrationRequested = false
+            val movingJob = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.LAZY) {
+                movingStarted.countDown()
+                check(allowMove.await(25, TimeUnit.SECONDS))
+                com.silentexec.android.net.ModelDownloader.migrateLegacyModels(legacyDir, targetDir)
+            }
+            try {
+                oldSourceFile.writeBytes(bytes)
+                inst.runOnMainSync {
+                    vm.legacyMigrationJob = movingJob
+                    vm.agentModelWork.track(movingJob)
+                    movingJob.start()
+                }
+                assertTrue(movingStarted.await(5, TimeUnit.SECONDS))
+                // Cancellation does not interrupt the blocking file operation.
+                movingJob.cancel()
+                val prior = checkNotNull(activity)
+                inst.runOnMainSync {
+                    migrationRequested = true
+                    prior.recreate()
+                }
+                await("Successor with in-flight migration did not start") {
+                    var found = false
+                    inst.runOnMainSync {
+                        val current = MainActivity.activeInstance
+                        if (current != null && current !== prior) {
+                            newest = current
+                            activity = current
+                            found = current.legacyMigrationCoordinator != null &&
+                                vm.uiState.models.any { it.release.filename == inventoryCard.filename && !it.isDownloaded }
+                        }
+                    }
+                    found
+                }
+                assertFalse(newTargetFile.exists())
+                assertFalse(movingJob.isCompleted)
+                allowMove.countDown()
+                await("Successor retained stale model inventory after cancelled migration") {
+                    var downloaded = false
+                    inst.runOnMainSync {
+                        downloaded = vm.uiState.models.any {
+                            it.release.filename == inventoryCard.filename && it.isDownloaded
+                        }
+                    }
+                    downloaded && movingJob.isCompleted && newTargetFile.isFile &&
+                        !oldSourceFile.exists() && newTargetFile.readBytes().contentEquals(bytes)
+                }
+                mark("legacy_inventory_refreshed_by_successor_after_cancelled_move")
+            } finally {
+                val cleanup = runCatching {
+                    var coordinator: kotlinx.coroutines.Job? = null
+                    inst.runOnMainSync {
+                        coordinator = newest?.legacyMigrationCoordinator
+                        coordinator?.cancel()
+                    }
+                    movingJob.cancel()
+                    allowMove.countDown()
+                    runBlocking {
+                        withTimeoutOrNull(15_000) {
+                            movingJob.join()
+                            coordinator?.join()
+                            true
+                        }
+                    } == true && (!migrationRequested || coordinator != null)
+                }.getOrDefault(false)
+                allowMove.countDown()
+                if (cleanup) {
+                    oldSourceFile.delete()
+                    newTargetFile.delete()
+                } else mark("legacy_inventory_fixture_cleanup_deferred")
             }
 
             assertNull(checkNotNull(context.getSystemService(ConnectivityManager::class.java)).activeNetwork)
