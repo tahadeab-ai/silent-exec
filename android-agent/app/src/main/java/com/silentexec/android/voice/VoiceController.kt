@@ -20,6 +20,7 @@ import java.util.Locale
 enum class VoicePhase {
     IDLE,
     LISTENING,
+    FINISHING,
     PAUSED_GENERATING,
     SPEAKING
 }
@@ -35,16 +36,51 @@ class VoiceUiState {
     var errorMessage by mutableStateOf<String?>(null)
 }
 
+internal interface VoiceRecognitionSession {
+    fun setRecognitionListener(listener: RecognitionListener)
+    fun startListening(intent: Intent)
+    fun stopListening()
+    fun cancel()
+    fun destroy()
+}
+
+internal interface VoiceRecognitionPlatform {
+    fun isAvailable(context: Context): Boolean
+    fun create(context: Context): VoiceRecognitionSession
+}
+
+private object OnDeviceVoiceRecognition : VoiceRecognitionPlatform {
+    override fun isAvailable(context: Context) = LocalSpeechRuntime.isRecognitionAvailable(context)
+    override fun create(context: Context): VoiceRecognitionSession {
+        val recognizer = LocalSpeechRuntime.createRecognizer(context)
+        return object : VoiceRecognitionSession {
+            override fun setRecognitionListener(listener: RecognitionListener) = recognizer.setRecognitionListener(listener)
+            override fun startListening(intent: Intent) = recognizer.startListening(intent)
+            override fun stopListening() = recognizer.stopListening()
+            override fun cancel() = recognizer.cancel()
+            override fun destroy() = recognizer.destroy()
+        }
+    }
+}
+
 /**
  * Full-duplex Voice Controller handling Android SpeechRecognizer (with live RMS amplitude
  * and partial transcripts) and bilingual Arabic/English TextToSpeech output.
  */
-class VoiceController(
+class VoiceController internal constructor(
     private val context: Context,
-    val state: VoiceUiState = VoiceUiState(),
-    private val onFinalTranscript: (String) -> Unit
+    val state: VoiceUiState,
+    private val onFinalTranscript: (String) -> Unit,
+    private val recognitionPlatform: VoiceRecognitionPlatform
 ) {
-    private var speechRecognizer: SpeechRecognizer? = null
+    constructor(
+        context: Context,
+        state: VoiceUiState = VoiceUiState(),
+        onFinalTranscript: (String) -> Unit
+    ) : this(context, state, onFinalTranscript, OnDeviceVoiceRecognition)
+
+    private var speechRecognizer: VoiceRecognitionSession? = null
+    private var capturePrefersArabic = false
     private val capture = VoiceCaptureFence()
     private val playback = VoicePlaybackFence()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -75,9 +111,11 @@ class VoiceController(
     }
 
     fun startListening(preferArabic: Boolean) {
+        // A stopped recording still owns its final callback. Restart requires explicit cancellation.
+        if (state.phase == VoicePhase.FINISHING) return
         stopSpeaking()
         cancelListening()
-        if (!LocalSpeechRuntime.isRecognitionAvailable(context)) {
+        if (!recognitionPlatform.isAvailable(context)) {
             state.phase = VoicePhase.IDLE
             state.errorMessage = if (preferArabic) "التعرف الصوتي المحلي غير متاح. استخدم الكتابة أو فعّل محركًا محليًا متوافقًا."
                 else "On-device speech recognition is unavailable. Type or enable a compatible local recognizer."
@@ -86,8 +124,8 @@ class VoiceController(
         state.errorMessage = null
         state.liveTranscript = ""
         state.rmsAmplitude = 0f
+        capturePrefersArabic = preferArabic
         state.phase = VoicePhase.LISTENING
-
 
         capture.launch(
             startPlatformCapture = { token -> startPlatformListening(preferArabic, token) },
@@ -100,25 +138,26 @@ class VoiceController(
     }
 
     private fun startPlatformListening(preferArabic: Boolean, captureToken: Any) {
-        val recognizer = LocalSpeechRuntime.createRecognizer(context)
+        val recognizer = recognitionPlatform.create(context)
         speechRecognizer = recognizer
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {
-                if (!capture.isCurrent(captureToken)) return
+                if (!capture.isCurrent(captureToken) || state.phase != VoicePhase.LISTENING) return
                 state.rmsAmplitude = normalizeRmsAmplitude(rmsdB)
             }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {
                 if (!capture.isCurrent(captureToken)) return
                 state.rmsAmplitude = 0f
+                if (state.phase == VoicePhase.LISTENING) state.phase = VoicePhase.FINISHING
             }
 
             override fun onError(error: Int) {
                 if (!capture.finish(captureToken, ::destroyRecognizer)) return
                 state.rmsAmplitude = 0f
-                if (state.phase == VoicePhase.LISTENING) {
+                if (state.phase == VoicePhase.LISTENING || state.phase == VoicePhase.FINISHING) {
                     state.phase = VoicePhase.IDLE
                 }
                 state.errorMessage = when (error) {
@@ -135,12 +174,12 @@ class VoiceController(
                 if (!capture.finish(captureToken, ::destroyRecognizer)) return
                 state.rmsAmplitude = 0f
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                if (state.phase == VoicePhase.LISTENING || state.phase == VoicePhase.FINISHING) {
+                    state.phase = VoicePhase.IDLE
+                }
                 if (text.isNotEmpty()) {
                     state.liveTranscript = text
-                    state.phase = VoicePhase.IDLE
                     onFinalTranscript(text)
-                } else {
-                    state.phase = VoicePhase.IDLE
                 }
             }
 
@@ -168,10 +207,21 @@ class VoiceController(
     }
 
     fun stopListening() {
-        runCatching { speechRecognizer?.stopListening() }
+        if (state.phase != VoicePhase.LISTENING) return
+        val recognizer = speechRecognizer
         state.rmsAmplitude = 0f
-        if (state.phase == VoicePhase.LISTENING) {
-            state.phase = VoicePhase.IDLE
+        // Publish FINISHING before calling Android, which may deliver a synchronous terminal callback.
+        state.phase = VoicePhase.FINISHING
+        try {
+            checkNotNull(recognizer).stopListening()
+        } catch (_: RuntimeException) {
+            // A synchronous final may already have retired this recognizer.
+            if (speechRecognizer === recognizer && state.phase == VoicePhase.FINISHING) {
+                val preferArabic = capturePrefersArabic
+                cancelListening()
+                state.errorMessage = if (preferArabic) "تعذّر إنهاء الإملاء المحلي. حاول مجددًا."
+                    else "Could not finish offline dictation. Try again."
+            }
         }
     }
 
@@ -181,11 +231,14 @@ class VoiceController(
         destroyRecognizer()
         state.liveTranscript = ""
         state.rmsAmplitude = 0f
-        if (state.phase == VoicePhase.LISTENING) state.phase = VoicePhase.IDLE
+        if (state.phase == VoicePhase.LISTENING || state.phase == VoicePhase.FINISHING) state.phase = VoicePhase.IDLE
     }
 
     fun setPausedForGeneration() {
-        stopListening()
+        if (state.phase == VoicePhase.LISTENING || state.phase == VoicePhase.FINISHING) {
+            stopListening()
+            return
+        }
         state.phase = VoicePhase.PAUSED_GENERATING
     }
 
@@ -195,7 +248,11 @@ class VoiceController(
     }
 
     fun speak(rawText: String) {
-        stopListening()
+        // Manual read-aloud cannot replace the pending recognition owner either.
+        if (state.phase == VoicePhase.LISTENING || state.phase == VoicePhase.FINISHING) {
+            stopListening()
+            return
+        }
         val clean = stripMarkdownForSpeech(rawText)
         if (clean.isBlank() || !ttsReady) {
             if (clean.isNotBlank()) reportLocalVoiceUnavailable(detectLocale(clean))
