@@ -7,6 +7,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Base64
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
@@ -92,6 +93,8 @@ class SilentExecAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastActivityName: String = ""
 
+    private val displaySettingsEvidence = DisplaySettingsEvidence()
+
     override fun onServiceConnected() {
         runCatching {
             super.onServiceConnected()
@@ -110,6 +113,7 @@ class SilentExecAccessibilityService : AccessibilityService() {
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 val cls = event.className?.toString().orEmpty()
                 val pkg = event.packageName?.toString().orEmpty()
+                displaySettingsEvidence.record(pkg, cls, event.windowId, event.eventTime)
                 if (cls.isNotBlank() && pkg != applicationContext.packageName) {
                     lastActivityName = cls
                 }
@@ -122,6 +126,7 @@ class SilentExecAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        displaySettingsEvidence.clear()
         super.onDestroy()
         instance.clear()
     }
@@ -589,6 +594,31 @@ class SilentExecAccessibilityService : AccessibilityService() {
             root.childCount == 0) return ""
         root.packageName?.toString().orEmpty()
     }.getOrDefault("")
+
+    internal fun beginDisplaySettingsLaunch(activityClasses: Set<String>): DisplaySettingsEvidence.Ticket? =
+        displaySettingsEvidence.arm(activityClasses, SystemClock.uptimeMillis())
+
+    internal fun endDisplaySettingsLaunch(ticket: DisplaySettingsEvidence.Ticket) =
+        displaySettingsEvidence.end(ticket)
+
+    private fun activeDisplaySettingsWindowId(): Int = runCatching {
+        val root = rootInActiveWindow ?: return -1
+        val win = root.window ?: return -1
+        if (root.packageName?.toString() != DisplaySettingsEvidence.PACKAGE ||
+            root.windowId != win.id || win.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+            !win.isActive || root.childCount == 0) return -1
+        win.id
+    }.getOrDefault(-1)
+
+    /** Only an event belonging to this launch and the fresh active window can verify a panel. */
+    internal fun verifyDisplaySettingsLaunch(ticket: DisplaySettingsEvidence.Ticket): Boolean {
+        val first = activeDisplaySettingsWindowId()
+        if (!displaySettingsEvidence.matches(ticket, DisplaySettingsEvidence.PACKAGE,
+                first, SystemClock.uptimeMillis())) return false
+        val second = activeDisplaySettingsWindowId()
+        return first == second && displaySettingsEvidence.matches(ticket, DisplaySettingsEvidence.PACKAGE,
+            second, SystemClock.uptimeMillis())
+    }
 
     fun activePackageName(): String {
         val resolvedPkg = resolveTargetWindowRoot()?.packageName?.toString().orEmpty()

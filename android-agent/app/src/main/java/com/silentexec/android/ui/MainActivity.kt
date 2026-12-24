@@ -868,7 +868,17 @@ class MainActivity : AppCompatActivity() {
             fastLaunchForeground = {
                 SilentExecAccessibilityService.get()?.verifyFastLaunchActivePackage().orEmpty()
             },
-            deterministicSearchEnabled = deterministicSearch
+            deterministicSearchEnabled = deterministicSearch,
+            displaySettingsPerformer = { cmd, mode, explicitlyApproved, isCancelled ->
+                if (isCancelled()) {
+                    ActionExecutionResult.Blocked("Task cancelled")
+                } else if (mode == ExecutionMode.DRY_RUN) {
+                    ActionExecutionResult.Success("DRY_RUN simulated: Display settings", verified = true)
+                } else {
+                    executor.executeVerifiedDisplaySettings(cmd,
+                        confirmed = (mode == ExecutionMode.SILENT && explicitlyApproved), isCancelled = isCancelled)
+                }
+            }
         )
         activeEngine = engine
         overlayController.show(

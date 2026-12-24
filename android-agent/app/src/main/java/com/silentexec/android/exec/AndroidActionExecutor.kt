@@ -3,6 +3,7 @@ package com.silentexec.android.exec
 import android.accessibilityservice.AccessibilityService
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,6 +11,7 @@ import android.content.pm.ApplicationInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.accessibility.AccessibilityNodeInfo
 import com.silentexec.android.core.ActionCommand
@@ -166,6 +168,95 @@ class AndroidActionExecutor(
             }
         } catch (e: Exception) {
             ActionExecutionResult.ExecutionFailed(e.message ?: "Unknown execution error in $actionName")
+        }
+    }
+
+    /**
+     * Typed Fast Path only: open the official read-only Display settings panel.
+     * No general settings fallback, coordinate, toggle, or package-only success.
+     */
+    internal fun executeVerifiedDisplaySettings(
+        cmd: ActionCommand,
+        confirmed: Boolean,
+        isCancelled: () -> Boolean
+    ): ActionExecutionResult {
+        if (cmd.action != ActionType.OPEN_ANDROID_APP || cmd.target != DisplaySettingsEvidence.PACKAGE) {
+            return ActionExecutionResult.Blocked("Invalid Display settings command")
+        }
+        when (val decision = SafetyGate.evaluate(cmd)) {
+            is SafetyDecision.Block -> return ActionExecutionResult.Blocked(decision.reason)
+            is SafetyDecision.RequireConfirm -> if (!confirmed) {
+                return ActionExecutionResult.Blocked("Explicit confirmation required")
+            }
+            is SafetyDecision.AllowSilent -> Unit
+        }
+        fun cancelled() = isCancelled() || Thread.currentThread().isInterrupted
+        if (cancelled()) return ActionExecutionResult.Blocked("Task cancelled")
+        val ctx = context ?: return ActionExecutionResult.VerificationFailed("Display settings requires Android")
+        data class ResolvedPanel(val intent: Intent, val activityClasses: Set<String>)
+        fun resolve(action: String): ResolvedPanel? {
+            val pkg = DisplaySettingsEvidence.PACKAGE
+            val intent = Intent(action).setPackage(pkg)
+            val info = ctx.packageManager.resolveActivity(intent, PackageManager.MATCH_SYSTEM_ONLY)?.activityInfo
+                ?: return null
+            if (info.packageName != pkg || (info.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) == 0) {
+                return null
+            }
+            val classes = setOfNotNull(info.name, info.targetActivity)
+                .map { if (it.startsWith(".")) pkg + it else it }.toSet()
+            if (classes.isEmpty() || classes.any { !it.startsWith("$pkg.") }) return null
+            return ResolvedPanel(intent.setComponent(ComponentName(pkg, info.name))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), classes)
+        }
+        val general: ResolvedPanel
+        val display: ResolvedPanel
+        try {
+            general = resolve(Settings.ACTION_SETTINGS)
+                ?: return ActionExecutionResult.VerificationFailed("System Settings unavailable")
+            display = resolve(Settings.ACTION_DISPLAY_SETTINGS)
+                ?: return ActionExecutionResult.VerificationFailed("Display settings unavailable")
+        } catch (_: Exception) {
+            return ActionExecutionResult.VerificationFailed("System Display settings could not be resolved")
+        }
+        if (general.activityClasses.intersect(display.activityClasses).isNotEmpty()) {
+            return ActionExecutionResult.VerificationFailed("Display settings has no distinct verifiable activity")
+        }
+        val service = SilentExecAccessibilityService.get()
+            ?: return ActionExecutionResult.VerificationFailed("Accessibility service not connected")
+        if (cancelled()) return ActionExecutionResult.Blocked("Task cancelled")
+        val ticket = service.beginDisplaySettingsLaunch(display.activityClasses)
+            ?: return ActionExecutionResult.Blocked("Another Display settings verification is pending")
+        try {
+            if (cancelled()) return ActionExecutionResult.Blocked("Task cancelled")
+            if (SilentExecAccessibilityService.get() !== service) {
+                return ActionExecutionResult.VerificationFailed("Accessibility service changed before launch")
+            }
+            // One explicit dispatch, with a freshly armed request identity.
+            if (cancelled()) return ActionExecutionResult.Blocked("Task cancelled")
+            ctx.startActivity(display.intent)
+            val deadline = ticket.armedAt + DisplaySettingsEvidence.MAX_REQUEST_MS
+            while (SystemClock.uptimeMillis() <= deadline) {
+                if (cancelled()) return ActionExecutionResult.Blocked("Task cancelled")
+                if (SilentExecAccessibilityService.get() !== service) {
+                    return ActionExecutionResult.VerificationFailed("Accessibility service changed during launch")
+                }
+                if (service.verifyDisplaySettingsLaunch(ticket)) {
+                    if (cancelled()) return ActionExecutionResult.Blocked("Task cancelled")
+                    if (SilentExecAccessibilityService.get() !== service) {
+                        return ActionExecutionResult.VerificationFailed("Accessibility service changed during verification")
+                    }
+                    return ActionExecutionResult.Success("Display settings panel verified", verified = true)
+                }
+                Thread.sleep(75)
+            }
+            return ActionExecutionResult.VerificationFailed("Display settings panel not independently verified")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return ActionExecutionResult.Blocked("Task cancelled")
+        } catch (_: Exception) {
+            return ActionExecutionResult.ExecutionFailed("Display settings launch failed")
+        } finally {
+            service.endDisplaySettingsLaunch(ticket)
         }
     }
 

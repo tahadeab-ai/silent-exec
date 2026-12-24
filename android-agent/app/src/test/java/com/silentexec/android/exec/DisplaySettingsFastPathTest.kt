@@ -1,0 +1,146 @@
+package com.silentexec.android.exec
+
+import com.silentexec.android.core.ActionType
+import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.InferenceSource
+import org.junit.Assert.*
+import org.junit.Test
+
+class DisplaySettingsFastPathTest {
+    private val english = "Open Settings and show display settings"
+    private val arabic = "افتح الإعدادات واعرض إعدادات الشاشة"
+    private val displayClass = "com.android.settings.Settings\$DisplaySettingsActivity"
+    private val generalClass = "com.android.settings.homepage.SettingsHomepageActivity"
+    private val pkg = DisplaySettingsEvidence.PACKAGE
+
+    @Test fun exactBilingualRouteOnly() {
+        assertEquals(FastIntent.DISPLAY_SETTINGS, FastIntentRouter.select(english, true, false))
+        assertEquals(FastIntent.DISPLAY_SETTINGS, FastIntentRouter.select(arabic, true, false))
+        assertEquals(FastIntent.ANDROID_SETTINGS, FastIntentRouter.select("Open Settings", true, false))
+        assertNull(FastIntentRouter.select("$english and turn on Bluetooth", true, false))
+        assertNull(FastIntentRouter.select("$arabic ثم فعّل البلوتوث", true, false))
+        assertNull(FastIntentRouter.select(english, false, false))
+        assertNull(FastIntentRouter.select(arabic, true, true))
+    }
+
+    @Test fun evidenceRequiresFreshExactClassAndWindowAndOwnTicket() {
+        val gate = DisplaySettingsEvidence()
+        val ticket = checkNotNull(gate.arm(setOf(displayClass), 100))
+        assertNull(gate.arm(setOf(displayClass), 101))
+        assertFalse(gate.matches(ticket, pkg, 8, 101))
+        gate.record(pkg, displayClass, 8, 99)
+        assertFalse(gate.matches(ticket, pkg, 8, 101))
+        gate.record(pkg, generalClass, 8, 102)
+        assertFalse(gate.matches(ticket, pkg, 8, 102))
+        gate.record(pkg, displayClass, 8, 103)
+        assertTrue(gate.matches(ticket, pkg, 8, 104))
+        assertFalse(gate.matches(ticket, pkg, 9, 104))
+        assertFalse(gate.matches(ticket, "other", 8, 104))
+        gate.record(pkg, generalClass, 8, 105)
+        assertFalse(gate.matches(ticket, pkg, 8, 105))
+        gate.record(pkg, displayClass, 8, 104)
+        assertFalse(gate.matches(ticket, pkg, 8, 106))
+        gate.record(pkg, displayClass, 8, 106)
+        assertTrue(gate.matches(ticket, pkg, 8, 107))
+        assertFalse(gate.matches(ticket, pkg, 8, 3101))
+        gate.end(ticket)
+        val next = checkNotNull(gate.arm(setOf(displayClass), 4000))
+        gate.end(ticket)
+        assertFalse(gate.matches(next, pkg, 8, 4001))
+        gate.record(pkg, displayClass, 8, 4001)
+        assertFalse(gate.matches(ticket, pkg, 8, 4001))
+        assertTrue(gate.matches(next, pkg, 8, 4001))
+        gate.clear()
+        assertFalse(gate.matches(next, pkg, 8, 4002))
+    }
+
+    @Test fun samePackageNeverShortCircuitsAndFailureNeverFallsBack() {
+        for (verified in listOf(true, false)) {
+            val events = mutableListOf<AgentTraceEvent>()
+            var calls = 0
+            AgentOrchestrator(
+                settings = AppSettings().apply {
+                    executionMode = ExecutionMode.INTERACTIVE
+                    inferenceSource = InferenceSource.OFFLINE
+                },
+                observer = ScreenObserver { ScreenObservation(pkg, emptyList()) },
+                customDecider = { error("Display route must not load a model") },
+                approvalAwarePerformer = { _, _, _ -> error("Must not use generic launch") },
+                fastIntent = FastIntent.DISPLAY_SETTINGS,
+                fastLaunchForeground = { error("Package-only verification must not run") },
+                displaySettingsPerformer = { cmd, mode, _, cancelled ->
+                    calls++
+                    assertEquals(ActionType.OPEN_ANDROID_APP, cmd.action)
+                    assertEquals(pkg, cmd.target)
+                    assertEquals(ExecutionMode.INTERACTIVE, mode)
+                    assertFalse(cancelled())
+                    if (verified) ActionExecutionResult.Success("panel", verified = true)
+                    else ActionExecutionResult.VerificationFailed("wrong panel")
+                },
+                settleDelayMs = 0L
+            ).run(english, { events.add(it) })
+            assertEquals(1, calls)
+            assertEquals(1, events.filterIsInstance<AgentTraceEvent.Acted>().size)
+            if (verified) {
+                assertEquals(AgentCompletionSource.APP_VISIBLE, events.filterIsInstance<AgentTraceEvent.Finished>().single().source)
+            } else {
+                assertTrue(events.last() is AgentTraceEvent.Failed)
+                assertTrue(events.none { it is AgentTraceEvent.Finished })
+            }
+        }
+    }
+
+    @Test fun stopBeforeDispatchAndAfterReturnNeverFinishes() {
+        for (stopDuringDispatch in listOf(false, true)) {
+            val events = mutableListOf<AgentTraceEvent>()
+            var calls = 0
+            lateinit var agent: AgentOrchestrator
+            agent = AgentOrchestrator(
+                settings = AppSettings().apply {
+                    executionMode = ExecutionMode.INTERACTIVE
+                    inferenceSource = InferenceSource.OFFLINE
+                },
+                observer = ScreenObserver {
+                    if (!stopDuringDispatch) agent.cancel()
+                    ScreenObservation(pkg, emptyList())
+                },
+                customDecider = { error("No model") },
+                approvalAwarePerformer = { _, _, _ -> error("No generic launch") },
+                fastIntent = FastIntent.DISPLAY_SETTINGS,
+                displaySettingsPerformer = { _, _, _, cancelled ->
+                    calls++
+                    agent.cancel()
+                    assertTrue(cancelled())
+                    ActionExecutionResult.Success("panel", verified = true)
+                },
+                settleDelayMs = 0L
+            )
+            agent.run(arabic, { events.add(it) })
+            assertEquals(if (stopDuringDispatch) 1 else 0, calls)
+            assertTrue(events.last() is AgentTraceEvent.Cancelled)
+            assertTrue(events.none { it is AgentTraceEvent.Finished })
+        }
+    }
+
+    @Test fun previewUsesTypedRouteAndIsNotCompletionProof() {
+        val events = mutableListOf<AgentTraceEvent>()
+        AgentOrchestrator(
+            settings = AppSettings().apply {
+                executionMode = ExecutionMode.DRY_RUN
+                inferenceSource = InferenceSource.OFFLINE
+            },
+            observer = ScreenObserver { ScreenObservation(pkg, emptyList()) },
+            customDecider = { error("No model") },
+            approvalAwarePerformer = { _, _, _ -> error("No generic launch") },
+            fastIntent = FastIntent.DISPLAY_SETTINGS,
+            fastLaunchForeground = { error("No actual foreground proof in simulation") },
+            displaySettingsPerformer = { _, mode, _, _ ->
+                assertEquals(ExecutionMode.DRY_RUN, mode)
+                ActionExecutionResult.Success("DRY_RUN simulated: Display settings", true)
+            },
+            settleDelayMs = 0L
+        ).run(english, { events.add(it) })
+        assertEquals(AgentCompletionSource.LAUNCH_PREVIEW, events.filterIsInstance<AgentTraceEvent.Finished>().single().source)
+    }
+}

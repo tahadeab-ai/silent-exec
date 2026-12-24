@@ -142,7 +142,8 @@ class AgentOrchestrator(
     private val fastIntent: FastIntent? = null,
     private val fastLaunchForeground: () -> String = { observer.observe().packageName },
     // Prototype remains opt-in on an isolated test branch until device acceptance.
-    private val deterministicSearchEnabled: Boolean = false
+    private val deterministicSearchEnabled: Boolean = false,
+    private val displaySettingsPerformer: ((ActionCommand, ExecutionMode, Boolean, () -> Boolean) -> ActionExecutionResult)? = null
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -568,8 +569,8 @@ class AgentOrchestrator(
                 return
             }
 
-            if (direct != null && settings.executionMode != ExecutionMode.DRY_RUN &&
-                beforeObs.packageName == direct.packageName) {
+            if (direct != null && direct != FastIntent.DISPLAY_SETTINGS &&
+                settings.executionMode != ExecutionMode.DRY_RUN && beforeObs.packageName == direct.packageName) {
                 finish(AgentTraceEvent.Finished(direct.displayName, 0, AgentCompletionSource.APP_VISIBLE))
                 return
             }
@@ -744,7 +745,7 @@ class AgentOrchestrator(
                 } else if (execResult is ActionExecutionResult.Success && execResult.verified &&
                     settings.executionMode != ExecutionMode.DRY_RUN &&
                     !execResult.detail.startsWith("DRY_RUN") &&
-                    awaitFastLaunchForeground(direct.packageName)) {
+                    (direct == FastIntent.DISPLAY_SETTINGS || awaitFastLaunchForeground(direct.packageName))) {
                     finish(AgentTraceEvent.Finished(direct.displayName, step, AgentCompletionSource.APP_VISIBLE))
                 } else if (isCancelled) {
                     onEvent(AgentTraceEvent.Cancelled)
@@ -982,6 +983,11 @@ class AgentOrchestrator(
         if (mode != ExecutionMode.DRY_RUN && !explicitlyApproved &&
             (decision is SafetyDecision.RequireConfirm || hasSensitiveUiTarget(cmd))) {
             return ActionExecutionResult.Blocked("Explicit confirmation required")
+        }
+        if (fastIntent == FastIntent.DISPLAY_SETTINGS) {
+            // A panel cannot use the generic package-only launch/verification path.
+            return displaySettingsPerformer?.invoke(cmd, mode, explicitlyApproved) { isCancelled }
+                ?: ActionExecutionResult.VerificationFailed("Display settings verification unavailable")
         }
         approvalAwarePerformer?.let { return it(cmd, mode, explicitlyApproved) }
         verifiedPerformer?.let { return it(cmd, mode) }
