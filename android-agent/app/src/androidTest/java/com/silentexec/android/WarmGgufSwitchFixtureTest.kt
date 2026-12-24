@@ -35,6 +35,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.exec.AgentOrchestrator
+import com.silentexec.android.exec.AgentTraceEvent
+import com.silentexec.android.exec.ScreenObservation
+import com.silentexec.android.exec.ScreenObserver
+import com.silentexec.android.nlp.LlamaCppRuntime
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Test
 
 class WarmGgufSwitchFixtureTest {
@@ -150,6 +160,7 @@ class WarmGgufSwitchFixtureTest {
             assertTrue(runtime.nativeGetLoadedModelGeneration(b.absolutePath) > firstGeneration)
             rejects(a, firstGeneration)
             evidence("replaced_model_generation_rejected")
+            verifyCancellationBeforeNativeEntry(runtime, ::evidence)
         } finally {
             runtime.unload()
         }
@@ -571,6 +582,102 @@ class WarmGgufSwitchFixtureTest {
                 vm.chatState.sessions.clear()
                 vm.chatState.sessions.addAll(original)
             }
+        }
+    }
+
+    /** Real fixture model, no actual Android actions or provider requests. */
+    private fun verifyCancellationBeforeNativeEntry(runtime: OnDeviceLlamaEngine, evidence: (String) -> Unit) {
+        val worker = Executors.newSingleThreadExecutor()
+        val attempts = AtomicInteger()
+        val tokens = AtomicInteger()
+        val stopped = AtomicBoolean(false)
+        val prompt = "Hello, this is a synthetic local inference fixture."
+        fun holdNext(entered: CountDownLatch, release: CountDownLatch) {
+            runtime.beforeGenerationForTest = {
+                attempts.incrementAndGet()
+                entered.countDown()
+                check(release.await(12, TimeUnit.SECONDS)) { "Native admission fixture barrier timed out" }
+            }
+        }
+        try {
+            // A Stop before the engine samples the fresh epoch must still win via the caller predicate.
+            stopped.set(true)
+            runtime.cancel()
+            runtime.beforeGenerationForTest = { attempts.incrementAndGet() }
+            assertTrue(runtime.generateChatStreamCancellable(
+                prompt, maxTokens = 64, temperature = 0f, onToken = { tokens.incrementAndGet() },
+                isCancelled = stopped::get
+            ).isFailure)
+            assertEquals(0, attempts.get())
+            assertEquals(0, tokens.get())
+            stopped.set(false)
+
+            // Stop after the final request predicate/native epoch check but before JNI entry.
+            val chatEntered = CountDownLatch(1)
+            val chatRelease = CountDownLatch(1)
+            holdNext(chatEntered, chatRelease)
+            try {
+                val chat = worker.submit<Result<String>> {
+                    runtime.generateChatStreamCancellable(
+                        prompt, maxTokens = 64, temperature = 0f, onToken = { tokens.incrementAndGet() },
+                        isCancelled = stopped::get
+                    )
+                }
+                assertTrue(chatEntered.await(8, TimeUnit.SECONDS))
+                stopped.set(true)
+                runtime.cancel()
+                assertFalse(chat.isDone)
+                chatRelease.countDown()
+                assertTrue(chat.get(20, TimeUnit.SECONDS).isFailure)
+                assertEquals(1, attempts.get())
+                assertEquals(0, tokens.get())
+                evidence("chat_pre_jni_stop_no_tokens")
+            } finally {
+                chatRelease.countDown()
+            }
+
+            val agentEntered = CountDownLatch(1)
+            val agentRelease = CountDownLatch(1)
+            attempts.set(0)
+            holdNext(agentEntered, agentRelease)
+            val trace = mutableListOf<AgentTraceEvent>()
+            val agent = AgentOrchestrator(
+                settings = AppSettings().apply {
+                    inferenceSource = InferenceSource.OFFLINE
+                    executionMode = ExecutionMode.DRY_RUN
+                },
+                observer = ScreenObserver { ScreenObservation("isolated.fixture", emptyList()) },
+                verifiedPerformer = { _, _ -> error("Cancelled fixture must not perform an action") },
+                runtimeEngine = LlamaCppRuntime(runtime),
+                maxSteps = 1,
+                settleDelayMs = 0L
+            )
+            try {
+                val done = worker.submit { agent.run("Inspect the isolated fixture and report its result", { trace.add(it) }) }
+                assertTrue(agentEntered.await(8, TimeUnit.SECONDS))
+                agent.cancel()
+                assertFalse(done.isDone)
+                agentRelease.countDown()
+                done.get(20, TimeUnit.SECONDS)
+                assertEquals(1, attempts.get())
+                assertTrue(trace.last() is AgentTraceEvent.Cancelled)
+                assertTrue(trace.none { it is AgentTraceEvent.Failed || it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+                evidence("agent_pre_jni_stop_no_repair")
+            } finally {
+                agentRelease.countDown()
+            }
+
+            // A later owner samples a new epoch; old cancellation is not sticky.
+            runtime.beforeGenerationForTest = null
+            val fresh = runtime.generateChatStream(
+                prompt, maxTokens = 64, temperature = 0f, onToken = {}
+            )
+            assertTrue("Fresh native generation failed: ${fresh.exceptionOrNull()?.javaClass?.simpleName}", fresh.isSuccess)
+            evidence("fresh_generation_after_cancel_succeeded")
+        } finally {
+            runtime.beforeGenerationForTest = null
+            worker.shutdown()
+            assertTrue(worker.awaitTermination(20, TimeUnit.SECONDS))
         }
     }
 

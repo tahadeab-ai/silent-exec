@@ -2,6 +2,7 @@ package com.silentexec.android.nlp
 
 import android.app.ActivityManager
 import android.content.Context
+import com.silentexec.android.BuildConfig
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.core.CrashDiagnosticStore
@@ -240,16 +241,37 @@ class OnDeviceLlamaEngine(
     external fun nativeGetLastError(): String
     external fun nativeIsLoaded(): Boolean
     external fun nativeCancelGeneration()
+    private external fun nativeGetCancellationEpoch(): Long
     external fun nativeUnload()
-    external fun nativeGenerateJson(prompt: String, grammarText: String, maxTokens: Int): ByteArray
-    external fun nativeGenerateStream(
+    private external fun nativeGenerateJsonAtEpoch(
+        prompt: String, grammarText: String, maxTokens: Int, expectedCancelEpoch: Long
+    ): ByteArray
+    private external fun nativeGenerateStreamAtEpoch(
+        prompt: String, grammarText: String, maxTokens: Int, callback: TokenCallback?, expectedCancelEpoch: Long
+    ): ByteArray
+    external fun nativeGetLoadedModelGeneration(expectedModelPath: String): Long
+    private external fun nativeGenerateStreamWithTempAtEpoch(
         prompt: String,
         grammarText: String,
         maxTokens: Int,
-        callback: TokenCallback?
+        temperature: Float,
+        araReasonMode: Int,
+        expectedModelPath: String?,
+        expectedModelGeneration: Long,
+        callback: TokenCallback?,
+        expectedCancelEpoch: Long
     ): ByteArray
-    external fun nativeGetLoadedModelGeneration(expectedModelPath: String): Long
-    external fun nativeGenerateStreamWithTemp(
+
+    // Preserve legacy direct callers. Owned logical requests use the same
+    // captured epoch across all attempts, rather than taking one per JNI call.
+    fun nativeGenerateJson(prompt: String, grammarText: String, maxTokens: Int): ByteArray =
+        nativeGenerateJsonAtEpoch(prompt, grammarText, maxTokens, nativeGetCancellationEpoch())
+
+    fun nativeGenerateStream(
+        prompt: String, grammarText: String, maxTokens: Int, callback: TokenCallback?
+    ): ByteArray = nativeGenerateStreamAtEpoch(prompt, grammarText, maxTokens, callback, nativeGetCancellationEpoch())
+
+    fun nativeGenerateStreamWithTemp(
         prompt: String,
         grammarText: String,
         maxTokens: Int,
@@ -258,7 +280,30 @@ class OnDeviceLlamaEngine(
         expectedModelPath: String?,
         expectedModelGeneration: Long,
         callback: TokenCallback?
-    ): ByteArray
+    ): ByteArray = nativeGenerateStreamWithTempAtEpoch(
+        prompt, grammarText, maxTokens, temperature, araReasonMode,
+        expectedModelPath, expectedModelGeneration, callback, nativeGetCancellationEpoch()
+    )
+
+    @Volatile
+    internal var beforeGenerationForTest: (() -> Unit)? = null
+        set(value) {
+            check(BuildConfig.DEBUG || value == null)
+            field = value
+        }
+
+    private fun beginGeneration(isCancelled: () -> Boolean): Long {
+        check(isNativeLoaded) { "Local native library unavailable" }
+        val epoch = nativeGetCancellationEpoch()
+        // Capture first, then check the caller's Stop predicate. If Stop
+        // follows this check, JNI rejects the now-stale epoch.
+        ensureGenerationActive(epoch, isCancelled)
+        return epoch
+    }
+
+    private fun ensureGenerationActive(epoch: Long, isCancelled: () -> Boolean) {
+        check(!isCancelled() && nativeGetCancellationEpoch() == epoch) { "تم إيقاف التوليد المحلي" }
+    }
 
     override fun cancel() {
         if (isNativeLoaded && !terminalClosure.started) {
@@ -291,9 +336,15 @@ class OnDeviceLlamaEngine(
         }
     }
 
-    private fun generateAgentJson(prompt: String, grammar: String, maxTokens: Int): ByteArray {
+    private fun generateAgentJson(
+        prompt: String, grammar: String, maxTokens: Int, epoch: Long, isCancelled: () -> Boolean
+    ): ByteArray {
         requireAgentCompatibleModel()
-        return nativeGenerateJson(prompt, grammar, maxTokens)
+        ensureGenerationActive(epoch, isCancelled)
+        if (BuildConfig.DEBUG) beforeGenerationForTest?.invoke()
+        val result = nativeGenerateJsonAtEpoch(prompt, grammar, maxTokens, epoch)
+        ensureGenerationActive(epoch, isCancelled)
+        return result
     }
 
     fun getEmbeddedChatTemplate(): String {
@@ -716,8 +767,16 @@ class OnDeviceLlamaEngine(
         userQuery: String,
         grammarText: String,
         maxTokens: Int
+    ): Result<ActionCommand> = inferActionCommandCancellable(userQuery, grammarText, maxTokens) { false }
+
+    internal fun inferActionCommandCancellable(
+        userQuery: String,
+        grammarText: String,
+        maxTokens: Int,
+        isCancelled: () -> Boolean
     ): Result<ActionCommand> {
         return runCatching {
+            val epoch = beginGeneration(isCancelled)
             requireAgentCompatibleModel()
             ensureLoadedBlocking()
             checkAvailableRamOrThrow()
@@ -742,7 +801,7 @@ class OnDeviceLlamaEngine(
                 var rawOutput = try {
                     prependPrefilledBraceIfNeeded(
                         prompt,
-                        String(generateAgentJson(prompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
+                        String(generateAgentJson(prompt, effectiveGrammar, effectiveMaxTokens, epoch, isCancelled), Charsets.UTF_8)
                     )
                 } catch (t: Throwable) {
                     CrashDiagnosticStore.recordEvent("LLAMA_ERR", "nativeGenerateJson threw: ${t.message}")
@@ -756,7 +815,7 @@ class OnDeviceLlamaEngine(
                     rawOutput = try {
                         prependPrefilledBraceIfNeeded(
                             retryPrompt,
-                            String(generateAgentJson(retryPrompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
+                            String(generateAgentJson(retryPrompt, effectiveGrammar, effectiveMaxTokens, epoch, isCancelled), Charsets.UTF_8)
                         )
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل إعادة المحاولة للنموذج المحلي: ${t.message ?: "Unknown error"}", t)
@@ -769,7 +828,7 @@ class OnDeviceLlamaEngine(
                     val fallbackOutput = try {
                         prependPrefilledBraceIfNeeded(
                             prompt,
-                            String(generateAgentJson(prompt, "", effectiveMaxTokens), Charsets.UTF_8)
+                            String(generateAgentJson(prompt, "", effectiveMaxTokens, epoch, isCancelled), Charsets.UTF_8)
                         )
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل تشغيل النموذج المحلي بدون GBNF: ${t.message ?: "Unknown error"}", t)
@@ -796,8 +855,16 @@ class OnDeviceLlamaEngine(
         userQuery: String,
         grammarText: String = PromptFormatter.ACTION_COMMAND_GBNF,
         maxTokens: Int = 320
+    ): Result<String> = inferPlanOrActionJsonCancellable(userQuery, grammarText, maxTokens) { false }
+
+    internal fun inferPlanOrActionJsonCancellable(
+        userQuery: String,
+        grammarText: String,
+        maxTokens: Int,
+        isCancelled: () -> Boolean
     ): Result<String> {
         return runCatching {
+            val epoch = beginGeneration(isCancelled)
             requireAgentCompatibleModel()
             ensureLoadedBlocking()
             checkAvailableRamOrThrow()
@@ -817,7 +884,7 @@ class OnDeviceLlamaEngine(
             val rawOutput = try {
                 prependPrefilledBraceIfNeeded(
                     prompt,
-                    String(generateAgentJson(prompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
+                    String(generateAgentJson(prompt, effectiveGrammar, effectiveMaxTokens, epoch, isCancelled), Charsets.UTF_8)
                 )
             } catch (t: Throwable) {
                 throw IllegalStateException("فشل تشغيل النموذج المحلي: ${t.message ?: "Unknown error"}", t)
@@ -844,9 +911,24 @@ class OnDeviceLlamaEngine(
         expectedModelPath: String? = null,
         expectedModelGeneration: Long = 0,
         onToken: (String) -> Unit
+    ): Result<String> = generateChatStreamCancellable(
+        prompt, maxTokens, temperature, expectAraReason, expectedModelPath, expectedModelGeneration,
+        onToken, { false }
+    )
+
+    internal fun generateChatStreamCancellable(
+        prompt: String,
+        maxTokens: Int = 2048,
+        temperature: Float = 0.7f,
+        expectAraReason: Boolean? = null,
+        expectedModelPath: String? = null,
+        expectedModelGeneration: Long = 0,
+        onToken: (String) -> Unit,
+        isCancelled: () -> Boolean
     ): Result<String> {
         return runCatching {
             check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
+            val epoch = beginGeneration(isCancelled)
             if (expectedModelPath == null) ensureLoadedBlocking()
             else check(expectedModelGeneration > 0) { "The local chat model changed. Retry the message." }
             checkAvailableRamOrThrow()
@@ -859,7 +941,9 @@ class OnDeviceLlamaEngine(
                 "Start stream (promptChars=${prompt.length}, maxTok=$effectiveMaxTokens, temp=$effectiveTemp)"
             )
             val raw = runBlocking(inferenceDispatcher) {
-                val bytes = nativeGenerateStreamWithTemp(
+                ensureGenerationActive(epoch, isCancelled)
+                if (BuildConfig.DEBUG) beforeGenerationForTest?.invoke()
+                val bytes = nativeGenerateStreamWithTempAtEpoch(
                     prompt = prompt,
                     grammarText = "",
                     maxTokens = effectiveMaxTokens,
@@ -873,11 +957,13 @@ class OnDeviceLlamaEngine(
                     expectedModelGeneration = expectedModelGeneration,
                     callback = TokenCallback { tokBytes ->
                         val decoded = String(tokBytes, Charsets.UTF_8)
-                        if (decoded.isNotEmpty()) {
+                        if (decoded.isNotEmpty() && !isCancelled() && nativeGetCancellationEpoch() == epoch) {
                             onToken(decoded)
                         }
-                    }
+                    },
+                    expectedCancelEpoch = epoch
                 )
+                ensureGenerationActive(epoch, isCancelled)
                 String(bytes, Charsets.UTF_8)
             }
             val elapsedMs = System.currentTimeMillis() - startMs
