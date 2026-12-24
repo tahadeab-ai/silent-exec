@@ -23,7 +23,8 @@ data class IndexedPlanningWindow(
     val packageName: String,
     val windowId: Int,
     val orientation: Int,
-    val elements: List<CompressedUiElement>
+    val elements: List<CompressedUiElement>,
+    val foldChildLabels: Boolean = true
 )
 
 data class PhoneState(
@@ -366,7 +367,7 @@ class SilentExecAccessibilityService : AccessibilityService() {
             val identity = "$pkg|${window.id}|$orientation"
             if (pkg != "com.whatsapp") return@runCatching ScreenObservation(pkg, emptyList(), signatureHash = identity)
             val elements = TreeCompressor.compress(relevant, maxElements = TreeCompressor.MAX_AGENT_ELEMENTS)
-            val planned = IndexedPlanningWindow(pkg, window.id, orientation, elements)
+            val planned = IndexedPlanningWindow(pkg, window.id, orientation, elements, foldChildLabels = false)
             lastPlanningWindow = planned
             ScreenObservation(pkg, elements.map { it.formatUltraCompact() }, signatureHash = identity,
                 indexedTargets = elements.map { it.index }.toSet(),
@@ -393,9 +394,10 @@ class SilentExecAccessibilityService : AccessibilityService() {
             val dm = resources.displayMetrics
             val snapshots = mutableListOf<UiNodeSnapshot>()
             var nextId = 1
+            val budget = IndexedTreeLimits.Budget()
 
             fun walk(node: AccessibilityNodeInfo?, parentId: Int, depth: Int) {
-                if (node == null || depth > 40) return
+                if (node == null || !budget.visit(depth)) return
                 val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
                 if (!visible) return
 
@@ -435,6 +437,8 @@ class SilentExecAccessibilityService : AccessibilityService() {
             }
 
             walk(root, -1, 0)
+            // Do not offer an index from a partial tree that dispatch would reject.
+            if (budget.incomplete) return@runCatching null
             val keywords = goal.split(Regex("\\s+")).filter { it.length >= 2 }
             val compressed = TreeCompressor.compress(snapshots, keywords, dm.heightPixels)
             // Never associate the old tree with a replacement window.

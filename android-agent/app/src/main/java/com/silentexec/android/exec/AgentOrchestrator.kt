@@ -20,6 +20,7 @@ import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.InferenceEngine
 import com.silentexec.android.nlp.ModelRuntimeEngine
+import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PlanOrAction
 import com.silentexec.android.nlp.PromptFormatter
@@ -148,7 +149,15 @@ class AgentOrchestrator(
 
     fun cancel() {
         synchronized(checkpointLock) { isCancelled = true }
-        llamaEngine?.cancel()
+        cancelInference()
+    }
+
+    private fun cancelInference() {
+        // Runtime cancellation is cooperative. Never interrupt a synchronous
+        // caller waiting on a native dispatcher: its native work may outlive it.
+        val runtime = runtimeEngine
+        if (runtime != null) runCatching { runtime.cancel() }
+        else runCatching { llamaEngine?.cancel() }
     }
 
     fun run(
@@ -165,7 +174,10 @@ class AgentOrchestrator(
         try {
             runWithWorker(cleanGoal, inferenceWorker, onEvent)
         } finally {
-            inferenceWorker.shutdownNow()
+            // A timed-out Future can be cancelled while its native work is
+            // still executing. Keep the outer Agent job (and runtime lease)
+            // alive until this worker has really returned. This runs on IO.
+            drainAgentInferenceWorker(inferenceWorker)
         }
     }
 
@@ -198,21 +210,27 @@ class AgentOrchestrator(
         onEvent(AgentTraceEvent.Started(cleanGoal))
 
         val direct = fastIntent?.takeIf {
-            FastIntentRouter.select(cleanGoal, enabled = true, resumed = resumedCheckpoint != null) == it
+            FastIntentRouter.select(cleanGoal, enabled = true, resumed = resumedCheckpoint != null && !resumedCheckpoint.modelFree) == it
         }
         if (fastIntent != null && direct == null) {
             onEvent(AgentTraceEvent.Failed("Invalid deterministic route; no action dispatched."))
             return
         }
 
-        val deterministicName = WhatsAppSearchPlanner.parse(cleanGoal, deterministicSearchEnabled, resumedCheckpoint != null)
+        val deterministicName = WhatsAppSearchPlanner.parse(cleanGoal, deterministicSearchEnabled, resumedCheckpoint != null && !resumedCheckpoint.modelFree)
         var deterministicPhase = WhatsAppSearchPlanner.Phase.ENTER_APP
+        if (resumedCheckpoint?.modelFree == true &&
+            (settings.inferenceSource != InferenceSource.OFFLINE || (direct == null && deterministicName == null))) {
+            onEvent(AgentTraceEvent.Failed("Model-free checkpoint requires its local deterministic route."))
+            return
+        }
         if (direct != null && deterministicName != null) {
             onEvent(AgentTraceEvent.Failed("Ambiguous deterministic routes; no action dispatched."))
             return
         }
         // Neither deterministic route needs model preparation.
-        if (direct == null && deterministicName == null && settings.inferenceSource == InferenceSource.OFFLINE) {
+        if (direct == null && deterministicName == null && settings.inferenceSource == InferenceSource.OFFLINE &&
+            runtimeEngine?.runtimeType != ModelRuntimeType.LITERT_LM) {
             llamaEngine?.ensureAgentContext4K()
         }
 
@@ -527,7 +545,8 @@ class AgentOrchestrator(
                         goal = cleanGoal,
                         workingMemory = workingMemory,
                         stepHistory = stepHistory.toList(),
-                        checkpointId = java.util.UUID.randomUUID().toString()
+                        checkpointId = java.util.UUID.randomUUID().toString(),
+                        modelFree = direct != null || deterministicName != null
                     )
                     TaskStateStore.save(ctx, checkpoint)
                     ownedCheckpoint = checkpoint
@@ -1018,9 +1037,14 @@ class AgentOrchestrator(
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
-            llamaEngine?.cancel()
-            future.cancel(true)
+            cancelInference()
+            future.cancel(false)
             throw IllegalStateException("Step timed out after ${timeoutMs / 1000}s")
+        } catch (interrupted: InterruptedException) {
+            cancelInference()
+            future.cancel(false)
+            Thread.currentThread().interrupt()
+            throw interrupted
         }
     }
 

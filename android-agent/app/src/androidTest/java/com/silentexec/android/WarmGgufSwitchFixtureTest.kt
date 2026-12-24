@@ -1,6 +1,21 @@
 package com.silentexec.android
 
+import android.content.Intent
+import android.graphics.Rect
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.lifecycle.ViewModelProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.silentexec.android.ui.MainActivity
+import com.silentexec.android.ui.AgentTab
+import com.silentexec.android.ui.ChatSession
+import com.silentexec.android.ui.ChatMessage
+import com.silentexec.android.ui.ChatRole
+import com.silentexec.android.ui.SilentExecSessionViewModel
+import kotlinx.coroutines.CompletableDeferred
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.exec.SilentExecAccessibilityService
 import com.silentexec.android.nlp.KvCacheQuant
@@ -10,6 +25,7 @@ import com.silentexec.android.ui.awaitLocalModelPreparation
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineStart
@@ -55,9 +71,42 @@ class WarmGgufSwitchFixtureTest {
             prepare(a).getOrThrow()
             assertTrue(runtime.isLoadedFor(a) && runtime.nativeGetModelTrainCtx() > 0)
             evidence("native_a_loaded")
+            val firstGeneration = runtime.nativeGetLoadedModelGeneration(a.absolutePath)
+            assertTrue(firstGeneration > 0L)
+            fun rejects(path: File, generation: Long) {
+                var tokens = 0
+                val output = String(runtime.nativeGenerateStreamWithTemp(
+                    "Synthetic fixture", "", 1, 0f, 0, path.absolutePath, generation,
+                    OnDeviceLlamaEngine.TokenCallback { tokens++ }
+                ), Charsets.UTF_8)
+                assertTrue(output.contains("The local chat model changed"))
+                assertEquals(0, tokens)
+            }
 
             val ctx = runtime.getActiveContextSize()
             assertEquals(KvCacheQuant.FP16, runtime.loadedKvRequest)
+            // Simulate a RAM budget with no fitting context. Exact warm reuse
+            // must not consult that budget or change the native generation.
+            var budgetCalls = 0
+            val reused = runtime.reloadContextConfig(ctx, KvCacheQuant.FP16) { _, _ ->
+                budgetCalls++
+                null to "Synthetic no-fit RAM"
+            }.getOrThrow()
+            assertEquals(ctx, reused.first)
+            assertNull(reused.second)
+            assertEquals(0, budgetCalls)
+            assertEquals(firstGeneration, runtime.nativeGetLoadedModelGeneration(a.absolutePath))
+            assertTrue(runtime.isLoadedFor(a))
+            // A different KV request really requires a new allocation, so the
+            // same no-fit budget still refuses it without evicting the model.
+            assertTrue(runtime.reloadContextConfig(ctx, KvCacheQuant.Q8_0) { _, _ ->
+                budgetCalls++
+                null to "Synthetic no-fit RAM"
+            }.isFailure)
+            assertEquals(1, budgetCalls)
+            assertEquals(firstGeneration, runtime.nativeGetLoadedModelGeneration(a.absolutePath))
+            assertEquals(KvCacheQuant.FP16, runtime.loadedKvRequest)
+            evidence("matching_context_reused_before_budget")
             val (kvReloadCtx, _) = runtime.reloadContextConfig(ctx, KvCacheQuant.Q8_0).getOrThrow()
             assertEquals(runtime.getActiveContextSize(), kvReloadCtx)
             assertTrue(runtime.isLoadedFor(a))
@@ -66,6 +115,9 @@ class WarmGgufSwitchFixtureTest {
             // ultimately selected inside llama.cpp after any native fallback.
             assertEquals(KvCacheQuant.Q8_0, runtime.loadedKvRequest)
             evidence("same_context_kv_request_reloaded")
+            assertTrue(runtime.nativeGetLoadedModelGeneration(a.absolutePath) != firstGeneration)
+            rejects(a, firstGeneration)
+            evidence("same_path_stale_generation_rejected")
 
             val chatCtx = 6144
             val (chatReloadCtx, _) = runtime.reloadContextConfig(chatCtx, KvCacheQuant.Q8_0).getOrThrow()
@@ -75,7 +127,7 @@ class WarmGgufSwitchFixtureTest {
             assertTrue(runtime.isLoadedFor(a))
             assertEquals(4096, runtime.getActiveContextSize())
             assertEquals(chatCtx, runtime.configuredContextSize)
-            runtime.restoreChatContextAfterAgent()
+            assertTrue(runtime.restoreChatContextAfterAgent())
             assertTrue(runtime.isLoadedFor(a))
             assertEquals(chatCtx, runtime.getActiveContextSize())
             assertEquals(chatCtx, runtime.configuredContextSize)
@@ -94,11 +146,332 @@ class WarmGgufSwitchFixtureTest {
             assertTrue(runtime.isLoadedFor(b) && runtime.nativeGetModelTrainCtx() > 0)
             assertFalse("Previous model must no longer count as ready", runtime.isLoadedFor(a))
             evidence("native_b_loaded")
+            assertEquals(0L, runtime.nativeGetLoadedModelGeneration(a.absolutePath))
+            assertTrue(runtime.nativeGetLoadedModelGeneration(b.absolutePath) > firstGeneration)
+            rejects(a, firstGeneration)
+            evidence("replaced_model_generation_rejected")
         } finally {
             runtime.unload()
         }
         assertFalse(runtime.isLoadedFor(b))
         assertNull(runtime.loadedKvRequest)
+        verifyFinalActivityOwnerRetirement(a, ::evidence)
+    }
+
+    /**
+     * Real retained ViewModels and final Activity destruction. The JNI model
+     * load runs on a tracked fixture worker which intentionally has not returned
+     * when the original Activity finishes. No simulated native state.
+     */
+    private fun verifyFinalActivityOwnerRetirement(a: File, evidence: (String) -> Unit) {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        fun launch(): MainActivity = inst.startActivitySync(
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        ) as MainActivity
+        fun await(label: String, timeout: Long = 20_000, condition: () -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + timeout
+            while (SystemClock.uptimeMillis() < deadline) {
+                if (condition()) return
+                SystemClock.sleep(100)
+            }
+            throw AssertionError(label)
+        }
+        fun onMain(condition: () -> Boolean): Boolean {
+            var result = false
+            inst.runOnMainSync { result = condition() }
+            return result
+        }
+
+        val worker = Executors.newSingleThreadExecutor()
+        val releaseOld = CountDownLatch(1)
+        val loadedOld = CountDownLatch(1)
+        val cleanedOld = CountDownLatch(1)
+        val cleanedNext = CountDownLatch(1)
+        val oldLease = CompletableDeferred<Unit>()
+        val nextLease = CompletableDeferred<Unit>()
+        val loadResult = AtomicReference<Result<Unit>>()
+        var oldActivity: MainActivity? = null
+        var nextActivity: MainActivity? = null
+        lateinit var oldVm: SilentExecSessionViewModel
+        lateinit var nextVm: SilentExecSessionViewModel
+        try {
+            val old = launch()
+            oldActivity = old
+            inst.runOnMainSync {
+                oldVm = ViewModelProvider(old)[SilentExecSessionViewModel::class.java]
+                assertTrue(oldVm.hasRuntimeAdmission())
+                oldVm.onClearedHookForTest = { cleanedOld.countDown() }
+                oldVm.chatState.composerText = "fixture old draft"
+                assertTrue(oldVm.agentModelWork.track(oldLease))
+            }
+            worker.execute {
+                try {
+                    val result = runCatching {
+                        oldVm.llamaEngine.configuredContextSize = 2048
+                        oldVm.llamaEngine.configuredKvQuant = KvCacheQuant.FP16
+                        oldVm.llamaEngine.setModelFile(a, 2)
+                        oldVm.llamaEngine.loadModelOnCurrentWorker(a, 2).getOrThrow()
+                    }
+                    loadResult.set(result)
+                    loadedOld.countDown()
+                    // Deliberately keep the actual worker alive beyond UI destruction.
+                    check(releaseOld.await(60, TimeUnit.SECONDS))
+                } finally {
+                    oldLease.complete(Unit)
+                }
+            }
+            assertTrue("Old actual GGUF load did not return", loadedOld.await(45, TimeUnit.SECONDS))
+            checkNotNull(loadResult.get()).getOrThrow()
+            assertTrue(oldVm.llamaEngine.isLoadedFor(a))
+            val oldGeneration = oldVm.llamaEngine.nativeGetLoadedModelGeneration(a.absolutePath)
+            assertTrue(oldGeneration > 0L)
+            inst.runOnMainSync { old.finish() }
+            await("Old Activity did not finally retire") {
+                onMain { old.isDestroyed && !old.isChangingConfigurations && !oldVm.hasRuntimeAdmission() }
+            }
+            assertEquals(1L, cleanedOld.count)
+            assertTrue(oldVm.agentModelWork.hasOutstandingWork())
+            // JNI proof probe only: while the tracked worker owns the loaded model,
+            // final teardown must not have unloaded its real native context.
+            assertTrue(oldVm.llamaEngine.nativeIsLoaded())
+            assertEquals(oldGeneration, oldVm.llamaEngine.nativeGetLoadedModelGeneration(a.absolutePath))
+
+            val next = launch()
+            nextActivity = next
+            inst.runOnMainSync {
+                nextVm = ViewModelProvider(next)[SilentExecSessionViewModel::class.java]
+                assertTrue(nextVm !== oldVm)
+                assertFalse(nextVm.hasRuntimeAdmission())
+                nextVm.chatState.composerText = "fixture replacement draft"
+                assertFalse(next.tryStartFloatingAgentGoal("Open Settings"))
+                assertFalse(nextVm.agentModelWork.track(nextLease))
+                assertEquals("fixture replacement draft", nextVm.chatState.composerText)
+                assertFalse(nextVm.uiState.isRunning)
+            }
+            assertFalse("Cleanup overtook the held worker", cleanedOld.await(300, TimeUnit.MILLISECONDS))
+            assertTrue(oldVm.llamaEngine.nativeIsLoaded())
+            evidence("retired_activity_blocks_new_owner_while_real_model_held")
+
+            releaseOld.countDown()
+            assertTrue("Actual native cleanup did not complete", cleanedOld.await(30, TimeUnit.SECONDS))
+            await("Replacement Activity did not acquire owner") {
+                onMain { nextVm.hasRuntimeAdmission() && MainActivity.activeInstance === next }
+            }
+            assertFalse(nextVm.llamaEngine.nativeIsLoaded())
+            assertEquals(0L, nextVm.llamaEngine.nativeGetLoadedModelGeneration(a.absolutePath))
+            assertFalse(oldVm.hasRuntimeAdmission())
+            inst.runOnMainSync {
+                assertEquals("fixture replacement draft", nextVm.chatState.composerText)
+                assertFalse(oldVm.agentModelWork.track(CompletableDeferred<Unit>()))
+                assertFalse(old.tryStartFloatingAgentGoal("Open Settings"))
+                assertTrue(nextVm.agentModelWork.track(nextLease))
+                nextVm.onClearedHookForTest = { cleanedNext.countDown() }
+            }
+            evidence("actual_gguf_unloaded_before_replacement_admission")
+            verifyDrawerLatestQuery(next, nextVm, evidence)
+
+            // The replacement owns a fresh model instance; require genuine JNI load.
+            try {
+                nextVm.llamaEngine.configuredContextSize = 2048
+                nextVm.llamaEngine.configuredKvQuant = KvCacheQuant.FP16
+                nextVm.llamaEngine.setModelFile(a, 2)
+                nextVm.llamaEngine.loadModelOnCurrentWorker(a, 2).getOrThrow()
+                assertTrue(nextVm.llamaEngine.isLoadedFor(a))
+                val newGeneration = nextVm.llamaEngine.nativeGetLoadedModelGeneration(a.absolutePath)
+                assertTrue(newGeneration > oldGeneration)
+                assertTrue(oldVm.llamaEngine.loadModelOnCurrentWorker(a, 2).isFailure)
+                assertEquals(newGeneration, nextVm.llamaEngine.nativeGetLoadedModelGeneration(a.absolutePath))
+                evidence("replacement_gguf_loaded_stale_owner_rejected")
+            } finally {
+                nextLease.complete(Unit)
+            }
+            inst.runOnMainSync { next.finish() }
+            assertTrue("Replacement cleanup did not finish", cleanedNext.await(30, TimeUnit.SECONDS))
+            assertFalse(nextVm.llamaEngine.nativeIsLoaded())
+            evidence("replacement_final_native_cleanup_verified")
+        } finally {
+            releaseOld.countDown()
+            nextLease.complete(Unit)
+            inst.runOnMainSync {
+                oldActivity?.let { if (!it.isDestroyed) it.finish() }
+                nextActivity?.let { if (!it.isDestroyed) it.finish() }
+            }
+            worker.shutdown()
+            assertTrue("Fixture worker must terminate", worker.awaitTermination(45, TimeUnit.SECONDS))
+        }
+    }
+
+    // Exercise the real Compose drawer of the already-admitted replacement
+    // Activity. Holding its actual worker makes stale publication deterministic.
+    private fun verifyDrawerLatestQuery(activity: MainActivity, vm: SilentExecSessionViewModel, evidence: (String) -> Unit) {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val packageName = inst.targetContext.packageName
+        fun nodes(): List<AccessibilityNodeInfo> {
+            val root = inst.uiAutomation.rootInActiveWindow ?: return emptyList()
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            val found = mutableListOf<AccessibilityNodeInfo>()
+            queue.add(root)
+            while (queue.isNotEmpty()) {
+                val node = queue.removeFirst()
+                if (node.packageName?.toString() == packageName && node.isVisibleToUser) found.add(node)
+                for (index in 0 until node.childCount) node.getChild(index)?.let(queue::add)
+            }
+            return found
+        }
+        fun await(label: String, predicate: () -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + if (label == "history control") 12_000 else 8_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                if (predicate()) return
+                SystemClock.sleep(100)
+            }
+            // Bounded, synthetic-only hierarchy evidence. Do not log arbitrary
+            // page text, chat contents, credentials or model data.
+            val fixtureLabels = listOf("Chat History", "Search chats...", "Searching chats…",
+                "Fixture Alpha", "Fixture Beta", "alpha-token", "beta-token", "Chat", "Models",
+                "Settings", "Permissions", "Permissions Hub", "سجل المحادثات")
+            val visibleNodes = nodes()
+            val summary = visibleNodes.take(35).joinToString("; ") { node ->
+                val bounds = Rect().also(node::getBoundsInScreen)
+                val allowed = fixtureLabels.filter {
+                    node.text?.toString()?.contains(it) == true ||
+                        node.contentDescription?.toString()?.contains(it) == true
+                }.joinToString("|")
+                "${node.className}[$allowed] click=${node.isClickable} edit=${node.isEditable} " +
+                    "enabled=${node.isEnabled} bounds=$bounds"
+            }
+            val rootPackage = inst.uiAutomation.rootInActiveWindow?.packageName?.toString()
+            inst.sendStatus(2, Bundle().apply {
+                putString("drawer_failure", "$label; root=$rootPackage; visible=${visibleNodes.size}; $summary".take(3800))
+            })
+            throw AssertionError("Drawer fixture: $label (root=$rootPackage, visible=${visibleNodes.size})")
+        }
+        fun visible(label: String): Boolean = nodes().any {
+            it.text?.toString()?.contains(label) == true || it.contentDescription?.toString()?.contains(label) == true
+        }
+        fun edit(previous: String, value: String) {
+            var editable: AccessibilityNodeInfo? = null
+            await("editable search: " + previous) {
+                val visibleNodes = nodes()
+                editable = visibleNodes.firstOrNull {
+                    it.text?.toString() == previous || it.contentDescription?.toString() == previous
+                }?.let { generateSequence(it) { node -> node.parent }.firstOrNull { node -> node.isEditable } }
+                    ?: if (previous == "Search chats...") visibleNodes.filter {
+                        it.isEditable && it.text.isNullOrEmpty()
+                    }.singleOrNull() else null
+                editable != null
+            }
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+            }
+            assertTrue("Search text edit was rejected",
+                checkNotNull(editable).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+        }
+        fun tap(node: AccessibilityNodeInfo) {
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            assertTrue("Drawer control has no visible bounds", !bounds.isEmpty)
+            val down = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                try {
+                    assertTrue("Drawer touch input was not delivered", inst.uiAutomation.injectInputEvent(event, true))
+                } finally {
+                    event.recycle()
+                }
+            }
+        }
+        val alpha = ChatSession(id = "drawer-fixture-a", title = "Fixture Alpha",
+            messages = listOf(ChatMessage(role = ChatRole.USER, content = "alpha-token")))
+        val beta = ChatSession(id = "drawer-fixture-b", title = "Fixture Beta",
+            messages = listOf(ChatMessage(role = ChatRole.USER, content = "beta-token")))
+        val release = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        // Reflection isolates the real queue without adding a production-only
+        // test switch or invoking the filter API in place of user input.
+        val executor = SilentExecSessionViewModel::class.java.getDeclaredField("drawerFilterExecutor")
+            .apply { isAccessible = true }.get(vm) as ExecutorService
+        var original = emptyList<ChatSession>()
+        try {
+            inst.runOnMainSync {
+                original = vm.chatState.sessions.toList()
+                vm.uiState.isArabic = false
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.chatState.isAgentMode = false
+                vm.chatState.sessions.clear()
+                vm.chatState.sessions.addAll(listOf(alpha, beta))
+                // The compact IME toolbar intentionally hides the history icon.
+                // Establish the same no-keyboard Chat route as the existing history UI test.
+                activity.currentFocus?.clearFocus()
+                WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                    .hide(WindowInsetsCompat.Type.ime())
+            }
+            inst.waitForIdleSync()
+            var menu: AccessibilityNodeInfo? = null
+            await("history control") {
+                menu = nodes().firstOrNull {
+                    it.text?.toString()?.contains("Chat History") == true ||
+                        it.contentDescription?.toString()?.contains("Chat History") == true
+                }
+                menu != null
+            }
+            // Compose sometimes exposes the label on a non-clickable child of
+            // IconButton. Match the established history fixture: tap its bounds.
+            tap(checkNotNull(menu))
+            await("both unfiltered rows") { visible(alpha.title) && visible(beta.title) }
+            evidence("drawer_history_control_opened_actual_rows")
+            executor.execute {
+                entered.countDown()
+                check(release.await(35, TimeUnit.SECONDS))
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            edit("Search chats...", "alpha-token")
+            await("nonempty query queued through the actual drawer") {
+                val result = vm.drawerFilterState.value
+                result.query == "alpha-token" && result.matches == null &&
+                    visible("Searching chats…") && !visible(alpha.title) && !visible(beta.title)
+            }
+            edit("alpha-token", "")
+            await("cleared query immediately restores current rows") {
+                val result = vm.drawerFilterState.value
+                result.query.isEmpty() && result.matches == listOf(alpha, beta) &&
+                    visible(alpha.title) && visible(beta.title)
+            }
+            release.countDown()
+            executor.submit(Runnable {}).get(5, TimeUnit.SECONDS)
+            await("stale queued work did not overwrite cleared result") {
+                vm.drawerFilterState.value.matches == listOf(alpha, beta) &&
+                    visible(alpha.title) && visible(beta.title)
+            }
+            evidence("drawer_clear_invalidates_real_worker")
+            edit("Search chats...", "beta-token")
+            await("body-only query returned beta row") {
+                vm.drawerFilterState.value.matches == listOf(beta) &&
+                    visible(beta.title) && !visible(alpha.title)
+            }
+            // Keep id/title/timestamp unchanged: the old metadata-keyed UI
+            // cached stale body matches for this exact kind of replacement.
+            val revisedAlpha = alpha.copy(messages = alpha.messages.map { it.copy(content = "beta-token") })
+            val revisedBeta = beta.copy(messages = beta.messages.map { it.copy(content = "removed-token") })
+            inst.runOnMainSync {
+                vm.chatState.sessions[0] = revisedAlpha
+                vm.chatState.sessions[1] = revisedBeta
+            }
+            await("latest immutable body snapshot returned only alpha row") {
+                vm.drawerFilterState.value.matches == listOf(revisedAlpha) &&
+                    visible(alpha.title) && !visible(beta.title)
+            }
+            evidence("drawer_message_only_snapshot_updates_actual_rows")
+        } finally {
+            release.countDown()
+            inst.runOnMainSync {
+                vm.chatState.sessions.clear()
+                vm.chatState.sessions.addAll(original)
+            }
+        }
     }
 
     private fun verifyLateNativePreparation(runtime: OnDeviceLlamaEngine, a: File, b: File) = runBlocking {

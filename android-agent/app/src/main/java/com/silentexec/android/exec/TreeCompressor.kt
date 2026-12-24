@@ -2,6 +2,30 @@ package com.silentexec.android.exec
 
 import java.util.Locale
 
+/** Shared limits for indexed planning and dispatch. An incomplete scan cannot prove uniqueness. */
+internal object IndexedTreeLimits {
+    const val MAX_DEPTH = 40
+    const val MAX_NODES = 2000
+    const val MAX_FOLD_DEPTH = 4
+
+    fun foldDepthAt(absoluteDepth: Int): Int =
+        (MAX_DEPTH - absoluteDepth).coerceIn(0, MAX_FOLD_DEPTH)
+
+    class Budget {
+        private var visited = 0
+        var incomplete = false
+            private set
+
+        fun visit(depth: Int): Boolean {
+            if (incomplete || depth !in 0..MAX_DEPTH || ++visited > MAX_NODES) {
+                incomplete = true
+                return false
+            }
+            return true
+        }
+    }
+}
+
 /**
  * Platform-independent snapshot of a UI node for pure-JVM compression and testing.
  */
@@ -138,7 +162,7 @@ object TreeCompressor {
             if (!node.isActionable && label.isNotBlank() && node.parentId != -1) {
                 var ancestorId = node.parentId
                 var depth = 0
-                while (ancestorId != -1 && depth < 4) {
+                while (ancestorId != -1 && depth < IndexedTreeLimits.MAX_FOLD_DEPTH) {
                     val ancestor = nodeById[ancestorId] ?: break
                     if (ancestor.isVisible && (ancestor.isClickable || ancestor.isEditable || ancestor.isCheckable)) {
                         foldedLabels.getOrPut(ancestor.id) { LinkedHashSet() }.add(label)
@@ -163,14 +187,7 @@ object TreeCompressor {
 
             val ownLabel = bestLabel(node)
             val childLabels = foldedLabels[node.id].orEmpty()
-            val combinedLabel = buildList {
-                if (ownLabel.isNotBlank()) add(ownLabel)
-                for (cl in childLabels) {
-                    if (cl != ownLabel && none { it.equals(cl, ignoreCase = true) }) {
-                        add(cl)
-                    }
-                }
-            }.joinToString(" | ")
+            val combinedLabel = combineLabels(ownLabel, childLabels)
 
             if (!node.isActionable && combinedLabel.isBlank()) continue
 
@@ -238,9 +255,18 @@ object TreeCompressor {
         return compressLines(snapshots, goal, viewportHeight)
     }
 
-    private fun bestLabel(node: UiNodeSnapshot): String {
-        val t = node.text.trim()
-        val d = node.contentDescription.trim()
+    private fun bestLabel(node: UiNodeSnapshot): String = ownLabel(node.text, node.contentDescription)
+
+    internal fun combineLabels(own: String, children: Iterable<String>): String = buildList {
+        if (own.isNotBlank()) add(own)
+        for (child in children) {
+            if (child.isNotBlank() && child != own && none { it.equals(child, ignoreCase = true) }) add(child)
+        }
+    }.joinToString(" | ")
+
+    internal fun ownLabel(text: String, description: String): String {
+        val t = text.trim()
+        val d = description.trim()
         return when {
             t.isNotBlank() && d.isNotBlank() && !t.equals(d, ignoreCase = true) -> "$t ($d)"
             t.isNotBlank() -> t

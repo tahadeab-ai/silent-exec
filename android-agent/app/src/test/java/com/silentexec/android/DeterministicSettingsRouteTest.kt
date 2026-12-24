@@ -3,6 +3,9 @@ package com.silentexec.android
 import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.AgentWorkingMemory
 import com.silentexec.android.exec.ActionExecutionResult
 import com.silentexec.android.exec.AgentCompletionSource
 import com.silentexec.android.exec.AgentOrchestrator
@@ -254,5 +257,31 @@ class DeterministicSettingsRouteTest {
         )
         agent.run("Open Settings") { events.add(it) }
         assertTrue(events.last() is AgentTraceEvent.Cancelled)
+    }
+
+    @Test fun modelFreeCheckpointCannotFallThroughToRemoteOrOrdinaryPlanner() {
+        val goal = "افتح الإعدادات"
+        val checkpoint = PersistedTaskState(goal, AgentWorkingMemory(goal = goal, maxSteps = 3), modelFree = true)
+        for (source in listOf(InferenceSource.OFFLINE, InferenceSource.OPENAI_COMPAT)) {
+            for (route in listOf(null, FastIntent.ANDROID_SETTINGS)) {
+                val events = mutableListOf<AgentTraceEvent>()
+                var observations = 0
+                AgentOrchestrator(
+                    settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE; inferenceSource = source },
+                    observer = ScreenObserver { observations++; ScreenObservation("com.android.settings", emptyList()) },
+                    verifiedPerformer = { _, _ -> error("Already-visible Settings must not dispatch") },
+                    customDecider = { error("Model-free resume must never call a model") },
+                    resumedCheckpoint = checkpoint,
+                    fastIntent = route
+                ).run(goal) { events.add(it) }
+                if (source == InferenceSource.OFFLINE && route != null) {
+                    assertEquals(0, (events.last() as AgentTraceEvent.Finished).stepsTaken)
+                    assertTrue(observations > 0)
+                } else {
+                    assertTrue(events.last() is AgentTraceEvent.Failed)
+                    assertEquals(0, observations)
+                }
+            }
+        }
     }
 }

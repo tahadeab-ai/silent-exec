@@ -92,6 +92,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -131,6 +133,7 @@ import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.ChatUiState
+import com.silentexec.android.ui.DrawerFilterState
 import com.silentexec.android.ui.SmartScrollLatch
 import com.silentexec.android.ui.components.ChatParametersSheet
 import com.silentexec.android.ui.components.ContextUsageBar
@@ -140,6 +143,7 @@ import com.silentexec.android.ui.components.springPressScale
 import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.ui.theme.SilentExecColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
@@ -160,6 +164,8 @@ internal fun submitAgentComposerDraft(state: ChatUiState, submit: (String) -> Bo
 fun ChatScreen(
     agentState: AgentUiState,
     chatState: ChatUiState,
+    drawerFilterState: StateFlow<DrawerFilterState>,
+    onUpdateDrawerSessions: (List<ChatSession>, String) -> Unit,
     onOpenEngineSwitcher: () -> Unit,
     onSendMessage: (String) -> Unit,
     onStopStreaming: () -> Unit,
@@ -195,6 +201,9 @@ fun ChatScreen(
     var showAttachMenu by remember { mutableStateOf(false) }
     var showChatActions by remember { mutableStateOf(false) }
     var drawerSearch by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    val drawerSnapshot = chatState.sessions.toList()
+    val drawerResult by drawerFilterState.collectAsState()
+    SideEffect { onUpdateDrawerSessions(drawerSnapshot, drawerSearch) }
     var savedDraft by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(chatState.composerText) }
     LaunchedEffect(chatState.composerText) {
         if (savedDraft != chatState.composerText) savedDraft = chatState.composerText
@@ -341,7 +350,11 @@ fun ChatScreen(
 
                     OutlinedTextField(
                         value = drawerSearch,
-                        onValueChange = { drawerSearch = it },
+                        onValueChange = {
+                            drawerSearch = it
+                            // Invalidate old work immediately, before recomposition.
+                            onUpdateDrawerSessions(chatState.sessions.toList(), it)
+                        },
                         placeholder = {
                             Text(
                                 text = if (ar) "ابحث في المحادثات..." else "Search chats...",
@@ -362,17 +375,21 @@ fun ChatScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
-                    val sessionMetaKeys = chatState.sessions.map { Triple(it.id, it.updatedAtMs, it.title) }
-                    val filteredSessions = remember(sessionMetaKeys, drawerSearch) {
-                        val q = drawerSearch.trim().lowercase()
-                        if (q.isEmpty()) chatState.sessions.toList()
-                        else chatState.sessions.filter {
-                            it.title.lowercase().contains(q) ||
-                                it.messages.any { m -> m.content.lowercase().contains(q) }
-                        }
+                    val normalizedQuery = drawerSearch.trim().lowercase()
+                    val filteredSessions = when {
+                        normalizedQuery.isEmpty() -> drawerSnapshot
+                        drawerResult.source == drawerSnapshot && drawerResult.query == normalizedQuery ->
+                            drawerResult.matches
+                        else -> null
                     }
 
-                    if (filteredSessions.isEmpty()) {
+                    if (filteredSessions == null) {
+                        Text(
+                            text = if (ar) "جارٍ البحث في المحادثات…" else "Searching chats…",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(vertical = 16.dp)
+                        )
+                    } else if (filteredSessions.isEmpty()) {
                         Text(
                             text = if (ar) "لا توجد محادثات محفوظة" else "No saved chats",
                             style = MaterialTheme.typography.bodySmall,

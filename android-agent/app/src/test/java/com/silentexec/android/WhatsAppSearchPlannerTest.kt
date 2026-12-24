@@ -73,4 +73,16 @@ class WhatsAppSearchPlannerTest {
         }
         assertTrue(Planner.plan("Ahmad then send",Planner.Phase.ENTER_QUERY,obs(listOf(field))) is Planner.Decision.Stop)
     }
+
+    @Test fun alreadyOpenSearchUsesUniqueFieldWithoutClickAndRejectsDuplicates() {
+        val field = node(8, "com.whatsapp:id/search_src_text", editable = true)
+        for (phase in listOf(Planner.Phase.ENTER_APP, Planner.Phase.OPEN_SEARCH)) {
+            val result = advance(Planner.plan("أحمد", phase, obs(listOf(field))))
+            assertEquals(ActionType.UI_TYPE, result.action.action)
+            assertEquals("أحمد", result.action.target)
+            assertNull(result.nextPhase)
+            assertTrue(Planner.plan("أحمد", phase, obs(listOf(field, field.copy(index = 9)))) is Planner.Decision.Stop)
+            assertTrue(Planner.plan("أحمد", phase, obs(listOf(field), editable = emptySet())) is Planner.Decision.Stop)
+        }
+    }
 }

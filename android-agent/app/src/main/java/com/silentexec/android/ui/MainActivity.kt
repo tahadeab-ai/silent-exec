@@ -109,6 +109,8 @@ import com.silentexec.android.ui.screens.ChatScreen
 import com.silentexec.android.ui.screens.ModelsProvidersScreen
 import com.silentexec.android.ui.screens.SettingsScreen
 import com.silentexec.android.ui.theme.SilentExecTheme
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -143,6 +145,13 @@ class MainActivity : AppCompatActivity() {
     private val llamaRuntime by lazy { LlamaCppRuntime(llamaEngine) }
     private val liteRtLmRuntime: LiteRtLmRuntime get() = sessionVm.liteRtLmRuntime
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var ownedActivityInitialized = false
+
+    // Callbacks queued before a final retirement cannot mutate the replacement
+    // session or call native getters. Configuration recreation keeps the VM.
+    private fun postOwned(update: () -> Unit) {
+        mainHandler.post { if (sessionVm.hasRuntimeAdmission()) update() }
+    }
     private val modelLoadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var voiceController: VoiceController? = null
     private var cloudAttachmentConfirmation: AlertDialog? = null
@@ -172,7 +181,10 @@ class MainActivity : AppCompatActivity() {
         get() = sessionVm.activeChatJob
         set(value) { sessionVm.activeChatJob = value }
     private var thinkingTickerJob: Job? = null
-    private val chatCancelled = AtomicBoolean(false)
+    private var chatCancelled: AtomicBoolean? = null
+    internal var legacyMigrationCoordinator: Job? = null
+        private set
+    private var modelInventoryRevision = 0L
     private val sessionSaver by lazy {
         DebouncedSessionSaver<List<ChatSession>>(debounceMs = 450L) { snapshot ->
             ChatHistoryStore.saveSessions(applicationContext, snapshot)
@@ -181,7 +193,7 @@ class MainActivity : AppCompatActivity() {
 
     private val shizukuPermissionListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == 1002) {
-            mainHandler.post {
+            postOwned {
                 val granted = grantResult == PackageManager.PERMISSION_GRANTED
                 uiState.shizukuAuthorized = granted && ShizukuInputFallback.isAvailable()
                 Toast.makeText(
@@ -228,10 +240,42 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        activeInstance = this
         settings = AppSettings(this)
         settings.applyLocale()
         settings.applyTheme()
+        if (sessionVm.tryAcquireRuntimeOwner()) {
+            initializeOwnedActivity()
+        } else {
+            // A previous VM may still be draining native work. Do not touch
+            // its process-wide model, start a new model, or replay an intent.
+            val ar = settings.language != "en"
+            setContent {
+                SilentExecTheme(themeMode = settings.themeMode, isArabic = ar) {
+                    Scaffold { padding ->
+                        Text(
+                            if (ar) "انتظر حتى ينتهي تحرير النموذج السابق. إذا استمر الانتظار، أعد تشغيل التطبيق."
+                            else "Waiting for the previous model to finish releasing. If this persists, restart the app.",
+                            modifier = Modifier.padding(padding).padding(24.dp)
+                        )
+                    }
+                }
+            }
+            lifecycleScope.launch {
+                while (!sessionVm.tryAcquireRuntimeOwner()) delay(250)
+                if (!isFinishing && !isDestroyed) {
+                    initializeOwnedActivity()
+                    if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                        refreshOwnedForeground()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun initializeOwnedActivity() {
+        check(sessionVm.hasRuntimeAdmission())
+        ownedActivityInitialized = true
+        activeInstance = this
         llamaEngine.attachContext(this)
         llamaEngine.strictGbnfGrammar = settings.strictGbnfGrammar
         CrashDiagnosticStore.installUncaughtExceptionHandler(this)
@@ -245,15 +289,7 @@ class MainActivity : AppCompatActivity() {
 
         syncStateFromSettings()
         uiState.bindSession(chatState.activeSessionId)
-        lifecycleScope.launch(Dispatchers.IO) {
-            val migrated = ModelDownloader.migrateLegacyModels(
-                legacyDir = File(filesDir, "models"),
-                targetDir = ModelDownloader.resolveModelsDir(this@MainActivity)
-            )
-            if (migrated.isNotEmpty()) {
-                mainHandler.post { refreshModelsList() }
-            }
-        }
+        scheduleLegacyModelMigration()
         // Lazy on-demand model loading & background pre-first-frame I/O:
         // Do NOT block main thread with disk I/O or SkillRegistry asset copy before first frame.
         setContent {
@@ -268,6 +304,8 @@ class MainActivity : AppCompatActivity() {
                 SilentExecApp(
                     state = uiState,
                     chatState = chatState,
+                    drawerFilterState = sessionVm.drawerFilterState,
+                    onUpdateDrawerSessions = sessionVm::updateDrawerSessions,
                     onOpenAccessibility = { openAccessibilitySettings() },
                     onOpenOverlay = { openOverlaySettings() },
                     onSendGoal = { goal ->
@@ -284,13 +322,14 @@ class MainActivity : AppCompatActivity() {
                     onRefreshModels = { refreshModelsList() },
                     onDownloadModel = { model -> startModelDownload(model) },
                     onPauseModel = { model -> modelDownloader.pause(model.release.filename); updateModelStatus(model.release.filename, DownloadStatus.PAUSED) },
-                    onResumeModel = { model ->
+                    onResumeModel = onResumeModel@{ model ->
+                        if (warnIfRuntimeBusy()) return@onResumeModel
                         if (model.release.expectedSha256 == null) modelDownloader.resume(model.release.filename)
                         startModelDownload(model)
                     },
                     onCancelModel = { model -> modelDownloader.cancel(model.release.filename); refreshModelsList() },
                     onActivateModel = { model -> activateLocalModel(model) },
-                    onDeleteModel = { model -> modelDownloader.deleteModel(model.release.filename); refreshModelsList() },
+                    onDeleteModel = { model -> if (!warnIfRuntimeBusy()) { modelDownloader.deleteModel(model.release.filename); refreshModelsList() } },
                     onSetLanguage = { isAr ->
                         settings.setLanguageAndApply(if (isAr) "ar" else "en")
                         uiState.isArabic = isAr
@@ -299,7 +338,8 @@ class MainActivity : AppCompatActivity() {
                         settings.themeMode = mode
                         uiState.themeMode = mode
                     },
-                    onSetExecutionMode = { mode ->
+                    onSetExecutionMode = onSetExecutionMode@{ mode ->
+                        if (warnIfRuntimeBusy()) return@onSetExecutionMode
                         settings.executionMode = mode
                         uiState.executionMode = mode
                     },
@@ -312,25 +352,30 @@ class MainActivity : AppCompatActivity() {
                         uiState.traceItems.clear()
                         uiState.planSteps.clear()
                     },
-                    onSetExecutionEngine = { engineName ->
+                    onSetExecutionEngine = onSetExecutionEngine@{ engineName ->
+                        if (warnIfRuntimeBusy()) return@onSetExecutionEngine
                         settings.executionEngine = engineName
                         uiState.executionEngine = engineName
                     },
-                    onSetThinkingMode = { enabled ->
+                    onSetThinkingMode = onSetThinkingMode@{ enabled ->
+                        if (warnIfRuntimeBusy()) return@onSetThinkingMode
                         settings.thinkingModeEnabled = enabled
                         uiState.thinkingModeEnabled = enabled
                     },
-                    onSetSafeMode = { enabled ->
+                    onSetSafeMode = onSetSafeMode@{ enabled ->
+                        if (warnIfRuntimeBusy()) return@onSetSafeMode
                         settings.safeModeEnabled = enabled
                         uiState.safeModeEnabled = enabled
                     },
-                    onSetStrictGbnfGrammar = { enabled ->
+                    onSetStrictGbnfGrammar = onSetStrictGbnfGrammar@{ enabled ->
+                        if (warnIfRuntimeBusy()) return@onSetStrictGbnfGrammar
                         settings.strictGbnfGrammar = enabled
                         uiState.strictGbnfGrammar = enabled
                         llamaEngine.strictGbnfGrammar = enabled
                     },
                     onRefreshDiagnostics = { refreshDiagnostics() },
                     onRunAgentJsonTest = { runAgentJsonDiagnosticTest() },
+                    onRunModelSpeedTest = { runModelSpeedTest() },
                     onCopyDiagnosticReport = { copyDiagnosticReport() },
                     onClearCrashLog = { clearCrashLog() },
                     onSendChatMessage = { text -> sendChatMessage(text) },
@@ -357,12 +402,14 @@ class MainActivity : AppCompatActivity() {
                     onSetSystemPrompt = { sys -> updateChatSystemPrompt(sys) },
                     onDownloadCustomModel = { release -> downloadCustomHuggingFaceModel(release) },
                     onImportLocalModel = { uri -> importLocalModelUri(uri) },
-                    onSelectLocalEngine = {
+                    onSelectLocalEngine = onSelectLocalEngine@{
+                        if (warnIfRuntimeBusy()) return@onSelectLocalEngine
                         settings.inferenceSource = InferenceSource.OFFLINE
                         uiState.inferenceSource = InferenceSource.OFFLINE
                         uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
                     },
-                    onSelectCloudEngine = {
+                    onSelectCloudEngine = onSelectCloudEngine@{
+                        if (warnIfRuntimeBusy()) return@onSelectCloudEngine
                         settings.inferenceSource = InferenceSource.OPENAI_COMPAT
                         uiState.inferenceSource = InferenceSource.OPENAI_COMPAT
                         uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
@@ -393,7 +440,8 @@ class MainActivity : AppCompatActivity() {
                             uiState.resumableTask = TaskStateStore.load(this)
                         }
                     },
-                    onSaveBridgeConfig = {
+                    onSaveBridgeConfig = onSaveBridgeConfig@{
+                        if (warnIfRuntimeBusy()) return@onSaveBridgeConfig
                         settings.bridgeHost = uiState.bridgeHost.trim()
                         settings.bridgePort = uiState.bridgePort.toIntOrNull() ?: 8765
                         settings.bridgeToken = uiState.bridgeToken.trim()
@@ -409,6 +457,7 @@ class MainActivity : AppCompatActivity() {
         handleIncomingIntent(intent)
 
         // Defer disk/asset initialization off the pre-first-frame path onto Dispatchers.IO
+        val startupInventoryRevision = modelInventoryRevision
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { SkillRegistry.init(applicationContext) }
             val loaded = ChatHistoryStore.loadSessions(applicationContext)
@@ -420,7 +469,8 @@ class MainActivity : AppCompatActivity() {
                 inferenceSource = settings.inferenceSource.name
             )
             val localFiles = modelDownloader.listDownloadedModels().map { it.name }.toSet()
-            mainHandler.post {
+            postOwned {
+                if (activeInstance !== this@MainActivity || isDestroyed) return@postOwned
                 if (chatState.sessions.isEmpty() && loaded.isNotEmpty()) {
                     chatState.sessions.clear()
                     chatState.sessions.addAll(loaded)
@@ -432,13 +482,17 @@ class MainActivity : AppCompatActivity() {
                 }
                 uiState.hasCrashLogBanner = hasCrash
                 uiState.diagnosticReportPreview = diagPreview
-                applyModelsList(localFiles)
+                if (startupInventoryRevision == modelInventoryRevision) applyModelsList(localFiles)
             }
         }
     }
 
     override fun onResume() {
         super.onResume()
+        if (ownedActivityInitialized) refreshOwnedForeground()
+    }
+
+    private fun refreshOwnedForeground() {
         refreshPermissionStates()
         uiState.developerDebugOverlay = settings.developerDebugOverlay
         overlayController.setAppForeground(true)
@@ -467,6 +521,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        if (!ownedActivityInitialized) return
         voiceController?.let { controller ->
             if (controller.state.isOverlayOpen) {
                 controller.cancelListening()
@@ -480,30 +535,46 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIncomingIntent(intent)
+        if (ownedActivityInitialized) handleIncomingIntent(intent)
+        else setIntent(intent)
     }
 
     override fun onStop() {
         super.onStop()
-        sessionSaver.flushNow()
+        if (ownedActivityInitialized) sessionSaver.flushNow()
     }
 
     override fun onDestroy() {
         cloudAttachmentConfirmation?.dismiss()
-        if (isChangingConfigurations && activeEngine != null) {
+        if (ownedActivityInitialized && sessionVm.hasRuntimeAdmission() &&
+            activeInstance === this && chatState.isStreaming
+        ) {
+            // Finalize only the admitted Activity's current generation before
+            // retirement closes admission or recreation cancels the job.
+            stopChatStreaming()
+            sessionSaver.flushNow()
+        }
+        if (ownedActivityInitialized && isChangingConfigurations && activeEngine != null) {
             val reason = if (uiState.isArabic) "أُوقفت المهمة عند إعادة إنشاء الشاشة. راجع ما تم قبل إعادة المحاولة."
                 else "Task stopped when the screen was recreated. Review the completed steps before retrying."
             stopAgent(reason)
         }
+        if (!isChangingConfigurations) {
+            chatCancelled?.set(true)
+            // Close process admission before clearing the Activity or VM.
+            sessionVm.handleActivityDestroy(isChangingConfigurations = false)
+        }
         super.onDestroy()
+        // This executor belongs to this Activity, not its retained ViewModel.
+        // Let existing requests/leases drain; never interrupt native waiters.
+        modelLoadExecutor.shutdown()
         if (activeInstance === this) {
             activeInstance = null
         }
         runCatching { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         voiceController?.destroy()
-        if (!isChangingConfigurations) {
+        if (!isChangingConfigurations && ::overlayController.isInitialized) {
             overlayController.hide()
-            sessionVm.handleActivityDestroy(isChangingConfigurations = false)
         }
     }
 
@@ -536,8 +607,12 @@ class MainActivity : AppCompatActivity() {
         chatState.kvCacheQuant = settings.kvCacheQuant
         chatState.chatTemperature = settings.chatTemperature
         chatState.chatSystemPrompt = settings.chatSystemPrompt
-        llamaEngine.configuredContextSize = settings.contextWindowSize
-        llamaEngine.configuredKvQuant = KvCacheQuant.fromString(settings.kvCacheQuant)
+        if (!sessionVm.agentModelWork.blocksRuntimeMutation(
+                uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork
+            )) {
+            llamaEngine.configuredContextSize = settings.contextWindowSize
+            llamaEngine.configuredKvQuant = KvCacheQuant.fromString(settings.kvCacheQuant)
+        }
     }
 
     private fun requestShizukuPermission() {
@@ -614,7 +689,24 @@ class MainActivity : AppCompatActivity() {
         "Ara-Reason is for Chat only. Select another model to run Agent."
     }
 
+    // All admissions and setting mutations run on the main thread; workers
+    // keep their leases until actual completion, including after UI cancellation.
+    private fun warnIfRuntimeBusy(): Boolean {
+        if (!sessionVm.hasRuntimeAdmission()) return true
+        if (!sessionVm.agentModelWork.blocksRuntimeMutation(
+                uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork
+            )) return false
+        Toast.makeText(
+            this,
+            if (uiState.isArabic) "انتظر انتهاء المهمة أو تحميل النموذج قبل تغيير إعدادات التشغيل."
+            else "Wait for the current task or model preparation to finish before changing runtime settings.",
+            Toast.LENGTH_SHORT
+        ).show()
+        return true
+    }
+
     private fun runAgentGoal(goal: String, resumedTask: PersistedTaskState? = null): Boolean {
+        if (!sessionVm.hasRuntimeAdmission()) return false
         val clean = goal.trim()
         if (clean.isEmpty()) return false
         if (isAraReasonChatSelected()) {
@@ -630,7 +722,9 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
             return false
         }
-        if (!uiState.isRunning && sessionVm.agentModelWork.hasOutstandingWork()) {
+        if (!uiState.isRunning && sessionVm.agentModelWork.blocksRuntimeMutation(
+                false, chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork
+            )) {
             // Cancellation does not stop an already dispatched synchronous action.
             val drainingMessage = if (uiState.isArabic) {
                 "انتظر حتى يتوقف تنفيذ المهمة السابقة، ثم حاول مرة أخرى."
@@ -654,20 +748,26 @@ class MainActivity : AppCompatActivity() {
             return false
         }
 
+        val modelFreeResume = resumedTask?.modelFree == true
+        val localFastEnabled = settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE
+        val ordinaryResume = resumedTask != null && !modelFreeResume
+        val fastIntent = FastIntentRouter.select(clean, localFastEnabled, ordinaryResume)
+        val deterministicSearch = WhatsAppSearchPlanner.parse(clean, localFastEnabled, ordinaryResume) != null
+        val usesDeterministic = fastIntent != null || deterministicSearch
+        if (modelFreeResume && !usesDeterministic) {
+            val notice = if (uiState.isArabic) {
+                "هذه المهمة محلية دون نموذج. فعّل المسار السريع ووضع عدم الاتصال لاستئنافها."
+            } else "This model-free task requires Offline mode and Fast Path to resume."
+            Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
+            return false
+        }
+
         uiState.composerText = ""
         uiState.isRunning = true
         uiState.runningSessionId = chatState.activeSessionId
         uiState.planSteps.clear()
         uiState.traceItems.add(TraceItem.UserGoal(text = clean))
 
-        val fastIntent = FastIntentRouter.select(
-            clean, settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE,
-            resumedTask != null
-        )
-        val deterministicSearch = WhatsAppSearchPlanner.parse(clean,
-            settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE,
-            resumedTask != null) != null
-        val usesDeterministic = fastIntent != null || deterministicSearch
         val currentRuntime = if (usesDeterministic) null else activeRuntimeEngine()
         val engine = AgentOrchestrator(
             settings = settings,
@@ -709,11 +809,11 @@ class MainActivity : AppCompatActivity() {
         )
         activeAgentJob?.cancel()
         val usesLocalModel = !usesDeterministic && settings.inferenceSource == InferenceSource.OFFLINE
-        val agentJob = lifecycleScope.launch(Dispatchers.IO) {
+        val agentJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             var agentStarted = false
             var preparation = LocalModelPreparation.READY
             val reportUnavailable = {
-                mainHandler.post {
+                postOwned {
                     val message = if (preparation == LocalModelPreparation.TIMED_OUT) {
                         localModelWaitTimeoutMessage()
                     } else if (uiState.isArabic) {
@@ -728,7 +828,7 @@ class MainActivity : AppCompatActivity() {
                 val ran = runAgentWhenModelIsReady(
                     prepare = {
                         if (usesLocalModel) {
-                            preparation = awaitLocalModelPreparation(modelLoadExecutor) {
+                            preparation = awaitTrackedLocalModelPreparation(modelLoadExecutor, sessionVm.agentModelWork) {
                                 ensureLocalModelLoadedBlocking(publishChatUi = false)
                             }
                         }
@@ -737,24 +837,38 @@ class MainActivity : AppCompatActivity() {
                     run = {
                         agentStarted = true
                         engine.run(clean) { event ->
-                            mainHandler.post { handleAgentEvent(engine, event) }
+                            postOwned { handleAgentEvent(engine, event) }
                         }
                     }
                 )
                 if (!ran) reportUnavailable()
             } finally {
-                if (usesLocalModel && agentStarted) {
-                    llamaEngine.restoreChatContextAfterAgent()
-                    mainHandler.post {
+                if (usesLocalModel && agentStarted && currentRuntime?.runtimeType == ModelRuntimeType.LLAMA_CPP) {
+                    val restoredChatContext = llamaEngine.restoreChatContextAfterAgent()
+                    postOwned {
                         if (activeEngine == null || activeEngine === engine) {
                             chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
+                            if (!restoredChatContext) chatState.contextWarning = if (uiState.isArabic) {
+                                "تعذر استعادة سياق المحادثة؛ ستتم إعادة المحاولة عند إرسال رسالة."
+                            } else "Chat context could not be restored; it will be retried on the next message."
                         }
                     }
                 }
             }
         }
-        sessionVm.agentModelWork.track(agentJob)
+        // Register the actual outer worker before it can reserve preparation
+        // or begin inference on Dispatchers.IO.
+        if (!sessionVm.agentModelWork.track(agentJob)) {
+            agentJob.cancel()
+            activeEngine = null
+            uiState.isRunning = false
+            uiState.runningSessionId = null
+            uiState.composerText = clean
+            overlayController.hide()
+            return false
+        }
         activeAgentJob = agentJob
+        agentJob.start()
         return true
     }
 
@@ -930,13 +1044,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun cancelAgentLoop() {
-        mainHandler.post { stopAgent() }
+        postOwned { stopAgent() }
     }
 
     @androidx.annotation.MainThread
     internal fun tryStartFloatingAgentGoal(command: String): Boolean = runAgentGoal(command)
 
     private fun stopAgent(reason: String? = null) {
+        if (!sessionVm.hasRuntimeAdmission()) return
         val engine = activeEngine ?: return
         activeEngine = null
         // cancel() fences off subsequent checkpoint writes before taking the snapshot.
@@ -982,6 +1097,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun saveCloudConfig() {
+        if (warnIfRuntimeBusy()) return
         settings.providerPreset = uiState.selectedPresetId
         settings.inferenceSource = InferenceSource.OPENAI_COMPAT
         settings.openAiApiBase = uiState.apiBaseUrl.trim()
@@ -1006,7 +1122,7 @@ class MainActivity : AppCompatActivity() {
                 userPrompt = "ping",
                 useToolCalling = false
             )
-            mainHandler.post {
+            postOwned {
                 uiState.isTestingConnection = false
                 uiState.connectionTestMessage = res.fold(
                     onSuccess = { if (uiState.isArabic) "✓ الاتصال ناجح" else "✓ Connection succeeded" },
@@ -1016,7 +1132,50 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Wait only when a real legacy candidate exists. The waiting coroutine is
+    // Activity-owned and untracked so it does not itself prevent runtime drain.
+    // Admission and reservation are consecutive, on the main thread.
+    private fun scheduleLegacyModelMigration() {
+        val legacyModels = File(filesDir, "models")
+        val targetModels = ModelDownloader.resolveModelsDir(this)
+        fun hasCandidate() = legacyModels.absolutePath != targetModels.absolutePath &&
+            legacyModels.listFiles()?.any {
+                it.isFile && (it.extension.equals("gguf", true) || it.extension.equals("litertlm", true))
+            } == true
+        val previousMigration = sessionVm.legacyMigrationJob
+        if (previousMigration?.isCompleted != false && !hasCandidate()) return
+        legacyMigrationCoordinator = lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (previousMigration != null && !previousMigration.isCompleted) {
+                // The previous Activity may have cancelled its job while the
+                // blocking copy was still in progress. Wait for the real return
+                // before publishing inventory in this Activity, even if its
+                // initial directory scan saw no candidate.
+                previousMigration.join()
+                if (sessionVm.hasRuntimeAdmission() && activeInstance === this@MainActivity && !isDestroyed) refreshModelsList()
+            }
+            if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this@MainActivity || !hasCandidate()) return@launch
+            while (sessionVm.agentModelWork.blocksRuntimeMutation(
+                    uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork
+                )) {
+                delay(250)
+            }
+            if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this@MainActivity || isDestroyed) return@launch
+            val migrationJob = launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                ModelDownloader.migrateLegacyModels(legacyModels, targetModels)
+            }
+            if (!sessionVm.agentModelWork.track(migrationJob)) {
+                migrationJob.cancel()
+                return@launch
+            }
+            sessionVm.legacyMigrationJob = migrationJob
+            migrationJob.start()
+            migrationJob.join()
+            if (sessionVm.hasRuntimeAdmission() && activeInstance === this@MainActivity && !isDestroyed) refreshModelsList()
+        }
+    }
+
     private fun refreshModelsList() {
+        modelInventoryRevision++
         val localFiles = modelDownloader.listDownloadedModels().map { it.name }.toSet()
         applyModelsList(localFiles)
     }
@@ -1038,30 +1197,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startModelDownload(model: ModelCardState) {
+        if (warnIfRuntimeBusy()) return
         val filename = model.release.filename
         val pinned = model.release.expectedSha256 != null
         if (pinned && (modelDownloader.isPinnedDownloadInProgress(filename) ||
                 !pendingPinnedModelDownloads.add(filename))
         ) return
         updateModelStatus(filename, DownloadStatus.DOWNLOADING, progress = 0)
+        // A completed download can replace the model file. Do not admit a
+        // new runtime owner until the downloader actually returns.
+        val downloadLease = CompletableDeferred<Unit>()
+        if (!sessionVm.agentModelWork.track(downloadLease)) {
+            if (pinned) pendingPinnedModelDownloads.remove(filename)
+            return
+        }
         thread(name = "gguf-download") {
-            val res = modelDownloader.downloadModelItemWithState(
+            val res = runCatching { modelDownloader.downloadModelItemWithState(
                 item = model.release,
                 onStateUpdate = { state ->
                     val pct = if (state.totalBytes > 0) ((state.downloadedBytes * 100) / state.totalBytes).toInt() else 0
-                    mainHandler.post {
+                    postOwned {
                         updateModelStatus(filename, state.status, pct, state.speedMBps, state.etaSeconds)
                     }
                 }
-            )
+            ).getOrThrow() }
             mainHandler.post {
+                // Completion must run even if the Activity/VM retired.
+                downloadLease.complete(Unit)
+                if (!sessionVm.hasRuntimeAdmission()) return@post
                 if (pinned) pendingPinnedModelDownloads.remove(filename)
                 res.fold(
                     onSuccess = {
                         refreshModelsList()
                         // Verified catalog downloads are installed, not selected. Keep any
                         // newer Chat/Agent selection until the user explicitly activates this file.
-                        if (!pinned) activateLocalModel(model)
+                        if (!pinned && !isDestroyed && !isFinishing) activateLocalModel(model)
                     },
                     onFailure = { e ->
                         if (pinned && modelDownloader.isCancelled(filename)) {
@@ -1094,19 +1264,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun warnIfAgentBlocksAraReason(filename: String): Boolean {
-        if (!sessionVm.agentModelWork.blocksAraReasonSelection(filename, uiState.isRunning)) return false
-        val message = if (uiState.isArabic) {
-            "انتظر حتى ينتهي الوكيل أو يكتمل إيقافه قبل تحميل Ara-Reason."
-        } else {
-            "Wait for Agent to finish or stop before loading Ara-Reason."
-        }
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-        return true
-    }
-
     private fun activateLocalModel(model: ModelCardState) {
-        if (warnIfAgentBlocksAraReason(model.release.filename)) return
+        if (warnIfRuntimeBusy()) return
         val file = modelDownloader.getModelFile(model.release.filename)
         settings.providerPreset = "LOCAL_GGUF"
         settings.inferenceSource = InferenceSource.OFFLINE
@@ -1122,8 +1281,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadActiveModelIfAvailable() {
-        modelLoadExecutor.execute {
-            ensureLocalModelLoadedBlocking()
+        val lease = CompletableDeferred<Unit>()
+        if (!sessionVm.agentModelWork.track(lease)) return
+        try {
+            modelLoadExecutor.execute {
+                try {
+                    ensureLocalModelLoadedBlocking()
+                } finally {
+                    lease.complete(Unit)
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            lease.complete(Unit)
         }
     }
 
@@ -1137,7 +1306,22 @@ class MainActivity : AppCompatActivity() {
         // Agent preparation has its own owner-checked progress and errors. Its
         // native load may outlive Stop, so it must never enqueue Chat UI updates.
         fun postChatUi(update: () -> Unit) {
-            if (publishChatUi) mainHandler.post { update() }
+            if (publishChatUi) postOwned { update() }
+        }
+
+        // A failed unload must not be treated as free memory or a safe
+        // handover to another backend. Propagate false to all preparation
+        // callers and publish a specific error when preparing Chat.
+        fun releasePreviousRuntime(release: () -> Result<Unit>): Boolean {
+            if (release().isSuccess) return true
+            postChatUi {
+                uiState.traceItems.add(
+                    TraceItem.Error(message = if (uiState.isArabic)
+                        "تعذّر تحرير النموذج المحلي السابق بأمان. أعد تشغيل التطبيق."
+                    else "The previous local model could not be released safely. Restart the app.")
+                )
+            }
+            return false
         }
 
         val selectedModelFile = settings.activeModelFile
@@ -1154,12 +1338,12 @@ class MainActivity : AppCompatActivity() {
                 postChatUi { uiState.traceItems.add(TraceItem.Error(message = validationError)) }
                 return false
             }
-            llamaEngine.unload()
+            if (!releasePreviousRuntime(llamaEngine::releaseForBackendSwitch)) return false
         }
         if (runtimeType == ModelRuntimeType.LITERT_LM) {
-            if (liteRtLmRuntime.isLoaded()) return true
-            if (!file.exists()) return false
-            llamaEngine.unload()
+            if (liteRtLmRuntime.isLoadedFor(file)) return true
+            if (!file.isFile || file.length() <= 0L || !file.canRead()) return false
+            if (!releasePreviousRuntime(llamaEngine::releaseForBackendSwitch)) return false
             postChatUi { chatState.isModelLoading = true }
             val startMs = System.currentTimeMillis()
             val res = liteRtLmRuntime.loadModel(
@@ -1177,10 +1361,12 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
-            return res.isSuccess
+            return res.isSuccess && liteRtLmRuntime.isLoadedFor(file)
         } else {
-            if (llamaEngine.isLoadedFor(file)) return true
-            liteRtLmRuntime.unload()
+            if (llamaEngine.isLoadedFor(file)) {
+                return !publishChatUi || llamaEngine.restoreChatContextAfterAgent()
+            }
+            if (!releasePreviousRuntime(liteRtLmRuntime::releaseForBackendSwitch)) return false
             llamaEngine.setModelFile(file)
             val validationError = llamaEngine.validateModelFile(file)
             if (validationError != null || !OnDeviceLlamaEngine.isNativeLoaded) return false
@@ -1198,12 +1384,14 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
-            return res.isSuccess && llamaEngine.isLoadedFor(file)
+            return res.isSuccess && llamaEngine.isLoadedFor(file) &&
+                (!publishChatUi || llamaEngine.restoreChatContextAfterAgent())
         }
     }
 
     private fun importLocalModelUri(uri: Uri) {
-        lifecycleScope.launch(Dispatchers.IO) {
+        if (warnIfRuntimeBusy()) return
+        val importJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             val res = runCatching<File> {
                 val resolver = contentResolver
                 var displayName = "imported_model.gguf"
@@ -1230,12 +1418,8 @@ class MainActivity : AppCompatActivity() {
                     dest
                 }
             }
-            mainHandler.post {
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
                 res.onSuccess { dest ->
-                    if (warnIfAgentBlocksAraReason(dest.name)) {
-                        refreshModelsList()
-                        return@onSuccess
-                    }
                     settings.providerPreset = "LOCAL_GGUF"
                     settings.inferenceSource = InferenceSource.OFFLINE
                     settings.activeModelFile = dest.name
@@ -1255,6 +1439,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        if (sessionVm.agentModelWork.track(importJob)) importJob.start()
+        else importJob.cancel()
     }
 
     private fun checkForAppUpdate() {
@@ -1262,7 +1448,7 @@ class MainActivity : AppCompatActivity() {
         uiState.updateMessage = null
         thread(name = "app-update-check") {
             val res = appUpdater.checkForUpdate()
-            mainHandler.post {
+            postOwned {
                 uiState.isCheckingUpdate = false
                 res.fold(
                     onSuccess = { result ->
@@ -1298,9 +1484,9 @@ class MainActivity : AppCompatActivity() {
         uiState.updateDownloadProgress = 0
         thread(name = "app-update-download") {
             val res = appUpdater.downloadAndInstallUpdate(release) { pct ->
-                mainHandler.post { uiState.updateDownloadProgress = pct }
+                postOwned { uiState.updateDownloadProgress = pct }
             }
-            mainHandler.post {
+            postOwned {
                 uiState.updateDownloadProgress = null
                 res.fold(
                     onSuccess = { appUpdater.installApk(it) },
@@ -1374,9 +1560,36 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    @androidx.annotation.MainThread
+    internal fun runModelSpeedTest() {
+        if (warnIfRuntimeBusy()) return
+        // A diagnostic must not send a user's unrelated draft or attachments.
+        if (chatState.pendingAttachments.isNotEmpty() || chatState.composerText.isNotBlank()) {
+            Toast.makeText(
+                this,
+                if (uiState.isArabic) "احفظ مسودة المحادثة والمرفقات قبل اختبار سرعة النموذج."
+                else "Save your Chat draft and attachments before running the model speed test.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        chatState.isAgentMode = false
+        uiState.activeTab = AgentTab.CHAT
+        sendChatMessage("Reply with OK and 2+2=?")
+    }
+
     private fun runAgentJsonDiagnosticTest() {
+        if (!sessionVm.hasRuntimeAdmission()) return
         if (isAraReasonChatSelected()) {
             uiState.diagnosticReportPreview = araReasonAgentBlockedMessage()
+            return
+        }
+        if (sessionVm.agentModelWork.blocksRuntimeMutation(
+                uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork
+            )) {
+            uiState.diagnosticReportPreview = if (uiState.isArabic) {
+                "انتظر انتهاء المهمة أو تحميل النموذج قبل تشغيل اختبار JSON."
+            } else "Wait for the current task or model preparation to finish before running JSON Test."
             return
         }
         uiState.diagnosticReportPreview = if (uiState.isArabic) {
@@ -1384,12 +1597,16 @@ class MainActivity : AppCompatActivity() {
         } else {
             "Running Agent JSON Test..."
         }
-        lifecycleScope.launch(Dispatchers.IO) {
+        val diagnosticJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             val startMs = System.currentTimeMillis()
             val runtime = activeRuntimeEngine()
             val outcome = runCatching {
                 if (settings.inferenceSource == InferenceSource.OFFLINE) {
-                    check(awaitAgentModelLoad(modelLoadExecutor) { ensureLocalModelLoadedBlocking() }) {
+                    // This is an Agent-format diagnostic, not a Chat request.
+                    // It must not consume a pending Chat context restoration.
+                    check(awaitTrackedDiagnosticModelLoad(modelLoadExecutor, sessionVm.agentModelWork) {
+                        ensureLocalModelLoadedBlocking(publishChatUi = false)
+                    }) {
                         "The local model is not ready."
                     }
                 }
@@ -1411,10 +1628,14 @@ class MainActivity : AppCompatActivity() {
                 val elapsed = System.currentTimeMillis() - startMs
                 "[Agent JSON Test FAIL | ${elapsed}ms]\nError: ${err.message}"
             }
-            mainHandler.post {
+            postOwned {
                 uiState.diagnosticReportPreview = outcome
             }
         }
+        // Register before starting on IO. A later main-thread Agent admission
+        // must wait until this diagnostic, including native cleanup, drains.
+        if (sessionVm.agentModelWork.track(diagnosticJob)) diagnosticJob.start()
+        else diagnosticJob.cancel()
     }
 
     private fun copyDiagnosticReport() {
@@ -1515,32 +1736,42 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopChatStreaming() {
-        chatCancelled.set(true)
+        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
+        chatCancelled?.set(true)
+        chatCancelled = null
+        val hadChatWork = activeChatJob?.isCompleted == false
         activeChatJob?.cancel()
         activeChatJob = null
-        llamaEngine.cancel()
-        chatState.isStreaming = false
-        val lastIdx = chatState.messages.lastIndex
-        if (lastIdx >= 0 && chatState.messages[lastIdx].isStreaming) {
-            chatState.messages[lastIdx] = chatState.messages[lastIdx].copy(isStreaming = false)
+        if (hadChatWork) {
+            llamaEngine.cancel()
+            liteRtLmRuntime.cancel()
+        }
+        val id = chatState.activeReplyId
+        if (id != null && chatState.finishStreamingReply(id)) {
             persistCurrentChatSession()
         }
     }
 
+    private fun ownsChatReply(id: String): Boolean =
+        sessionVm.hasRuntimeAdmission() && activeInstance === this@MainActivity && !isDestroyed &&
+            chatState.ownedStreamingReplyIndex(id) >= 0
+
     private fun updateContextWindow(nCtx: Int) {
+        if (warnIfRuntimeBusy()) return
         settings.contextWindowSize = nCtx
         chatState.contextWindowSize = nCtx
         chatState.contextWarning = null
         if (settings.inferenceSource == InferenceSource.OFFLINE && llamaEngine.isLoaded()) {
-            lifecycleScope.launch(Dispatchers.IO) {
+            val reloadJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
                 val res = llamaEngine.reloadContextConfig(nCtx, KvCacheQuant.fromString(settings.kvCacheQuant))
-                mainHandler.post {
+                val maxContext = if (res.isSuccess) runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0) else 0
+                postOwned {
                     res.fold(
                         onSuccess = { (safeCtx, warning) ->
                             // Never overwrite user's saved settings.contextWindowSize when RAM-clamped;
                             // track activeEngineContextLimit as transient runtime state instead.
                             chatState.activeEngineContextLimit = safeCtx
-                            chatState.activeModelMaxContext = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
+                            chatState.activeModelMaxContext = maxContext
                             chatState.contextWarning = warning
                         },
                         onFailure = { err ->
@@ -1549,6 +1780,8 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
+            if (sessionVm.agentModelWork.track(reloadJob)) reloadJob.start()
+            else reloadJob.cancel()
         }
     }
 
@@ -1558,19 +1791,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateKvCacheQuant(quant: String) {
+        if (warnIfRuntimeBusy()) return
         settings.kvCacheQuant = quant
         chatState.kvCacheQuant = quant
         chatState.contextWarning = null
         if (settings.inferenceSource == InferenceSource.OFFLINE && llamaEngine.isLoaded()) {
-            lifecycleScope.launch(Dispatchers.IO) {
+            val reloadJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
                 val res = llamaEngine.reloadContextConfig(settings.contextWindowSize, KvCacheQuant.fromString(quant))
-                mainHandler.post {
+                val maxContext = if (res.isSuccess) runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0) else 0
+                postOwned {
                     res.fold(
                         onSuccess = { (safeCtx, warning) ->
                             // Never overwrite user's saved settings.contextWindowSize when RAM-clamped;
                             // track activeEngineContextLimit as transient runtime state instead.
                             chatState.activeEngineContextLimit = safeCtx
-                            chatState.activeModelMaxContext = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
+                            chatState.activeModelMaxContext = maxContext
                             chatState.contextWarning = warning
                         },
                         onFailure = { err ->
@@ -1579,6 +1814,8 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
+            if (sessionVm.agentModelWork.track(reloadJob)) reloadJob.start()
+            else reloadJob.cancel()
         }
     }
 
@@ -1595,7 +1832,7 @@ class MainActivity : AppCompatActivity() {
     private fun attachDocumentUri(uri: Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
             val res = AttachmentExtractor.extractDocument(this@MainActivity, uri)
-            mainHandler.post {
+            postOwned {
                 res.fold(
                     onSuccess = { chatState.pendingAttachments.add(it) },
                     onFailure = { err ->
@@ -1609,7 +1846,7 @@ class MainActivity : AppCompatActivity() {
     private fun attachImageUri(uri: Uri) {
         lifecycleScope.launch(Dispatchers.IO) {
             val res = AttachmentExtractor.extractImage(this@MainActivity, uri)
-            mainHandler.post {
+            postOwned {
                 res.fold(
                     onSuccess = { chatState.pendingAttachments.add(it) },
                     onFailure = { err ->
@@ -1632,8 +1869,11 @@ class MainActivity : AppCompatActivity() {
         startModelDownload(card)
     }
 
-    private fun regenerateChatMessage(assistantMsgId: String) {
-        if (chatState.isStreaming) return
+    @androidx.annotation.MainThread
+    internal fun regenerateChatMessage(assistantMsgId: String) {
+        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
+        if (chatState.isStreaming || sessionVm.chatModelWork.hasOutstandingWork() ||
+            sessionVm.agentModelWork.blocksDiagnostic(uiState.isRunning)) return
         val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
         if (idx <= 0) return
         val prevUser = chatState.messages.subList(0, idx).lastOrNull { it.role == ChatRole.USER } ?: return
@@ -1654,6 +1894,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendChatMessage(userText: String, confirmedCloudAttachments: Boolean = false) {
+        if (activeInstance !== this || isDestroyed) return
+        if (!sessionVm.hasRuntimeAdmission()) {
+            if (chatState.composerText.isBlank()) chatState.composerText = userText
+            return
+        }
         val clean = userText.trim()
         if (clean.isEmpty() && chatState.pendingAttachments.isEmpty()) return
         if (chatState.isAgentMode) {
@@ -1665,9 +1910,12 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             if (clean.isNotEmpty()) {
-                chatState.messages.add(ChatMessage(role = ChatRole.USER, content = clean))
-                persistCurrentChatSession()
-                runAgentGoal(clean)
+                if (runAgentGoal(clean)) {
+                    chatState.messages.add(ChatMessage(role = ChatRole.USER, content = clean))
+                    persistCurrentChatSession()
+                } else if (chatState.composerText.isBlank()) {
+                    chatState.composerText = userText
+                }
             }
             return
         }
@@ -1678,6 +1926,17 @@ class MainActivity : AppCompatActivity() {
                 "Please wait for the current reply to finish or stop generation first."
             }
             Toast.makeText(this, busyMsg, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (sessionVm.agentModelWork.blocksDiagnostic(uiState.isRunning) ||
+            sessionVm.chatModelWork.hasOutstandingWork()) {
+            if (chatState.composerText.isBlank()) chatState.composerText = userText
+            Toast.makeText(
+                this,
+                if (uiState.isArabic) "انتظر انتهاء الوكيل أو تحميل النموذج."
+                else "Wait for Agent or model preparation to finish.",
+                Toast.LENGTH_SHORT
+            ).show()
             return
         }
         val attachmentsSnapshot = chatState.pendingAttachments.toList()
@@ -1763,10 +2022,11 @@ class MainActivity : AppCompatActivity() {
         usedSkills: List<String> = emptyList(),
         activeRuntime: ModelRuntimeEngine = activeRuntimeEngine()
     ) {
-        chatCancelled.set(false)
-        chatState.isStreaming = true
+        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
+        val requestCancelled = AtomicBoolean(false)
+        chatCancelled = requestCancelled
         val assistantMsgId = UUID.randomUUID().toString()
-        chatState.messages.add(
+        chatState.beginStreamingReply(
             ChatMessage(
                 id = assistantMsgId,
                 role = ChatRole.ASSISTANT,
@@ -1787,7 +2047,7 @@ class MainActivity : AppCompatActivity() {
             .map { (if (it.role == ChatRole.USER) "user" else "assistant") to it.content }
 
         val araReasonChat = activeRuntime.runtimeType == ModelRuntimeType.LLAMA_CPP && isAraReasonChatSelected()
-        val araReasonPath = if (araReasonChat) {
+        val expectedModelPath = if (activeRuntime.runtimeType != ModelRuntimeType.REMOTE_OPENAI) {
             OnDeviceLlamaEngine.resolveCanonicalModelFile(this, settings.activeModelFile).absolutePath
         } else {
             null
@@ -1821,9 +2081,9 @@ class MainActivity : AppCompatActivity() {
         val providerPreset = uiState.selectedPresetId
 
         activeChatJob?.cancel()
-        activeChatJob = lifecycleScope.launch(Dispatchers.IO) {
+        val chatJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             if (!useCloud) {
-                val preparation = awaitLocalModelPreparation(modelLoadExecutor) {
+                val preparation = awaitTrackedLocalModelPreparation(modelLoadExecutor, sessionVm.chatModelWork) {
                     localChatModelReady(
                         expectedModel = selectedModelFile,
                         currentModel = {
@@ -1832,13 +2092,11 @@ class MainActivity : AppCompatActivity() {
                         prepare = { ensureLocalModelLoadedBlocking() }
                     )
                 }
-                if (chatCancelled.get()) return@launch
+                if (requestCancelled.get()) return@launch
                 if (preparation != LocalModelPreparation.READY) {
-                    mainHandler.post {
-                        val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId && it.isStreaming }
-                        if (idx >= 0) {
-                            chatState.isStreaming = false
-                            chatState.messages[idx] = ChatMessage(
+                    postOwned {
+                        if (ownsChatReply(assistantMsgId) && chatState.finishStreamingReply(assistantMsgId) {
+                            ChatMessage(
                                 id = assistantMsgId,
                                 role = ChatRole.SYSTEM_ERROR,
                                 content = if (preparation == LocalModelPreparation.TIMED_OUT) {
@@ -1846,8 +2104,7 @@ class MainActivity : AppCompatActivity() {
                                 } else localReadinessError,
                                 isStreaming = false
                             )
-                            persistCurrentChatSession()
-                        }
+                        }) persistCurrentChatSession()
                     }
                     return@launch
                 }
@@ -1877,8 +2134,9 @@ class MainActivity : AppCompatActivity() {
                 if (!parsedState.isThinking && thinkStartNs > 0L && thinkDurationSec == null) {
                     thinkDurationSec = (System.nanoTime() - thinkStartNs) / 1_000_000_000.0
                 }
-                mainHandler.post {
-                    val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
+                postOwned {
+                    if (!ownsChatReply(assistantMsgId)) return@postOwned
+                    val idx = chatState.ownedStreamingReplyIndex(assistantMsgId)
                     if (idx >= 0) {
                         chatState.messages[idx] = chatState.messages[idx].copy(
                             content = parsedState.answerContent,
@@ -1902,7 +2160,8 @@ class MainActivity : AppCompatActivity() {
             }
 
             val result = if (activeRuntime.runtimeType == ModelRuntimeType.LITERT_LM) {
-                mainHandler.post {
+                postOwned {
+                    if (!ownsChatReply(assistantMsgId)) return@postOwned
                     chatState.activeEngineContextLimit = activeRuntime.activeContextLimit()
                     chatState.activeModelMaxContext = activeRuntime.modelMaxContext()
                 }
@@ -1914,14 +2173,16 @@ class MainActivity : AppCompatActivity() {
                     imageBytesList = imageBytesList,
                     imageDataUrls = imageDataUrls
                 )
-                activeRuntime.generateStream(
+                if (expectedModelPath == null || !liteRtLmRuntime.isLoadedFor(File(expectedModelPath))) {
+                    Result.failure(IllegalStateException(localReadinessError))
+                } else activeRuntime.generateStream(
                     messages = runtimeMessages,
                     systemPrompt = systemPrompt,
                     temperature = temperature,
                     maxTokens = maxOut,
                     enableThinking = settings.thinkingModeEnabled,
                     onToken = { tok -> handleStreamToken(tok) },
-                    isCancelled = { chatCancelled.get() }
+                    isCancelled = { requestCancelled.get() }
                 )
             } else if (useCloud) {
                 val trimmedHistory = PromptFormatter.trimHistoryToBudget(
@@ -1943,12 +2204,14 @@ class MainActivity : AppCompatActivity() {
                     maxTokens = maxOut,
                     imageDataUrls = imageDataUrls,
                     onToken = { tok -> handleStreamToken(tok) },
-                    isCancelled = { chatCancelled.get() }
+                    isCancelled = { requestCancelled.get() }
                 )
             } else {
+                val expectedModelGeneration = expectedModelPath?.let { llamaEngine.nativeGetLoadedModelGeneration(it) } ?: 0L
                 val activeCtx = llamaEngine.getActiveContextSize().coerceAtLeast(2048)
                 val modelMaxCtx = runCatching { llamaEngine.nativeGetModelTrainCtx() }.getOrDefault(0)
-                mainHandler.post {
+                postOwned {
+                    if (!ownsChatReply(assistantMsgId)) return@postOwned
                     chatState.activeEngineContextLimit = activeCtx
                     chatState.activeModelMaxContext = modelMaxCtx
                 }
@@ -1958,7 +2221,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     PromptFormatter.detectFamily(
                         embeddedTemplate = llamaEngine.getEmbeddedChatTemplate(),
-                        modelNameOrPath = llamaEngine.getConfiguredModelName()
+                        modelNameOrPath = selectedModelFile
                     )
                 }
                 val prompt = PromptFormatter.buildMultiTurnPromptForFamily(
@@ -1974,7 +2237,8 @@ class MainActivity : AppCompatActivity() {
                     maxTokens = maxOut,
                     temperature = temperature,
                     expectAraReason = araReasonChat,
-                    expectedAraReasonPath = araReasonPath,
+                    expectedModelPath = expectedModelPath,
+                    expectedModelGeneration = expectedModelGeneration,
                     onToken = { tok -> handleStreamToken(tok) }
                 )
             }
@@ -1988,9 +2252,8 @@ class MainActivity : AppCompatActivity() {
             val ramMb = llamaEngine.getFreeRamMb()
             val ramGbStr = if (ramMb != null) String.format(Locale.US, "%.1fGB", ramMb / 1024.0) else "N/A"
 
-            mainHandler.post {
-                chatState.isStreaming = false
-                val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
+            postOwned {
+                if (!ownsChatReply(assistantMsgId)) return@postOwned
                 result.fold(
                     onSuccess = { fullText ->
                         val finalRaw = rawBuffer.toString().ifBlank { fullText }
@@ -1998,13 +2261,11 @@ class MainActivity : AppCompatActivity() {
                         val finalAnswer = finalParsed.answerContent.ifBlank {
                             if (!araReasonChat && finalParsed.reasoningContent.isBlank()) finalRaw else ""
                         }
-                        if (idx >= 0) {
-                            chatState.messages[idx] = chatState.messages[idx].copy(
+                        if (chatState.finishStreamingReply(assistantMsgId) { message ->
+                            message.copy(
                                 content = finalAnswer,
                                 reasoningContent = finalParsed.reasoningContent,
-                                isThinking = false,
                                 thinkingDurationSec = thinkDurationSec,
-                                isStreaming = false,
                                 telemetry = ChatTelemetry(
                                     tokensPerSec = tokPerSec,
                                     ttftSec = ttftSec,
@@ -2013,28 +2274,45 @@ class MainActivity : AppCompatActivity() {
                                     engineLabel = engineLabel
                                 )
                             )
-                        }
-                        persistCurrentChatSession()
-                        val vc = voiceController
-                        if (vc != null && vc.state.isOverlayOpen && vc.state.autoSpeakEnabled && finalAnswer.isNotBlank()) {
-                            vc.speakAutomatically(finalAnswer)
+                        }) {
+                            persistCurrentChatSession()
+                            val vc = voiceController
+                            if (vc != null && vc.state.isOverlayOpen && vc.state.autoSpeakEnabled && finalAnswer.isNotBlank()) {
+                                vc.speakAutomatically(finalAnswer)
+                            }
                         }
                     },
                     onFailure = { err ->
                         val errMsg = err.message ?: "Chat inference failed"
                         CrashDiagnosticStore.recordEvent("CHAT_ERR", "Chat inference failed")
-                        if (idx >= 0) {
-                            chatState.messages[idx] = ChatMessage(
-                                id = assistantMsgId,
-                                role = ChatRole.SYSTEM_ERROR,
-                                content = errMsg,
-                                isStreaming = false
-                            )
-                        }
+                        if (chatState.finishStreamingReply(assistantMsgId) {
+                            ChatMessage(id = assistantMsgId, role = ChatRole.SYSTEM_ERROR, content = errMsg)
+                        }) persistCurrentChatSession()
                     }
                 )
             }
         }
+        if (!sessionVm.chatModelWork.track(chatJob)) {
+            requestCancelled.set(true)
+            chatJob.cancel()
+            if (chatState.finishStreamingReply(assistantMsgId)) {
+                chatState.messages.removeAll { it.id == assistantMsgId }
+            }
+            return
+        }
+        activeChatJob = chatJob
+        // Completion also covers cancellation before a lazy job enters its
+        // body. Normal result posts precede this fallback on the same handler.
+        chatJob.invokeOnCompletion {
+            postOwned {
+                if (activeInstance !== this || isDestroyed || activeChatJob !== chatJob) return@postOwned
+                activeChatJob = null
+                if (ownsChatReply(assistantMsgId) && chatState.finishStreamingReply(assistantMsgId)) {
+                    persistCurrentChatSession()
+                }
+            }
+        }
+        chatJob.start()
     }
 }
 
@@ -2042,6 +2320,8 @@ class MainActivity : AppCompatActivity() {
 private fun SilentExecApp(
     state: AgentUiState,
     chatState: ChatUiState,
+    drawerFilterState: kotlinx.coroutines.flow.StateFlow<DrawerFilterState>,
+    onUpdateDrawerSessions: (List<ChatSession>, String) -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenOverlay: () -> Unit,
     onSendGoal: (String) -> Boolean,
@@ -2068,6 +2348,7 @@ private fun SilentExecApp(
     onSetStrictGbnfGrammar: (Boolean) -> Unit,
     onRefreshDiagnostics: () -> Unit,
     onRunAgentJsonTest: () -> Unit = {},
+    onRunModelSpeedTest: () -> Unit = {},
     onCopyDiagnosticReport: () -> Unit,
     onClearCrashLog: () -> Unit,
     onSendChatMessage: (String) -> Unit,
@@ -2173,6 +2454,8 @@ private fun SilentExecApp(
                 ChatScreen(
                     agentState = state,
                     chatState = chatState,
+                    drawerFilterState = drawerFilterState,
+                    onUpdateDrawerSessions = onUpdateDrawerSessions,
                     onOpenEngineSwitcher = { state.showEngineSwitcherSheet = true },
                     onSendMessage = onSendChatMessage,
                     onStopStreaming = onStopChatStreaming,
@@ -2250,10 +2533,7 @@ private fun SilentExecApp(
                     skillsList = SkillRegistry.listSkills()
                     showSkillsSheet = true
                 },
-                onRunModelSpeedTest = {
-                    state.activeTab = AgentTab.CHAT
-                    onSendChatMessage("Reply with OK and 2+2=?")
-                },
+                onRunModelSpeedTest = onRunModelSpeedTest,
                 onRunAgentJsonTest = onRunAgentJsonTest,
                 onToggleDeveloperDebugOverlay = onToggleDeveloperDebugOverlay,
                 onCheckForUpdate = onCheckForUpdate,

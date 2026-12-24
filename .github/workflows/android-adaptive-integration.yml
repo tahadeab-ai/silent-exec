@@ -2,7 +2,18 @@ name: Adaptive Android integration emulator
 
 on:
   push:
-    branches: [test/android-adaptive-integration]
+    branches: [main, fix/android-adaptive-reviewed, test/android-adaptive-integration]
+    paths:
+      - '.github/workflows/android-adaptive-integration.yml'
+      - 'android-agent/app/src/main/**'
+      - 'android-agent/app/src/androidTest/**'
+      - 'android-agent/app/src/debug/**'
+      - 'android-agent/app/build.gradle.kts'
+      - 'android-agent/*.gradle.kts'
+      - 'android-agent/gradle/**'
+      - 'android-agent/gradle.properties'
+      - 'android-agent/gradlew'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -160,10 +171,14 @@ jobs:
               "en_stale_window_blocks_dispatch",
               "en_stop_after_click_prevents_type",
               "en_changed_query_prevents_success_claim",
+              "en_folded_parent_revalidated",
+              "window_switch_after_rescan_rejected",
+              "depth_boundary_click_and_input_verified",
               "ar_two_real_indexed_steps_zero_model_calls",
               "ar_stale_window_blocks_dispatch",
               "ar_stop_after_click_prevents_type",
               "ar_changed_query_prevents_success_claim",
+              "ar_folded_parent_revalidated",
               "owned_only_offline_no_model_callback",
           ]
           actual = [marker for line in logs for marker in expected if line.endswith(marker)]
@@ -207,7 +222,9 @@ jobs:
           run_admission_fixture search-admission searchAdmissionFixture com.silentexec.android.SearchAdmissionFixtureTest search_admission \
             service_enabled_after_instrumentation_start service_bound_in_target_process \
             english_compound_preview_without_model english_compound_missing_exact_package_without_model \
-            arabic_compound_preview_without_model arabic_compound_missing_exact_package_without_model
+            arabic_compound_preview_without_model arabic_compound_missing_exact_package_without_model \
+            recreated_chat_releases_owned_partial_reply legacy_migration_waits_for_retained_owner \
+            legacy_migration_recovered_after_owner_drain legacy_inventory_refreshed_by_successor_after_cancelled_move
           # The disposable Google APIs image may include YouTube. Test only
           # its unavailable state without opening or contacting a third-party app.
           if adb shell pm path com.google.android.youtube | grep -q '^package:'; then
@@ -249,7 +266,7 @@ jobs:
             -e class com.silentexec.android.WarmGgufSwitchFixtureTest "$instrumentation" | tr -d '\r' | tee "$report"
           grep -Fx 'OK (1 test)' "$report"
           grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
-          for stage in native_a_loaded same_context_kv_request_reloaded agent_runtime_context_preserves_chat_request missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded; do
+          for stage in native_a_loaded matching_context_reused_before_budget same_context_kv_request_reloaded same_path_stale_generation_rejected agent_runtime_context_preserves_chat_request missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded replaced_model_generation_rejected; do
             grep -Fx "INSTRUMENTATION_STATUS: warm_gguf=$stage" "$report"
           done
           # Reuse the already verified A asset; no repeat download.
