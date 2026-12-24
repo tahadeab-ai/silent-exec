@@ -182,6 +182,73 @@ class MainActivity : AppCompatActivity() {
         set(value) { sessionVm.activeChatJob = value }
     private var thinkingTickerJob: Job? = null
     private var chatCancelled: AtomicBoolean? = null
+
+    // Worker publication and Main-thread consumption are separate. A completed
+    // reply must not be lost merely because its final UI post is still queued.
+    private class PendingChatCompletion(val replyId: String) {
+        private val lock = Any()
+        private var closed = false
+        private var terminal: ((Boolean) -> Unit)? = null
+
+        fun publish(result: (Boolean) -> Unit): Boolean = synchronized(lock) {
+            if (closed) return false
+            check(terminal == null)
+            terminal = result
+            true
+        }
+
+        fun take(): ((Boolean) -> Unit)? = synchronized(lock) {
+            val result = terminal ?: return null
+            closed = true
+            terminal = null
+            result
+        }
+
+        fun discard() = synchronized(lock) {
+            closed = true
+            terminal = null
+        }
+    }
+    private var activeChatCompletion: PendingChatCompletion? = null
+
+    // Debug instrumentation can hold the real terminal/fallback posts to
+    // exercise Activity recreation. Releasing them still uses postOwned.
+    @Volatile internal var chatCompletionDispatchForTest: ((() -> Unit) -> Unit)? = null
+        set(value) {
+            check(value == null || BuildConfig.DEBUG)
+            field = value
+        }
+
+    private fun postChatCompletion(update: () -> Unit) {
+        val enqueue = { postOwned(update) }
+        val hook = chatCompletionDispatchForTest
+        if (hook == null) enqueue() else hook(enqueue)
+    }
+
+    private fun createChatCompletion(replyId: String): PendingChatCompletion {
+        check(ownsChatReply(replyId))
+        activeChatCompletion?.discard()
+        return PendingChatCompletion(replyId).also { activeChatCompletion = it }
+    }
+
+    private fun queueChatCompletion(completion: PendingChatCompletion, result: (Boolean) -> Unit) {
+        if (!completion.publish(result)) return
+        postChatCompletion {
+            if (ownsChatReply(completion.replyId)) consumeChatCompletion(completion, allowSpeech = true)
+        }
+    }
+
+    // Main-thread only. The synchronous destruction path is still the admitted
+    // owner even after Android has marked its Activity destroyed.
+    private fun consumeChatCompletion(completion: PendingChatCompletion, allowSpeech: Boolean): Boolean {
+        if (!ownedActivityInitialized || !sessionVm.hasRuntimeAdmission() || activeInstance !== this ||
+            activeChatCompletion !== completion || chatState.ownedStreamingReplyIndex(completion.replyId) < 0
+        ) return false
+        val result = completion.take() ?: return false
+        activeChatCompletion = null
+        result(allowSpeech)
+        return true
+    }
     internal var legacyMigrationCoordinator: Job? = null
         private set
     private var modelInventoryRevision = 0L
@@ -1737,7 +1804,7 @@ class MainActivity : AppCompatActivity() {
         ChatHistoryStore.saveSessions(this, emptyList())
     }
 
-    private fun stopChatStreaming() {
+    internal fun stopChatStreaming() {
         if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
         stopOwnedChatStreaming()
     }
@@ -1746,15 +1813,24 @@ class MainActivity : AppCompatActivity() {
     // teardown, isDestroyed is already true, but the owner is not retired yet.
     private fun stopOwnedChatStreaming() {
         if (!ownedActivityInitialized || !sessionVm.hasRuntimeAdmission() || activeInstance !== this) return
+        // Prefer an already-published terminal outcome over the partial
+        // snapshot. Explicit Stop and teardown never start auto playback.
+        val completedReply = if (activeChatJob?.isCompleted == true) {
+            activeChatCompletion?.let { consumeChatCompletion(it, allowSpeech = false) } ?: false
+        } else false
+        activeChatCompletion?.discard()
         chatCancelled?.set(true)
         chatCancelled = null
-        val hadChatWork = activeChatJob?.isCompleted == false
-        activeChatJob?.cancel()
-        activeChatJob = null
-        if (hadChatWork) {
-            llamaEngine.cancel()
-            liteRtLmRuntime.cancel()
+        if (!completedReply) {
+            val hadChatWork = activeChatJob?.isCompleted == false
+            activeChatJob?.cancel()
+            if (hadChatWork) {
+                llamaEngine.cancel()
+                liteRtLmRuntime.cancel()
+            }
         }
+        activeChatJob = null
+        activeChatCompletion = null
         val id = chatState.activeReplyId
         if (id != null && chatState.finishStreamingReply(id)) {
             persistCurrentChatSession()
@@ -2045,6 +2121,8 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
+        val completion = createChatCompletion(assistantMsgId)
+
         // Prior turns excluding the newly added USER message (last-1) and the streaming ASSISTANT placeholder (last)
         val priorMessages = if (chatState.messages.size >= 2) {
             chatState.messages.dropLast(2)
@@ -2103,8 +2181,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (requestCancelled.get()) return@launch
                 if (preparation != LocalModelPreparation.READY) {
-                    postOwned {
-                        if (ownsChatReply(assistantMsgId) && chatState.finishStreamingReply(assistantMsgId) {
+                    queueChatCompletion(completion) {
+                        if (chatState.finishStreamingReply(assistantMsgId) {
                             ChatMessage(
                                 id = assistantMsgId,
                                 role = ChatRole.SYSTEM_ERROR,
@@ -2261,8 +2339,7 @@ class MainActivity : AppCompatActivity() {
             val ramMb = llamaEngine.getFreeRamMb()
             val ramGbStr = if (ramMb != null) String.format(Locale.US, "%.1fGB", ramMb / 1024.0) else "N/A"
 
-            postOwned {
-                if (!ownsChatReply(assistantMsgId)) return@postOwned
+            queueChatCompletion(completion) { allowSpeech ->
                 result.fold(
                     onSuccess = { fullText ->
                         val finalRaw = rawBuffer.toString().ifBlank { fullText }
@@ -2286,7 +2363,7 @@ class MainActivity : AppCompatActivity() {
                         }) {
                             persistCurrentChatSession()
                             val vc = voiceController
-                            if (vc != null && vc.state.isOverlayOpen && vc.state.autoSpeakEnabled && finalAnswer.isNotBlank()) {
+                            if (allowSpeech && vc != null && vc.state.isOverlayOpen && vc.state.autoSpeakEnabled && finalAnswer.isNotBlank()) {
                                 vc.speakAutomatically(finalAnswer)
                             }
                         }
@@ -2302,6 +2379,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (!sessionVm.chatModelWork.track(chatJob)) {
+            completion.discard()
+            if (activeChatCompletion === completion) activeChatCompletion = null
             requestCancelled.set(true)
             chatJob.cancel()
             if (chatState.finishStreamingReply(assistantMsgId)) {
@@ -2313,12 +2392,16 @@ class MainActivity : AppCompatActivity() {
         // Completion also covers cancellation before a lazy job enters its
         // body. Normal result posts precede this fallback on the same handler.
         chatJob.invokeOnCompletion {
-            postOwned {
-                if (activeInstance !== this || isDestroyed || activeChatJob !== chatJob) return@postOwned
+            postChatCompletion {
+                if (activeInstance !== this || isDestroyed || activeChatJob !== chatJob) return@postChatCompletion
                 activeChatJob = null
-                if (ownsChatReply(assistantMsgId) && chatState.finishStreamingReply(assistantMsgId)) {
+                if (!consumeChatCompletion(completion, allowSpeech = true) &&
+                    ownsChatReply(assistantMsgId) && chatState.finishStreamingReply(assistantMsgId)
+                ) {
                     persistCurrentChatSession()
                 }
+                completion.discard()
+                if (activeChatCompletion === completion) activeChatCompletion = null
             }
         }
         chatJob.start()
