@@ -241,6 +241,13 @@ jobs:
           run_admission_fixture local-speech localSpeechCapabilityFixture com.silentexec.android.voice.LocalSpeechCapabilityFixtureTest local_speech_capability \
             actual_api_guard_matches_on_device_availability arabic_english_voice_selection_is_embedded_or_unavailable offline_no_audio_or_speech_request
 
+          # Actual production Chat job and callback ownership; the only
+          # provider is a synthetic 127.0.0.1 server, with network disabled.
+          run_admission_fixture real-chat-completion-race realChatCompletionRaceFixture com.silentexec.android.RealChatCompletionRaceFixtureTest real_chat_completion_race \
+            actual_ready_final_preserved_by_stop_before_post actual_old_terminal_and_fallback_cannot_clear_new_reply \
+            actual_nonowner_cannot_stop_or_start_chat actual_ready_final_preserved_by_on_destroy_before_post \
+            actual_retired_activity_posts_cannot_clear_successor_reply four_actual_loopback_replies_no_external_network
+
           # Actual GGUF fixture assets are pinned independently of app config.
           # This is cloud-host staging into an isolated offline emulator only.
           adb shell am force-stop "$app"
