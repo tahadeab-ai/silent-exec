@@ -203,7 +203,7 @@ class DisplaySettingsProductFixtureTest {
             fun appendDiagnostic(row: String) {
                 synchronized(diagnosticRows) {
                     val count = diagnosticRows.count { it.startsWith(row.substringBefore(' ') + " ") }
-                    if (count < 60) diagnosticRows.add(row)
+                    if (count < 120) diagnosticRows.add(row)
                 }
             }
             fun category(pkg: String, cls: String): String = when {
@@ -223,6 +223,75 @@ class DisplaySettingsProductFixtureTest {
                         " window=${e.windowId}")
                 }
             }
+            // Test-only controlled intervention: remove the configured service delivery
+            // batching, not the product proof rules. Restore the original value on all exits.
+            val observedService = checkNotNull(SilentExecAccessibilityService.get())
+            var originalNotificationTimeout: Long? = null
+            val previousFinishDiagnostic = {
+                phase.set("")
+                automation.setOnAccessibilityEventListener(null)
+                val rows = synchronized(diagnosticRows) { diagnosticRows.toList() }
+                rows.forEach { row ->
+                    inst.sendStatus(2, Bundle().apply { putString("display_panel_diagnostic", row) })
+                }
+            }
+            finishDiagnostic = {
+                try {
+                    inst.runOnMainSync {
+                        observedService.displayPanelDiagnosticObserver = null
+                        originalNotificationTimeout?.let { original ->
+                            val info = observedService.serviceInfo
+                            info.notificationTimeout = original
+                            observedService.serviceInfo = info
+                        }
+                    }
+                    originalNotificationTimeout?.let { original ->
+                        await("Original service notification timeout was not restored") {
+                            a11y.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                                .any { isOurService(it) && it.notificationTimeout == original }
+                        }
+                        inst.sendStatus(2, Bundle().apply { putString("display_panel_diagnostic",
+                            "restored service_notification_timeout=$original") })
+                    }
+                } finally { previousFinishDiagnostic() }
+            }
+            inst.runOnMainSync {
+                val config = observedService.serviceInfo
+                assertEquals(100L, config.notificationTimeout)
+                originalNotificationTimeout = config.notificationTimeout
+                observedService.displayPanelDiagnosticObserver = observer@{ pkg, cls, id, time ->
+                    val label = phase.get()
+                    if (label.isEmpty()) return@observer
+                    val candidates = observedService.windows.orEmpty()
+                    var kind = "unknown"
+                    var exactOwner = false
+                    try {
+                        val match = candidates.singleOrNull { it.id == id }
+                        if (match != null) {
+                            kind = when (match.type) {
+                                AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> "accessibility_overlay"
+                                AccessibilityWindowInfo.TYPE_APPLICATION -> "application"
+                                else -> "other"
+                            }
+                            val root = match.root
+                            try {
+                                exactOwner = root != null && root.windowId == id && root.packageName?.toString() == pkg
+                            } finally { root?.recycle() }
+                        }
+                    } finally { candidates.forEach { it.recycle() } }
+                    appendDiagnostic("$label delivered event=${time - phaseStart.get()} category=" +
+                        category(pkg, cls) + " window=$id type=$kind ownerMatch=$exactOwner")
+                }
+                config.notificationTimeout = 0L
+                observedService.serviceInfo = config
+            }
+            await("Service notification timeout change not observed") {
+                a11y.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                    .any { isOurService(it) && it.notificationTimeout == 0L }
+            }
+            inst.sendStatus(2, Bundle().apply { putString("display_panel_diagnostic",
+                "intervention service_notification_timeout=0 original=100") })
+
             // Read-only reflection is restricted to the exact test candidate's private
             // evidence fields. Taking its monitor makes the sample internally consistent.
             // This is instrumentation only, never a production introspection API.
@@ -273,14 +342,6 @@ class DisplaySettingsProductFixtureTest {
                         appendDiagnostic("$label sample=${SystemClock.uptimeMillis() - phaseStart.get()} $snapshot")
                         lastSnapshot = snapshot
                     }
-                }
-            }
-            finishDiagnostic = {
-                phase.set("")
-                automation.setOnAccessibilityEventListener(null)
-                val rows = synchronized(diagnosticRows) { diagnosticRows.toList() }
-                rows.forEach { row ->
-                    inst.sendStatus(2, Bundle().apply { putString("display_panel_diagnostic", row) })
                 }
             }
             fun diagnosed(label: String, block: () -> Unit) {

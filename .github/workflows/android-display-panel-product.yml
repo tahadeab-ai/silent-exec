@@ -1,8 +1,8 @@
-name: Display Settings product bounded diagnostic emulator
+name: Display Settings delivered-event diagnostic emulator
 
 on:
   push:
-    branches: [test/android-display-panel-diagnostic]
+    branches: [test/android-display-event-delivery]
 
 permissions:
   contents: read
@@ -146,6 +146,8 @@ jobs:
             "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"; then
             exit 1
           fi
+          grep -Fx 'INSTRUMENTATION_STATUS: display_panel_diagnostic=intervention service_notification_timeout=0 original=100' "$report"
+          grep -Fx 'INSTRUMENTATION_STATUS: display_panel_diagnostic=restored service_notification_timeout=100' "$report"
           grep -Fx 'OK (1 test)' "$report"
           grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
           grep -Fx 'INSTRUMENTATION_STATUS: test=bilingualDisplayPanelRouteUsesActualProductAndFreshEvidence' "$report"

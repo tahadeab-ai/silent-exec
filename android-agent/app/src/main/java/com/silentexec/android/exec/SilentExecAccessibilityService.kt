@@ -95,6 +95,9 @@ class SilentExecAccessibilityService : AccessibilityService() {
 
     private val displaySettingsEvidence = DisplaySettingsEvidence()
 
+    // Test-only branch diagnostic seam; never installed in production.
+    @Volatile internal var displayPanelDiagnosticObserver: ((String, String, Int, Long) -> Unit)? = null
+
     override fun onServiceConnected() {
         runCatching {
             super.onServiceConnected()
@@ -114,6 +117,7 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 val cls = event.className?.toString().orEmpty()
                 val pkg = event.packageName?.toString().orEmpty()
                 displaySettingsEvidence.record(pkg, cls, event.windowId, event.eventTime)
+                runCatching { displayPanelDiagnosticObserver?.invoke(pkg, cls, event.windowId, event.eventTime) }
                 if (cls.isNotBlank() && pkg != applicationContext.packageName) {
                     lastActivityName = cls
                 }
