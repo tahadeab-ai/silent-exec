@@ -2270,14 +2270,15 @@ class MainActivity : AppCompatActivity() {
                     enableThinking = araReasonChat || settings.thinkingModeEnabled,
                     contextLimitTokens = minOf(contextLimit, activeCtx)
                 )
-                llamaEngine.generateChatStream(
+                llamaEngine.generateChatStreamCancellable(
                     prompt = prompt,
                     maxTokens = maxOut,
                     temperature = temperature,
                     expectAraReason = araReasonChat,
                     expectedModelPath = expectedModelPath,
                     expectedModelGeneration = expectedModelGeneration,
-                    onToken = { tok -> handleStreamToken(tok) }
+                    onToken = { tok -> handleStreamToken(tok) },
+                    isCancelled = { requestCancelled.get() }
                 )
             }
 

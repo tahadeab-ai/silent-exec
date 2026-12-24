@@ -153,11 +153,12 @@ class LlamaCppRuntime(
             enableThinking = enableThinking,
             contextLimitTokens = activeContextLimit()
         )
-        return llamaEngine.generateChatStream(
+        return llamaEngine.generateChatStreamCancellable(
             prompt = prompt,
             maxTokens = maxTokens,
             temperature = temperature,
-            onToken = onToken
+            onToken = onToken,
+            isCancelled = isCancelled
         )
     }
 
@@ -166,6 +167,14 @@ class LlamaCppRuntime(
         userPrompt: String,
         grammarText: String,
         maxTokens: Int
+    ): Result<String> = generateActionJsonCancellable(systemPrompt, userPrompt, grammarText, maxTokens) { false }
+
+    internal fun generateActionJsonCancellable(
+        systemPrompt: String,
+        userPrompt: String,
+        grammarText: String,
+        maxTokens: Int,
+        isCancelled: () -> Boolean
     ): Result<String> {
         val prompt = PromptFormatter.buildChatMLPrompt(
             systemPrompt = systemPrompt,
@@ -173,10 +182,11 @@ class LlamaCppRuntime(
             enableThinking = false,
             jsonPrefill = true
         )
-        return llamaEngine.inferActionCommand(
+        return llamaEngine.inferActionCommandCancellable(
             userQuery = prompt,
             grammarText = grammarText,
-            maxTokens = maxTokens
+            maxTokens = maxTokens,
+            isCancelled = isCancelled
         ).map { com.silentexec.android.core.ActionJson.toJson(it) }
     }
 

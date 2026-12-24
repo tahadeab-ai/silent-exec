@@ -19,6 +19,8 @@ import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.InferenceEngine
+import com.silentexec.android.nlp.LlamaCppRuntime
+import com.silentexec.android.nlp.CactusInferenceEngine
 import com.silentexec.android.nlp.ModelRuntimeEngine
 import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
@@ -28,6 +30,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -158,7 +161,7 @@ class AgentOrchestrator(
         // caller waiting on a native dispatcher: its native work may outlive it.
         val runtime = runtimeEngine
         if (runtime != null) runCatching { runtime.cancel() }
-        else runCatching { llamaEngine?.cancel() }
+        else runCatching { (inferenceEngine ?: llamaEngine)?.cancel() }
     }
 
     fun run(
@@ -1068,18 +1071,22 @@ class AgentOrchestrator(
     ): String {
         if (isCancelled) throw CancellationException("Agent cancelled")
         customDecider?.let { return it(prompt) }
+        val stepAborted = AtomicBoolean(false)
+        val requestCancelled = { isCancelled || stepAborted.get() }
         val future = inferenceWorker.submit<String> {
-            // Stop can also win between submission and worker entry.
-            if (isCancelled) throw CancellationException("Agent cancelled")
-            decideNextJson(prompt)
+            // Carry this logical request's cancellation through native admission and retries.
+            if (requestCancelled()) throw CancellationException("Agent cancelled")
+            decideNextJson(prompt, requestCancelled)
         }
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
+            stepAborted.set(true)
             cancelInference()
             future.cancel(false)
             throw IllegalStateException("Step timed out after ${timeoutMs / 1000}s")
         } catch (interrupted: InterruptedException) {
+            stepAborted.set(true)
             cancelInference()
             future.cancel(false)
             Thread.currentThread().interrupt()
@@ -1087,7 +1094,7 @@ class AgentOrchestrator(
         }
     }
 
-    private fun decideNextJson(prompt: String): String {
+    private fun decideNextJson(prompt: String, requestCancelled: () -> Boolean): String {
         customDecider?.let { return it(prompt) }
 
         if (settings.inferenceSource == InferenceSource.OPENAI_COMPAT) {
@@ -1123,6 +1130,15 @@ class AgentOrchestrator(
         }
 
         if (runtimeEngine != null && runtimeEngine.isLoaded()) {
+            if (runtimeEngine is LlamaCppRuntime) {
+                return runtimeEngine.generateActionJsonCancellable(
+                    systemPrompt = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT,
+                    userPrompt = prompt,
+                    grammarText = "",
+                    maxTokens = AGENT_MAX_TOKENS,
+                    isCancelled = requestCancelled
+                ).getOrThrow()
+            }
             return runtimeEngine.generateActionJson(
                 systemPrompt = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT,
                 userPrompt = prompt,
@@ -1134,11 +1150,16 @@ class AgentOrchestrator(
         val engine = inferenceEngine ?: llamaEngine
             ?: throw IllegalStateException("Local GGUF engine not initialized")
         if (engine is OnDeviceLlamaEngine) {
-            return engine.inferPlanOrActionJson(
+            return engine.inferPlanOrActionJsonCancellable(
                 userQuery = prompt,
                 grammarText = "",
-                maxTokens = AGENT_MAX_TOKENS
+                maxTokens = AGENT_MAX_TOKENS,
+                isCancelled = requestCancelled
             ).getOrThrow()
+        }
+        if (engine is CactusInferenceEngine) {
+            val cmd = engine.inferActionCommandCancellable(prompt, "", AGENT_MAX_TOKENS, requestCancelled).getOrThrow()
+            return ActionJson.toJson(cmd)
         }
         val cmd = engine.inferActionCommand(
             userQuery = prompt,
