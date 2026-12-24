@@ -551,7 +551,9 @@ class MainActivity : AppCompatActivity() {
         ) {
             // Finalize only the admitted Activity's current generation before
             // retirement closes admission or recreation cancels the job.
-            stopChatStreaming()
+            // Android marks the Activity destroyed before onDestroy; this
+            // synchronous teardown is still the admitted owner's cleanup.
+            stopOwnedChatStreaming()
             sessionSaver.flushNow()
         }
         if (ownedActivityInitialized && isChangingConfigurations && activeEngine != null) {
@@ -1737,6 +1739,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun stopChatStreaming() {
         if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
+        stopOwnedChatStreaming()
+    }
+
+    // Only the live UI wrapper and synchronous onDestroy can call this. In
+    // teardown, isDestroyed is already true, but the owner is not retired yet.
+    private fun stopOwnedChatStreaming() {
+        if (!ownedActivityInitialized || !sessionVm.hasRuntimeAdmission() || activeInstance !== this) return
         chatCancelled?.set(true)
         chatCancelled = null
         val hadChatWork = activeChatJob?.isCompleted == false
