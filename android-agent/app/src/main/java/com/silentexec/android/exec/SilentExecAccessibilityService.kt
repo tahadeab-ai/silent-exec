@@ -598,6 +598,9 @@ class SilentExecAccessibilityService : AccessibilityService() {
     internal fun beginDisplaySettingsLaunch(activityClasses: Set<String>): DisplaySettingsEvidence.Ticket? =
         displaySettingsEvidence.arm(activityClasses, SystemClock.uptimeMillis())
 
+    internal fun markDisplaySettingsDispatch(ticket: DisplaySettingsEvidence.Ticket): Boolean =
+        displaySettingsEvidence.markDispatched(ticket, SystemClock.uptimeMillis())
+
     internal fun endDisplaySettingsLaunch(ticket: DisplaySettingsEvidence.Ticket) =
         displaySettingsEvidence.end(ticket)
 

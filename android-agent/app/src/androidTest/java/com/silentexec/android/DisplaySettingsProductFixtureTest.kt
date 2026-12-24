@@ -237,7 +237,10 @@ class DisplaySettingsProductFixtureTest {
             val wrongTicket = checkNotNull(service.beginDisplaySettingsLaunch(display.activityClasses))
             try {
                 verifyActivity(general) {
-                    inst.runOnMainSync { launched.startActivity(general.intent) }
+                    inst.runOnMainSync {
+                        assertTrue(service.markDisplaySettingsDispatch(wrongTicket))
+                        launched.startActivity(general.intent)
+                    }
                 }
                 assertTrue("Wrong-panel check must not merely expire the ticket",
                     SystemClock.uptimeMillis() - wrongTicket.armedAt <= DisplaySettingsEvidence.MAX_REQUEST_MS)
