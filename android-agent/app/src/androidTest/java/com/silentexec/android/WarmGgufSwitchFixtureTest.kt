@@ -338,7 +338,14 @@ class WarmGgufSwitchFixtureTest {
     private fun verifyDrawerLatestQuery(activity: MainActivity, vm: SilentExecSessionViewModel, evidence: (String) -> Unit) {
         val inst = InstrumentationRegistry.getInstrumentation()
         val packageName = inst.targetContext.packageName
-        fun nodes(): List<AccessibilityNodeInfo> {
+        // This API34 emulator may retain UiAutomation's cached hierarchy after
+        // ACTION_SET_TEXT even when the real ViewModel has accepted the edit.
+        // Clear only the observation cache, not app state or the actual editor.
+        fun clearObservationCache(): Boolean =
+            android.os.Build.VERSION.SDK_INT >= 34 && inst.uiAutomation.clearCache()
+
+        fun nodes(fresh: Boolean = true): List<AccessibilityNodeInfo> {
+            if (fresh) clearObservationCache()
             val root = inst.uiAutomation.rootInActiveWindow ?: return emptyList()
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             val found = mutableListOf<AccessibilityNodeInfo>()
@@ -368,8 +375,8 @@ class WarmGgufSwitchFixtureTest {
                 }
                 "$id:${queryKind(it.messages.singleOrNull()?.content)}"
             } ?: "pending"
-        fun editorNode(): AccessibilityNodeInfo? {
-            val visibleNodes = nodes()
+        fun editorNode(fresh: Boolean = true): AccessibilityNodeInfo? {
+            val visibleNodes = nodes(fresh)
             // Use the actual drawer's New Chat button geometry; exclude the
             // underlying composer (which may also expose editable semantics).
             val newChat = visibleNodes.firstOrNull {
@@ -395,7 +402,7 @@ class WarmGgufSwitchFixtureTest {
             val described = queryKind(node.contentDescription)
             return if (described in setOf("alpha", "beta")) described else "empty"
         }
-        fun inputKind(): String = editorNode()?.let(::editorKind) ?: "missing"
+        fun inputKind(fresh: Boolean = true): String = editorNode(fresh)?.let(::editorKind) ?: "missing"
         fun stateSummary(): String {
             val result = vm.drawerFilterState.value
             val editor = editorNode()
@@ -459,9 +466,19 @@ class WarmGgufSwitchFixtureTest {
                 val until = SystemClock.uptimeMillis() + 3_000
                 var editorObserved = false
                 var queryObserved = false
+                var cacheComparisonReported = false
                 while (SystemClock.uptimeMillis() < until) {
-                    val field = inputKind()
                     val query = queryKind(vm.drawerFilterState.value.query)
+                    var field: String
+                    if (query == expected && !cacheComparisonReported) {
+                        val cached = inputKind(fresh = false)
+                        val cleared = clearObservationCache()
+                        field = inputKind(fresh = false)
+                        phase("${stage}_accepted_vm_cache_before=${cached}_cleared=${cleared}_after=${field}")
+                        cacheComparisonReported = true
+                    } else {
+                        field = inputKind()
+                    }
                     editorObserved = editorObserved || field == expected
                     queryObserved = queryObserved || query == expected
                     if (field == expected && query == expected) {
