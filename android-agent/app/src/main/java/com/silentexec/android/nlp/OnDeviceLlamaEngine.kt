@@ -215,9 +215,13 @@ class OnDeviceLlamaEngine(
     @Volatile
     var strictGbnfGrammar: Boolean = false
 
-    private val inferenceDispatcher = Executors.newSingleThreadExecutor { r ->
+    private val inferenceExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "llama-inference").apply { isDaemon = true }
-    }.asCoroutineDispatcher()
+    }
+    private val inferenceDispatcher = inferenceExecutor.asCoroutineDispatcher()
+    private val terminalClosure = TerminalRuntimeClosure()
+    @Volatile private var releaseUncertain = false
+    @Volatile private var nativeStateMayNeedRelease = false
 
     fun attachContext(context: Context?) {
         appContext = context?.applicationContext ?: context
@@ -257,7 +261,7 @@ class OnDeviceLlamaEngine(
     ): ByteArray
 
     override fun cancel() {
-        if (isNativeLoaded) {
+        if (isNativeLoaded && !terminalClosure.started) {
             runCatching { nativeCancelGeneration() }
         }
     }
@@ -266,6 +270,7 @@ class OnDeviceLlamaEngine(
      * Configures the active GGUF model file for lazy background loading.
      */
     override fun setModelFile(modelFile: File?, threads: Int) {
+        check(!terminalClosure.started) { "Local runtime has closed" }
         configuredModelFile = modelFile
         configuredThreads = threads
         cachedModelKvMeta = readGgufKvMetadata(modelFile)
@@ -405,6 +410,7 @@ class OnDeviceLlamaEngine(
         kvQuant: KvCacheQuant,
         budget: (Int, KvCacheQuant) -> Pair<Int?, String?>
     ): Result<Pair<Int, String?>> = runCatching {
+        check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
         val requested = nCtx.coerceIn(512, 262144)
         configuredContextSize = requested
         configuredKvQuant = kvQuant
@@ -446,6 +452,7 @@ class OnDeviceLlamaEngine(
      */
     @Synchronized
     fun ensureAgentContext4K() {
+        check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
         if (savedChatContextBeforeAgent == null) {
             savedChatContextBeforeAgent = configuredContextSize
         }
@@ -472,6 +479,7 @@ class OnDeviceLlamaEngine(
     internal fun restoreChatContextAfterAgent(
         restore: (Int, KvCacheQuant) -> Result<Pair<Int, String?>>
     ): Boolean {
+        if (terminalClosure.started || releaseUncertain) return false
         val targetChatCtx = savedChatContextBeforeAgent ?: return true
         val result = restore(targetChatCtx, configuredKvQuant)
         if (result.isSuccess) {
@@ -503,6 +511,7 @@ class OnDeviceLlamaEngine(
         kvQuant: KvCacheQuant,
         updateContextRequest: Boolean
     ): Boolean {
+        if (terminalClosure.started || releaseUncertain) return false
         if (!isNativeLoaded) {
             CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Native library libllama_jni.so not loaded")
             return false
@@ -534,10 +543,12 @@ class OnDeviceLlamaEngine(
             loadedFileStamp = null
             loadedKvRequest = null
             loadedAraReasonFilename = null
+            nativeStateMayNeedRelease = true
             val initialized = nativeLoadClassifiedModel(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId, araReason)
             val ok = initialized && GgufFileStamp.read(modelFile) == targetStamp
             if (initialized && !ok) {
                 nativeUnload()
+                nativeStateMayNeedRelease = false
                 CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Model file changed during load")
                 return false
             }
@@ -564,6 +575,10 @@ class OnDeviceLlamaEngine(
      * Lazily loads the active GGUF file on a background thread if not yet loaded.
      */
     override fun loadModelAsync(modelFile: File, threads: Int, onComplete: (Result<Unit>) -> Unit) {
+        if (terminalClosure.started || releaseUncertain) {
+            onComplete(Result.failure(IllegalStateException("Local runtime is unavailable")))
+            return
+        }
         val validationError = validateModelFile(modelFile)
         if (validationError != null) {
             onComplete(Result.failure(IllegalStateException(validationError)))
@@ -580,6 +595,7 @@ class OnDeviceLlamaEngine(
 
     /** Used by serialized model preparation without starting a second worker. */
     internal fun loadModelOnCurrentWorker(modelFile: File, threads: Int = 4): Result<Unit> {
+        if (terminalClosure.started || releaseUncertain) return Result.failure(IllegalStateException("Local runtime is unavailable"))
         if (loadModel(modelFile, threads)) return Result.success(Unit)
         val nativeErr = runCatching {
             if (isNativeLoaded) nativeGetLastError() else "Native library not loaded"
@@ -591,7 +607,7 @@ class OnDeviceLlamaEngine(
     /**
      * Checks if the model is currently loaded in memory without blocking on g_llama_mutex.
      */
-    override fun isLoaded(): Boolean = isNativeLoaded && cachedLoaded
+    override fun isLoaded(): Boolean = isNativeLoaded && cachedLoaded && !terminalClosure.started && !releaseUncertain
 
     internal fun isLoadedFor(file: File): Boolean {
         val requested = GgufFileStamp.read(file) ?: return false
@@ -603,19 +619,48 @@ class OnDeviceLlamaEngine(
      */
     @Synchronized
     override fun unload() {
+        if (terminalClosure.started) return
         cachedLoaded = false
         loadedFileStamp = null
         loadedKvRequest = null
         if (isNativeLoaded) {
             try {
                 nativeUnload()
+                nativeStateMayNeedRelease = false
                 loadedAraReasonFilename = null
                 CrashDiagnosticStore.recordEvent("LLAMA_UNLOAD", "Model unloaded")
-            } catch (_: Throwable) {}
+            } catch (_: Throwable) {
+                releaseUncertain = true
+            }
         }
     }
 
+    /**
+     * Final retirement only, after the full process-owner worker drain.
+     * Unlike reusable unload, never conceal a native close failure or allow
+     * this instance to dispatch work again. This is a background-only API.
+     */
+    internal fun closeAfterOwnerDrain(): Result<Unit> = terminalClosure.close(
+        {
+            synchronized(this) {
+                cachedLoaded = false
+                loadedFileStamp = null
+                loadedKvRequest = null
+                loadedAraReasonFilename = null
+                configuredModelFile = null
+                if (isNativeLoaded && nativeStateMayNeedRelease) {
+                    nativeUnload()
+                    check(!nativeIsLoaded()) { "GGUF native state is still loaded" }
+                    nativeStateMayNeedRelease = false
+                }
+                check(!releaseUncertain) { "Prior GGUF unload was uncertain" }
+            }
+        },
+        { closeRuntimeDispatcherAfterDrain(inferenceDispatcher, inferenceExecutor) }
+    )
+
     private fun ensureLoadedBlocking() {
+        check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
         if (isLoaded()) return
         val activeFile = configuredModelFile
             ?: throw IllegalStateException("يرجى تحميل نموذج من تبويب النماذج أو اختيار Cloud API من الإعدادات")
@@ -787,6 +832,7 @@ class OnDeviceLlamaEngine(
         onToken: (String) -> Unit
     ): Result<String> {
         return runCatching {
+            check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
             if (expectedModelPath == null) ensureLoadedBlocking()
             else check(expectedModelGeneration > 0) { "The local chat model changed. Retry the message." }
             checkAvailableRamOrThrow()

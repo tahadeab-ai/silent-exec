@@ -211,6 +211,8 @@ class LiteRtLmRuntime(
         Thread(r, "litertlm-runtime").apply { isDaemon = true }
     }
     private val dispatcher = executor.asCoroutineDispatcher()
+    private val terminalClosure = TerminalRuntimeClosure()
+    @Volatile private var releaseUncertain = false
 
     @Volatile
     private var engine: Engine? = null
@@ -230,22 +232,25 @@ class LiteRtLmRuntime(
     private val lock = Any()
     private val isClosing = AtomicBoolean(false)
 
-    override fun isLoaded(): Boolean = engine != null && !isClosing.get()
+    override fun isLoaded(): Boolean = engine != null && !isClosing.get() && !terminalClosure.started && !releaseUncertain
 
     internal fun isLoadedFor(file: File): Boolean {
         val observedEngine = engine ?: return false
         val observedStamp = activeModelStamp ?: return false
         return isLiteRtModelMatch(file, observedStamp) &&
-            engine === observedEngine && activeModelStamp === observedStamp && !isClosing.get()
+            engine === observedEngine && activeModelStamp === observedStamp && !isClosing.get() &&
+            !terminalClosure.started && !releaseUncertain
     }
 
     override fun activeContextLimit(): Int = loadedContextSize
     override fun modelMaxContext(): Int = loadedContextSize
 
     override fun loadModel(modelFile: File, threads: Int, contextSize: Int): Result<Unit> = runCatching {
+        check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
         val requestedStamp = GgufFileStamp.read(modelFile)?.takeIf { modelFile.canRead() }
             ?: throw IllegalArgumentException("LiteRT-LM model file is missing, empty or unreadable")
         unload()
+        check(!terminalClosure.started && !releaseUncertain) { "Previous LiteRT-LM cleanup is uncertain" }
         isClosing.set(false)
         loadedContextSize = contextSize.coerceIn(1024, 32768)
 
@@ -257,9 +262,9 @@ class LiteRtLmRuntime(
                         modelPath = modelFile.absolutePath,
                         backend = selectedBackend
                     )
-                    Engine(cfg).also { it.initialize() }
+                    initializeEngine(cfg)
                 } catch (gpuErr: Throwable) {
-                    if (preferGpu) {
+                    if (preferGpu && !releaseUncertain) {
                         CrashDiagnosticStore.recordEvent(
                             "LITERTLM",
                             "GPU backend init failed (${gpuErr.message}), falling back to CPU"
@@ -268,13 +273,13 @@ class LiteRtLmRuntime(
                             modelPath = modelFile.absolutePath,
                             backend = Backend.CPU()
                         )
-                        Engine(cpuCfg).also { it.initialize() }
+                        initializeEngine(cpuCfg)
                     } else {
                         throw gpuErr
                     }
                 }
                 if (!isLiteRtModelMatch(modelFile, requestedStamp)) {
-                    runCatching { initialized.close() }
+                    runCatching { initialized.close() }.onFailure { releaseUncertain = true }
                     throw IllegalStateException("LiteRT-LM model changed during initialization")
                 }
                 activeModelStamp = requestedStamp
@@ -293,6 +298,7 @@ class LiteRtLmRuntime(
         onToken: (String) -> Unit,
         isCancelled: () -> Boolean
     ): Result<String> = runCatching {
+        check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
         val activeEngine = engine ?: throw IllegalStateException("LiteRT-LM model is not loaded")
         cancelRequested = false
 
@@ -364,26 +370,75 @@ class LiteRtLmRuntime(
         cancelRequested = true
     }
 
+    private fun initializeEngine(config: EngineConfig): Engine {
+        val candidate = Engine(config)
+        try {
+            candidate.initialize()
+            return candidate
+        } catch (failure: Throwable) {
+            // The pinned 0.18.0 API has no handle if initialization failed
+            // before nativeCreateEngine returned; close() requires a handle.
+            try { if (candidate.isInitialized()) candidate.close() } catch (cleanup: Throwable) {
+                releaseUncertain = true
+                if (cleanup !== failure) failure.addSuppressed(cleanup)
+            }
+            throw failure
+        }
+    }
+
     private fun closeConversationSafely() {
         val conv = conversation
         conversation = null
-        if (conv != null) {
-            runCatching { conv.close() }
+        try {
+            conv?.close()
+        } catch (failure: Throwable) {
+            releaseUncertain = true
+            throw failure
+        }
+    }
+
+    // Called only under lock after generation has drained. Still attempt the
+    // engine close if conversation cleanup failed; retain failure evidence.
+    private fun releaseEngineResources() {
+        val eng = engine
+        engine = null
+        activeModelStamp = null
+        try {
+            runAllRuntimeCleanupSteps(
+                { closeConversationSafely() },
+                { eng?.close() }
+            )
+        } catch (failure: Throwable) {
+            releaseUncertain = true
+            throw failure
         }
     }
 
     override fun unload() {
-        if (!isClosing.compareAndSet(false, true)) return
+        if (terminalClosure.started || !isClosing.compareAndSet(false, true)) return
         synchronized(lock) {
-            closeConversationSafely()
-            val eng = engine
-            engine = null
-            activeModelStamp = null
-            if (eng != null) {
-                runCatching { eng.close() }
-            }
+            runCatching { releaseEngineResources() }
         }
     }
+
+    /**
+     * Final retirement only. Close the conversation/engine on their own
+     * dispatcher, then close and drain the dispatcher from the cleanup worker.
+     * Previous swallowed/uncertain release errors must not admit a new owner.
+     */
+    internal fun closeAfterOwnerDrain(): Result<Unit> = terminalClosure.close(
+        {
+            isClosing.set(true)
+            cancelRequested = true
+            runBlocking(dispatcher) {
+                synchronized(lock) {
+                    releaseEngineResources()
+                    check(!releaseUncertain) { "Prior LiteRT-LM release was uncertain" }
+                }
+            }
+        },
+        { closeRuntimeDispatcherAfterDrain(dispatcher, executor) }
+    )
 }
 
 // Only a stable observed file may reuse an initialized engine. This is a
