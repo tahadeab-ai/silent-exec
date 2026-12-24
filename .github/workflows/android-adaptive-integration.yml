@@ -2,7 +2,7 @@ name: Adaptive Android integration emulator
 
 on:
   push:
-    branches: [main, fix/android-adaptive-reviewed, test/android-adaptive-integration, test/android-drawer-query-diagnostic, test/android-retained-download, test/android-native-cancel-epoch]
+    branches: [main, fix/android-adaptive-reviewed, test/android-adaptive-integration, test/android-drawer-query-diagnostic, test/android-retained-download, test/android-native-cancel-epoch, test/android-voice-integrated]
     paths:
       - '.github/workflows/android-adaptive-integration.yml'
       - 'android-agent/app/src/main/**'
@@ -146,6 +146,38 @@ jobs:
           adb install --no-streaming "$SMOKE_APK"
           adb install --no-streaming "$SMOKE_TEST_APK"
           app=com.silentexec.android.debug
+          # Verify bilingual finishing-state UI before any other instrumentation
+          # or model staging. Other scoped diagnostics retain their existing gates.
+          if [[ "${{ github.ref_name }}" != "test/android-drawer-query-diagnostic" && "${{ github.ref_name }}" != "test/android-native-cancel-epoch" && "${{ github.ref_name }}" != "test/android-retained-download" ]]; then
+            adb shell am force-stop "$app"
+            adb shell settings delete secure enabled_accessibility_services
+            adb shell settings put secure accessibility_enabled 0
+            adb shell pm clear "$app" | grep -Fx Success
+            adb shell input keyevent 82
+            adb logcat -c
+            report="$RUNNER_TEMP/silentexec-voice-finishing.txt"
+            proof="$RUNNER_TEMP/silentexec-voice-finishing-proof.txt"
+            if ! timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+                -e class 'com.silentexec.android.VoiceOverlayUiTest#voiceOverlayKeepsControlsVisibleWithLongTranscript' \
+                "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"; then
+              adb logcat -d -v brief -s VoiceOverlayFixture:I AndroidRuntime:E | tail -n 60 || true
+              exit 1
+            fi
+            grep -Fx 'OK (1 test)' "$report"
+            grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+            grep -Fx 'INSTRUMENTATION_STATUS: test=voiceOverlayKeepsControlsVisibleWithLongTranscript' "$report"
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then exit 1; fi
+            adb logcat -d -v brief -s VoiceOverlayFixture:I > "$proof"
+            test "$(grep -Fc 'pending, cancel, failure, synchronous final and editable draft verified' "$proof")" = 1
+            adb shell am force-stop "$app"
+            adb shell pm clear "$app" | grep -Fx Success
+            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+            test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0
+            if [[ "${{ github.ref_name }}" == "test/android-voice-integrated" ]]; then
+              echo 'Verified bilingual voice finishing UI fixture only (not microphone accuracy or full adaptive suite)'
+              exit 0
+            fi
+          fi
           # Reuse the exact same assembled candidate, but isolate app state
           # between independent test contracts. This emulator is disposable.
           run_admission_fixture() {

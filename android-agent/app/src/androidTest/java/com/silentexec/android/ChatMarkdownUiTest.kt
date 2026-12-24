@@ -8,6 +8,10 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.os.SystemClock
 import android.os.Bundle
+import android.content.Context
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Log
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -45,11 +49,39 @@ import com.silentexec.android.ui.components.VoiceModeOverlay
 import com.silentexec.android.ui.theme.SilentExecTheme
 import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.voice.VoicePhase
+import com.silentexec.android.voice.VoiceUiState
+import com.silentexec.android.voice.VoiceRecognitionPlatform
+import com.silentexec.android.voice.VoiceRecognitionSession
 import java.io.ByteArrayOutputStream
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+/** App-owned callbacks only; does not open the microphone or send speech to a provider. */
+private class DelayedSpeechSession : VoiceRecognitionSession {
+    lateinit var callbacks: RecognitionListener
+    var stopCalls = 0
+    var cancelCalls = 0
+    var destroyCalls = 0
+    var throwOnStop = false
+    var synchronousFinal: String? = null
+    lateinit var request: Intent
+    override fun setRecognitionListener(listener: RecognitionListener) { callbacks = listener }
+    override fun startListening(intent: Intent) { request = intent }
+    override fun stopListening() {
+        stopCalls++
+        synchronousFinal?.let(::deliverFinal)
+        if (throwOnStop) throw IllegalStateException("Synthetic platform stop failure")
+    }
+    override fun cancel() { cancelCalls++ }
+    override fun destroy() { destroyCalls++ }
+    fun deliverFinal(value: String) {
+        callbacks.onResults(Bundle().apply {
+            putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(value))
+        })
+    }
+}
 
 class VoiceOverlayUiTest {
     @Test
@@ -62,12 +94,22 @@ class VoiceOverlayUiTest {
         val arabic = mutableStateOf(false)
         val closed = mutableStateOf(false)
         var fixtureController: VoiceController? = null
+        val sessions = mutableListOf<DelayedSpeechSession>()
+        val platform = object : VoiceRecognitionPlatform {
+            override fun isAvailable(context: Context) = true
+            override fun create(context: Context): VoiceRecognitionSession =
+                DelayedSpeechSession().also { sessions.add(it) }
+        }
+        lateinit var vm: SilentExecSessionViewModel
+        var originalMessages = 0
         try {
             inst.runOnMainSync {
-                // No microphone or speech playback: exercise only overlay layout and actions.
-                val controller = VoiceController(activity) { error("Unexpected voice transcript") }
+                vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                originalMessages = vm.chatState.messages.size
+                vm.chatState.composerText = "Fixture draft"
+                val controller = VoiceController(activity, VoiceUiState(), activity::acceptVoiceTranscript, platform)
                 fixtureController = controller
-                controller.state.phase = VoicePhase.LISTENING
+                controller.startListening(false)
                 controller.state.liveTranscript = "Synthetic voice transcript. ".repeat(80)
                 activity.setContent {
                     if (!closed.value) {
@@ -79,28 +121,96 @@ class VoiceOverlayUiTest {
                     }
                 }
             }
-            Log.i("VoiceOverlayFixture", "find EN actions")
             awaitAction(inst, context.packageName, "Finish recording")
             awaitAction(inst, context.packageName, "Stop")
             awaitAction(inst, context.packageName, "Close")
-            Log.i("VoiceOverlayFixture", "find AR actions")
-            inst.runOnMainSync { arabic.value = true }
+            tap(inst, awaitAction(inst, context.packageName, "Stop"), sync = false)
+            awaitAction(inst, context.packageName, "Cancel dictation")
+            awaitText(inst, context.packageName, "Finishing dictation...", waitForIdle = false)
+            inst.runOnMainSync {
+                val controller = checkNotNull(fixtureController)
+                val first = sessions.single()
+                assertEquals(VoicePhase.FINISHING, controller.state.phase)
+                assertEquals("en-US", first.request.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE))
+                assertTrue(first.request.getBooleanExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false))
+                controller.startListening(false)
+                controller.stopListening()
+                controller.speakAutomatically("Should not interrupt")
+                controller.speak("Should not interrupt")
+                controller.setPausedForGeneration()
+                assertEquals(1, sessions.size)
+                assertEquals(1, first.stopCalls)
+                assertEquals(VoicePhase.FINISHING, controller.state.phase)
+                first.deliverFinal("first result")
+                first.deliverFinal("duplicate")
+                assertEquals(VoicePhase.IDLE, controller.state.phase)
+                assertEquals("Fixture draft first result", vm.chatState.composerText)
+                assertEquals(originalMessages, vm.chatState.messages.size)
+                assertTrue(!vm.chatState.isStreaming)
+                assertEquals(1, first.destroyCalls)
+                arabic.value = true
+                controller.startListening(true)
+                controller.state.liveTranscript = "نص تجريبي ".repeat(80)
+                val second = sessions[1]
+                assertEquals("ar-SA", second.request.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE))
+                assertTrue(second.request.getBooleanExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false))
+            }
             awaitAction(inst, context.packageName, "أنهِ التسجيل")
-            Log.i("VoiceOverlayFixture", "tap Stop")
-            tap(inst, awaitAction(inst, context.packageName, "إيقاف"), sync = false)
+            awaitAction(inst, context.packageName, "إيقاف")
+            awaitAction(inst, context.packageName, "إغلاق")
+            inst.runOnMainSync {
+                val controller = checkNotNull(fixtureController)
+                val second = sessions[1]
+                second.callbacks.onEndOfSpeech()
+                controller.stopListening()
+                assertEquals(0, second.stopCalls)
+                assertEquals(VoicePhase.FINISHING, controller.state.phase)
+            }
+            awaitAction(inst, context.packageName, "إلغاء الإملاء")
+            awaitText(inst, context.packageName, "جارٍ إنهاء الإملاء...", waitForIdle = false)
+            tap(inst, awaitAction(inst, context.packageName, "إلغاء الإملاء"), sync = false)
             awaitAction(inst, context.packageName, "ابدأ التحدث")
             inst.runOnMainSync {
-                assertEquals("Stop must end the synthetic listening state",
-                    VoicePhase.IDLE, checkNotNull(fixtureController).state.phase)
+                val controller = checkNotNull(fixtureController)
+                val second = sessions[1]
+                assertEquals(VoicePhase.IDLE, controller.state.phase)
+                assertEquals(1, second.cancelCalls)
+                assertEquals(1, second.destroyCalls)
+                controller.startListening(true)
+                val third = sessions[2]
+                second.deliverFinal("نتيجة قديمة")
+                assertEquals(VoicePhase.LISTENING, controller.state.phase)
+                third.throwOnStop = true
+                controller.stopListening()
+                assertEquals(VoicePhase.IDLE, controller.state.phase)
+                assertEquals("تعذّر إنهاء الإملاء المحلي. حاول مجددًا.", controller.state.errorMessage)
+                assertEquals(1, third.destroyCalls)
+                third.deliverFinal("نتيجة بعد الفشل")
+                assertEquals("Fixture draft first result", vm.chatState.composerText)
+                controller.startListening(false)
+                val fourth = sessions[3]
+                fourth.synchronousFinal = "second result"
+                fourth.throwOnStop = true
+                controller.stopListening()
+                assertEquals(VoicePhase.IDLE, controller.state.phase)
+                assertTrue(controller.state.errorMessage == null)
+                assertEquals("Fixture draft first result second result", vm.chatState.composerText)
+                assertEquals(originalMessages, vm.chatState.messages.size)
+                assertEquals(1, fourth.destroyCalls)
+                controller.startListening(true)
             }
-            Log.i("VoiceOverlayFixture", "tap Close")
+            awaitAction(inst, context.packageName, "إغلاق")
             tap(inst, awaitAction(inst, context.packageName, "إغلاق"), sync = false)
             val closeDeadline = SystemClock.uptimeMillis() + 4_000
-            while (!closed.value && SystemClock.uptimeMillis() < closeDeadline) {
-                SystemClock.sleep(50)
-            }
+            while (!closed.value && SystemClock.uptimeMillis() < closeDeadline) SystemClock.sleep(50)
             assertTrue("Closing the overlay should remain possible", closed.value)
-            Log.i("VoiceOverlayFixture", "controls verified")
+            inst.runOnMainSync {
+                sessions.last().deliverFinal("نتيجة بعد الإغلاق")
+                assertEquals("Fixture draft first result second result", vm.chatState.composerText)
+                assertEquals(originalMessages, vm.chatState.messages.size)
+                assertTrue(!vm.chatState.isStreaming)
+            }
+            Log.i("VoiceOverlayFixture", "pending, cancel, failure, synchronous final and editable draft verified")
         } finally {
             inst.runOnMainSync {
                 fixtureController?.destroy()

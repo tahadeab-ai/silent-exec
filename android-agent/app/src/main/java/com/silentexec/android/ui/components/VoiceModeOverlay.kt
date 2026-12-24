@@ -108,6 +108,7 @@ fun VoiceModeOverlay(
 
     val statusText = when (state.phase) {
         VoicePhase.LISTENING -> if (isArabic) "أستمع إليك..." else "Listening..."
+        VoicePhase.FINISHING -> if (isArabic) "جارٍ إنهاء الإملاء..." else "Finishing dictation..."
         VoicePhase.PAUSED_GENERATING -> if (isArabic) "متوقف مؤقتاً أثناء التوليد..." else "Paused while generating..."
         VoicePhase.SPEAKING -> if (isArabic) "يتحدث..." else "Speaking..."
         VoicePhase.IDLE -> if (isArabic) "اضغط على الدائرة للتحدث" else "Tap orb to speak"
@@ -115,12 +116,13 @@ fun VoiceModeOverlay(
 
     val closeLabel = if (isArabic) "إغلاق" else "Close"
     val stopLabel = if (isArabic) "إيقاف" else "Stop"
+    val cancelLabel = if (isArabic) "إلغاء الإملاء" else "Cancel dictation"
 
     val orbActionLabel = when (state.phase) {
         VoicePhase.IDLE -> if (isArabic) "ابدأ التحدث" else "Start speaking"
         VoicePhase.LISTENING -> if (isArabic) "أنهِ التسجيل" else "Finish recording"
         VoicePhase.SPEAKING -> if (isArabic) "أوقف القراءة الصوتية" else "Stop reading aloud"
-        VoicePhase.PAUSED_GENERATING -> null
+        VoicePhase.FINISHING, VoicePhase.PAUSED_GENERATING -> null
     }
 
     Box(
@@ -178,7 +180,17 @@ fun VoiceModeOverlay(
                 }
             }
 
-            // Give transcript and status their own scroll area so Stop and Close stay visible.
+            // The visible status must not scroll behind the orb or transcript.
+            Text(
+                text = statusText,
+                modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = SilentExecColors.TextPrimaryDark,
+                textAlign = TextAlign.Center
+            )
+
+            // Give the orb and transcript their own scroll area; status, Stop and Close stay visible.
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -205,7 +217,7 @@ fun VoiceModeOverlay(
                                         VoicePhase.SPEAKING -> voiceController.stopSpeaking()
                                         VoicePhase.LISTENING -> voiceController.stopListening()
                                         VoicePhase.IDLE -> voiceController.startListening(isArabic)
-                                        VoicePhase.PAUSED_GENERATING -> Unit
+                                        VoicePhase.FINISHING, VoicePhase.PAUSED_GENERATING -> Unit
                                     }
                                 }
                         )
@@ -273,14 +285,6 @@ fun VoiceModeOverlay(
                     }
                 }
 
-                Text(
-                    text = statusText,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = SilentExecColors.TextPrimaryDark
-                )
-
                 if (state.liveTranscript.isNotBlank()) {
                     Surface(
                         shape = DesignTokens.CardShape,
@@ -314,18 +318,21 @@ fun VoiceModeOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(bottom = 16.dp)
             ) {
-                if (state.phase == VoicePhase.LISTENING || state.phase == VoicePhase.SPEAKING) {
+                if (state.phase == VoicePhase.LISTENING || state.phase == VoicePhase.FINISHING || state.phase == VoicePhase.SPEAKING) {
                     FilledIconButton(
                         onClick = {
-                            voiceController.stopListening()
-                            voiceController.stopSpeaking()
+                            if (state.phase == VoicePhase.FINISHING) voiceController.cancelListening()
+                            else {
+                                voiceController.stopListening()
+                                voiceController.stopSpeaking()
+                            }
                         },
                         shape = CircleShape,
                         colors = IconButtonDefaults.filledIconButtonColors(containerColor = SilentExecColors.Error),
                         modifier = Modifier
                             .size(64.dp)
                             .springPressScale()
-                            .semantics { contentDescription = stopLabel }
+                            .semantics { contentDescription = if (state.phase == VoicePhase.FINISHING) cancelLabel else stopLabel }
                     ) {
                         Icon(
                             imageVector = Icons.Default.Stop,
