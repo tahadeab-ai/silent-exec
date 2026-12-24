@@ -2,7 +2,7 @@ name: Adaptive Android integration emulator
 
 on:
   push:
-    branches: [main, fix/android-adaptive-reviewed, test/android-adaptive-integration]
+    branches: [main, fix/android-adaptive-reviewed, test/android-adaptive-integration, test/android-drawer-query-diagnostic, test/android-retained-download]
     paths:
       - '.github/workflows/android-adaptive-integration.yml'
       - 'android-agent/app/src/main/**'
@@ -146,6 +146,59 @@ jobs:
           adb install --no-streaming "$SMOKE_APK"
           adb install --no-streaming "$SMOKE_TEST_APK"
           app=com.silentexec.android.debug
+          # Reuse the exact same assembled candidate, but isolate app state
+          # between independent test contracts. This emulator is disposable.
+          run_admission_fixture() {
+            local name="$1" flag="$2" class="$3" prefix="$4"
+            shift 4
+            local report="$RUNNER_TEMP/${name}.txt"
+            adb shell am force-stop "$app"
+            adb shell settings delete secure enabled_accessibility_services
+            adb shell settings put secure accessibility_enabled 0
+            adb shell pm clear "$app" | grep -Fx Success
+            adb shell input keyevent 82
+            adb logcat -c
+            if ! timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e "$flag" true \
+              -e class "$class" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"; then
+              timeout 10 "$adb_bin" -s emulator-5554 logcat -d -v brief -s SilentExec:I AndroidRuntime:E | tail -n 60 || true
+              exit 1
+            fi
+            adb shell settings delete secure enabled_accessibility_services
+            adb shell settings put secure accessibility_enabled 0
+            grep -Fx 'OK (1 test)' "$report"
+            grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+            python3 - "$report" "$prefix" "$@" <<'PYTHON'
+          import sys
+          lines = open(sys.argv[1]).read().splitlines()
+          prefix = "INSTRUMENTATION_STATUS: " + sys.argv[2] + "="
+          expected = sys.argv[3:]
+          actual = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+          assert actual == expected, actual
+          for event in actual:
+              print("ADAPTIVE_INTEGRATION " + sys.argv[2] + " " + event)
+          PYTHON
+          }
+          # The retained download fixture uses only a synthetic local
+          # loopback transfer and runs before any external model staging.
+          # The existing drawer-only diagnostic remains independently scoped.
+          if [[ "${{ github.ref_name }}" != "test/android-drawer-query-diagnostic" ]]; then
+            run_admission_fixture retained-model-download retainedModelDownloadFixture com.silentexec.android.RetainedModelDownloadFixtureTest retained_model_download \
+              same_retained_downloader_pause_holds_actual_lease \
+              actual_range_resume_and_recreated_cancel_holds_lease \
+              cancelled_after_real_return_no_model_installed
+            adb shell am force-stop "$app"
+            adb shell pm clear "$app" | grep -Fx Success
+            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+            test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0
+          fi
+          if [[ "${{ github.ref_name }}" == "test/android-retained-download" ]]; then
+            echo 'Verified retained model download lifecycle only (not the full adaptive suite)'
+            exit 0
+          fi
+          # A dedicated diagnostic branch exercises only the established
+          # warm GGUF/owner/drawer fixture. All other branch jobs keep the
+          # original integrated acceptance gates.
+          if [[ "${{ github.ref_name }}" != "test/android-drawer-query-diagnostic" ]]; then
           report="$RUNNER_TEMP/window-privacy-test.log"
           proof="$RUNNER_TEMP/window-privacy-proof.log"
           adb logcat -c
@@ -187,38 +240,6 @@ jobs:
               print("DETERMINISTIC_OWNED_SEARCH " + event)
           PYTHON
 
-          # Reuse the exact same assembled candidate, but isolate app state
-          # between independent test contracts. This emulator is disposable.
-          run_admission_fixture() {
-            local name="$1" flag="$2" class="$3" prefix="$4"
-            shift 4
-            local report="$RUNNER_TEMP/${name}.txt"
-            adb shell am force-stop "$app"
-            adb shell settings delete secure enabled_accessibility_services
-            adb shell settings put secure accessibility_enabled 0
-            adb shell pm clear "$app" | grep -Fx Success
-            adb shell input keyevent 82
-            adb logcat -c
-            if ! timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e "$flag" true \
-              -e class "$class" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"; then
-              timeout 10 "$adb_bin" -s emulator-5554 logcat -d -v brief -s SilentExec:I AndroidRuntime:E | tail -n 60 || true
-              exit 1
-            fi
-            adb shell settings delete secure enabled_accessibility_services
-            adb shell settings put secure accessibility_enabled 0
-            grep -Fx 'OK (1 test)' "$report"
-            grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
-            python3 - "$report" "$prefix" "$@" <<'PYTHON'
-          import sys
-          lines = open(sys.argv[1]).read().splitlines()
-          prefix = "INSTRUMENTATION_STATUS: " + sys.argv[2] + "="
-          expected = sys.argv[3:]
-          actual = [line[len(prefix):] for line in lines if line.startswith(prefix)]
-          assert actual == expected, actual
-          for event in actual:
-              print("ADAPTIVE_INTEGRATION " + sys.argv[2] + " " + event)
-          PYTHON
-          }
           run_admission_fixture search-admission searchAdmissionFixture com.silentexec.android.SearchAdmissionFixtureTest search_admission \
             service_enabled_after_instrumentation_start service_bound_in_target_process \
             english_compound_preview_without_model english_compound_missing_exact_package_without_model \
@@ -241,6 +262,14 @@ jobs:
           run_admission_fixture local-speech localSpeechCapabilityFixture com.silentexec.android.voice.LocalSpeechCapabilityFixtureTest local_speech_capability \
             actual_api_guard_matches_on_device_availability arabic_english_voice_selection_is_embedded_or_unavailable offline_no_audio_or_speech_request
 
+          # Actual production Chat job and callback ownership; the only
+          # provider is a synthetic 127.0.0.1 server, with network disabled.
+          run_admission_fixture real-chat-completion-race realChatCompletionRaceFixture com.silentexec.android.RealChatCompletionRaceFixtureTest real_chat_completion_race \
+            actual_ready_final_preserved_by_stop_before_post actual_old_terminal_and_fallback_cannot_clear_new_reply \
+            actual_nonowner_cannot_stop_or_start_chat actual_ready_final_preserved_by_on_destroy_before_post \
+            actual_retired_activity_posts_cannot_clear_successor_reply four_actual_loopback_replies_no_external_network
+
+          fi
           # Actual GGUF fixture assets are pinned independently of app config.
           # This is cloud-host staging into an isolated offline emulator only.
           adb shell am force-stop "$app"
@@ -266,9 +295,19 @@ jobs:
             -e class com.silentexec.android.WarmGgufSwitchFixtureTest "$instrumentation" | tr -d '\r' | tee "$report"
           grep -Fx 'OK (1 test)' "$report"
           grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
-          for stage in native_a_loaded matching_context_reused_before_budget same_context_kv_request_reloaded same_path_stale_generation_rejected agent_runtime_context_preserves_chat_request missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded replaced_model_generation_rejected; do
+          for stage in native_a_loaded matching_context_reused_before_budget same_context_kv_request_reloaded same_path_stale_generation_rejected agent_runtime_context_preserves_chat_request missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded replaced_model_generation_rejected retired_activity_blocks_new_owner_while_real_model_held actual_gguf_unloaded_before_replacement_admission drawer_history_control_opened_actual_rows drawer_clear_invalidates_real_worker drawer_message_only_snapshot_updates_actual_rows replacement_gguf_loaded_stale_owner_rejected replacement_final_native_cleanup_verified; do
             grep -Fx "INSTRUMENTATION_STATUS: warm_gguf=$stage" "$report"
           done
+          for stage in alpha clear beta; do
+            grep -E "^INSTRUMENTATION_STATUS: drawer_query_phase=${stage}_input_admitted_attempt=[12]$" "$report"
+          done
+          for stage in beta_vm_matches beta_visible body_update_vm_matches body_update_visible; do
+            grep -Fx "INSTRUMENTATION_STATUS: drawer_query_phase=$stage" "$report"
+          done
+          if [[ "${{ github.ref_name }}" == "test/android-drawer-query-diagnostic" ]]; then
+            echo 'Verified warm GGUF/owner/drawer diagnostic only (not the full adaptive suite)'
+            exit 0
+          fi
           # Reuse the already verified A asset; no repeat download.
           adb shell am force-stop "$app"
           adb shell pm clear "$app" | grep -Fx Success
