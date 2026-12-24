@@ -2,6 +2,8 @@ package com.silentexec.android
 
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ActionType
+import com.silentexec.android.core.ActionJson
+import com.silentexec.android.core.Platform
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
@@ -146,4 +148,82 @@ class DeterministicSearchOrchestrationTest {
         assertEquals(1, actions.size)
         assertEquals(AgentCompletionSource.LAUNCH_PREVIEW, (events.last() as AgentTraceEvent.Finished).source)
     }
+
+    @Test fun legacySearchCannotForceAnAmbiguousLiteralSlot() {
+        for ((locale, goal) in listOf(
+            "en" to "Open WhatsApp and search for Nora or Mina",
+            "en" to "Open WhatsApp and search for Nora versus Mina.",
+            "ar" to "افتح واتساب وابحث عن نور أَوْ سلمى",
+            "ar" to "افتح واتساب وابحث عن نور او سلمى؟"
+        )) {
+            for (fastEnabled in listOf(false, true)) {
+                var observations = 0
+                var modelCalls = 0
+                var actions = 0
+                val events = mutableListOf<AgentTraceEvent>()
+                AgentOrchestrator(
+                    settings = AppSettings().apply {
+                        executionMode = ExecutionMode.INTERACTIVE
+                        inferenceSource = InferenceSource.OFFLINE
+                        language = locale
+                    },
+                    observer = ScreenObserver { observations++; inputState() },
+                    verifiedPerformer = { _, _ ->
+                        actions++
+                        ActionExecutionResult.Success("Unexpected synthetic dispatch", true)
+                    },
+                    customDecider = {
+                        modelCalls++
+                        ActionJson.toJson(ActionCommand(ActionType.UI_TYPE, target = "Nora",
+                            platform = Platform.ANDROID, confidence = 1.0))
+                    },
+                    settleDelayMs = 0L,
+                    deterministicSearchEnabled = fastEnabled
+                ).run(goal) { events.add(it) }
+                assertEquals(goal, 0, observations)
+                assertEquals(goal, 0, modelCalls)
+                assertEquals(goal, 0, actions)
+                val failed = events.last() as AgentTraceEvent.Failed
+                assertEquals(goal, if (locale == "en") "Specify one exact contact name to search in WhatsApp."
+                    else "حدّد اسمًا واحدًا واضحًا للبحث عنه في واتساب.", failed.message)
+                assertTrue(events.none { it is AgentTraceEvent.Finished })
+            }
+        }
+    }
+
+    @Test fun modelAssistedLiteralSearchStillBindsExactValidatedName() {
+        for ((goal, name) in listOf(
+            "Open WhatsApp and search for Nora  Mina." to "Nora  Mina",
+            "افتح واتساب وابحث عن نُور سلمى؟" to "نُور سلمى"
+        )) {
+            val actions = mutableListOf<ActionCommand>()
+            val events = mutableListOf<AgentTraceEvent>()
+            AgentOrchestrator(
+                settings = AppSettings().apply {
+                    executionMode = ExecutionMode.INTERACTIVE
+                    inferenceSource = InferenceSource.OFFLINE
+                },
+                observer = ScreenObserver { inputState(name) },
+                verifiedPerformer = { command, _ ->
+                    actions.add(command)
+                    ActionExecutionResult.Success("Synthetic verified search field", true)
+                },
+                customDecider = {
+                    ActionJson.toJson(ActionCommand(ActionType.UI_TYPE, target = "wrong model name",
+                        platform = Platform.ANDROID, confidence = 1.0))
+                },
+                settleDelayMs = 0L,
+                deterministicSearchEnabled = false
+            ).run(goal) { event ->
+                events.add(event)
+                if (event is AgentTraceEvent.ConfirmRequired) event.respond(true)
+            }
+            val command = actions.single()
+            assertEquals(ActionType.UI_TYPE, command.action)
+            assertEquals(name, command.target)
+            assertEquals("whatsapp:search-only", (command.args as JsonObject)["field"]?.jsonPrimitive?.content)
+            assertEquals(AgentCompletionSource.SEARCH_ENTERED, (events.last() as AgentTraceEvent.Finished).source)
+        }
+    }
+
 }
