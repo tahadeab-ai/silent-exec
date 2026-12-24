@@ -31,19 +31,17 @@ class SilentExecSessionViewModel : ViewModel() {
         Thread(r, "drawer-filter").apply { isDaemon = true }
     }
 
+    private val drawerFilter = LatestQueryFilter<ChatSession>(
+        executor = drawerFilterExecutor,
+        matches = { session, query ->
+            session.title.lowercase().contains(query) ||
+                session.messages.any { it.content.lowercase().contains(query) }
+        },
+        publish = { _filteredDrawerSessions.value = it }
+    )
+
     fun updateDrawerSessions(sessions: List<ChatSession>, query: String) {
-        val snapshot = sessions.toList()
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) {
-            _filteredDrawerSessions.value = snapshot
-            return
-        }
-        drawerFilterExecutor.execute {
-            _filteredDrawerSessions.value = snapshot.filter {
-                it.title.lowercase().contains(q) ||
-                    it.messages.any { m -> m.content.lowercase().contains(q) }
-            }
-        }
+        drawerFilter.submit(sessions, query)
     }
 
     var activeEngine: AgentOrchestrator? = null
@@ -66,6 +64,8 @@ class SilentExecSessionViewModel : ViewModel() {
     }
 
     override fun onCleared() {
+        drawerFilter.close()
+        drawerFilterExecutor.shutdownNow()
         super.onCleared()
         handleActivityDestroy(isChangingConfigurations = false)
     }
