@@ -61,6 +61,8 @@ class SilentExecSessionViewModel : ViewModel() {
     internal val agentModelWork = AgentModelWork(runtimeOwner::reserve)
     internal val chatModelWork = AgentModelWork(runtimeOwner::reserve)
     var activeChatJob: Job? = null
+    // A blocking file move may finish after its Activity is recreated.
+    internal var legacyMigrationJob: Job? = null
 
     internal var onClearedHookForTest: (() -> Unit)? = null
 

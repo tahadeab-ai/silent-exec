@@ -189,6 +189,8 @@ class ChatUiState {
     val pendingAttachments = mutableStateListOf<ChatAttachment>()
     var composerText by mutableStateOf("")
     var isStreaming by mutableStateOf(false)
+    internal var activeReplyId: String? = null
+        private set
     var isModelLoading by mutableStateOf(false)
     var isAgentMode by mutableStateOf(false)
     var showSessionSwitcher by mutableStateOf(false)
@@ -201,6 +203,31 @@ class ChatUiState {
     var chatTemperature by mutableStateOf(AppSettings.DEFAULT_CHAT_TEMPERATURE)
     var chatSystemPrompt by mutableStateOf(AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT)
     var contextWarning by mutableStateOf<String?>(null)
+
+    // The unique assistant placeholder is the reply generation. Main-thread
+    // callbacks must own it before changing either its text or the busy flag.
+    internal fun beginStreamingReply(message: ChatMessage) {
+        check(!isStreaming && message.isStreaming)
+        activeReplyId = message.id
+        isStreaming = true
+        messages.add(message)
+    }
+
+    internal fun ownedStreamingReplyIndex(id: String): Int =
+        if (isStreaming && activeReplyId == id) messages.indexOfFirst { it.id == id && it.isStreaming }
+        else -1
+
+    internal fun finishStreamingReply(
+        id: String,
+        replace: (ChatMessage) -> ChatMessage = { it }
+    ): Boolean {
+        val index = ownedStreamingReplyIndex(id)
+        if (index < 0) return false
+        messages[index] = replace(messages[index]).copy(isStreaming = false, isThinking = false)
+        activeReplyId = null
+        isStreaming = false
+        return true
+    }
 
     val cachedEstimatedUsedTokens: Int by derivedStateOf {
         estimatedUsedTokens()
