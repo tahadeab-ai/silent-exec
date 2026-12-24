@@ -1,8 +1,8 @@
-name: Display Settings product Fast Path emulator
+name: Display Settings product bounded diagnostic emulator
 
 on:
   push:
-    branches: [test/android-display-panel-product]
+    branches: [test/android-display-panel-diagnostic]
 
 permissions:
   contents: read
@@ -144,7 +144,6 @@ jobs:
             -e displayPanelProductFixture true \
             -e class 'com.silentexec.android.DisplaySettingsProductFixtureTest#bilingualDisplayPanelRouteUsesActualProductAndFreshEvidence' \
             "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"; then
-            timeout 15 "$adb_bin" -s emulator-5554 logcat -d -v brief -s SilentExec:I AndroidRuntime:E | tail -n 60 || true
             exit 1
           fi
           grep -Fx 'OK (1 test)' "$report"

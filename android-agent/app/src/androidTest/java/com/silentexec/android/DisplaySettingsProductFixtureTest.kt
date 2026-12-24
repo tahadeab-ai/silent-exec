@@ -71,6 +71,8 @@ class DisplaySettingsProductFixtureTest {
         var serviceModified = false
         var activity: MainActivity? = null
         lateinit var vm: SilentExecSessionViewModel
+        var pollDiagnostic: () -> Unit = {}
+        var finishDiagnostic: () -> Unit = {}
 
         fun mark(value: String) = inst.sendStatus(2, Bundle().apply { putString("display_panel_product", value) })
         fun await(label: String, timeout: Long = 20_000, condition: () -> Boolean) {
@@ -147,6 +149,7 @@ class DisplaySettingsProductFixtureTest {
                     inst.runOnMainSync {
                         done = !vm.uiState.isRunning && !vm.agentModelWork.hasOutstandingWork()
                     }
+                    pollDiagnostic()
                     done
                 }
                 inst.runOnMainSync {
@@ -191,6 +194,106 @@ class DisplaySettingsProductFixtureTest {
             val display = resolve(Settings.ACTION_DISPLAY_SETTINGS)
             assertTrue(general.activityClasses.intersect(display.activityClasses).isEmpty())
 
+            // Test-only observer: bounded metadata, no screen text, no raw package/class
+            // names, no screenshot, no changes to product evidence or admission.
+            val phase = java.util.concurrent.atomic.AtomicReference("")
+            val phaseStart = java.util.concurrent.atomic.AtomicLong(0L)
+            val diagnosticRows = mutableListOf<String>()
+            var lastSnapshot = ""
+            fun appendDiagnostic(row: String) {
+                synchronized(diagnosticRows) {
+                    val count = diagnosticRows.count { it.startsWith(row.substringBefore(' ') + " ") }
+                    if (count < 60) diagnosticRows.add(row)
+                }
+            }
+            fun category(pkg: String, cls: String): String = when {
+                pkg == "com.android.settings" && cls in display.activityClasses -> "display"
+                pkg == "com.android.settings" && cls in general.activityClasses -> "general"
+                pkg == "com.android.settings" && cls.startsWith("com.android.settings.") -> "settings_other_class"
+                pkg == "com.android.settings" -> "settings_widget"
+                pkg == context.packageName -> "host"
+                else -> "other"
+            }
+            automation.setOnAccessibilityEventListener { e ->
+                val label = phase.get()
+                if (label.isNotEmpty() && e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                    val elapsed = e.eventTime - phaseStart.get()
+                    appendDiagnostic("$label independent event=$elapsed category=" +
+                        category(e.packageName?.toString().orEmpty(), e.className?.toString().orEmpty()) +
+                        " window=${e.windowId}")
+                }
+            }
+            // Read-only reflection is restricted to the exact test candidate's private
+            // evidence fields. Taking its monitor makes the sample internally consistent.
+            // This is instrumentation only, never a production introspection API.
+            fun field(owner: Any, name: String): Any? =
+                owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner)
+            pollDiagnostic = {
+                val label = phase.get()
+                if (label.isNotEmpty()) {
+                    var snapshot = ""
+                    inst.runOnMainSync {
+                        val service = SilentExecAccessibilityService.get()
+                        if (service != null) {
+                            val evidence = checkNotNull(field(service, "displaySettingsEvidence"))
+                            val start = phaseStart.get()
+                            val evidenceState = synchronized(evidence) {
+                                val ticket = field(evidence, "active")
+                                val dispatch = field(evidence, "dispatchedAt") as? Long
+                                val last = field(evidence, "lastEventTime") as Long
+                                val proof = field(evidence, "proof")
+                                val proofTime = proof?.let { field(it, "eventTime") as Long }
+                                val proofWindow = proof?.let { field(it, "windowId") as Int }
+                                val proofClass = proof?.let { field(it, "activityClass") as String }
+                                "ticket=${ticket != null} dispatched=${dispatch?.minus(start)} " +
+                                    "last=${last.takeIf { it > 0 }?.minus(start)} " +
+                                    "proof=${proof != null} proofTime=${proofTime?.minus(start)} " +
+                                    "proofWindow=$proofWindow proofClassMatch=${proofClass != null && proofClass in display.activityClasses}"
+                            }
+                            val root = service.rootInActiveWindow
+                            val window = root?.window
+                            try {
+                                val rootPackage = root?.packageName?.toString().orEmpty()
+                                val rootCategory = when (rootPackage) {
+                                    "com.android.settings" -> "settings"
+                                    context.packageName -> "host"
+                                    else -> "other"
+                                }
+                                snapshot = "$evidenceState root=$rootCategory " +
+                                    "rootWindow=${root?.windowId} window=${window?.id} " +
+                                    "appActive=${window != null && window.type == AccessibilityWindowInfo.TYPE_APPLICATION && window.isActive} " +
+                                    "nonEmpty=${(root?.childCount ?: 0) > 0}"
+                            } finally {
+                                window?.recycle()
+                                root?.recycle()
+                            }
+                        } else snapshot = "service=absent"
+                    }
+                    if (snapshot != lastSnapshot) {
+                        appendDiagnostic("$label sample=${SystemClock.uptimeMillis() - phaseStart.get()} $snapshot")
+                        lastSnapshot = snapshot
+                    }
+                }
+            }
+            finishDiagnostic = {
+                phase.set("")
+                automation.setOnAccessibilityEventListener(null)
+                val rows = synchronized(diagnosticRows) { diagnosticRows.toList() }
+                rows.forEach { row ->
+                    inst.sendStatus(2, Bundle().apply { putString("display_panel_diagnostic", row) })
+                }
+            }
+            fun diagnosed(label: String, block: () -> Unit) {
+                lastSnapshot = ""
+                phaseStart.set(SystemClock.uptimeMillis())
+                phase.set(label)
+                try {
+                    block()
+                } finally {
+                    phase.set("")
+                }
+            }
+
             // Independent UiAutomation observes actual Activity events. The product
             // accessibility service separately verifies its own request ticket.
             fun verifyActivity(target: Target, dispatch: () -> Unit) {
@@ -218,8 +321,10 @@ class DisplaySettingsProductFixtureTest {
             assertEquals(context.packageName, foreground())
             mark("product_preview_no_launch_no_model")
 
-            verifyActivity(display) {
-                runGoal(english, false, ExecutionMode.INTERACTIVE, AgentCompletionSource.APP_VISIBLE)
+            diagnosed("english") {
+                verifyActivity(display) {
+                    runGoal(english, false, ExecutionMode.INTERACTIVE, AgentCompletionSource.APP_VISIBLE)
+                }
             }
             mark("english_product_display_exact_activity_no_model")
 
@@ -251,13 +356,16 @@ class DisplaySettingsProductFixtureTest {
             }
             backToHost()
 
-            verifyActivity(display) {
-                runGoal(arabic, true, ExecutionMode.INTERACTIVE, AgentCompletionSource.APP_VISIBLE)
+            diagnosed("arabic") {
+                verifyActivity(display) {
+                    runGoal(arabic, true, ExecutionMode.INTERACTIVE, AgentCompletionSource.APP_VISIBLE)
+                }
             }
             assertNull(net.activeNetwork)
             mark("arabic_product_display_exact_activity_no_model")
         } finally {
             try {
+                try { finishDiagnostic() } finally {
                 if (serviceModified) {
                     shell("settings delete secure enabled_accessibility_services")
                     if (originalEnabled in listOf("0", "1")) shell("settings put secure accessibility_enabled $originalEnabled")
@@ -268,6 +376,7 @@ class DisplaySettingsProductFixtureTest {
                 settings.activeModelFile = originalModel
                 settings.executionMode = originalMode
                 settings.fastRouterEnabled = originalFast
+                }
             } finally {
                 automationInfo.flags = originalAutomationFlags
                 automation.serviceInfo = automationInfo
