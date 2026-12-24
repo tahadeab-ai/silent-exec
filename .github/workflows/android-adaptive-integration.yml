@@ -2,7 +2,7 @@ name: Adaptive Android integration emulator
 
 on:
   push:
-    branches: [main, fix/android-adaptive-reviewed, test/android-adaptive-integration]
+    branches: [main, fix/android-adaptive-reviewed, test/android-adaptive-integration, test/android-drawer-query-diagnostic]
     paths:
       - '.github/workflows/android-adaptive-integration.yml'
       - 'android-agent/app/src/main/**'
@@ -146,6 +146,10 @@ jobs:
           adb install --no-streaming "$SMOKE_APK"
           adb install --no-streaming "$SMOKE_TEST_APK"
           app=com.silentexec.android.debug
+          # A dedicated diagnostic branch exercises only the established
+          # warm GGUF/owner/drawer fixture. All other branch jobs keep the
+          # original integrated acceptance gates.
+          if [[ "${{ github.ref_name }}" != "test/android-drawer-query-diagnostic" ]]; then
           report="$RUNNER_TEMP/window-privacy-test.log"
           proof="$RUNNER_TEMP/window-privacy-proof.log"
           adb logcat -c
@@ -248,6 +252,7 @@ jobs:
             actual_nonowner_cannot_stop_or_start_chat actual_ready_final_preserved_by_on_destroy_before_post \
             actual_retired_activity_posts_cannot_clear_successor_reply four_actual_loopback_replies_no_external_network
 
+          fi
           # Actual GGUF fixture assets are pinned independently of app config.
           # This is cloud-host staging into an isolated offline emulator only.
           adb shell am force-stop "$app"
@@ -273,9 +278,19 @@ jobs:
             -e class com.silentexec.android.WarmGgufSwitchFixtureTest "$instrumentation" | tr -d '\r' | tee "$report"
           grep -Fx 'OK (1 test)' "$report"
           grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
-          for stage in native_a_loaded matching_context_reused_before_budget same_context_kv_request_reloaded same_path_stale_generation_rejected agent_runtime_context_preserves_chat_request missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded replaced_model_generation_rejected; do
+          for stage in native_a_loaded matching_context_reused_before_budget same_context_kv_request_reloaded same_path_stale_generation_rejected agent_runtime_context_preserves_chat_request missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded replaced_model_generation_rejected retired_activity_blocks_new_owner_while_real_model_held actual_gguf_unloaded_before_replacement_admission drawer_history_control_opened_actual_rows drawer_clear_invalidates_real_worker drawer_message_only_snapshot_updates_actual_rows replacement_gguf_loaded_stale_owner_rejected replacement_final_native_cleanup_verified; do
             grep -Fx "INSTRUMENTATION_STATUS: warm_gguf=$stage" "$report"
           done
+          for stage in alpha clear beta; do
+            grep -E "^INSTRUMENTATION_STATUS: drawer_query_phase=${stage}_input_admitted_attempt=[12]$" "$report"
+          done
+          for stage in beta_vm_matches beta_visible body_update_vm_matches body_update_visible; do
+            grep -Fx "INSTRUMENTATION_STATUS: drawer_query_phase=$stage" "$report"
+          done
+          if [[ "${{ github.ref_name }}" == "test/android-drawer-query-diagnostic" ]]; then
+            echo 'Verified warm GGUF/owner/drawer diagnostic only (not the full adaptive suite)'
+            exit 0
+          fi
           # Reuse the already verified A asset; no repeat download.
           adb shell am force-stop "$app"
           adb shell pm clear "$app" | grep -Fx Success

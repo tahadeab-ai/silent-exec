@@ -320,12 +320,64 @@ class WarmGgufSwitchFixtureTest {
             }
             return found
         }
-        fun await(label: String, predicate: () -> Boolean) {
-            val deadline = SystemClock.uptimeMillis() + if (label == "history control") 12_000 else 8_000
-            while (SystemClock.uptimeMillis() < deadline) {
-                if (predicate()) return
-                SystemClock.sleep(100)
-            }
+        // Only fixed synthetic categories/identity labels are exposed. Keep
+        // diagnostics useful even when the accessibility hierarchy clips rows.
+        fun queryKind(value: CharSequence?): String = when (value?.toString().orEmpty()) {
+            "", "Search chats..." -> "empty"
+            "alpha-token" -> "alpha"
+            "beta-token" -> "beta"
+            "removed-token" -> "removed"
+            else -> "other"
+        }
+        fun fixtureIds(items: List<ChatSession>?): String =
+            items?.joinToString(",") {
+                val id = when (it.id) {
+                    "drawer-fixture-a" -> "alpha"
+                    "drawer-fixture-b" -> "beta"
+                    else -> "other"
+                }
+                "$id:${queryKind(it.messages.singleOrNull()?.content)}"
+            } ?: "pending"
+        fun editorNode(): AccessibilityNodeInfo? {
+            val visibleNodes = nodes()
+            // Use the actual drawer's New Chat button geometry; exclude the
+            // underlying composer (which may also expose editable semantics).
+            val newChat = visibleNodes.firstOrNull {
+                it.text?.toString() == "+ New Chat" || it.contentDescription?.toString() == "+ New Chat"
+            }?.let { generateSequence(it) { n -> n.parent }.firstOrNull { n -> n.isClickable } }
+                ?: return null
+            val button = Rect().also(newChat::getBoundsInScreen)
+            if (button.isEmpty) return null
+            return visibleNodes.filter { node ->
+                if (!node.isEditable || !node.isEnabled) false
+                else {
+                    val b = Rect().also(node::getBoundsInScreen)
+                    !b.isEmpty && b.top >= button.bottom &&
+                        b.left >= button.left - 4 && b.right <= button.right + 4 &&
+                        b.width() >= button.width() / 2
+                }
+            }.singleOrNull()
+        }
+        fun editorKind(node: AccessibilityNodeInfo): String {
+            if (!node.text.isNullOrEmpty()) return queryKind(node.text)
+            // Some Compose versions expose the current token on a content
+            // description. Null/placeholder is still an empty editor.
+            val described = queryKind(node.contentDescription)
+            return if (described in setOf("alpha", "beta")) described else "empty"
+        }
+        fun inputKind(): String = editorNode()?.let(::editorKind) ?: "missing"
+        fun stateSummary(): String {
+            val result = vm.drawerFilterState.value
+            val editor = editorNode()
+            val bounds = editor?.let { Rect().also(it::getBoundsInScreen) }
+            val labels = nodes()
+            fun seen(label: String) = labels.any { it.text?.toString()?.contains(label) == true || it.contentDescription?.toString()?.contains(label) == true }
+            return "query=${queryKind(result.query)} field=${editor?.let(::editorKind) ?: "missing"} " +
+                "editorBounds=$bounds source=${fixtureIds(result.source)} matches=${fixtureIds(result.matches)} " +
+                "alphaVisible=${seen("Fixture Alpha")} betaVisible=${seen("Fixture Beta")}"
+        }
+        fun phase(value: String) = inst.sendStatus(2, Bundle().apply { putString("drawer_query_phase", value) })
+        fun failDrawer(label: String): Nothing {
             // Bounded, synthetic-only hierarchy evidence. Do not log arbitrary
             // page text, chat contents, credentials or model data.
             val fixtureLabels = listOf("Chat History", "Search chats...", "Searching chats…",
@@ -343,30 +395,62 @@ class WarmGgufSwitchFixtureTest {
             }
             val rootPackage = inst.uiAutomation.rootInActiveWindow?.packageName?.toString()
             inst.sendStatus(2, Bundle().apply {
-                putString("drawer_failure", "$label; root=$rootPackage; visible=${visibleNodes.size}; $summary".take(3800))
+                putString("drawer_failure", "$label; ${stateSummary()}; root=$rootPackage; visible=${visibleNodes.size}; $summary".take(3800))
             })
             throw AssertionError("Drawer fixture: $label (root=$rootPackage, visible=${visibleNodes.size})")
+        }
+        fun await(label: String, predicate: () -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + if (label == "history control") 12_000 else 8_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                if (predicate()) return
+                SystemClock.sleep(100)
+            }
+            failDrawer(label)
         }
         fun visible(label: String): Boolean = nodes().any {
             it.text?.toString()?.contains(label) == true || it.contentDescription?.toString()?.contains(label) == true
         }
-        fun edit(previous: String, value: String) {
-            var editable: AccessibilityNodeInfo? = null
-            await("editable search: " + previous) {
-                val visibleNodes = nodes()
-                editable = visibleNodes.firstOrNull {
-                    it.text?.toString() == previous || it.contentDescription?.toString() == previous
-                }?.let { generateSequence(it) { node -> node.parent }.firstOrNull { node -> node.isEditable } }
-                    ?: if (previous == "Search chats...") visibleNodes.filter {
-                        it.isEditable && it.text.isNullOrEmpty()
-                    }.singleOrNull() else null
-                editable != null
+        fun edit(previous: String, value: String, stage: String) {
+            val before = queryKind(previous)
+            val expected = queryKind(value)
+            // A single fresh-node retry is permitted ONLY if neither the
+            // actual editor nor the production ViewModel observed the input.
+            // Do not mask an accepted edit followed by worker/UI failure.
+            for (attempt in 1..2) {
+                var editable: AccessibilityNodeInfo? = null
+                await("drawer editor before $stage") {
+                    editable = editorNode()?.takeIf { editorKind(it) == before }
+                    editable != null && queryKind(vm.drawerFilterState.value.query) == before
+                }
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+                }
+                val actionReturned = checkNotNull(editable).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                val until = SystemClock.uptimeMillis() + 3_000
+                var editorObserved = false
+                var queryObserved = false
+                while (SystemClock.uptimeMillis() < until) {
+                    val field = inputKind()
+                    val query = queryKind(vm.drawerFilterState.value.query)
+                    editorObserved = editorObserved || field == expected
+                    queryObserved = queryObserved || query == expected
+                    if (field == expected && query == expected) {
+                        phase("${stage}_input_admitted_attempt=$attempt")
+                        return
+                    }
+                    SystemClock.sleep(50)
+                }
+                phase("${stage}_attempt=${attempt}_action=${actionReturned}_editorObserved=${editorObserved}_queryObserved=${queryObserved}")
+                if (attempt == 1 && !editorObserved && !queryObserved &&
+                    inputKind() == before && queryKind(vm.drawerFilterState.value.query) == before) {
+                    phase("${stage}_input_not_observed_retry_fresh_node")
+                    continue
+                }
+                // Reuse bounded sanitized diagnostics; the distinct failure
+                // label identifies input/VM admission before any row assertion.
+                failDrawer("drawer input admission $stage")
             }
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
-            }
-            assertTrue("Search text edit was rejected",
-                checkNotNull(editable).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+            error("Unreachable input admission loop")
         }
         fun tap(node: AccessibilityNodeInfo) {
             val bounds = Rect()
@@ -428,13 +512,13 @@ class WarmGgufSwitchFixtureTest {
                 check(release.await(35, TimeUnit.SECONDS))
             }
             assertTrue(entered.await(5, TimeUnit.SECONDS))
-            edit("Search chats...", "alpha-token")
+            edit("Search chats...", "alpha-token", "alpha")
             await("nonempty query queued through the actual drawer") {
                 val result = vm.drawerFilterState.value
                 result.query == "alpha-token" && result.matches == null &&
                     visible("Searching chats…") && !visible(alpha.title) && !visible(beta.title)
             }
-            edit("alpha-token", "")
+            edit("alpha-token", "", "clear")
             await("cleared query immediately restores current rows") {
                 val result = vm.drawerFilterState.value
                 result.query.isEmpty() && result.matches == listOf(alpha, beta) &&
@@ -447,11 +531,19 @@ class WarmGgufSwitchFixtureTest {
                     visible(alpha.title) && visible(beta.title)
             }
             evidence("drawer_clear_invalidates_real_worker")
-            edit("Search chats...", "beta-token")
-            await("body-only query returned beta row") {
-                vm.drawerFilterState.value.matches == listOf(beta) &&
-                    visible(beta.title) && !visible(alpha.title)
+            edit("Search chats...", "beta-token", "beta")
+            await("body-only query VM publication") {
+                val result = vm.drawerFilterState.value
+                result.source == listOf(alpha, beta) && result.query == "beta-token" &&
+                    result.matches == listOf(beta)
             }
+            phase("beta_vm_matches")
+            await("body-only query returned beta row") {
+                val result = vm.drawerFilterState.value
+                result.source == listOf(alpha, beta) && result.query == "beta-token" &&
+                    result.matches == listOf(beta) && visible(beta.title) && !visible(alpha.title)
+            }
+            phase("beta_visible")
             // Keep id/title/timestamp unchanged: the old metadata-keyed UI
             // cached stale body matches for this exact kind of replacement.
             val revisedAlpha = alpha.copy(messages = alpha.messages.map { it.copy(content = "beta-token") })
@@ -460,10 +552,18 @@ class WarmGgufSwitchFixtureTest {
                 vm.chatState.sessions[0] = revisedAlpha
                 vm.chatState.sessions[1] = revisedBeta
             }
-            await("latest immutable body snapshot returned only alpha row") {
-                vm.drawerFilterState.value.matches == listOf(revisedAlpha) &&
-                    visible(alpha.title) && !visible(beta.title)
+            await("latest immutable body snapshot VM publication") {
+                val result = vm.drawerFilterState.value
+                result.source == listOf(revisedAlpha, revisedBeta) && result.query == "beta-token" &&
+                    result.matches == listOf(revisedAlpha)
             }
+            phase("body_update_vm_matches")
+            await("latest immutable body snapshot returned only alpha row") {
+                val result = vm.drawerFilterState.value
+                result.source == listOf(revisedAlpha, revisedBeta) && result.query == "beta-token" &&
+                    result.matches == listOf(revisedAlpha) && visible(alpha.title) && !visible(beta.title)
+            }
+            phase("body_update_visible")
             evidence("drawer_message_only_snapshot_updates_actual_rows")
         } finally {
             release.countDown()
