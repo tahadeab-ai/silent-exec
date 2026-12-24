@@ -429,7 +429,7 @@ class MainActivity : AppCompatActivity() {
             )
             val localFiles = modelDownloader.listDownloadedModels().map { it.name }.toSet()
             mainHandler.post {
-                if (activeInstance !== this || isDestroyed) return@post
+                if (activeInstance !== this@MainActivity || isDestroyed) return@post
                 if (chatState.sessions.isEmpty() && loaded.isNotEmpty()) {
                     chatState.sessions.clear()
                     chatState.sessions.addAll(loaded)
