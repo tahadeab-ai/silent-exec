@@ -138,7 +138,10 @@ class ChatMarkdownUiTest {
                 originalCount = vm.chatState.messages.size
                 vm.chatState.composerText = prompt
             }
-            tap(inst, awaitTextButton(inst, context.packageName, "Send"), sync = false)
+            // Poll the exact, enabled action rather than the first label snapshot.
+            val send = awaitAction(inst, context.packageName, "Send")
+            inst.runOnMainSync { assertEquals(prompt, vm.chatState.composerText) }
+            tap(inst, send, sync = false)
             val errorPrefix = "The local model could not be prepared."
             awaitText(inst, context.packageName, errorPrefix, waitForIdle = false)
             inst.runOnMainSync {

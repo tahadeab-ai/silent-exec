@@ -6,7 +6,7 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import java.util.Locale
+import com.silentexec.android.voice.LocalSpeechRuntime
 
 /**
  * Native Arabic & English Voice Input Helper for SilentExec Android.
@@ -22,7 +22,7 @@ class VoiceInputHelper(
 
     companion object {
         fun isAvailable(context: Context): Boolean {
-            return SpeechRecognizer.isRecognitionAvailable(context)
+            return LocalSpeechRuntime.isRecognitionAvailable(context)
         }
 
         fun createSpeechIntent(preferArabic: Boolean = true): Intent {
@@ -31,23 +31,28 @@ class VoiceInputHelper(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                 )
-                val targetLang = if (preferArabic) "ar-SA" else Locale.getDefault().toLanguageTag()
+                val targetLang = if (preferArabic) "ar-SA" else "en-US"
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, targetLang)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, targetLang)
                 putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             }
         }
     }
 
     fun startListening(preferArabic: Boolean = true) {
+        destroy()
         if (!isAvailable(context)) {
-            onError("Speech recognition not available on device")
+            onError(if (preferArabic) "التعرف الصوتي المحلي غير متاح" else "On-device speech recognition unavailable")
             return
         }
 
-        destroy()
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
+        val recognizer = runCatching { LocalSpeechRuntime.createRecognizer(context) }.getOrElse {
+            onError(if (preferArabic) "تعذّر بدء التعرف المحلي" else "Could not start on-device speech recognition")
+            return
+        }
+        speechRecognizer = recognizer.apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
@@ -82,7 +87,10 @@ class VoiceInputHelper(
         }
 
         val intent = createSpeechIntent(preferArabic)
-        speechRecognizer?.startListening(intent)
+        runCatching { speechRecognizer?.startListening(intent) }.onFailure {
+            destroy()
+            onError(if (preferArabic) "تعذّر بدء التعرف المحلي" else "Could not start on-device speech recognition")
+        }
     }
 
     fun stopListening() {

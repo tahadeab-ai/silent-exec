@@ -91,7 +91,8 @@ class AgentModelReadinessTest {
             }
             assertTrue("In-flight load", started.await(5, TimeUnit.SECONDS))
             assertFalse(first.await())
-            assertTrue("Timeout requests interruption", interrupted.await(5, TimeUnit.SECONDS))
+            assertFalse("Timeout must not interrupt a running native dispatcher waiter",
+                interrupted.await(100, TimeUnit.MILLISECONDS))
 
             val next = async(start = CoroutineStart.UNDISPATCHED) {
                 awaitAgentModelLoad(executor, timeoutMs = 10_000) {
@@ -103,6 +104,7 @@ class AgentModelReadinessTest {
                 successorStarted.await(100, TimeUnit.MILLISECONDS))
             release.countDown()
             assertTrue("Next load starts after the first load returns", next.await())
+            assertEquals("The previous native waiter was never interrupted", 1L, interrupted.count)
         } finally {
             release.countDown()
             executor.shutdownNow()

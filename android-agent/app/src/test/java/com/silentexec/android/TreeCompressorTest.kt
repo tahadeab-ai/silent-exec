@@ -1,5 +1,6 @@
 package com.silentexec.android
 
+import com.silentexec.android.exec.IndexedTreeLimits
 import com.silentexec.android.exec.TreeCompressor
 import com.silentexec.android.exec.UiNodeSnapshot
 import org.junit.Assert.assertEquals
@@ -8,6 +9,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TreeCompressorTest {
+
+    @Test
+    fun indexedPlanningAndDispatchShareDepthAndNodeLimits() {
+        val limits = IndexedTreeLimits
+        assertEquals(4, limits.foldDepthAt(0))
+        assertEquals(4, limits.foldDepthAt(36))
+        assertEquals(3, limits.foldDepthAt(37))
+        assertEquals(1, limits.foldDepthAt(39))
+        assertEquals(0, limits.foldDepthAt(40))
+        val boundary = IndexedTreeLimits.Budget()
+        for (depth in 0..limits.MAX_DEPTH) assertTrue(boundary.visit(depth))
+        assertFalse(boundary.incomplete)
+        assertFalse(boundary.visit(limits.MAX_DEPTH + 1))
+        assertTrue(boundary.incomplete)
+        assertFalse(boundary.visit(0))
+        val wide = IndexedTreeLimits.Budget()
+        repeat(limits.MAX_NODES) { assertTrue(wide.visit(1)) }
+        assertFalse(wide.incomplete)
+        assertFalse(wide.visit(1))
+        assertTrue(wide.incomplete)
+    }
+
 
     @Test
     fun compress_foldsChildTextIntoClickableParentAndFormatsCompactLine() {

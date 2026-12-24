@@ -1,6 +1,7 @@
 package com.silentexec.android.core
 
 import android.content.Context
+import android.content.SharedPreferences
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -11,10 +12,11 @@ data class PersistedTaskState(
     val workingMemory: AgentWorkingMemory,
     val stepHistory: List<String> = emptyList(),
     val updatedAtMs: Long = System.currentTimeMillis(),
-    val checkpointId: String? = null
+    val checkpointId: String? = null,
+    val modelFree: Boolean = false
 ) {
     fun isSameCheckpoint(other: PersistedTaskState?): Boolean =
-        if (checkpointId != null) checkpointId == other?.checkpointId else this == other
+        if (checkpointId != null) other != null && checkpointId == other.checkpointId && modelFree == other.modelFree else this == other
 }
 
 /**
@@ -26,6 +28,9 @@ object TaskStateStore {
 
     private const val PREFS_NAME = "silentexec_task_state"
     private const val KEY_ACTIVE_TASK = "active_task_json"
+    // Older builds ignore unknown JSON fields. A model-free goal must never
+    // be visible in their known key, even if the user keeps app data.
+    private const val KEY_LOCAL_TASK_V1 = "active_model_free_task_v1_json"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -35,52 +40,107 @@ object TaskStateStore {
     @Volatile
     private var inMemoryFallback: String? = null
 
+    // SharedPreferences updates its process map before attempting disk I/O.
+    // A migration reporting failure must not become resumable on a later read
+    // of that same in-memory value. Accessed under this object's monitor.
+    private var failedLocalMigrationRaw: String? = null
+
     @Synchronized
     fun save(context: Context?, state: PersistedTaskState) {
         val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return
-        inMemoryFallback = encoded
-        if (context != null) {
-            runCatching {
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_ACTIVE_TASK, encoded)
-                    .apply()
+        if (context == null) {
+            inMemoryFallback = encoded
+            return
+        }
+        // One editor transaction switches slots. Never persist a model-free
+        // checkpoint to the legacy key, even for just one intermediate write.
+        runCatching {
+            val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            if (state.modelFree) {
+                editor.remove(KEY_ACTIVE_TASK).putString(KEY_LOCAL_TASK_V1, encoded)
+            } else {
+                editor.remove(KEY_LOCAL_TASK_V1).putString(KEY_ACTIVE_TASK, encoded)
             }
+            if (editor.commit()) failedLocalMigrationRaw = null
         }
     }
 
+    private fun decode(raw: String?): PersistedTaskState? =
+        raw?.let { runCatching { json.decodeFromString<PersistedTaskState>(it) }.getOrNull() }
+
     @Synchronized
     fun load(context: Context?): PersistedTaskState? {
-        val raw = if (context != null) {
-            runCatching {
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .getString(KEY_ACTIVE_TASK, null)
-            }.getOrNull() ?: inMemoryFallback
-        } else {
-            inMemoryFallback
-        } ?: return null
+        if (context == null) return decode(inMemoryFallback)
+        return runCatching {
+            loadFromPreferences(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+        }.getOrNull()
+    }
 
-        return runCatching { json.decodeFromString<PersistedTaskState>(raw) }.getOrNull()
+    @Synchronized
+    internal fun loadFromPreferences(
+        prefs: SharedPreferences,
+        commitMigration: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): PersistedTaskState? {
+        return runCatching {
+            // Read an atomic snapshot, rather than two independently timed reads.
+            val entries = prefs.all
+            val legacyRaw = entries[KEY_ACTIVE_TASK] as? String
+            val localRaw = entries[KEY_LOCAL_TASK_V1] as? String
+            if (entries.containsKey(KEY_ACTIVE_TASK)) {
+                val legacy = decode(legacyRaw) ?: return null
+                if (legacy.modelFree) {
+                    // An earlier development build may have used the legacy key
+                    // for local-only checkpoints. Migrate without exposing a
+                    // transient dual-slot state. Do not resume on failed migration.
+                    failedLocalMigrationRaw = legacyRaw
+                    val migrated = commitMigration(prefs.edit()
+                        .remove(KEY_ACTIVE_TASK)
+                        .putString(KEY_LOCAL_TASK_V1, legacyRaw))
+                    if (!migrated) return null
+                    failedLocalMigrationRaw = null
+                    return legacy
+                }
+                // An older build may have saved an ordinary checkpoint while
+                // unaware of our slot. It owns the current state; retire the
+                // dormant local-only checkpoint so it cannot later resurrect.
+                if (entries.containsKey(KEY_LOCAL_TASK_V1)) {
+                    if (!prefs.edit().remove(KEY_LOCAL_TASK_V1).commit()) return null
+                    failedLocalMigrationRaw = null
+                }
+                return legacy
+            }
+            if (localRaw != null && localRaw == failedLocalMigrationRaw) return null
+            // A legacy build cannot retire this versioned slot after an old
+            // task is both saved and cleared. Such a data-preserving downgrade
+            // is not a supported recovery path; only explicit offline Resume
+            // may consume a local checkpoint after returning to this build.
+            decode(localRaw)?.takeIf { it.modelFree }
+        }.getOrNull()
     }
 
     /** Only remove the checkpoint the caller owns, not an intervening save. */
     @Synchronized
     fun clearIfCurrent(context: Context?, expected: PersistedTaskState): Boolean {
         if (!expected.isSameCheckpoint(load(context))) return false
-        clear(context)
-        return true
+        return clearStorage(context)
     }
 
     @Synchronized
     fun clear(context: Context?) {
-        inMemoryFallback = null
-        if (context != null) {
-            runCatching {
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .remove(KEY_ACTIVE_TASK)
-                    .apply()
-            }
+        clearStorage(context)
+    }
+
+    private fun clearStorage(context: Context?): Boolean {
+        if (context == null) {
+            inMemoryFallback = null
+            return true
         }
+        return runCatching {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_ACTIVE_TASK)
+                .remove(KEY_LOCAL_TASK_V1)
+                .commit().also { if (it) failedLocalMigrationRaw = null }
+        }.getOrDefault(false)
     }
 }
