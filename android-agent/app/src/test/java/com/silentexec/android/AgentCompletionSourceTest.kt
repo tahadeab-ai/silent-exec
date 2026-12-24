@@ -15,8 +15,14 @@ import com.silentexec.android.exec.CompressedUiElement
 import com.silentexec.android.exec.ScreenObservation
 import com.silentexec.android.exec.ScreenObserver
 import com.silentexec.android.nlp.InferenceEngine
+import com.silentexec.android.nlp.ModelRuntimeEngine
+import com.silentexec.android.nlp.ModelRuntimeType
+import com.silentexec.android.nlp.PromptFormatter
+import com.silentexec.android.nlp.RuntimeCapabilities
+import com.silentexec.android.nlp.RuntimeMessage
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -41,6 +47,74 @@ class AgentCompletionSourceTest {
         agent.run("Inspect the synthetic fixture") { events.add(it) }
         assertTrue(events.last() is AgentTraceEvent.Cancelled)
         assertTrue(events.none { it is AgentTraceEvent.Thinking || it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+    }
+
+    @Test
+    fun completeInvalidJsonCannotStartRepairAfterStopAndRepairStopNeverReportsFailure() {
+        val invalid = """{"unrelated":"complete JSON object without an action"}"""
+        val valid = """{"action":"reply","target":"FIXTURE-REPAIR"}"""
+        assertTrue("Fixture must be complete but invalid action JSON",
+            runCatching { PromptFormatter.parsePlanOrSingleAction(invalid) }.isFailure)
+        val orchestrationThread = Thread.currentThread()
+        for (stopOnCall in listOf(0, 1, 2)) {
+            val calls = AtomicInteger()
+            val cancels = AtomicInteger()
+            val events = mutableListOf<AgentTraceEvent>()
+            var dispatches = 0
+            lateinit var agent: AgentOrchestrator
+            val runtime = object : ModelRuntimeEngine {
+                override val runtimeType = ModelRuntimeType.LITERT_LM
+                override val engineName = "synthetic repair fixture"
+                override val capabilities = RuntimeCapabilities(false, false, true, true)
+                override fun isLoaded() = true
+                override fun activeContextLimit() = 4096
+                override fun modelMaxContext() = 4096
+                override fun loadModel(modelFile: File, threads: Int, contextSize: Int): Result<Unit> =
+                    error("No model load in fixture")
+                override fun generateStream(messages: List<RuntimeMessage>, systemPrompt: String,
+                    temperature: Float, maxTokens: Int, enableThinking: Boolean, onToken: (String) -> Unit,
+                    isCancelled: () -> Boolean): Result<String> = error("No chat stream in fixture")
+                override fun generateActionJson(systemPrompt: String, userPrompt: String,
+                    grammarText: String, maxTokens: Int): Result<String> {
+                    assertNotSame(orchestrationThread, Thread.currentThread())
+                    val call = calls.incrementAndGet()
+                    if (call == stopOnCall) agent.cancel()
+                    // Even a stopped runtime can return complete invalid JSON.
+                    return Result.success(if (stopOnCall == 0 && call == 2) valid else invalid)
+                }
+                override fun cancel() { cancels.incrementAndGet() }
+                override fun unload() = Unit
+            }
+            agent = AgentOrchestrator(
+                settings = AppSettings().apply {
+                    executionMode = ExecutionMode.INTERACTIVE
+                    inferenceSource = InferenceSource.OFFLINE
+                },
+                observer = ScreenObserver { ScreenObservation("fixture", emptyList()) },
+                verifiedPerformer = { _, _ ->
+                    dispatches++
+                    ActionExecutionResult.Success("FIXTURE-REPAIR", verified = true)
+                },
+                runtimeEngine = runtime,
+                maxSteps = 1,
+                settleDelayMs = 0L
+            )
+            agent.run("Inspect the isolated sample and report its result") { events.add(it) }
+
+            if (stopOnCall == 0) {
+                // Control: the ordinary single repair remains functional.
+                assertEquals(2, calls.get())
+                assertEquals(0, cancels.get())
+                assertEquals(1, dispatches)
+                assertEquals("FIXTURE-REPAIR", (events.last() as AgentTraceEvent.Finished).summary)
+            } else {
+                assertEquals("No extra generation after Stop", stopOnCall, calls.get())
+                assertEquals(1, cancels.get())
+                assertEquals(0, dispatches)
+                assertTrue(events.last() is AgentTraceEvent.Cancelled)
+                assertTrue(events.none { it is AgentTraceEvent.Failed || it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+            }
+        }
     }
 
     @Test

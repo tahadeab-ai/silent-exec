@@ -1,5 +1,8 @@
 package com.silentexec.android.ui
 
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.lifecycle.ViewModel
 import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.core.CrashDiagnosticStore
@@ -7,7 +10,11 @@ import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.nlp.LiteRtLmRuntime
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.runAllRuntimeCleanupSteps
+import com.silentexec.android.net.DownloadStatus
+import com.silentexec.android.net.ModelDownloader
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,6 +68,118 @@ class SilentExecSessionViewModel : ViewModel() {
     internal val agentModelWork = AgentModelWork(runtimeOwner::reserve)
     internal val chatModelWork = AgentModelWork(runtimeOwner::reserve)
     var activeChatJob: Job? = null
+    // Downloader controls and the actual blocking worker share this retained
+    // owner. No network worker or callback retains an Activity or view.
+    private var retainedDownloader: ModelDownloader? = null
+    private val activeDownloads = mutableSetOf<String>()
+    private val downloadHandler by lazy { Handler(Looper.getMainLooper()) }
+    internal var modelInventoryRevision = 0L
+
+    internal fun modelDownloader(context: Context): ModelDownloader =
+        retainedDownloader ?: ModelDownloader(context.applicationContext).also { retainedDownloader = it }
+
+    internal fun isDownloadActive(filename: String): Boolean = filename in activeDownloads
+
+    internal fun pauseModelDownload(filename: String) {
+        if (!hasRuntimeAdmission() || !isDownloadActive(filename)) return
+        retainedDownloader?.pause(filename)
+        updateDownloadCard(filename) { it.copy(status = DownloadStatus.PAUSED, speedMBps = 0.0, etaSeconds = 0L) }
+    }
+
+    internal fun cancelModelDownload(filename: String) {
+        if (!hasRuntimeAdmission()) return
+        retainedDownloader?.cancel(filename)
+        // Keep the live card and reservation until the real worker exits.
+        // Cancelling an already paused/failed card can clear its controls.
+        if (!isDownloadActive(filename)) {
+            updateDownloadCard(filename) { it.copy(status = null, errorMessage = null, progressPercent = 0, speedMBps = 0.0, etaSeconds = 0L) }
+        }
+    }
+
+    private fun updateDownloadCard(filename: String, transform: (ModelCardState) -> ModelCardState) {
+        modelInventoryRevision++
+        val idx = uiState.models.indexOfFirst { it.release.filename == filename }
+        if (idx >= 0) uiState.models[idx] = transform(uiState.models[idx])
+    }
+
+    // Caller is the current admitted Activity on main. Callback is permitted
+    // only for legacy, non-pinned auto-activation and must not retain Activity.
+    internal fun startModelDownload(
+        context: Context,
+        model: ModelCardState,
+        onLegacyInstalled: () -> Unit = {}
+    ): Boolean {
+        val downloader = modelDownloader(context)
+        val filename = model.release.filename
+        val pinned = model.release.expectedSha256 != null
+        if (!hasRuntimeAdmission() || activeDownloads.isNotEmpty() ||
+            (pinned && downloader.isPinnedDownloadInProgress(filename))) return false
+        val lease = CompletableDeferred<Unit>()
+        if (!agentModelWork.track(lease)) return false
+        activeDownloads.add(filename)
+        downloader.resume(filename)
+        updateDownloadCard(filename) {
+            it.copy(status = DownloadStatus.DOWNLOADING, progressPercent = 0, speedMBps = 0.0, etaSeconds = 0L, errorMessage = null)
+        }
+        fun finish(result: Result<java.io.File>) {
+            // Posted regardless of admission, including after final retirement.
+            // The worker has returned before releasing its actual reservation.
+            activeDownloads.remove(filename)
+            lease.complete(Unit)
+            if (!hasRuntimeAdmission()) return
+            result.fold(
+                onSuccess = {
+                    updateDownloadCard(filename) {
+                        it.copy(isDownloaded = true, status = null, progressPercent = 100,
+                            speedMBps = 0.0, etaSeconds = 0L, errorMessage = null)
+                    }
+                    if (!pinned && !downloader.isCancelled(filename) && !downloader.isPaused(filename)) onLegacyInstalled()
+                },
+                onFailure = { error ->
+                    updateDownloadCard(filename) {
+                        it.copy(
+                            status = when {
+                                downloader.isCancelled(filename) -> null
+                                downloader.isPaused(filename) -> DownloadStatus.PAUSED
+                                else -> DownloadStatus.ERROR
+                            },
+                            isDownloaded = downloader.isModelDownloaded(filename),
+                            progressPercent = if (downloader.isCancelled(filename)) 0 else it.progressPercent,
+                            speedMBps = 0.0, etaSeconds = 0L,
+                            errorMessage = if (downloader.isCancelled(filename) || downloader.isPaused(filename)) null else error.message
+                        )
+                    }
+                }
+            )
+        }
+        try {
+            thread(name = "gguf-download") {
+                val result = runCatching {
+                    downloader.downloadPreparedModelItemWithState(model.release) { state ->
+                        downloadHandler.post {
+                            if (!hasRuntimeAdmission() || !isDownloadActive(filename) ||
+                                downloader.isCancelled(filename) || downloader.isPaused(filename)) return@post
+                            val percent = if (state.totalBytes > 0) ((state.downloadedBytes * 100) / state.totalBytes).toInt().coerceIn(0, 100) else 0
+                            updateDownloadCard(filename) {
+                                // Only the worker return can publish terminal
+                                // status or release controls/ownership.
+                                it.copy(
+                                    status = if (state.status == DownloadStatus.COMPLETED) DownloadStatus.VERIFYING else state.status,
+                                    progressPercent = percent, speedMBps = state.speedMBps,
+                                    etaSeconds = state.etaSeconds, errorMessage = null
+                                )
+                            }
+                        }
+                    }.getOrThrow()
+                }
+                downloadHandler.post { finish(result) }
+            }
+        } catch (failure: Throwable) {
+            finish(Result.failure(failure))
+        }
+        return true
+    }
+
     // A blocking file move may finish after its Activity is recreated.
     internal var legacyMigrationJob: Job? = null
 
@@ -72,6 +191,8 @@ class SilentExecSessionViewModel : ViewModel() {
             cancelOwnedWork = {
                 // Admission is already closed; current worker leases remain
                 // held until their real return, not just UI cancellation.
+                // No new Activity can acquire while the real transfer drains.
+                activeDownloads.forEach { retainedDownloader?.cancel(it) }
                 val engine = activeEngine
                 activeEngine = null
                 runCatching { activeAgentJob?.cancel() }

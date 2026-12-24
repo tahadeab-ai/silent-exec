@@ -133,8 +133,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var settings: AppSettings
     private lateinit var executor: AndroidActionExecutor
-    private lateinit var modelDownloader: ModelDownloader
-    private val pendingPinnedModelDownloads = mutableSetOf<String>()
+    private val modelDownloader: ModelDownloader get() = sessionVm.modelDownloader(applicationContext)
     private lateinit var appUpdater: AppUpdater
     private lateinit var overlayController: LiveOverlayController
     private val releaseClient = GitHubReleaseClient()
@@ -251,7 +250,6 @@ class MainActivity : AppCompatActivity() {
     }
     internal var legacyMigrationCoordinator: Job? = null
         private set
-    private var modelInventoryRevision = 0L
     private val sessionSaver by lazy {
         DebouncedSessionSaver<List<ChatSession>>(debounceMs = 450L) { snapshot ->
             ChatHistoryStore.saveSessions(applicationContext, snapshot)
@@ -348,7 +346,7 @@ class MainActivity : AppCompatActivity() {
         CrashDiagnosticStore.installUncaughtExceptionHandler(this)
 
         executor = AndroidActionExecutor(this)
-        modelDownloader = ModelDownloader(this)
+        sessionVm.modelDownloader(applicationContext)
         appUpdater = AppUpdater(this, releaseClient)
         overlayController = LiveOverlayController(this)
         voiceController = VoiceController(this, onFinalTranscript = ::acceptVoiceTranscript)
@@ -388,13 +386,9 @@ class MainActivity : AppCompatActivity() {
                     onTestConnection = { testCloudConnection() },
                     onRefreshModels = { refreshModelsList() },
                     onDownloadModel = { model -> startModelDownload(model) },
-                    onPauseModel = { model -> modelDownloader.pause(model.release.filename); updateModelStatus(model.release.filename, DownloadStatus.PAUSED) },
-                    onResumeModel = onResumeModel@{ model ->
-                        if (warnIfRuntimeBusy()) return@onResumeModel
-                        if (model.release.expectedSha256 == null) modelDownloader.resume(model.release.filename)
-                        startModelDownload(model)
-                    },
-                    onCancelModel = { model -> modelDownloader.cancel(model.release.filename); refreshModelsList() },
+                    onPauseModel = { model -> sessionVm.pauseModelDownload(model.release.filename) },
+                    onResumeModel = { model -> startModelDownload(model) },
+                    onCancelModel = { model -> sessionVm.cancelModelDownload(model.release.filename) },
                     onActivateModel = { model -> activateLocalModel(model) },
                     onDeleteModel = { model -> if (!warnIfRuntimeBusy()) { modelDownloader.deleteModel(model.release.filename); refreshModelsList() } },
                     onSetLanguage = { isAr ->
@@ -524,7 +518,7 @@ class MainActivity : AppCompatActivity() {
         handleIncomingIntent(intent)
 
         // Defer disk/asset initialization off the pre-first-frame path onto Dispatchers.IO
-        val startupInventoryRevision = modelInventoryRevision
+        val startupInventoryRevision = sessionVm.modelInventoryRevision
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { SkillRegistry.init(applicationContext) }
             val loaded = ChatHistoryStore.loadSessions(applicationContext)
@@ -549,7 +543,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 uiState.hasCrashLogBanner = hasCrash
                 uiState.diagnosticReportPreview = diagPreview
-                if (startupInventoryRevision == modelInventoryRevision) applyModelsList(localFiles)
+                if (startupInventoryRevision == sessionVm.modelInventoryRevision) applyModelsList(localFiles)
             }
         }
     }
@@ -1249,92 +1243,44 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshModelsList() {
-        modelInventoryRevision++
+        sessionVm.modelInventoryRevision++
         val localFiles = modelDownloader.listDownloadedModels().map { it.name }.toSet()
         applyModelsList(localFiles)
     }
 
     private fun applyModelsList(localFiles: Set<String>) {
         val curated = GitHubReleaseClient.CURATED_EDGE_MODELS
-        uiState.models.clear()
-        for (item in curated) {
-            val downloaded = localFiles.contains(item.filename)
-            val active = settings.inferenceSource == InferenceSource.OFFLINE && settings.activeModelFile == item.filename
-            uiState.models.add(
-                ModelCardState(
-                    release = item,
-                    isDownloaded = downloaded,
-                    isActive = active
-                )
-            )
+        val previous = uiState.models.associateBy { it.release.filename }
+        // Preserve any custom/in-flight card and its controls on recreation,
+        // refresh, and completion of the independent migration worker.
+        val releases = curated + previous.values.map { it.release }
+            .filter { old -> curated.none { it.filename == old.filename } }
+        val refreshed = releases.map { item ->
+            val filename = item.filename
+            val downloaded = localFiles.contains(filename)
+            val active = settings.inferenceSource == InferenceSource.OFFLINE && settings.activeModelFile == filename
+            val old = previous[filename]
+            if (old != null && (sessionVm.isDownloadActive(filename) ||
+                    old.status == DownloadStatus.PAUSED || old.status == DownloadStatus.ERROR)) {
+                old.copy(isDownloaded = downloaded, isActive = active)
+            } else ModelCardState(release = item, isDownloaded = downloaded, isActive = active)
         }
+        uiState.models.clear()
+        uiState.models.addAll(refreshed)
     }
 
     private fun startModelDownload(model: ModelCardState) {
         if (warnIfRuntimeBusy()) return
-        val filename = model.release.filename
-        val pinned = model.release.expectedSha256 != null
-        if (pinned && (modelDownloader.isPinnedDownloadInProgress(filename) ||
-                !pendingPinnedModelDownloads.add(filename))
-        ) return
-        updateModelStatus(filename, DownloadStatus.DOWNLOADING, progress = 0)
-        // A completed download can replace the model file. Do not admit a
-        // new runtime owner until the downloader actually returns.
-        val downloadLease = CompletableDeferred<Unit>()
-        if (!sessionVm.agentModelWork.track(downloadLease)) {
-            if (pinned) pendingPinnedModelDownloads.remove(filename)
-            return
-        }
-        thread(name = "gguf-download") {
-            val res = runCatching { modelDownloader.downloadModelItemWithState(
-                item = model.release,
-                onStateUpdate = { state ->
-                    val pct = if (state.totalBytes > 0) ((state.downloadedBytes * 100) / state.totalBytes).toInt() else 0
-                    postOwned {
-                        updateModelStatus(filename, state.status, pct, state.speedMBps, state.etaSeconds)
-                    }
+        val original = java.lang.ref.WeakReference(this)
+        sessionVm.startModelDownload(applicationContext, model) {
+            // Legacy non-pinned behavior: only the original live Activity
+            // may auto-activate. The retained VM publishes install progress
+            // and terminal state independently of this optional callback.
+            original.get()?.let { activity ->
+                if (activeInstance === activity && !activity.isDestroyed && !activity.isFinishing) {
+                    activity.activateLocalModel(model)
                 }
-            ).getOrThrow() }
-            mainHandler.post {
-                // Completion must run even if the Activity/VM retired.
-                downloadLease.complete(Unit)
-                if (!sessionVm.hasRuntimeAdmission()) return@post
-                if (pinned) pendingPinnedModelDownloads.remove(filename)
-                res.fold(
-                    onSuccess = {
-                        refreshModelsList()
-                        // Verified catalog downloads are installed, not selected. Keep any
-                        // newer Chat/Agent selection until the user explicitly activates this file.
-                        if (!pinned && !isDestroyed && !isFinishing) activateLocalModel(model)
-                    },
-                    onFailure = { e ->
-                        if (pinned && modelDownloader.isCancelled(filename)) {
-                            refreshModelsList()
-                            return@fold
-                        }
-                        val idx = uiState.models.indexOfFirst { it.release.filename == filename }
-                        if (idx >= 0) {
-                            uiState.models[idx] = uiState.models[idx].copy(
-                                status = if (modelDownloader.isPaused(filename)) DownloadStatus.PAUSED else DownloadStatus.ERROR,
-                                errorMessage = e.message
-                            )
-                        }
-                    }
-                )
             }
-        }
-    }
-
-    private fun updateModelStatus(filename: String, status: DownloadStatus, progress: Int = 0, speed: Double = 0.0, etaSeconds: Long = 0L) {
-        val idx = uiState.models.indexOfFirst { it.release.filename == filename }
-        if (idx >= 0) {
-            uiState.models[idx] = uiState.models[idx].copy(
-                status = status,
-                progressPercent = progress,
-                speedMBps = speed,
-                etaSeconds = etaSeconds,
-                errorMessage = null
-            )
         }
     }
 
