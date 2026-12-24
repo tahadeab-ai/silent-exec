@@ -308,6 +308,7 @@ class MainActivity : AppCompatActivity() {
         settings = AppSettings(this)
         settings.applyLocale()
         settings.applyTheme()
+        sessionVm.pendingIncomingDraft.offerInitial(readIncomingDraft(intent))
         if (sessionVm.tryAcquireRuntimeOwner()) {
             initializeOwnedActivity()
         } else {
@@ -515,7 +516,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        handleIncomingIntent(intent)
+        applyIncomingDraft(sessionVm.pendingIncomingDraft.take())
 
         // Defer disk/asset initialization off the pre-first-frame path onto Dispatchers.IO
         val startupInventoryRevision = sessionVm.modelInventoryRevision
@@ -596,8 +597,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (ownedActivityInitialized) handleIncomingIntent(intent)
-        else setIntent(intent)
+        val draft = readIncomingDraft(intent)
+        if (ownedActivityInitialized) applyIncomingDraft(draft)
+        else sessionVm.pendingIncomingDraft.offer(draft)
     }
 
     override fun onStop() {
@@ -628,6 +630,7 @@ class MainActivity : AppCompatActivity() {
             stopAgent(reason)
         }
         if (!isChangingConfigurations) {
+            sessionVm.pendingIncomingDraft.clear()
             chatCancelled?.set(true)
             // Close process admission before clearing the Activity or VM.
             sessionVm.handleActivityDestroy(isChangingConfigurations = false)
@@ -1528,23 +1531,29 @@ class MainActivity : AppCompatActivity() {
         startActivity(intent)
     }
 
-    private fun handleIncomingIntent(intent: Intent?) {
+    private fun readIncomingDraft(intent: Intent?): IncomingDraft? {
         if (intent?.action == ACTION_EXECUTE_COMMAND) {
-            // There was no live Activity to accept the floating command. Open an
-            // editable draft instead of silently dropping or auto-running it.
             val draft = intent.getStringExtra(EXTRA_COMMAND)
             intent.removeExtra(EXTRA_COMMAND)
-            if (!draft.isNullOrBlank() && chatState.composerText.isBlank()) {
-                chatState.composerText = draft
-                if (!isAraReasonChatSelected()) uiState.activeTab = AgentTab.AGENT
-            }
-            return
+            return draft?.takeIf { it.isNotBlank() }?.let { IncomingDraft(it, command = true) }
         }
         val text = intent?.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
             ?: intent?.getStringExtra(Intent.EXTRA_TEXT)
-        if (!text.isNullOrBlank()) {
+        return text?.takeIf { it.isNotBlank() }?.let { IncomingDraft(it, command = false) }
+    }
+
+    private fun applyIncomingDraft(draft: IncomingDraft?) {
+        if (draft == null) return
+        if (draft.command) {
+            // A floating command is an editable draft, never auto-run or
+            // allowed to replace the user's existing draft.
+            if (chatState.composerText.isBlank()) {
+                chatState.composerText = draft.text
+                if (!isAraReasonChatSelected()) uiState.activeTab = AgentTab.AGENT
+            }
+        } else {
             uiState.activeTab = AgentTab.AGENT
-            uiState.composerText = text
+            chatState.composerText = draft.text
         }
     }
 

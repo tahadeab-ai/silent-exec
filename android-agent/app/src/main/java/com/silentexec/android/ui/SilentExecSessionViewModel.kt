@@ -33,6 +33,7 @@ data class DrawerFilterState(
 class SilentExecSessionViewModel : ViewModel() {
     val uiState = AgentUiState()
     val chatState = ChatUiState()
+    internal val pendingIncomingDraft = PendingIncomingDraft()
     val llamaEngine = OnDeviceLlamaEngine()
     val liteRtLmRuntime = LiteRtLmRuntime()
     private val runtimeOwner = SessionRuntimeOwner(SessionProcessRuntime.gate, SessionProcessRuntime.cleanupExecutor)
@@ -222,6 +223,7 @@ class SilentExecSessionViewModel : ViewModel() {
     }
 
     override fun onCleared() {
+        pendingIncomingDraft.clear()
         drawerFilter.close()
         drawerFilterExecutor.shutdownNow()
         super.onCleared()
