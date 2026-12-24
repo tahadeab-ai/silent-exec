@@ -228,6 +228,20 @@ class AgentOrchestrator(
             onEvent(AgentTraceEvent.Failed("Ambiguous deterministic routes; no action dispatched."))
             return
         }
+        // The legacy model-assisted WhatsApp search also forces a literal
+        // name into the search-only field. It must use exactly the same slot
+        // validation as the deterministic route, rather than silently typing
+        // alternatives or other ambiguous phrases rejected by that route.
+        val literalSearchShape = WhatsAppSearchPlanner.hasRequestShape(cleanGoal)
+        val searchName = WhatsAppSearchPlanner.parse(cleanGoal, enabled = true, resumed = false)
+        if (literalSearchShape && searchName == null) {
+            onEvent(AgentTraceEvent.Failed(
+                if (settings.language == "en") "Specify one exact contact name to search in WhatsApp."
+                else "حدّد اسمًا واحدًا واضحًا للبحث عنه في واتساب."
+            ))
+            return
+        }
+
         // Neither deterministic route needs model preparation.
         if (direct == null && deterministicName == null && settings.inferenceSource == InferenceSource.OFFLINE &&
             runtimeEngine?.runtimeType != ModelRuntimeType.LITERT_LM) {
@@ -275,8 +289,6 @@ class AgentOrchestrator(
         // Keep launch-only and compound requests distinct.
         val whatsappOnly = Regex("""(?:[اأ]فتح|شغل|open|launch)\s+(?:ال)?(?:واتس\s*[اأ]ب|whatsapp)[.!؟]?""",
             RegexOption.IGNORE_CASE).matches(cleanGoal)
-        val searchName = Regex("""(?:[اأ]فتح\s+(?:ال)?واتس\s*[اأ]ب\s*و\s*[اإا]بحث\s+عن|open\s+whatsapp\s+and\s+search\s+for)\s+([\p{L}\p{M}]+(?: +[\p{L}\p{M}]+){0,3})""",
-            RegexOption.IGNORE_CASE).matchEntire(cleanGoal)?.groupValues?.get(1)
         var searchTapped = false
         for (step in 1..maxSteps) {
             if (isCancelled) {

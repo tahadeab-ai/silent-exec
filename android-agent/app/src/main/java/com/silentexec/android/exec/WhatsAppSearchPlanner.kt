@@ -30,6 +30,9 @@ internal object WhatsAppSearchPlanner {
     private val searchFields = setOf("com.whatsapp:id/search_src_text", "com.whatsapp:id/search_input",
         "com.whatsapp:id/search_field", "com.whatsapp:id/search_edit_text")
 
+    // Distinguish an invalid literal slot from a different request entirely.
+    internal fun hasRequestShape(goal: String): Boolean = request.matches(goal.trim())
+
     internal fun isSearchButtonId(resourceId: String): Boolean = resourceId in searchButtons
     internal fun isSearchFieldId(resourceId: String): Boolean = resourceId in searchFields
 
