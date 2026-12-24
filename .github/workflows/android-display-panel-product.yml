@@ -135,27 +135,36 @@ jobs:
           adb install --no-streaming "$SMOKE_APK"
           adb install --no-streaming "$SMOKE_TEST_APK"
           app=com.silentexec.android.debug
-          adb shell am force-stop "$app"
-          adb shell pm clear "$app" | grep -Fx Success
-          adb shell settings delete secure enabled_accessibility_services
-          adb logcat -c
-          report="$RUNNER_TEMP/display-panel-product.txt"
-          if ! timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
-            -e displayPanelProductFixture true \
-            -e class 'com.silentexec.android.DisplaySettingsProductFixtureTest#bilingualDisplayPanelRouteUsesActualProductAndFreshEvidence' \
-            "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"; then
-            exit 1
-          fi
-          grep -Fx 'INSTRUMENTATION_STATUS: display_panel_diagnostic=intervention service_notification_timeout=0 original=100' "$report"
-          grep -Fx 'INSTRUMENTATION_STATUS: display_panel_diagnostic=restored service_notification_timeout=100' "$report"
-          grep -Fx 'OK (1 test)' "$report"
-          grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
-          grep -Fx 'INSTRUMENTATION_STATUS: test=bilingualDisplayPanelRouteUsesActualProductAndFreshEvidence' "$report"
-          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then exit 1; fi
-          python3 - "$report" <<'PYTHON'
+          result=0
+          for notification in 100 0; do
+            echo "DISPLAY_PANEL_DIAGNOSTIC_ARM timeout=$notification"
+            adb shell am force-stop "$app"
+            adb shell am force-stop com.android.settings
+            adb shell pm clear "$app" | grep -Fx Success
+            adb shell settings delete secure enabled_accessibility_services
+            adb logcat -c
+            report="$RUNNER_TEMP/display-panel-product-$notification.txt"
+            arm_result=0
+            if ! timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+              -e displayPanelProductFixture true \
+              -e displayPanelNotificationTimeout "$notification" \
+              -e class 'com.silentexec.android.DisplaySettingsProductFixtureTest#bilingualDisplayPanelRouteUsesActualProductAndFreshEvidence' \
+              "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"; then
+              arm_result=1
+            fi
+            if ! python3 - "$report" "$notification" <<'PYTHON'
           import sys
+          lines = open(sys.argv[1]).read().splitlines()
+          timeout = sys.argv[2]
+          required = [
+              f"INSTRUMENTATION_STATUS: display_panel_diagnostic=intervention service_notification_timeout={timeout} original=100",
+              "INSTRUMENTATION_STATUS: display_panel_diagnostic=restored service_notification_timeout=100",
+              "OK (1 test)",
+              "INSTRUMENTATION_CODE: -1",
+              "INSTRUMENTATION_STATUS: test=bilingualDisplayPanelRouteUsesActualProductAndFreshEvidence",
+          ]
           prefix = "INSTRUMENTATION_STATUS: display_panel_product="
-          actual = [line[len(prefix):] for line in open(sys.argv[1]).read().splitlines() if line.startswith(prefix)]
+          actual = [line[len(prefix):] for line in lines if line.startswith(prefix)]
           expected = [
               "service_enabled_after_instrumentation_start",
               "service_bound_in_target_process",
@@ -166,8 +175,18 @@ jobs:
               "actual_general_panel_rejected_by_product_evidence",
               "arabic_product_display_exact_activity_no_model",
           ]
-          assert actual == expected, actual
+          forbidden = any(token in line for line in lines for token in ("FAILURES!!!", "INSTRUMENTATION_FAILED", "Short Msg:"))
+          missing = [line for line in required if line not in lines]
           for mark in actual: print("DISPLAY_PANEL_PRODUCT " + mark)
+          print(f"ARM timeout={timeout} markers={len(actual)} missing={len(missing)} failure={forbidden}")
+          sys.exit(int(bool(missing or forbidden or actual != expected)))
           PYTHON
-          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+            then
+              arm_result=1
+            fi
+            echo "DISPLAY_PANEL_DIAGNOSTIC_ARM_RESULT timeout=$notification exit=$arm_result"
+            if (( arm_result != 0 )); then result=1; fi
+            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          done
           adb shell am force-stop "$app"
+          exit "$result"

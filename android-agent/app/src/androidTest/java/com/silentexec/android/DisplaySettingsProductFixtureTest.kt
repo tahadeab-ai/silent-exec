@@ -38,6 +38,9 @@ class DisplaySettingsProductFixtureTest {
     @Test fun bilingualDisplayPanelRouteUsesActualProductAndFreshEvidence() {
         val inst = InstrumentationRegistry.getInstrumentation()
         assertEquals("true", InstrumentationRegistry.getArguments().getString("displayPanelProductFixture"))
+        val requestedNotificationTimeout = requireNotNull(InstrumentationRegistry.getArguments()
+            .getString("displayPanelNotificationTimeout")).toLong()
+        require(requestedNotificationTimeout == 100L || requestedNotificationTimeout == 0L)
         val context = inst.targetContext
         assertEquals("com.silentexec.android.debug", context.packageName)
         val automation = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
@@ -241,8 +244,10 @@ class DisplaySettingsProductFixtureTest {
                         observedService.displayPanelDiagnosticObserver = null
                         originalNotificationTimeout?.let { original ->
                             val info = observedService.serviceInfo
-                            info.notificationTimeout = original
-                            observedService.serviceInfo = info
+                            if (info.notificationTimeout != original) {
+                                info.notificationTimeout = original
+                                observedService.serviceInfo = info
+                            }
                         }
                     }
                     originalNotificationTimeout?.let { original ->
@@ -282,15 +287,17 @@ class DisplaySettingsProductFixtureTest {
                     appendDiagnostic("$label delivered event=${time - phaseStart.get()} category=" +
                         category(pkg, cls) + " window=$id type=$kind ownerMatch=$exactOwner")
                 }
-                config.notificationTimeout = 0L
-                observedService.serviceInfo = config
+                if (requestedNotificationTimeout != config.notificationTimeout) {
+                    config.notificationTimeout = requestedNotificationTimeout
+                    observedService.serviceInfo = config
+                }
             }
             await("Service notification timeout change not observed") {
                 a11y.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-                    .any { isOurService(it) && it.notificationTimeout == 0L }
+                    .any { isOurService(it) && it.notificationTimeout == requestedNotificationTimeout }
             }
             inst.sendStatus(2, Bundle().apply { putString("display_panel_diagnostic",
-                "intervention service_notification_timeout=0 original=100") })
+                "intervention service_notification_timeout=$requestedNotificationTimeout original=100") })
 
             // Read-only reflection is restricted to the exact test candidate's private
             // evidence fields. Taking its monitor makes the sample internally consistent.
