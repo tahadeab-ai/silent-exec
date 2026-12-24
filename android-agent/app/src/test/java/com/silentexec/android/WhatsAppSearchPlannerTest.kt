@@ -45,9 +45,20 @@ class WhatsAppSearchPlannerTest {
         }
     }
 
+    @Test fun conjunctionPrefixedCommandsCannotBecomeLiteralNames() {
+        val field = node(8, "com.whatsapp:id/search_src_text", editable = true)
+        for (verb in listOf("وافتح", "وأفتح", "واضغط", "وإضغط", "واتصل", "وأرسل", "وإرسل", "واحذف", "وابحث", "وَأَفْتَح", "وَاضْغَط", "و ارسل", "then call")) {
+            val name = "أحمد $verb"
+            for (prefix in listOf("Open WhatsApp and search for", "افتح واتساب وابحث عن")) {
+                assertNull(name, Planner.parse("$prefix $name", true, false))
+            }
+            assertTrue(name, Planner.plan(name, Planner.Phase.ENTER_QUERY, obs(listOf(field))) is Planner.Decision.Stop)
+        }
+    }
+
     @Test fun validMultiwordNamesPreserveSpellingMarksAndSpacing() {
         val field = node(8, "com.whatsapp:id/search_src_text", editable = true)
-        for (name in listOf("Nora Mina", "Nora  Mina", "No\u0301ra Mina", "نُور سلمى", "نُور  سلمى")) {
+        for (name in listOf("Nora Mina", "Nora  Mina", "No\u0301ra Mina", "نُور سلمى", "نُور  سلمى", "وليد", "وِسام", "وائل علي", "وسام وليد")) {
             assertEquals(name, Planner.parse("Open WhatsApp and search for $name", true, false))
             assertEquals(name, Planner.parse("افتح واتساب وابحث عن $name", true, false))
             val type = advance(Planner.plan(name, Planner.Phase.ENTER_QUERY, obs(listOf(field))))

@@ -112,6 +112,8 @@ class LlamaCppRuntime(
 
     override fun isLoaded(): Boolean = llamaEngine.isLoaded()
 
+    internal fun ensureAgentContext4K(): Boolean = llamaEngine.ensureAgentContext4K()
+
     override fun activeContextLimit(): Int {
         val active = if (OnDeviceLlamaEngine.isNativeLoaded && llamaEngine.isLoaded()) {
             runCatching { llamaEngine.nativeGetActiveCtx() }.getOrDefault(0)

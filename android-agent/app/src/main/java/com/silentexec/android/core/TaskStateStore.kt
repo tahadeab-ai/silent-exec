@@ -41,9 +41,11 @@ object TaskStateStore {
     private var inMemoryFallback: String? = null
 
     // SharedPreferences updates its process map before attempting disk I/O.
-    // A migration reporting failure must not become resumable on a later read
-    // of that same in-memory value. Accessed under this object's monitor.
-    private var failedLocalMigrationRaw: String? = null
+    // A migration or model-free save reporting failure must not become resumable on a later read
+    // of that same in-memory value. Conservatively fence the local slot until
+    // successful persistence: a failed replacement can leave either old or
+    // new value in the process map. Accessed under this object's monitor.
+    private var failedLocalPersistence = false
 
     @Synchronized
     fun save(context: Context?, state: PersistedTaskState) {
@@ -52,16 +54,37 @@ object TaskStateStore {
             inMemoryFallback = encoded
             return
         }
-        // One editor transaction switches slots. Never persist a model-free
-        // checkpoint to the legacy key, even for just one intermediate write.
         runCatching {
-            val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            if (state.modelFree) {
+            saveEncoded(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), state.modelFree, encoded) { it.commit() }
+        }
+    }
+
+    @Synchronized
+    internal fun saveToPreferences(
+        prefs: SharedPreferences,
+        state: PersistedTaskState,
+        commitSave: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ) {
+        val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return
+        saveEncoded(prefs, state.modelFree, encoded, commitSave)
+    }
+
+    // Caller owns this object's monitor. One transaction switches slots.
+    private fun saveEncoded(
+        prefs: SharedPreferences, modelFree: Boolean, encoded: String,
+        commitSave: (SharedPreferences.Editor) -> Boolean
+    ) {
+        // A failed save may update the process map even if disk I/O fails or
+        // throws. Fence the local slot before the transaction.
+        if (modelFree) failedLocalPersistence = true
+        runCatching {
+            val editor = prefs.edit()
+            if (modelFree) {
                 editor.remove(KEY_ACTIVE_TASK).putString(KEY_LOCAL_TASK_V1, encoded)
             } else {
                 editor.remove(KEY_LOCAL_TASK_V1).putString(KEY_ACTIVE_TASK, encoded)
             }
-            if (editor.commit()) failedLocalMigrationRaw = null
+            if (commitSave(editor)) failedLocalPersistence = false
         }
     }
 
@@ -92,12 +115,12 @@ object TaskStateStore {
                     // An earlier development build may have used the legacy key
                     // for local-only checkpoints. Migrate without exposing a
                     // transient dual-slot state. Do not resume on failed migration.
-                    failedLocalMigrationRaw = legacyRaw
+                    failedLocalPersistence = true
                     val migrated = commitMigration(prefs.edit()
                         .remove(KEY_ACTIVE_TASK)
                         .putString(KEY_LOCAL_TASK_V1, legacyRaw))
                     if (!migrated) return null
-                    failedLocalMigrationRaw = null
+                    failedLocalPersistence = false
                     return legacy
                 }
                 // An older build may have saved an ordinary checkpoint while
@@ -105,11 +128,11 @@ object TaskStateStore {
                 // dormant local-only checkpoint so it cannot later resurrect.
                 if (entries.containsKey(KEY_LOCAL_TASK_V1)) {
                     if (!prefs.edit().remove(KEY_LOCAL_TASK_V1).commit()) return null
-                    failedLocalMigrationRaw = null
+                    failedLocalPersistence = false
                 }
                 return legacy
             }
-            if (localRaw != null && localRaw == failedLocalMigrationRaw) return null
+            if (localRaw != null && failedLocalPersistence) return null
             // A legacy build cannot retire this versioned slot after an old
             // task is both saved and cleared. Such a data-preserving downgrade
             // is not a supported recovery path; only explicit offline Resume
@@ -140,7 +163,7 @@ object TaskStateStore {
                 .edit()
                 .remove(KEY_ACTIVE_TASK)
                 .remove(KEY_LOCAL_TASK_V1)
-                .commit().also { if (it) failedLocalMigrationRaw = null }
+                .commit().also { if (it) failedLocalPersistence = false }
         }.getOrDefault(false)
     }
 }

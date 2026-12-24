@@ -133,7 +133,26 @@ class WarmGgufSwitchFixtureTest {
             val (chatReloadCtx, _) = runtime.reloadContextConfig(chatCtx, KvCacheQuant.Q8_0).getOrThrow()
             assertEquals(runtime.getActiveContextSize(), chatReloadCtx)
             assertEquals(chatCtx, runtime.getActiveContextSize())
-            runtime.ensureAgentContext4K()
+            // A failed native cap reload must stop the Agent before observation
+            // or generation, even while the old larger native model survives.
+            val largerGeneration = runtime.nativeGetLoadedModelGeneration(a.absolutePath)
+            runtime.setModelFile(missing, 2)
+            val rejected = mutableListOf<AgentTraceEvent>()
+            AgentOrchestrator(
+                settings = AppSettings().apply { inferenceSource = InferenceSource.OFFLINE },
+                runtimeEngine = LlamaCppRuntime(runtime),
+                observer = ScreenObserver { error("Agent observed without a verified context") },
+                customDecider = { error("Agent generated without a verified context") }
+            ).run("Synthetic model-dependent action") { rejected.add(it) }
+            assertTrue(rejected.first() is AgentTraceEvent.Started)
+            assertTrue(rejected.last() is AgentTraceEvent.Failed)
+            assertEquals(2, rejected.size)
+            assertTrue(runtime.isLoadedFor(a))
+            assertEquals(chatCtx, runtime.nativeGetActiveCtx())
+            assertEquals(largerGeneration, runtime.nativeGetLoadedModelGeneration(a.absolutePath))
+            runtime.setModelFile(a, 2)
+            assertTrue(runtime.restoreChatContextAfterAgent())
+            assertTrue(runtime.ensureAgentContext4K())
             assertTrue(runtime.isLoadedFor(a))
             assertEquals(4096, runtime.getActiveContextSize())
             assertEquals(chatCtx, runtime.configuredContextSize)
@@ -666,6 +685,7 @@ class WarmGgufSwitchFixtureTest {
             } finally {
                 agentRelease.countDown()
             }
+            assertTrue(runtime.restoreChatContextAfterAgent())
 
             // A later owner samples a new epoch; old cancellation is not sticky.
             runtime.beforeGenerationForTest = null

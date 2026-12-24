@@ -208,6 +208,9 @@ class OnDeviceLlamaEngine(
     private var savedChatContextBeforeAgent: Int? = null
 
     @Volatile
+    private var agentContextAdmissionConfirmed = false
+
+    @Volatile
     private var cachedModelKvMeta: GgufKvMetadata? = null
 
     @Volatile
@@ -346,6 +349,13 @@ class OnDeviceLlamaEngine(
     ): ByteArray {
         requireAgentCompatibleModel()
         ensureGenerationActive(epoch, isCancelled)
+        // A caller that entered the temporary Agent context policy must not
+        // generate after failed admission or a lazy reload into a larger context.
+        if (savedChatContextBeforeAgent != null) {
+            check(agentContextAdmissionConfirmed && (readVerifiedNativeContext()?.let { it in 1..4096 } == true)) {
+                "Agent context could not be verified"
+            }
+        }
         if (BuildConfig.DEBUG) beforeGenerationForTest?.invoke()
         val result = nativeGenerateJsonAtEpoch(prompt, grammar, maxTokens, epoch)
         ensureGenerationActive(epoch, isCancelled)
@@ -502,28 +512,57 @@ class OnDeviceLlamaEngine(
         safeCtx to warning
     }
 
-    /**
-     * Temporarily switches runtime `activeRuntimeCtx` to 4096 for fast Agent execution
-     * without overwriting the user's saved `configuredContextSize`.
+    /** Temporarily cap the Agent's native context without replacing Chat's request.
+     *  A planned (unloaded) cap is not an admitted native runtime.
      */
+    fun ensureAgentContext4K(): Boolean = ensureAgentContext4K(
+        loaded = ::isLoaded,
+        readNativeContext = ::readVerifiedNativeContext,
+        reloadAt4K = { file ->
+            loadModelLocked(file, configuredThreads, 4096, configuredKvQuant, updateContextRequest = false)
+        }
+    )
+
+    private fun readVerifiedNativeContext(): Int? =
+        if (isNativeLoaded && isLoaded()) runCatching { nativeGetActiveCtx() }.getOrNull()?.takeIf { it > 0 }
+        else null
+
     @Synchronized
-    fun ensureAgentContext4K() {
-        check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
+    internal fun ensureAgentContext4K(
+        loaded: () -> Boolean,
+        readNativeContext: () -> Int?,
+        reloadAt4K: (File) -> Boolean
+    ): Boolean {
+        agentContextAdmissionConfirmed = false
+        if (terminalClosure.started || releaseUncertain) return false
         if (savedChatContextBeforeAgent == null) {
             savedChatContextBeforeAgent = configuredContextSize
         }
-        if (activeRuntimeCtx > 4096) {
-            activeRuntimeCtx = 4096
+        fun fail(): Boolean {
+            CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Agent context admission unavailable; Chat restore pending")
+            return false
         }
-        if (isLoaded() && getActiveContextSize() > 4096) {
-            val activeFile = configuredModelFile
-            if (activeFile != null) {
-                runCatching {
-                    loadModelLocked(activeFile, configuredThreads, 4096, configuredKvQuant, updateContextRequest = false)
-                }
-            }
+        fun actual(): Int? = runCatching {
+            if (loaded()) readNativeContext()?.takeIf { it > 0 } else null
+        }.getOrNull()
+        if (!runCatching { loaded() }.getOrDefault(false)) {
+            // Preserve the temporary planned size for headless/no-runtime
+            // policy callers, but never offer admission without native proof.
+            activeRuntimeCtx = minOf(activeRuntimeCtx, 4096)
+            return fail()
         }
-        CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Runtime n_ctx=${getActiveContextSize()} (saved=${configuredContextSize})")
+        val current = actual() ?: return fail()
+        activeRuntimeCtx = current
+        if (current > 4096) {
+            val file = configuredModelFile ?: return fail()
+            val reloaded = runCatching { reloadAt4K(file) }.getOrDefault(false)
+            val verified = actual()
+            if (verified != null) activeRuntimeCtx = verified
+            if (!reloaded || verified == null || verified > 4096) return fail()
+        }
+        agentContextAdmissionConfirmed = true
+        CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Runtime n_ctx=$activeRuntimeCtx (saved=$configuredContextSize)")
+        return true
     }
 
     /**
@@ -540,6 +579,7 @@ class OnDeviceLlamaEngine(
         val result = restore(targetChatCtx, configuredKvQuant)
         if (result.isSuccess) {
             savedChatContextBeforeAgent = null
+            agentContextAdmissionConfirmed = false
             return true
         }
         CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Chat context restore pending")
