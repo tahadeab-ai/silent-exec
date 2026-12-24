@@ -223,7 +223,8 @@ jobs:
             service_enabled_after_instrumentation_start service_bound_in_target_process \
             english_compound_preview_without_model english_compound_missing_exact_package_without_model \
             arabic_compound_preview_without_model arabic_compound_missing_exact_package_without_model \
-            legacy_migration_waits_for_retained_owner legacy_migration_recovered_after_owner_drain
+            recreated_chat_releases_owned_partial_reply legacy_migration_waits_for_retained_owner \
+            legacy_migration_recovered_after_owner_drain legacy_inventory_refreshed_by_successor_after_cancelled_move
           # The disposable Google APIs image may include YouTube. Test only
           # its unavailable state without opening or contacting a third-party app.
           if adb shell pm path com.google.android.youtube | grep -q '^package:'; then
