@@ -3,8 +3,13 @@ package com.silentexec.android
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.ViewModelProvider
 import com.silentexec.android.ui.MainActivity
+import com.silentexec.android.ui.AgentTab
+import com.silentexec.android.ui.ChatSession
+import com.silentexec.android.ui.ChatMessage
+import com.silentexec.android.ui.ChatRole
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import kotlinx.coroutines.CompletableDeferred
 import androidx.test.platform.app.InstrumentationRegistry
@@ -16,6 +21,7 @@ import com.silentexec.android.ui.awaitLocalModelPreparation
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineStart
@@ -260,6 +266,7 @@ class WarmGgufSwitchFixtureTest {
                 nextVm.onClearedHookForTest = { cleanedNext.countDown() }
             }
             evidence("actual_gguf_unloaded_before_replacement_admission")
+            verifyDrawerLatestQuery(nextVm, evidence)
 
             // The replacement owns a fresh model instance; require genuine JNI load.
             try {
@@ -289,6 +296,133 @@ class WarmGgufSwitchFixtureTest {
             }
             worker.shutdown()
             assertTrue("Fixture worker must terminate", worker.awaitTermination(45, TimeUnit.SECONDS))
+        }
+    }
+
+    // Exercise the real Compose drawer of the already-admitted replacement
+    // Activity. Holding its actual worker makes stale publication deterministic.
+    private fun verifyDrawerLatestQuery(vm: SilentExecSessionViewModel, evidence: (String) -> Unit) {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val packageName = inst.targetContext.packageName
+        fun nodes(): List<AccessibilityNodeInfo> {
+            val root = inst.uiAutomation.rootInActiveWindow ?: return emptyList()
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            val found = mutableListOf<AccessibilityNodeInfo>()
+            queue.add(root)
+            while (queue.isNotEmpty()) {
+                val node = queue.removeFirst()
+                if (node.packageName?.toString() == packageName && node.isVisibleToUser) found.add(node)
+                for (index in 0 until node.childCount) node.getChild(index)?.let(queue::add)
+            }
+            return found
+        }
+        fun await(label: String, predicate: () -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + 8_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                if (predicate()) return
+                SystemClock.sleep(100)
+            }
+            throw AssertionError("Drawer fixture: " + label)
+        }
+        fun visible(label: String): Boolean = nodes().any {
+            it.text?.toString()?.contains(label) == true || it.contentDescription?.toString()?.contains(label) == true
+        }
+        fun edit(previous: String, value: String) {
+            var editable: AccessibilityNodeInfo? = null
+            await("editable search: " + previous) {
+                val visibleNodes = nodes()
+                editable = visibleNodes.firstOrNull {
+                    it.text?.toString() == previous || it.contentDescription?.toString() == previous
+                }?.let { generateSequence(it) { node -> node.parent }.firstOrNull { node -> node.isEditable } }
+                    ?: if (previous == "Search chats...") visibleNodes.filter {
+                        it.isEditable && it.text.isNullOrEmpty()
+                    }.singleOrNull() else null
+                editable != null
+            }
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+            }
+            assertTrue("Search text edit was rejected",
+                checkNotNull(editable).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+        }
+        val alpha = ChatSession(id = "drawer-fixture-a", title = "Fixture Alpha",
+            messages = listOf(ChatMessage(role = ChatRole.USER, content = "alpha-token")))
+        val beta = ChatSession(id = "drawer-fixture-b", title = "Fixture Beta",
+            messages = listOf(ChatMessage(role = ChatRole.USER, content = "beta-token")))
+        val release = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        // Reflection isolates the real queue without adding a production-only
+        // test switch or invoking the filter API in place of user input.
+        val executor = SilentExecSessionViewModel::class.java.getDeclaredField("drawerFilterExecutor")
+            .apply { isAccessible = true }.get(vm) as ExecutorService
+        var original = emptyList<ChatSession>()
+        try {
+            inst.runOnMainSync {
+                original = vm.chatState.sessions.toList()
+                vm.uiState.isArabic = false
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.chatState.isAgentMode = false
+                vm.chatState.sessions.clear()
+                vm.chatState.sessions.addAll(listOf(alpha, beta))
+            }
+            var menu: AccessibilityNodeInfo? = null
+            await("history control") {
+                menu = nodes().firstOrNull {
+                    it.contentDescription?.toString() == "Chat History" && it.isClickable && it.isEnabled
+                }
+                menu != null
+            }
+            assertTrue(checkNotNull(menu).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            await("both unfiltered rows") { visible(alpha.title) && visible(beta.title) }
+            executor.execute {
+                entered.countDown()
+                check(release.await(35, TimeUnit.SECONDS))
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            edit("Search chats...", "alpha-token")
+            await("nonempty query queued through the actual drawer") {
+                val result = vm.drawerFilterState.value
+                result.query == "alpha-token" && result.matches == null &&
+                    visible("Searching chats…") && !visible(alpha.title) && !visible(beta.title)
+            }
+            edit("alpha-token", "")
+            await("cleared query immediately restores current rows") {
+                val result = vm.drawerFilterState.value
+                result.query.isEmpty() && result.matches == listOf(alpha, beta) &&
+                    visible(alpha.title) && visible(beta.title)
+            }
+            release.countDown()
+            executor.submit(Runnable {}).get(5, TimeUnit.SECONDS)
+            await("stale queued work did not overwrite cleared result") {
+                vm.drawerFilterState.value.matches == listOf(alpha, beta) &&
+                    visible(alpha.title) && visible(beta.title)
+            }
+            evidence("drawer_clear_invalidates_real_worker")
+            edit("Search chats...", "beta-token")
+            await("body-only query returned beta row") {
+                vm.drawerFilterState.value.matches == listOf(beta) &&
+                    visible(beta.title) && !visible(alpha.title)
+            }
+            // Keep id/title/timestamp unchanged: the old metadata-keyed UI
+            // cached stale body matches for this exact kind of replacement.
+            val revisedAlpha = alpha.copy(messages = alpha.messages.map { it.copy(content = "beta-token") })
+            val revisedBeta = beta.copy(messages = beta.messages.map { it.copy(content = "removed-token") })
+            inst.runOnMainSync {
+                vm.chatState.sessions[0] = revisedAlpha
+                vm.chatState.sessions[1] = revisedBeta
+            }
+            await("latest immutable body snapshot returned only alpha row") {
+                vm.drawerFilterState.value.matches == listOf(revisedAlpha) &&
+                    visible(alpha.title) && !visible(beta.title)
+            }
+            evidence("drawer_message_only_snapshot_updates_actual_rows")
+        } finally {
+            release.countDown()
+            inst.runOnMainSync {
+                vm.chatState.sessions.clear()
+                vm.chatState.sessions.addAll(original)
+            }
         }
     }
 

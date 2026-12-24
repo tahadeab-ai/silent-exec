@@ -301,6 +301,8 @@ class MainActivity : AppCompatActivity() {
                 SilentExecApp(
                     state = uiState,
                     chatState = chatState,
+                    drawerFilterState = sessionVm.drawerFilterState,
+                    onUpdateDrawerSessions = sessionVm::updateDrawerSessions,
                     onOpenAccessibility = { openAccessibilitySettings() },
                     onOpenOverlay = { openOverlaySettings() },
                     onSendGoal = { goal ->
@@ -2276,6 +2278,8 @@ class MainActivity : AppCompatActivity() {
 private fun SilentExecApp(
     state: AgentUiState,
     chatState: ChatUiState,
+    drawerFilterState: kotlinx.coroutines.flow.StateFlow<DrawerFilterState>,
+    onUpdateDrawerSessions: (List<ChatSession>, String) -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenOverlay: () -> Unit,
     onSendGoal: (String) -> Boolean,
@@ -2408,6 +2412,8 @@ private fun SilentExecApp(
                 ChatScreen(
                     agentState = state,
                     chatState = chatState,
+                    drawerFilterState = drawerFilterState,
+                    onUpdateDrawerSessions = onUpdateDrawerSessions,
                     onOpenEngineSwitcher = { state.showEngineSwitcherSheet = true },
                     onSendMessage = onSendChatMessage,
                     onStopStreaming = onStopChatStreaming,

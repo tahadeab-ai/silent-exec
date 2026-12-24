@@ -13,6 +13,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.Executors
 
+data class DrawerFilterState(
+    val source: List<ChatSession> = emptyList(),
+    val query: String = "",
+    val matches: List<ChatSession>? = null
+)
+
 /**
  * Retains session state and model instances across Activity recreation.
  * Activity-owned agent jobs stop on recreation and are not automatically replayed.
@@ -30,25 +36,24 @@ class SilentExecSessionViewModel : ViewModel() {
     private val _agentStateFlow = MutableStateFlow(uiState)
     val agentStateFlow: StateFlow<AgentUiState> = _agentStateFlow.asStateFlow()
 
-    private val _filteredDrawerSessions = MutableStateFlow<List<ChatSession>>(emptyList())
-    val filteredDrawerSessions: StateFlow<List<ChatSession>> = _filteredDrawerSessions.asStateFlow()
+    private val _drawerFilterState = MutableStateFlow(DrawerFilterState())
+    val drawerFilterState: StateFlow<DrawerFilterState> = _drawerFilterState.asStateFlow()
     private val drawerFilterExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "drawer-filter").apply { isDaemon = true }
     }
 
+    private val drawerFilter = LatestQueryFilter<ChatSession>(
+        executor = drawerFilterExecutor,
+        matches = { session, query ->
+            session.title.lowercase().contains(query) ||
+                session.messages.any { it.content.lowercase().contains(query) }
+        },
+        publish = { _drawerFilterState.value = _drawerFilterState.value.copy(matches = it) },
+        onSubmitted = { sessions, query -> _drawerFilterState.value = DrawerFilterState(sessions, query) }
+    )
+
     fun updateDrawerSessions(sessions: List<ChatSession>, query: String) {
-        val snapshot = sessions.toList()
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) {
-            _filteredDrawerSessions.value = snapshot
-            return
-        }
-        drawerFilterExecutor.execute {
-            _filteredDrawerSessions.value = snapshot.filter {
-                it.title.lowercase().contains(q) ||
-                    it.messages.any { m -> m.content.lowercase().contains(q) }
-            }
-        }
+        drawerFilter.submit(sessions, query)
     }
 
     var activeEngine: AgentOrchestrator? = null
@@ -94,6 +99,8 @@ class SilentExecSessionViewModel : ViewModel() {
     }
 
     override fun onCleared() {
+        drawerFilter.close()
+        drawerFilterExecutor.shutdownNow()
         super.onCleared()
         handleActivityDestroy(isChangingConfigurations = false)
     }
