@@ -1,8 +1,8 @@
-name: Display Settings product Fast Path emulator
+name: Display Settings scoped event delivery emulator
 
 on:
   push:
-    branches: [test/android-display-panel-product]
+    branches: [test/android-display-panel-delivery-fix]
 
 permissions:
   contents: read
@@ -164,6 +164,7 @@ jobs:
               "current_panel_without_new_event_rejected",
               "actual_general_panel_rejected_by_product_evidence",
               "arabic_product_display_exact_activity_no_model",
+              "delivery_policy_restored_after_interrupt",
           ]
           assert actual == expected, actual
           for mark in actual: print("DISPLAY_PANEL_PRODUCT " + mark)

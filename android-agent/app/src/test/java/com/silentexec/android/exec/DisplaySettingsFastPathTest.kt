@@ -66,6 +66,82 @@ class DisplaySettingsFastPathTest {
         assertFalse(gate.matches(next, pkg, 8, 4003))
     }
 
+    @Test fun onlyCertifiedOwnOverlayWithSameActiveAppMayPreserveProof() {
+        val gate = DisplaySettingsEvidence()
+        val ticket = checkNotNull(gate.arm(setOf(displayClass), 100))
+        assertTrue(gate.markDispatched(ticket, 101))
+        // Certified overlay alone is never proof.
+        gate.record("com.silentexec.android", "Overlay", 19, 102, 8)
+        assertFalse(gate.matches(ticket, pkg, 8, 102))
+        gate.record(pkg, displayClass, 8, 103)
+        gate.record("com.silentexec.android", "Overlay", 19, 104, 8)
+        assertTrue(gate.matches(ticket, pkg, 8, 105))
+        // A stale overlay cannot replace identity; an unknown overlay or a true
+        // app transition still invalidates, irrespective of its package.
+        gate.record("com.silentexec.android", "Overlay", 19, 102, 9)
+        assertTrue(gate.matches(ticket, pkg, 8, 105))
+        gate.record("com.silentexec.android", "Overlay", 19, 106)
+        assertFalse(gate.matches(ticket, pkg, 8, 106))
+        gate.record(pkg, displayClass, 8, 107)
+        gate.record("com.silentexec.android", "Overlay", 19, 108, 9)
+        assertFalse(gate.matches(ticket, pkg, 8, 108))
+        gate.record(pkg, displayClass, 8, 109)
+        gate.record("com.silentexec.android", "MainActivity", 10, 110)
+        assertFalse(gate.matches(ticket, pkg, 8, 110))
+        gate.record(pkg, displayClass, 8, 111)
+        gate.record(pkg, generalClass, 8, 112)
+        assertFalse(gate.matches(ticket, pkg, 8, 112))
+    }
+
+    @Test fun deliveryLeaseRequiresReadbackAndRejectsStaleCleanup() {
+        var observed: Long? = 100L
+        val writes = mutableListOf<Long>()
+        val gate = DisplaySettingsDeliveryLease<Any>({ observed }, { writes.add(it); true })
+        val first = Any()
+        val next = Any()
+        assertTrue(gate.reserve(first))
+        assertFalse(gate.ready(first))
+        assertFalse(gate.reserve(next))
+        observed = 0L
+        assertTrue(gate.ready(first))
+        assertFalse(gate.restore(first))
+        assertTrue(gate.pendingRestore(first))
+        assertFalse(gate.ready(first))
+        assertFalse(gate.reserve(next))
+        observed = 100L
+        assertTrue(gate.restore(first))
+        assertTrue(gate.reserve(next))
+        observed = 0L
+        val previousWrites = writes.toList()
+        assertTrue(gate.restore(first))
+        assertEquals(previousWrites, writes)
+        assertTrue(gate.ready(next))
+        assertFalse(gate.restore(next))
+        observed = 100L
+        assertTrue(gate.restore(next))
+        assertNull(gate.current())
+    }
+
+    @Test fun failedAcquisitionCannotAdoptUnexpectedZeroAndRestoresCapturedPolicy() {
+        var observed: Long? = null
+        val writes = mutableListOf<Long>()
+        val gate = DisplaySettingsDeliveryLease<Any>({ observed }, {
+            writes.add(it)
+            if (it == 0L) { observed = 0L; false }
+            else { observed = 100L; true }
+        })
+        val ticket = Any()
+        assertFalse(gate.reserve(ticket))
+        observed = 0L
+        assertFalse(gate.reserve(ticket))
+        assertTrue(writes.isEmpty())
+        observed = 100L
+        assertFalse(gate.reserve(ticket))
+        assertEquals(listOf(0L, 100L), writes)
+        assertNull(gate.current())
+        assertEquals(100L, observed)
+    }
+
     @Test fun samePackageNeverShortCircuitsAndFailureNeverFallsBack() {
         for (verified in listOf(true, false)) {
             val events = mutableListOf<AgentTraceEvent>()

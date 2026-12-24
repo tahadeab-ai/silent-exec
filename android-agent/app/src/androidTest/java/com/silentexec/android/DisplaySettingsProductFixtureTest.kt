@@ -191,6 +191,11 @@ class DisplaySettingsProductFixtureTest {
             val display = resolve(Settings.ACTION_DISPLAY_SETTINGS)
             assertTrue(general.activityClasses.intersect(display.activityClasses).isEmpty())
 
+            fun awaitPolicy(expected: Long) = await("Service notification timeout not $expected") {
+                a11y.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                    .any { isOurService(it) && it.notificationTimeout == expected }
+            }
+            awaitPolicy(100L)
             // Independent UiAutomation observes actual Activity events. The product
             // accessibility service separately verifies its own request ticket.
             fun verifyActivity(target: Target, dispatch: () -> Unit) {
@@ -216,11 +221,13 @@ class DisplaySettingsProductFixtureTest {
 
             runGoal(english, false, ExecutionMode.DRY_RUN, AgentCompletionSource.LAUNCH_PREVIEW)
             assertEquals(context.packageName, foreground())
+            awaitPolicy(100L)
             mark("product_preview_no_launch_no_model")
 
             verifyActivity(display) {
                 runGoal(english, false, ExecutionMode.INTERACTIVE, AgentCompletionSource.APP_VISIBLE)
             }
+            awaitPolicy(100L)
             mark("english_product_display_exact_activity_no_model")
 
             // A new ticket cannot borrow the previous actual display event,
@@ -228,14 +235,19 @@ class DisplaySettingsProductFixtureTest {
             val service = checkNotNull(SilentExecAccessibilityService.get())
             val staleTicket = checkNotNull(service.beginDisplaySettingsLaunch(display.activityClasses))
             try {
+                await("Delivery lease not ready") { service.isDisplaySettingsDeliveryReady(staleTicket) }
+                awaitPolicy(0L)
                 assertFalse(service.verifyDisplaySettingsLaunch(staleTicket))
                 mark("current_panel_without_new_event_rejected")
             } finally {
                 service.endDisplaySettingsLaunch(staleTicket)
             }
+            awaitPolicy(100L)
             backToHost()
             val wrongTicket = checkNotNull(service.beginDisplaySettingsLaunch(display.activityClasses))
             try {
+                await("Delivery lease not ready") { service.isDisplaySettingsDeliveryReady(wrongTicket) }
+                awaitPolicy(0L)
                 verifyActivity(general) {
                     inst.runOnMainSync {
                         assertTrue(service.markDisplaySettingsDispatch(wrongTicket))
@@ -249,13 +261,27 @@ class DisplaySettingsProductFixtureTest {
             } finally {
                 service.endDisplaySettingsLaunch(wrongTicket)
             }
+            awaitPolicy(100L)
             backToHost()
 
             verifyActivity(display) {
                 runGoal(arabic, true, ExecutionMode.INTERACTIVE, AgentCompletionSource.APP_VISIBLE)
             }
             assertNull(net.activeNetwork)
+            awaitPolicy(100L)
             mark("arabic_product_display_exact_activity_no_model")
+
+            // Real lease acquisition and the service interruption callback,
+            // not a claim about user pressing Stop. No launch or proof.
+            val interrupted = checkNotNull(service.beginDisplaySettingsLaunch(display.activityClasses))
+            await("Delivery lease not ready") { service.isDisplaySettingsDeliveryReady(interrupted) }
+            awaitPolicy(0L)
+            inst.runOnMainSync { service.onInterrupt() }
+            awaitPolicy(100L)
+            assertFalse(service.markDisplaySettingsDispatch(interrupted))
+            assertFalse(service.verifyDisplaySettingsLaunch(interrupted))
+            service.endDisplaySettingsLaunch(interrupted)
+            mark("delivery_policy_restored_after_interrupt")
         } finally {
             try {
                 if (serviceModified) {
