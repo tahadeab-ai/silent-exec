@@ -37,7 +37,16 @@ jobs:
           done
           cd "$model"
           printf '%s  %s\n' 818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7 ggml-tiny-q5_1.bin 422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898 ggml-base-q5_1.bin | sha256sum -c -
-      - name: Verify six public clips and compare Tiny and Base (not a phone benchmark)
+      - name: Verify locked validation rows and compare Tiny and Base offline (not a phone benchmark)
         shell: bash
         run: |
-          python3 scripts/whisper_bilingual_cpu_smoke.py "$RUNNER_TEMP/whisper-build/bin/whisper-cli" "$RUNNER_TEMP/whisper-models" "$RUNNER_TEMP/whisper-qa"
+          workspace="$(mktemp -d "$RUNNER_TEMP/whisper-validation.XXXXXX")"
+          folder="$workspace/fixtures"
+          trap 'rm -rf -- "$workspace"' EXIT
+          python3 scripts/whisper_bilingual_validation.py prepare "$folder"
+          host_netns="$(readlink /proc/self/ns/net)"
+          # Fresh network namespace; drop privileges before starting inference.
+          # Failure to isolate is a hard failure, never a networked fallback.
+          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            python3 scripts/whisper_bilingual_validation.py evaluate "$RUNNER_TEMP/whisper-build/bin/whisper-cli" \
+            "$RUNNER_TEMP/whisper-models" "$folder" --host-netns "$host_netns"
