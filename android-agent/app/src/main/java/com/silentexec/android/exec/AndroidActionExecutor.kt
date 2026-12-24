@@ -231,7 +231,10 @@ class AndroidActionExecutor(
             if (SilentExecAccessibilityService.get() !== service) {
                 return ActionExecutionResult.VerificationFailed("Accessibility service changed before launch")
             }
-            // One explicit dispatch, with a freshly armed request identity.
+            // One explicit dispatch. Events at/before this timestamp are never proof.
+            if (!service.markDisplaySettingsDispatch(ticket)) {
+                return ActionExecutionResult.VerificationFailed("Display settings dispatch admission expired")
+            }
             if (cancelled()) return ActionExecutionResult.Blocked("Task cancelled")
             ctx.startActivity(display.intent)
             val deadline = ticket.armedAt + DisplaySettingsEvidence.MAX_REQUEST_MS

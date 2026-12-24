@@ -11,6 +11,7 @@ internal class DisplaySettingsEvidence {
     private var active: Ticket? = null
     private var proof: Proof? = null
     private var lastEventTime = 0L
+    private var dispatchedAt: Long? = null
 
     @Synchronized
     fun arm(activityClasses: Set<String>, now: Long): Ticket? {
@@ -20,13 +21,26 @@ internal class DisplaySettingsEvidence {
             active = it
             proof = null
             lastEventTime = now
+            dispatchedAt = null
         }
+    }
+
+    /** The ticket may be armed earlier, but only a real dispatch boundary admits events. */
+    @Synchronized
+    fun markDispatched(ticket: Ticket, now: Long): Boolean {
+        if (active !== ticket || dispatchedAt != null || now < ticket.armedAt ||
+            now - ticket.armedAt > MAX_REQUEST_MS) return false
+        proof = null
+        dispatchedAt = now
+        lastEventTime = now
+        return true
     }
 
     @Synchronized
     fun record(packageName: String, activityClass: String, windowId: Int, eventTime: Long) {
         val ticket = active ?: return
-        if (eventTime < ticket.armedAt || eventTime < lastEventTime) return
+        val boundary = dispatchedAt ?: return
+        if (eventTime <= boundary || eventTime < lastEventTime) return
         if (packageName == PACKAGE && activityClass in ticket.activityClasses && windowId >= 0) {
             proof = Proof(activityClass, windowId, eventTime)
             lastEventTime = eventTime
@@ -42,9 +56,10 @@ internal class DisplaySettingsEvidence {
     @Synchronized
     fun matches(ticket: Ticket, activePackage: String, activeWindowId: Int, now: Long): Boolean {
         if (active !== ticket || activePackage != PACKAGE || activeWindowId < 0) return false
+        val boundary = dispatchedAt ?: return false
         val current = proof ?: return false
         return current.activityClass in ticket.activityClasses && current.windowId == activeWindowId &&
-            current.eventTime >= ticket.armedAt && current.eventTime <= now &&
+            current.eventTime > boundary && current.eventTime <= now &&
             now - ticket.armedAt <= MAX_REQUEST_MS
     }
 
@@ -58,6 +73,7 @@ internal class DisplaySettingsEvidence {
         active = null
         proof = null
         lastEventTime = 0L
+        dispatchedAt = null
     }
 
     companion object {
