@@ -249,7 +249,17 @@ class AgentOrchestrator(
         // Neither deterministic route needs model preparation.
         if (direct == null && deterministicName == null && settings.inferenceSource == InferenceSource.OFFLINE &&
             runtimeEngine?.runtimeType != ModelRuntimeType.LITERT_LM) {
-            llamaEngine?.ensureAgentContext4K()
+            val admitted = runCatching {
+                if (runtimeEngine is LlamaCppRuntime) runtimeEngine.ensureAgentContext4K()
+                else llamaEngine?.ensureAgentContext4K() ?: true
+            }.getOrDefault(false)
+            if (!admitted) {
+                onEvent(if (isCancelled || Thread.currentThread().isInterrupted) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
+                    if (settings.language == "en") "Local Agent context could not be verified. Reduce context or close other apps."
+                    else "تعذّر التحقق من سياق الوكيل المحلي. خفّض حجم السياق أو أغلق التطبيقات الأخرى."
+                ))
+                return
+            }
         }
 
         var ownedCheckpoint = resumedCheckpoint

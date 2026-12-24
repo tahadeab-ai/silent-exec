@@ -23,7 +23,13 @@ internal object WhatsAppSearchPlanner {
     )
     private val ambiguousWords = setOf(
         "and", "then", "send", "message", "call", "open", "click", "delete", "search", "or", "either", "versus",
-        "و", "ثم", "أو", "او", "وارسل", "وأرسل", "ارسل", "أرسل", "اتصل", "واتصل", "افتح", "أفتح", "احذف", "أحذف", "اضغط", "وابحث"
+        "و", "ثم", "أو", "او"
+    )
+    // Exact Arabic commands, also rejected when joined to the single conjunction و.
+    // Do not strip و from arbitrary names: وليد and وسام remain literal names.
+    private val ambiguousArabicCommands = setOf(
+        "ارسل", "أرسل", "إرسل", "اتصل", "إتصل", "أتصل", "أفتح", "افتح", "إفتح",
+        "احذف", "أحذف", "إحذف", "اضغط", "أضغط", "إضغط", "ابحث", "أبحث", "إبحث"
     )
     private val combiningMarks = Regex("""\p{M}+""")
     private val searchButtons = setOf("com.whatsapp:id/menuitem_search", "com.whatsapp:id/search_button")
@@ -48,7 +54,9 @@ internal object WhatsAppSearchPlanner {
         // Ignore combining marks only while checking the denylist; the exact
         // captured name (including marks and spacing) remains the search query.
         if (name.length > 80 || name.split(' ').filter(String::isNotBlank).any {
-                combiningMarks.replace(it.lowercase(Locale.ROOT), "") in ambiguousWords
+                val word = combiningMarks.replace(it.lowercase(Locale.ROOT), "")
+                word in ambiguousWords || word in ambiguousArabicCommands ||
+                    (word.startsWith("و") && word.substring(1) in ambiguousArabicCommands)
             }) return null
         return name
     }

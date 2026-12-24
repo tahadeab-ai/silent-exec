@@ -112,8 +112,38 @@ class SearchAdmissionFixtureTest {
             assertTrue(prefs.contains(localKey))
             assertNull("A failed migration must stay blocked in the process", TaskStateStore.load(context))
             assertFalse(TaskStateStore.clearIfCurrent(context, local))
+            val replacement = local.copy(goal = "Synthetic replacement", checkpointId = "local-replacement")
+            // A failed replacement before the memory write must not resurrect A.
+            TaskStateStore.saveToPreferences(prefs, replacement) { false }
+            assertNull("Failed pre-write save must retain the local fence", TaskStateStore.load(context))
+            // The same replacement can enter SharedPreferences' process map
+            // even though commit reports failure. That B is also quarantined.
+            TaskStateStore.saveToPreferences(prefs, replacement) { editor ->
+                assertTrue(editor.commit())
+                false
+            }
+            assertEquals(replacement, schema.decodeFromString<PersistedTaskState>(checkNotNull(prefs.getString(localKey, null))))
+            assertNull("Failed replacement must not become resumable", TaskStateStore.load(context))
+            assertFalse(TaskStateStore.clearIfCurrent(context, replacement))
+            TaskStateStore.saveToPreferences(prefs, local) { editor ->
+                assertTrue(editor.commit())
+                throw IllegalStateException("Synthetic persistence failure")
+            }
+            assertNull("Throwing commit must retain the local fence", TaskStateStore.load(context))
+            TaskStateStore.save(context, replacement)
+            assertEquals("An explicit successful save restores resumability", replacement, TaskStateStore.load(context))
+            assertTrue(TaskStateStore.clearIfCurrent(context, replacement))
+            assertNull(TaskStateStore.load(context))
+            // Successful ordinary save deliberately retires the local fence.
+            TaskStateStore.saveToPreferences(prefs, replacement) { editor ->
+                assertTrue(editor.commit())
+                false
+            }
+            assertNull(TaskStateStore.load(context))
+            TaskStateStore.save(context, ordinary)
+            assertEquals(ordinary, TaskStateStore.load(context))
             TaskStateStore.save(context, local)
-            assertEquals("An explicit successful save restores resumability", local, TaskStateStore.load(context))
+            assertEquals(local, TaskStateStore.load(context))
             assertTrue(TaskStateStore.clearIfCurrent(context, local))
             assertNull(TaskStateStore.load(context))
         } finally {
