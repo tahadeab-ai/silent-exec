@@ -224,6 +224,9 @@ class LiteRtLmRuntime(
     private var activeModelStamp: GgufFileStamp? = null
 
     @Volatile
+    private var initializedBackendConfiguration: LiteRtBackendConfigurationObservation? = null
+
+    @Volatile
     private var loadedContextSize: Int = 4096
 
     @Volatile
@@ -242,6 +245,10 @@ class LiteRtLmRuntime(
             !terminalClosure.started && !releaseUncertain
     }
 
+    /** Successful SDK configuration, not proof of physical accelerator use. */
+    internal fun backendConfigurationObservation(): LiteRtBackendConfigurationObservation? =
+        synchronized(lock) { initializedBackendConfiguration.takeIf { isLoaded() } }
+
     override fun activeContextLimit(): Int = loadedContextSize
     override fun modelMaxContext(): Int = loadedContextSize
 
@@ -256,27 +263,23 @@ class LiteRtLmRuntime(
 
         runBlocking(dispatcher) {
             synchronized(lock) {
-                val selectedBackend = if (preferGpu) Backend.GPU() else Backend.CPU()
-                val initialized = try {
-                    val cfg = EngineConfig(
-                        modelPath = modelFile.absolutePath,
-                        backend = selectedBackend
-                    )
-                    initializeEngine(cfg)
-                } catch (gpuErr: Throwable) {
-                    if (preferGpu && !releaseUncertain) {
-                        CrashDiagnosticStore.recordEvent(
-                            "LITERTLM",
-                            "GPU backend init failed (${gpuErr.message}), falling back to CPU"
-                        )
-                        val cpuCfg = EngineConfig(
-                            modelPath = modelFile.absolutePath,
-                            backend = Backend.CPU()
-                        )
-                        initializeEngine(cpuCfg)
-                    } else {
-                        throw gpuErr
+                val requested = if (preferGpu) LiteRtBackendConfiguration.GPU else LiteRtBackendConfiguration.CPU
+                // Construct the requested SDK backend before the retry boundary,
+                // as in the original runtime; only actual initialization can retry.
+                val requestedBackend = if (preferGpu) Backend.GPU() else Backend.CPU()
+                var initializedConfiguration = requested
+                val initialized = initializeLiteRtBackendConfiguration(
+                    requested = requested,
+                    canFallback = { !releaseUncertain },
+                    onFallback = {
+                        CrashDiagnosticStore.recordEvent("LITERTLM", "GPU configuration initialization failed; trying CPU")
+                        initializedConfiguration = LiteRtBackendConfiguration.CPU
                     }
+                ) { configuration ->
+                    initializeEngine(EngineConfig(
+                        modelPath = modelFile.absolutePath,
+                        backend = if (configuration == requested) requestedBackend else Backend.CPU()
+                    ))
                 }
                 if (!isLiteRtModelMatch(modelFile, requestedStamp)) {
                     runCatching { initialized.close() }.onFailure { releaseUncertain = true }
@@ -284,7 +287,15 @@ class LiteRtLmRuntime(
                 }
                 activeModelStamp = requestedStamp
                 engine = initialized
-                CrashDiagnosticStore.recordEvent("LITERTLM", "Loaded ${modelFile.name}")
+                // The accepted engine is owned before allocating its observation.
+                val observation = LiteRtBackendConfigurationObservation(requested, initializedConfiguration)
+                initializedBackendConfiguration = observation
+                with(observation) {
+                    CrashDiagnosticStore.recordEvent(
+                        "LITERTLM",
+                        "configuration requested=${this.requested} initialized=${this.initialized} fallback=${this.fellBack} hardwareExecution=unverified"
+                    )
+                }
             }
         }
     }
@@ -403,6 +414,7 @@ class LiteRtLmRuntime(
         val eng = engine
         engine = null
         activeModelStamp = null
+        initializedBackendConfiguration = null
         try {
             runAllRuntimeCleanupSteps(
                 { closeConversationSafely() },
