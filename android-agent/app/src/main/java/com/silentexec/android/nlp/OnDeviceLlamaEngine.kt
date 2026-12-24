@@ -292,8 +292,13 @@ class OnDeviceLlamaEngine(
             field = value
         }
 
-    private fun beginGeneration(isCancelled: () -> Boolean): Long {
-        check(isNativeLoaded) { "Local native library unavailable" }
+    private fun beginGeneration(isCancelled: () -> Boolean, preserveLoadDiagnostics: Boolean = true): Long {
+        if (!isNativeLoaded) {
+            // Preserve the existing closed/missing-model/native-library diagnostics.
+            // isLoaded() is false here and ensureLoadedBlocking() cannot enter JNI.
+            if (preserveLoadDiagnostics) ensureLoadedBlocking()
+            error("المكتبة الأصلية للنموذج غير محملة")
+        }
         val epoch = nativeGetCancellationEpoch()
         // Capture first, then check the caller's Stop predicate. If Stop
         // follows this check, JNI rejects the now-stale epoch.
@@ -776,8 +781,8 @@ class OnDeviceLlamaEngine(
         isCancelled: () -> Boolean
     ): Result<ActionCommand> {
         return runCatching {
-            val epoch = beginGeneration(isCancelled)
             requireAgentCompatibleModel()
+            val epoch = beginGeneration(isCancelled)
             ensureLoadedBlocking()
             checkAvailableRamOrThrow()
 
@@ -864,8 +869,8 @@ class OnDeviceLlamaEngine(
         isCancelled: () -> Boolean
     ): Result<String> {
         return runCatching {
-            val epoch = beginGeneration(isCancelled)
             requireAgentCompatibleModel()
+            val epoch = beginGeneration(isCancelled)
             ensureLoadedBlocking()
             checkAvailableRamOrThrow()
 
@@ -928,9 +933,11 @@ class OnDeviceLlamaEngine(
     ): Result<String> {
         return runCatching {
             check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
-            val epoch = beginGeneration(isCancelled)
+            if (expectedModelPath != null) {
+                check(expectedModelGeneration > 0) { "The local chat model changed. Retry the message." }
+            }
+            val epoch = beginGeneration(isCancelled, preserveLoadDiagnostics = expectedModelPath == null)
             if (expectedModelPath == null) ensureLoadedBlocking()
-            else check(expectedModelGeneration > 0) { "The local chat model changed. Retry the message." }
             checkAvailableRamOrThrow()
 
             val effectiveMaxTokens = resolveChatMaxTokens(maxTokens)
