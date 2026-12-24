@@ -430,12 +430,18 @@ class LiteRtLmRuntime(
         {
             isClosing.set(true)
             cancelRequested = true
-            runBlocking(dispatcher) {
-                synchronized(lock) {
-                    releaseEngineResources()
-                    check(!releaseUncertain) { "Prior LiteRT-LM release was uncertain" }
+            // The owner has drained every worker. If no resource was ever
+            // created (or reusable unload already released it), there is no
+            // backend call to dispatch. Still close the owning executor and
+            // fail closed if any earlier release was uncertain.
+            if (engine != null || conversation != null) {
+                runBlocking(dispatcher) {
+                    synchronized(lock) {
+                        releaseEngineResources()
+                    }
                 }
             }
+            check(!releaseUncertain) { "Prior LiteRT-LM release was uncertain" }
         },
         { closeRuntimeDispatcherAfterDrain(dispatcher, executor) }
     )
