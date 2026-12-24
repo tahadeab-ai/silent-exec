@@ -13,9 +13,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 enum class KvCacheQuant(val modeId: Int, val label: String, val bytesPerElem: Double) {
@@ -628,14 +626,10 @@ class OnDeviceLlamaEngine(
         if (!isNativeLoaded) {
             throw IllegalStateException("المكتبة الأصلية للنموذج غير محملة")
         }
-        val latch = CountDownLatch(1)
-        var loadResult: Result<Unit> = Result.failure(IllegalStateException("انتهت مهلة تحميل النموذج"))
-        loadModelAsync(activeFile, configuredThreads) { res ->
-            loadResult = res
-            latch.countDown()
-        }
-        latch.await(60, TimeUnit.SECONDS)
-        loadResult.getOrThrow()
+        // The inference caller already owns a background worker. A nested
+        // async loader could survive its 60-second waiter and mutate native
+        // state after the inference owner was considered drained.
+        loadModelOnCurrentWorker(activeFile, configuredThreads).getOrThrow()
     }
 
     /**

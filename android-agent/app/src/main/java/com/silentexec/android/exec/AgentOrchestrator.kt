@@ -149,7 +149,15 @@ class AgentOrchestrator(
 
     fun cancel() {
         synchronized(checkpointLock) { isCancelled = true }
-        llamaEngine?.cancel()
+        cancelInference()
+    }
+
+    private fun cancelInference() {
+        // Runtime cancellation is cooperative. Never interrupt a synchronous
+        // caller waiting on a native dispatcher: its native work may outlive it.
+        val runtime = runtimeEngine
+        if (runtime != null) runCatching { runtime.cancel() }
+        else runCatching { llamaEngine?.cancel() }
     }
 
     fun run(
@@ -166,7 +174,10 @@ class AgentOrchestrator(
         try {
             runWithWorker(cleanGoal, inferenceWorker, onEvent)
         } finally {
-            inferenceWorker.shutdownNow()
+            // A timed-out Future can be cancelled while its native work is
+            // still executing. Keep the outer Agent job (and runtime lease)
+            // alive until this worker has really returned. This runs on IO.
+            drainAgentInferenceWorker(inferenceWorker)
         }
     }
 
@@ -1026,9 +1037,14 @@ class AgentOrchestrator(
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
-            llamaEngine?.cancel()
-            future.cancel(true)
+            cancelInference()
+            future.cancel(false)
             throw IllegalStateException("Step timed out after ${timeoutMs / 1000}s")
+        } catch (interrupted: InterruptedException) {
+            cancelInference()
+            future.cancel(false)
+            Thread.currentThread().interrupt()
+            throw interrupted
         }
     }
 

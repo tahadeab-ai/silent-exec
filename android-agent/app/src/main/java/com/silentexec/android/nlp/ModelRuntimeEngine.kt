@@ -128,14 +128,11 @@ class LlamaCppRuntime(
 
     override fun loadModel(modelFile: File, threads: Int, contextSize: Int): Result<Unit> {
         llamaEngine.configuredContextSize = contextSize
-        var outcome: Result<Unit> = Result.failure(IllegalStateException("Load did not complete"))
-        val latch = java.util.concurrent.CountDownLatch(1)
-        llamaEngine.loadModelAsync(modelFile, threads) { res ->
-            outcome = res
-            latch.countDown()
-        }
-        latch.await()
-        return outcome
+        val validationError = llamaEngine.validateModelFile(modelFile)
+        if (validationError != null) return Result.failure(IllegalStateException(validationError))
+        if (llamaEngine.isLoadedFor(modelFile)) return Result.success(Unit)
+        // The synchronous runtime API is already invoked by an owning worker.
+        return llamaEngine.loadModelOnCurrentWorker(modelFile, threads)
     }
 
     override fun generateStream(
