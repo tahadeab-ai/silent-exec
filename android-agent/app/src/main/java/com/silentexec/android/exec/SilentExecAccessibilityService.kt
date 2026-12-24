@@ -113,7 +113,12 @@ class SilentExecAccessibilityService : AccessibilityService() {
         runCatching {
             super.onServiceConnected()
             instance = WeakReference(this)
-            synchronized(this) { deliveryServiceEnded = false }
+            synchronized(this) {
+                deliveryServiceEnded = false
+                // A reconnect cannot carry a previous window proof. Restore only
+                // this instance's captured policy, never an arbitrary default.
+                displayDelivery.current()?.let { pending -> endDisplaySettingsLaunch(pending) }
+            }
         }
     }
 
@@ -156,8 +161,13 @@ class SilentExecAccessibilityService : AccessibilityService() {
     }
 
     @Synchronized private fun finishDisplayDeliveryService() {
-        displayDelivery.current()?.let { endDisplaySettingsLaunch(it) }
+        displayDelivery.current()?.let {
+            if (!endDisplaySettingsLaunch(it)) {
+                Log.w("SilentExec", "Display delivery policy restoration unconfirmed at service teardown")
+            }
+        }
         deliveryServiceEnded = true
+        retryingDisplayRestore = null
         displayDeliveryHandler.removeCallbacksAndMessages(null)
         displaySettingsEvidence.clear()
     }
