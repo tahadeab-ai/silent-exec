@@ -46,14 +46,14 @@ class TerminalRuntimeClosureTest {
         // retirement requires the process-owner Android integration fixture.
         val gguf = OnDeviceLlamaEngine()
         val liteRt = LiteRtLmRuntime()
-        assertTrue(gguf.closeAfterOwnerDrain().isSuccess)
-        assertTrue(liteRt.closeAfterOwnerDrain().isSuccess)
+        gguf.closeAfterOwnerDrain().getOrThrow()
+        liteRt.closeAfterOwnerDrain().getOrThrow()
         assertFalse(gguf.isLoaded())
         assertFalse(liteRt.isLoaded())
         assertTrue(gguf.loadModelOnCurrentWorker(File("retired-fixture.gguf")).isFailure)
         assertTrue(gguf.reloadContextConfig(4096, KvCacheQuant.Q8_0).isFailure)
         assertTrue(liteRt.loadModel(File("retired-fixture.litertlm"), 1, 4096).isFailure)
-        assertTrue(gguf.closeAfterOwnerDrain().isSuccess)
-        assertTrue(liteRt.closeAfterOwnerDrain().isSuccess)
+        gguf.closeAfterOwnerDrain().getOrThrow()
+        liteRt.closeAfterOwnerDrain().getOrThrow()
     }
 }
