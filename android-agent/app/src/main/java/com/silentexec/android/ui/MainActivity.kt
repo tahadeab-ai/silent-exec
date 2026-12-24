@@ -623,6 +623,11 @@ class MainActivity : AppCompatActivity() {
             stopOwnedChatStreaming()
             sessionSaver.flushNow()
         }
+        // Even an already-retired/non-current Activity owns this private
+        // publication slot. Close it without mutating the replacement VM.
+        activeChatCompletion?.discard()
+        activeChatCompletion = null
+        chatCompletionDispatchForTest = null
         if (ownedActivityInitialized && isChangingConfigurations && activeEngine != null) {
             val reason = if (uiState.isArabic) "أُوقفت المهمة عند إعادة إنشاء الشاشة. راجع ما تم قبل إعادة المحاولة."
                 else "Task stopped when the screen was recreated. Review the completed steps before retrying."
