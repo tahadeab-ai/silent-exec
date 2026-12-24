@@ -24,19 +24,24 @@ jobs:
           test "$(git -C whisper-src rev-parse HEAD)" = 2eeeba56e9edd762b4b38467bab96c2517163158
           grep -Fxq "MIT License" whisper-src/LICENSE
           cmake -S whisper-src -B "$RUNNER_TEMP/whisper-build" -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DGGML_CUDA=OFF -DGGML_NATIVE=OFF
-          cmake --build "$RUNNER_TEMP/whisper-build" --target whisper-cli --parallel 4
+          cmake --build "$RUNNER_TEMP/whisper-build" --target whisper-cli whisper-vad-speech-segments --parallel 4
           test -x "$RUNNER_TEMP/whisper-build/bin/whisper-cli"
-      - name: Download only verified multilingual Small Q5_1
+          test -x "$RUNNER_TEMP/whisper-build/bin/whisper-vad-speech-segments"
+      - name: Download verified multilingual Small Q5_1 and Silero VAD
         shell: bash
         run: |
           model="$RUNNER_TEMP/whisper-models"
           mkdir -p "$model"
           curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 240 --max-filesize 250000000 \
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-small-q5_1.bin" -o "$model/ggml-small-q5_1.bin"
+          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 1000000 \
+            "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin" -o "$model/ggml-silero-v5.1.2.bin"
           cd "$model"
           test "$(stat -c %s ggml-small-q5_1.bin)" = 190085487
           printf '%s  %s\n' ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb ggml-small-q5_1.bin | sha256sum -c -
-      - name: Verify locked validation rows and evaluate Small only offline (not a phone benchmark)
+          test "$(stat -c %s ggml-silero-v5.1.2.bin)" = 885098
+          printf '%s  %s\n' 29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf ggml-silero-v5.1.2.bin | sha256sum -c -
+      - name: Verify locked cohort and evaluate the VAD gate with two Small probes offline
         shell: bash
         run: |
           workspace="$(mktemp -d "$RUNNER_TEMP/whisper-validation.XXXXXX")"
@@ -47,5 +52,5 @@ jobs:
           # Fresh network namespace; drop privileges before starting inference.
           # Failure to isolate is a hard failure, never a networked fallback.
           sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
-            python3 scripts/whisper_bilingual_validation.py evaluate "$RUNNER_TEMP/whisper-build/bin/whisper-cli" \
-            "$RUNNER_TEMP/whisper-models" "$folder" --host-netns "$host_netns" --small-only
+            python3 scripts/whisper_vad_locked_gate.py "$RUNNER_TEMP/whisper-build/bin/whisper-vad-speech-segments" "$RUNNER_TEMP/whisper-build/bin/whisper-cli" \
+            "$RUNNER_TEMP/whisper-models" "$folder" --host-netns "$host_netns"
