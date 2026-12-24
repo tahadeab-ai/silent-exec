@@ -500,6 +500,9 @@ class MainActivity : AppCompatActivity() {
             stopAgent(reason)
         }
         super.onDestroy()
+        // This executor belongs to this Activity, not its retained ViewModel.
+        // Let existing requests/leases drain; never interrupt native waiters.
+        modelLoadExecutor.shutdown()
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -740,7 +743,7 @@ class MainActivity : AppCompatActivity() {
         )
         activeAgentJob?.cancel()
         val usesLocalModel = !usesDeterministic && settings.inferenceSource == InferenceSource.OFFLINE
-        val agentJob = lifecycleScope.launch(Dispatchers.IO) {
+        val agentJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             var agentStarted = false
             var preparation = LocalModelPreparation.READY
             val reportUnavailable = {
@@ -787,8 +790,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        // Register the actual outer worker before it can reserve preparation
+        // or begin inference on Dispatchers.IO.
         sessionVm.agentModelWork.track(agentJob)
         activeAgentJob = agentJob
+        agentJob.start()
         return true
     }
 

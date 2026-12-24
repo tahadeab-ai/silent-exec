@@ -87,8 +87,10 @@ private suspend fun awaitSubmittedLoad(executor: ExecutorService, load: () -> Bo
                 }
                 continuation.resume(ready)
             }
-            // Cancels the wait and best-effort interrupts the worker, not a promise about native code.
-            continuation.invokeOnCancellation { task.cancel(true) }
+            // Cancel the queued request/wait, not a running native-dispatch
+            // waiter. Interrupting runBlocking can return before the native
+            // operation on its dispatcher has actually finished.
+            continuation.invokeOnCancellation { task.cancel(false) }
         } catch (_: RejectedExecutionException) {
             continuation.resume(false)
         }

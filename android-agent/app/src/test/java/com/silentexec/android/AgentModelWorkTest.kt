@@ -238,4 +238,40 @@ class AgentModelWorkTest {
         }
     }
 
+
+    @Test
+    fun timedOutPreparationNeverInterruptsRunningNativeDispatcherWaiter() = runBlocking {
+        val work = AgentModelWork()
+        val executor = Executors.newSingleThreadExecutor()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val interrupted = java.util.concurrent.atomic.AtomicBoolean(false)
+        try {
+            val request = async(start = CoroutineStart.UNDISPATCHED) {
+                awaitTrackedLocalModelPreparation(executor, work, timeoutMs = 1000) {
+                    entered.countDown()
+                    try {
+                        // A native dispatcher waiter can return prematurely
+                        // when interrupted, even if its native call is alive.
+                        release.await()
+                    } catch (_: InterruptedException) {
+                        interrupted.set(true)
+                    }
+                    true
+                }
+            }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            assertEquals(LocalModelPreparation.TIMED_OUT, request.await())
+            assertFalse(interrupted.get())
+            assertTrue(work.hasOutstandingWork())
+            release.countDown()
+            executor.submit {}.get(3, TimeUnit.SECONDS)
+            assertFalse(interrupted.get())
+            assertFalse(work.hasOutstandingWork())
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
 }
