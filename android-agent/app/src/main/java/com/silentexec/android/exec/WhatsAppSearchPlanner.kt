@@ -22,9 +22,10 @@ internal object WhatsAppSearchPlanner {
         RegexOption.IGNORE_CASE
     )
     private val ambiguousWords = setOf(
-        "and", "then", "send", "message", "call", "open", "click", "delete", "search",
-        "و", "ثم", "وارسل", "وأرسل", "ارسل", "أرسل", "اتصل", "واتصل", "افتح", "أفتح", "احذف", "أحذف", "اضغط", "وابحث"
+        "and", "then", "send", "message", "call", "open", "click", "delete", "search", "or", "either", "versus",
+        "و", "ثم", "أو", "او", "وارسل", "وأرسل", "ارسل", "أرسل", "اتصل", "واتصل", "افتح", "أفتح", "احذف", "أحذف", "اضغط", "وابحث"
     )
+    private val combiningMarks = Regex("""\p{M}+""")
     private val searchButtons = setOf("com.whatsapp:id/menuitem_search", "com.whatsapp:id/search_button")
     private val searchFields = setOf("com.whatsapp:id/search_src_text", "com.whatsapp:id/search_input",
         "com.whatsapp:id/search_field", "com.whatsapp:id/search_edit_text")
@@ -41,7 +42,11 @@ internal object WhatsAppSearchPlanner {
     fun parse(goal: String, enabled: Boolean, resumed: Boolean): String? {
         if (!enabled || resumed) return null
         val name = request.matchEntire(goal.trim())?.groupValues?.get(1) ?: return null
-        if (name.length > 80 || name.split(' ').filter(String::isNotBlank).any { it.lowercase(Locale.ROOT) in ambiguousWords }) return null
+        // Ignore combining marks only while checking the denylist; the exact
+        // captured name (including marks and spacing) remains the search query.
+        if (name.length > 80 || name.split(' ').filter(String::isNotBlank).any {
+                combiningMarks.replace(it.lowercase(Locale.ROOT), "") in ambiguousWords
+            }) return null
         return name
     }
 

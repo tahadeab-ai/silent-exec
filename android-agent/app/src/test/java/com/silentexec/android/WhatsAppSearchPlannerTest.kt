@@ -32,6 +32,30 @@ class WhatsAppSearchPlannerTest {
         assertNull(Planner.parse("Open WhatsApp and search for Ahmad",false,false))
         assertNull(Planner.parse("Open WhatsApp and search for Ahmad",true,true))
     }
+    @Test fun explicitAlternativesFallThroughAndCannotBypassParsing() {
+        val field = node(8, "com.whatsapp:id/search_src_text", editable = true)
+        val alternatives = listOf(
+            "Nora or Mina", "Nora OR Mina", "either Nora Mina", "Nora versus Mina",
+            "نور أو سلمى", "نور او سلمى", "نور أَوْ سلمى", "نور ا\u0654و سلمى"
+        )
+        for (name in alternatives) {
+            assertNull(name, Planner.parse("Open WhatsApp and search for $name", true, false))
+            assertNull(name, Planner.parse("افتح واتساب وابحث عن $name", true, false))
+            assertTrue(name, Planner.plan(name, Planner.Phase.ENTER_QUERY, obs(listOf(field))) is Planner.Decision.Stop)
+        }
+    }
+
+    @Test fun validMultiwordNamesPreserveSpellingMarksAndSpacing() {
+        val field = node(8, "com.whatsapp:id/search_src_text", editable = true)
+        for (name in listOf("Nora Mina", "Nora  Mina", "No\u0301ra Mina", "نُور سلمى", "نُور  سلمى")) {
+            assertEquals(name, Planner.parse("Open WhatsApp and search for $name", true, false))
+            assertEquals(name, Planner.parse("افتح واتساب وابحث عن $name", true, false))
+            val type = advance(Planner.plan(name, Planner.Phase.ENTER_QUERY, obs(listOf(field))))
+            assertEquals(ActionType.UI_TYPE, type.action.action)
+            assertEquals(name, type.action.target)
+        }
+    }
+
     @Test fun exactPackageThenUniqueSearchControlThenVerifiedField() {
         for (name in listOf("Ahmad Ali", "أحمد علي")) {
             val launch=advance(Planner.plan(name,Planner.Phase.ENTER_APP,ScreenObservation("fixture", emptyList())))
