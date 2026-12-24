@@ -1,14 +1,14 @@
-name: Display Settings scoped event delivery emulator
+name: Display Settings and voice integrated emulator
 
 on:
   push:
-    branches: [test/android-display-panel-delivery-fix]
+    branches: [test/android-display-voice-integration]
 
 permissions:
   contents: read
 
 concurrency:
-  group: display-panel-product-${{ github.ref }}
+  group: display-voice-integration-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -105,7 +105,7 @@ jobs:
           test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
           test -n "$test_apk"
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
-      - name: Verify actual bilingual Display Settings product route
+      - name: Verify actual voice and Display Settings routes against one APK
         shell: bash
         run: |
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -135,9 +135,36 @@ jobs:
           adb install --no-streaming "$SMOKE_APK"
           adb install --no-streaming "$SMOKE_TEST_APK"
           app=com.silentexec.android.debug
+          # Exact validated voice finishing test first. No microphone or model.
+          adb shell am force-stop "$app"
+          adb shell settings delete secure enabled_accessibility_services
+          adb shell settings put secure accessibility_enabled 0
+          adb shell pm clear "$app" | grep -Fx Success
+          adb shell input keyevent 82
+          adb logcat -c
+          report="$RUNNER_TEMP/silentexec-voice-finishing.txt"
+          proof="$RUNNER_TEMP/silentexec-voice-finishing-proof.txt"
+          if ! timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+              -e class 'com.silentexec.android.VoiceOverlayUiTest#voiceOverlayKeepsControlsVisibleWithLongTranscript' \
+              "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"; then
+            adb logcat -d -v brief -s VoiceOverlayFixture:I AndroidRuntime:E | tail -n 60 || true
+            exit 1
+          fi
+          grep -Fx 'OK (1 test)' "$report"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+          grep -Fx 'INSTRUMENTATION_STATUS: test=voiceOverlayKeepsControlsVisibleWithLongTranscript' "$report"
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then exit 1; fi
+          adb logcat -d -v brief -s VoiceOverlayFixture:I > "$proof"
+          test "$(grep -Fc 'pending, cancel, failure, synchronous final and editable draft verified' "$proof")" = 1
           adb shell am force-stop "$app"
           adb shell pm clear "$app" | grep -Fx Success
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0
+          echo 'VOICE_PRODUCT_INTEGRATION verified synthetic bilingual finishing and editable draft'
+          # The voice fixture's verified reset above isolates the Display fixture.
           adb shell settings delete secure enabled_accessibility_services
+          adb shell settings put secure accessibility_enabled 0
+          adb shell input keyevent 82
           adb logcat -c
           report="$RUNNER_TEMP/display-panel-product.txt"
           if ! timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \

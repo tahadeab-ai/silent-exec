@@ -87,6 +87,18 @@ class VoiceCaptureFenceTest {
         assertEquals(3, playbacks)
     }
 
+    @Test fun retiringCaptureAllowsReentrantReplacementWithoutRetiringItAgain() {
+        val capture = VoiceCaptureFence()
+        val original = capture.start()
+        lateinit var replacement: Any
+        assertTrue(capture.finish(original) {
+            replacement = capture.start()
+        })
+        assertFalse(capture.finish(original))
+        assertTrue(capture.isCurrent(replacement))
+        assertTrue(capture.finish(replacement))
+    }
+
     @Test fun latestCaptureAcceptsOnlyOneFinal() {
         val capture = VoiceCaptureFence()
         val previous = capture.start()
