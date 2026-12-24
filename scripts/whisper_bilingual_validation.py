@@ -26,6 +26,9 @@ REV = "70bb2e84b976b7e960aa89f1c648e09c59f894dd"
 LOCK_PATH = Path(__file__).with_name("whisper_bilingual_validation_lock.json")
 MAX_WAV = 1_500_000
 MAX_TOTAL = 16_000_000
+# Small multilingual Q5_1 source pointer verified at this maintainer revision.
+SMALL_MODEL_REV = "fb5ed9369c26eaf08392504d8446da431e0fffb9"
+SMALL_MODEL = {"small-q5_1": (190085487, "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb")}
 
 
 class RestrictedRedirect(urllib.request.HTTPRedirectHandler):
@@ -220,7 +223,7 @@ def verify_isolated_network(host_netns):
           "host_namespace_differs": True, "unprivileged": True}, sort_keys=True))
 
 
-def evaluate(cli, model_folder, folder, host_netns):
+def evaluate(cli, model_folder, folder, host_netns, small_only=False):
     verify_isolated_network(host_netns)
     require(edit_distance(["a","b"],["a","c"]) == 1 and edit_distance([],["a"]) == 1,
             "Metric self-check")
@@ -245,7 +248,9 @@ def evaluate(cli, model_folder, folder, host_netns):
         audio.setsampwidth(2)
         audio.setframerate(16000)
         audio.writeframes(b"\0\0"*16000*5)
-    for name,(size,digest) in MODELS.items():
+    models = SMALL_MODEL if small_only else MODELS
+    artifact_revision = SMALL_MODEL_REV if small_only else MODEL_REV
+    for name,(size,digest) in models.items():
         model = model_folder / f"ggml-{name}.bin"
         require(model.stat().st_size == size and sha(model.read_bytes()) == digest, "Wrong model")
         metrics={}
@@ -272,7 +277,7 @@ def evaluate(cli, model_folder, folder, host_netns):
                              "raw_silence_false_positive":bool(normalize(silence_text)),
                              "silence_wall_seconds":round(seconds,3),"silence_rss_kib":rss}
         print("WHISPER_VALIDATION_CPU " + json.dumps({"model":name,"model_bytes":size,
-              "engine_revision":ENGINE_REV,"model_revision":MODEL_REV,"cache_revision":REV,
+              "engine_revision":ENGINE_REV,"model_revision":artifact_revision,"cache_revision":REV,
               "lock_sha256":sha(LOCK_PATH.read_bytes()),"threads":4,"inference_network":"isolated",
               "metrics":metrics},sort_keys=True))
 
@@ -287,8 +292,9 @@ if __name__ == "__main__":
     e.add_argument("model_folder",type=Path)
     e.add_argument("folder",type=Path)
     e.add_argument("--host-netns",required=True)
+    e.add_argument("--small-only", action="store_true")
     args=parser.parse_args()
     if args.phase == "prepare":
         prepare(args.folder)
     else:
-        evaluate(args.cli,args.model_folder,args.folder,args.host_netns)
+        evaluate(args.cli,args.model_folder,args.folder,args.host_netns,args.small_only)
