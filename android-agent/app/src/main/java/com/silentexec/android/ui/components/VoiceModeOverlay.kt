@@ -180,7 +180,17 @@ fun VoiceModeOverlay(
                 }
             }
 
-            // Give transcript and status their own scroll area so Stop and Close stay visible.
+            // The visible status must not scroll behind the orb or transcript.
+            Text(
+                text = statusText,
+                modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = SilentExecColors.TextPrimaryDark,
+                textAlign = TextAlign.Center
+            )
+
+            // Give the orb and transcript their own scroll area; status, Stop and Close stay visible.
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -274,14 +284,6 @@ fun VoiceModeOverlay(
                         )
                     }
                 }
-
-                Text(
-                    text = statusText,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = SilentExecColors.TextPrimaryDark
-                )
 
                 if (state.liveTranscript.isNotBlank()) {
                     Surface(
