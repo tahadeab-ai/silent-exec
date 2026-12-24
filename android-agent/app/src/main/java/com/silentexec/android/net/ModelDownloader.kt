@@ -382,14 +382,27 @@ class ModelDownloader(
     fun downloadModelItemWithState(
         item: ModelReleaseItem,
         onStateUpdate: (DownloadState) -> Unit = {}
+    ): Result<File> = downloadModelItemControlled(item, resetFlags = true, onStateUpdate = onStateUpdate)
+
+    // The retained session initializes flags before dispatch, so a control
+    // click between admission and actual worker entry is never overwritten.
+    internal fun downloadPreparedModelItemWithState(
+        item: ModelReleaseItem,
+        onStateUpdate: (DownloadState) -> Unit = {}
+    ): Result<File> = downloadModelItemControlled(item, resetFlags = false, onStateUpdate = onStateUpdate)
+
+    private fun downloadModelItemControlled(
+        item: ModelReleaseItem,
+        resetFlags: Boolean,
+        onStateUpdate: (DownloadState) -> Unit
     ): Result<File> {
-        if (item.expectedSha256 == null) return downloadModelItemInternal(item, onStateUpdate)
+        if (item.expectedSha256 == null) return downloadModelItemInternal(item, resetFlags, onStateUpdate)
         val key = getModelFile(item.filename).absolutePath
         if (!pinnedDownloads.add(key)) {
             return Result.failure(IllegalStateException("Model download already in progress: ${item.filename}"))
         }
         return try {
-            downloadModelItemInternal(item, onStateUpdate)
+            downloadModelItemInternal(item, resetFlags, onStateUpdate)
         } finally {
             pinnedDownloads.remove(key)
         }
@@ -397,6 +410,7 @@ class ModelDownloader(
 
     private fun downloadModelItemInternal(
         item: ModelReleaseItem,
+        resetFlags: Boolean,
         onStateUpdate: (DownloadState) -> Unit
     ): Result<File> {
         val targetFile = getModelFile(item.filename)
@@ -406,10 +420,17 @@ class ModelDownloader(
 
         val pauseFlag = pauseFlags.computeIfAbsent(downloadId) { AtomicBoolean(false) }
         val cancelFlag = cancelFlags.computeIfAbsent(downloadId) { AtomicBoolean(false) }
-        pauseFlag.set(false)
-        cancelFlag.set(false)
+        if (resetFlags) {
+            pauseFlag.set(false)
+            cancelFlag.set(false)
+        }
+        fun checkControl() {
+            check(!cancelFlag.get()) { "Download cancelled by user" }
+            check(!pauseFlag.get()) { "Download paused by user" }
+        }
 
         return runCatching {
+            checkControl()
             cleanupStalePartFiles()
 
             val pinnedHash = item.expectedSha256
@@ -428,9 +449,7 @@ class ModelDownloader(
                 (pinnedHash == null || targetFile.length() == authoritativeSize) &&
                 verifySha256(targetFile, expectedHash)
             ) {
-                if (pinnedHash != null && cancelFlag.get()) {
-                    throw IllegalStateException("Download cancelled by user")
-                }
+                checkControl()
                 val size = targetFile.length()
                 onStateUpdate(DownloadState(size, size, 0.0, 0, DownloadStatus.COMPLETED))
                 return@runCatching targetFile
@@ -438,12 +457,14 @@ class ModelDownloader(
             if (expectedHash == null && targetFile.exists() && targetFile.length() > 0L) {
                 val matchesHead = authoritativeSize <= 0L || targetFile.length() == authoritativeSize
                 if (matchesHead) {
+                    checkControl()
                     val size = targetFile.length()
                     onStateUpdate(DownloadState(size, size, 0.0, 0, DownloadStatus.COMPLETED))
                     return@runCatching targetFile
                 }
             }
 
+            checkControl()
             if (pinnedHash != null && remoteSize > 0L && remoteSize != authoritativeSize) {
                 throw IllegalStateException("Published size changed for ${item.filename}: expected $authoritativeSize bytes, got $remoteSize bytes")
             }
@@ -487,9 +508,7 @@ class ModelDownloader(
             if (expectedHash != null) {
                 onStateUpdate(DownloadState(partFile.length(), partFile.length(), 0.0, 0, DownloadStatus.VERIFYING))
                 val computed = computeSha256(partFile)
-                if (pinnedHash != null && cancelFlag.get()) {
-                    throw IllegalStateException("Download cancelled by user")
-                }
+                checkControl()
                 if (!computed.equals(expectedHash.trim(), ignoreCase = true) ||
                     (pinnedHash != null && partFile.length() != authoritativeSize)
                 ) {
@@ -505,6 +524,7 @@ class ModelDownloader(
                 }
             }
 
+            checkControl()
             if (targetFile.exists()) {
                 targetFile.delete()
             }
