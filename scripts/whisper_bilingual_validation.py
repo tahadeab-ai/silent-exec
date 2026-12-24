@@ -159,11 +159,69 @@ def decode(cli, model, wav, language, out):
     return transcript, elapsed, peak_rss
 
 
-def evaluate(cli, model_folder, folder, host_netns):
+def isolated_network_snapshot(links, ipv4, ipv6):
+    """Fail closed on any usable interface or external route.
+
+    /proc/net/route may have no header when RT_TABLE_MAIN does not exist
+    (Linux net/ipv4/fib_trie.c); it also only enumerates the main IPv4 table.
+    Inspect every routing table and both protocol families instead.
+    """
+    if not isinstance(links, list) or len(links) != 1 or not isinstance(links[0], dict):
+        return False
+    link = links[0]
+    flags = link.get("flags")
+    if (link.get("ifname") != "lo" or not isinstance(flags, list)
+            or "LOOPBACK" not in flags or "UP" in flags or "LOWER_UP" in flags):
+        return False
+    if ipv4 != [] or not isinstance(ipv6, list):
+        return False
+    for route in ipv6:
+        if not isinstance(route, dict):
+            return False
+        if any(key in route for key in ("gateway", "via", "nexthops", "nhid", "encap")):
+            return False
+        if route.get("type") in ("unreachable", "prohibit", "blackhole"):
+            if route.get("dev") not in (None, "lo"):
+                return False
+        elif not (route.get("type") == "local" and route.get("dev") == "lo"
+                  and route.get("dst") in ("::1", "::1/128")):
+            return False
+    return True
+
+
+def verify_isolated_network(host_netns):
     require(os.geteuid() != 0 and os.readlink("/proc/self/ns/net") != host_netns,
             "Evaluation must run as unprivileged user in separate network namespace")
-    require(len(Path("/proc/net/route").read_text().splitlines()) == 1,
-            "Unexpected IPv4 route in inference namespace")
+    # Pure parser checks: no external probes, no interface or route mutation.
+    lo = [{"ifname": "lo", "flags": ["LOOPBACK"]}]
+    require(isolated_network_snapshot(lo, [], []), "Empty network snapshot self-check")
+    require(isolated_network_snapshot(lo, [], [{"type": "unreachable", "dst": "default",
+                                               "dev": "lo"}]), "Unreachable route self-check")
+    require(not isolated_network_snapshot([{"ifname": "lo", "flags": ["LOOPBACK", "UP"]}],
+                                           [], []), "Active interface self-check")
+    require(not isolated_network_snapshot(lo + [{"ifname": "eth0"}], [], []),
+            "External interface self-check")
+    require(not isolated_network_snapshot(lo, [{"dst": "default", "dev": "lo"}], []),
+            "IPv4 route self-check")
+    require(not isolated_network_snapshot(lo, [], [{"dst": "default", "dev": "lo"}]),
+            "IPv6 route self-check")
+    require(not isolated_network_snapshot(lo, [], [{"type": "unreachable", "dst": "default",
+                                                    "gateway": "::1"}]), "Gateway self-check")
+
+    def ip_json(*args):
+        return json.loads(subprocess.check_output(["ip", "-j", *args], timeout=10, text=True))
+
+    links = ip_json("link", "show")
+    ipv4 = ip_json("-4", "route", "show", "table", "all")
+    ipv6 = ip_json("-6", "route", "show", "table", "all")
+    require(isolated_network_snapshot(links, ipv4, ipv6), "Unexpected interface or route in inference namespace")
+    print("WHISPER_NETWORK_ISOLATION " + json.dumps({"only_loopback_down": True,
+          "ipv4_routes": len(ipv4), "nonforwarding_ipv6_routes": len(ipv6),
+          "host_namespace_differs": True, "unprivileged": True}, sort_keys=True))
+
+
+def evaluate(cli, model_folder, folder, host_netns):
+    verify_isolated_network(host_netns)
     require(edit_distance(["a","b"],["a","c"]) == 1 and edit_distance([],["a"]) == 1,
             "Metric self-check")
     require(normalize("  أَهْلًا، World! ") == "أهلا world", "Normalization self-check")
