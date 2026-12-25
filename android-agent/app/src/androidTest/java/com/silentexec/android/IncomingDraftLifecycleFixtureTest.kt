@@ -11,7 +11,6 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
-import androidx.test.uiautomator.UiDevice
 import com.silentexec.android.ui.IncomingDraft
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
@@ -27,7 +26,6 @@ class IncomingDraftLifecycleFixtureTest {
         assertEquals("true", InstrumentationRegistry.getArguments().getString("incomingDraftLifecycleFixture"))
         val context = inst.targetContext
         val application = context.applicationContext as Application
-        val device = UiDevice.getInstance(inst)
         val initial = "fixture initial shared A"
         val edited = "fixture edited composer B"
         val saved = AtomicReference<Bundle>()
@@ -97,7 +95,9 @@ class IncomingDraftLifecycleFixtureTest {
 
             // Request a new document/task from a backgrounded Activity; the
             // single-task/document-never contract must return to the owner.
-            device.pressHome()
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                inst.uiAutomation.executeShellCommand("input keyevent 3")
+            ).use { it.readBytes() }
             await("MainActivity did not background") { !resumed(first) }
             context.startActivity(Intent(context, MainActivity::class.java)
                 .setAction(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "fixture document share")
