@@ -53,7 +53,7 @@ jobs:
           test -x "$manager"
           avd_manager="$(dirname "$manager")/avdmanager"
           test -x "$avd_manager"
-          image='system-images;android-35;google_apis;x86_64'
+          image='system-images;android-34;google_apis;x86_64'
           emulator="$sdk_root/emulator/emulator"
           if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
             echo 'Installing emulator binary with the official Android SDK manager'
@@ -140,7 +140,6 @@ jobs:
             sleep 2
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
-          adb shell input keyevent 82
           # Android can report boot complete before the phone service is registered.
           # Keep tests offline: never install the fixture until both commands succeed.
           radios_disabled=false
@@ -156,9 +155,12 @@ jobs:
           done
           [[ "$radios_disabled" == true ]] || { echo 'Could not disable emulator network'; exit 1; }
           test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          adb shell wm size 480x800
+          adb shell wm density 160
+          adb shell input keyevent 82
           adb install --no-streaming "$SMOKE_APK"
           adb install --no-streaming "$SMOKE_TEST_APK"
-          adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '35'
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '34'
           adb shell getprop ro.product.cpu.abi | tr -d '\r' | grep -Fx 'x86_64'
           instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
           adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
@@ -176,4 +178,4 @@ jobs:
             test "$(grep -Fxc "INSTRUMENTATION_STATUS: native_capability_real=$marker" "$report")" -eq 1
           done
           test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
-          echo 'Native boundary assertions verified on API 35 x86_64 offline emulator; no physical device or model claim.'
+          echo 'Native boundary assertions verified on API 34 x86_64 offline emulator; no physical device or model claim.'
