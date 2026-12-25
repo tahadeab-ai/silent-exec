@@ -270,7 +270,7 @@ jobs:
           # provider is a synthetic 127.0.0.1 server, with network disabled.
           run_admission_fixture real-chat-completion-race realChatCompletionRaceFixture com.silentexec.android.RealChatCompletionRaceFixtureTest real_chat_completion_race \
             actual_ready_final_preserved_by_stop_before_post actual_old_terminal_and_fallback_cannot_clear_new_reply \
-            actual_nonowner_cannot_stop_or_start_chat actual_ready_final_preserved_by_on_destroy_before_post \
+            actual_same_owner_relaunch_preserves_streaming_chat actual_ready_final_preserved_by_on_destroy_before_post \
             actual_retired_activity_posts_cannot_clear_successor_reply four_actual_loopback_replies_no_external_network
 
           fi

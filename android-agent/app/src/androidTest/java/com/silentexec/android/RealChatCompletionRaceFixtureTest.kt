@@ -7,6 +7,8 @@ import android.os.Bundle
 import android.os.SystemClock
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.exec.SilentExecAccessibilityService
@@ -136,7 +138,6 @@ class RealChatCompletionRaceFixtureTest {
         val firstPosts = HeldPosts()
         val thirdPosts = HeldPosts()
         var activity: MainActivity? = null
-        var nonowner: MainActivity? = null
         lateinit var vm: SilentExecSessionViewModel
 
         fun mark(stage: String) = inst.sendStatus(2, Bundle().apply { putString("real_chat_completion_race", stage) })
@@ -257,28 +258,39 @@ class RealChatCompletionRaceFixtureTest {
             }
             mark("actual_old_terminal_and_fallback_cannot_clear_new_reply")
 
-            // A separate actual Activity has a different VM with no process
-            // admission while the current owner is still streaming.
-            val blocked = inst.startActivitySync(Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)) as MainActivity
-            nonowner = blocked
+            // Production now uses singleTask/document-never. Requesting a
+            // separate task during this actual streaming job must deliver
+            // a new editable draft to the same owner, not create a waiting
+            // Activity or start another Chat/Agent request.
+            val originalTask = launched.taskId
+            val shared = "Synthetic share while streaming"
             inst.runOnMainSync {
-                assertNotSame(launched, blocked)
-                val blockedVm = ViewModelProvider(blocked)[SilentExecSessionViewModel::class.java]
-                assertNotSame(vm, blockedVm)
-                assertFalse(blockedVm.hasRuntimeAdmission())
-                assertSame(launched, MainActivity.activeInstance)
-                blocked.stopChatStreaming()
-                send.invoke(blocked, "Nonowner must not send fixture request", false)
-                assertNull(blockedVm.activeChatJob)
-                assertStreaming(second)
-                blocked.finish()
+                context.startActivity(Intent(context, MainActivity::class.java)
+                    .setAction(Intent.ACTION_SEND)
+                    .putExtra(Intent.EXTRA_TEXT, shared)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
             }
-            await("Blocked Activity did not finish") { blocked.isDestroyed }
-            nonowner = null
-            inst.runOnMainSync { assertStreaming(second) }
-            mark("actual_nonowner_cannot_stop_or_start_chat")
+            await("Relaunch did not deliver the draft to the admitted owner") {
+                MainActivity.activeInstance === launched && !launched.isDestroyed &&
+                    launched.taskId == originalTask && vm.hasRuntimeAdmission() &&
+                    ViewModelProvider(launched)[SilentExecSessionViewModel::class.java] === vm &&
+                    vm.chatState.composerText == shared &&
+                    ActivityLifecycleMonitorRegistry.getInstance()
+                        .getActivitiesInStage(Stage.RESUMED).contains(launched)
+            }
+            inst.runOnMainSync {
+                assertStreaming(second)
+                assertFalse(vm.uiState.isRunning)
+                assertEquals(4, vm.chatState.messages.size)
+                assertEquals(1L, exchanges[2].received.count)
+            }
+            mark("actual_same_owner_relaunch_preserves_streaming_chat")
             finishNormally(second, exchanges[1])
+            inst.runOnMainSync {
+                assertEquals(shared, vm.chatState.composerText)
+                vm.chatState.composerText = ""
+                vm.uiState.activeTab = AgentTab.CHAT
+            }
 
             inst.runOnMainSync { launched.chatCompletionDispatchForTest = thirdPosts::hold }
             val third = start(launched, exchanges[2])
@@ -326,7 +338,6 @@ class RealChatCompletionRaceFixtureTest {
             runCatching { listener.close() }
             server.cancel(true)
             inst.runOnMainSync {
-                nonowner?.finish()
                 activity?.chatCompletionDispatchForTest = null
                 activity?.finish()
             }
