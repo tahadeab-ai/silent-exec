@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PendingIncomingDraftTest {
+    @Test fun sharePreservesEditableTextInBothLanguages() {
+        assertEquals("existing draft\n\nshared text",
+            mergeIncomingDraft("existing draft", IncomingDraft("shared text", command = false)))
+        assertEquals("مسودة عربية\n\nنص مشارك",
+            mergeIncomingDraft("مسودة عربية", IncomingDraft("نص مشارك", command = false)))
+        assertEquals("shared text",
+            mergeIncomingDraft("", IncomingDraft("shared text", command = false)))
+    }
+
+    @Test fun commandStillFillsOnlyBlankComposerAndEmptyIncomingIsIgnored() {
+        assertNull(mergeIncomingDraft("existing", IncomingDraft("command", command = true)))
+        assertEquals("command", mergeIncomingDraft(" ", IncomingDraft("command", command = true)))
+        assertNull(mergeIncomingDraft("existing", IncomingDraft("  ", command = false)))
+        assertNull(mergeIncomingDraft("existing", null))
+    }
+
     @Test fun firstCommandSurvivesEmptyAndLaterCommands() {
         val slot = PendingIncomingDraft()
         val first = IncomingDraft("first", command = true)

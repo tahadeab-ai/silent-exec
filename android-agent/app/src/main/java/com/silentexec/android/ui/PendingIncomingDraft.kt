@@ -1,7 +1,14 @@
 package com.silentexec.android.ui
 
-/** A single editable draft, retained only in the waiting Activity's VM memory. */
+/** A transient launch payload; accepted text belongs to the editable composer. */
 internal data class IncomingDraft(val text: String, val command: Boolean)
+
+/** The incoming text stays editable; a floating command never replaces a draft. */
+internal fun mergeIncomingDraft(current: String, draft: IncomingDraft?): String? {
+    if (draft == null || draft.text.isBlank()) return null
+    if (draft.command && current.isNotBlank()) return null
+    return if (current.isBlank()) draft.text else "$current\n\n${draft.text}"
+}
 
 internal class PendingIncomingDraft {
     private var initialOffered = false
@@ -19,8 +26,8 @@ internal class PendingIncomingDraft {
         offer(read())
     }
 
-    // Called only after admission and the chosen draft has been applied (or
-    // deliberately ignored by the existing command/composer rule).
+    // Called only after the chosen launch draft has been applied or deliberately
+    // ignored. This local state transition does not require runtime admission.
     fun markInitialHandled() {
         check(initialOffered)
         initialHandled = true
@@ -28,8 +35,8 @@ internal class PendingIncomingDraft {
 
     fun offer(draft: IncomingDraft?) {
         if (draft == null || draft.text.isBlank()) return
-        // Live handler fills a blank composer for commands, but replaces it
-        // for shared text. Preserve the same ordering while ownership is pending.
+        // Initial delivery is transient and consumed synchronously. Keep the
+        // deterministic slot behavior for any caller before consumption.
         if (!draft.command || pending == null) pending = draft
     }
 

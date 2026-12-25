@@ -311,13 +311,14 @@ class MainActivity : AppCompatActivity() {
         settings = AppSettings(this)
         settings.applyLocale()
         settings.applyTheme()
-        // Restore the existing editable composer before considering any incoming command.
-        // Only a handled initial delivery is skipped on process restoration; an ownership
-        // wait must not mark an unapplied launch payload as consumed.
+        // Restore the editable composer before reading the launch payload. Draft
+        // delivery is local UI state, independent of process-wide runtime admission.
         sessionVm.restoreComposerOnce(savedInstanceState?.getString(STATE_COMPOSER_DRAFT))
         sessionVm.pendingIncomingDraft.offerInitial(
             restoredHandled = savedInstanceState?.getBoolean(STATE_INITIAL_DRAFT_HANDLED) == true
         ) { readIncomingDraft(intent) }
+        applyIncomingDraft(sessionVm.pendingIncomingDraft.take())
+        sessionVm.pendingIncomingDraft.markInitialHandled()
         if (sessionVm.tryAcquireRuntimeOwner()) {
             initializeOwnedActivity()
         } else {
@@ -525,9 +526,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        applyIncomingDraft(sessionVm.pendingIncomingDraft.take())
-        sessionVm.pendingIncomingDraft.markInitialHandled()
-
         // Defer disk/asset initialization off the pre-first-frame path onto Dispatchers.IO
         val startupInventoryRevision = sessionVm.modelInventoryRevision
         lifecycleScope.launch(Dispatchers.IO) {
@@ -607,16 +605,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        val draft = readIncomingDraft(intent)
-        if (ownedActivityInitialized) applyIncomingDraft(draft)
-        else sessionVm.pendingIncomingDraft.offer(draft)
+        // Preserve the accepted share in the editable composer even while this
+        // Activity is waiting for native resources. This never starts inference.
+        applyIncomingDraft(readIncomingDraft(intent))
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_INITIAL_DRAFT_HANDLED, sessionVm.pendingIncomingDraft.initialHandled)
-        // Persist the visible editable draft, not a queued or ignored incoming payload.
-        // This replaces the former Compose saveable mirror rather than duplicating it.
+        // The editable composer already contains accepted inbound text, even
+        // before admission. Never save a second raw payload or ignored command.
         outState.putString(STATE_COMPOSER_DRAFT, chatState.composerText)
     }
 
@@ -1561,18 +1559,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyIncomingDraft(draft: IncomingDraft?) {
-        if (draft == null) return
-        if (draft.command) {
-            // A floating command is an editable draft, never auto-run or
-            // allowed to replace the user's existing draft.
-            if (chatState.composerText.isBlank()) {
-                chatState.composerText = draft.text
-                if (!isAraReasonChatSelected()) uiState.activeTab = AgentTab.AGENT
-            }
-        } else {
-            uiState.activeTab = AgentTab.AGENT
-            chatState.composerText = draft.text
-        }
+        val before = chatState.composerText
+        val merged = mergeIncomingDraft(before, draft) ?: return
+        val preserveMode = before.isNotBlank() || chatState.pendingAttachments.isNotEmpty() ||
+            chatState.isStreaming || chatState.isModelLoading || uiState.isRunning
+        chatState.composerText = merged
+        // Only a fresh empty composer may switch to Agent. Sharing into an
+        // existing Chat draft or while a reply is streaming must not change
+        // how the user will submit it. Ara-Reason remains Chat-only.
+        val agentMode = !isAraReasonChatSelected() &&
+            (if (preserveMode) chatState.isAgentMode else true)
+        chatState.isAgentMode = agentMode
+        uiState.activeTab = if (agentMode) AgentTab.AGENT else AgentTab.CHAT
     }
 
     private fun startThinkingTicker(step: Int) {
