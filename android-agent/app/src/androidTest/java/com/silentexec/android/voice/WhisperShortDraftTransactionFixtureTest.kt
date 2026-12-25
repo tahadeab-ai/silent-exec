@@ -110,12 +110,16 @@ class WhisperShortDraftTransactionFixtureTest {
                 check(!vm.agentModelWork.track(agent)); check(!vm.chatModelWork.track(chat))
             } finally { agent.cancel(); chat.cancel() }
         }
-        fun loadGgufUnderOwner() {
-            val lease = CompletableDeferred<Unit>()
+        fun loadGgufUnderOwner(preReserved: CompletableDeferred<Unit>? = null) {
+            val lease = preReserved ?: CompletableDeferred<Unit>()
             try {
-                inst.runOnMainSync {
-                    check(vm.hasRuntimeAdmission() && vm.ownsVoiceForegroundEpoch(epoch) && vm.agentModelWork.track(lease))
-                    check(vm.reserveExclusiveVoiceRuntime(epoch, explicitOptIn = true) == null)
+                if (preReserved == null) inst.runOnMainSync {
+                    check(vm.hasRuntimeAdmission()) { "Reload: session runtime admission lost" }
+                    check(vm.ownsVoiceForegroundEpoch(epoch)) { "Reload: original foreground epoch revoked" }
+                    check(vm.agentModelWork.track(lease)) { "Reload: ordinary worker reservation refused" }
+                    check(vm.reserveExclusiveVoiceRuntime(epoch, explicitOptIn = true) == null) {
+                        "Reload: voice reservation must refuse tracked ordinary worker"
+                    }
                 }
                 check(vm.llamaEngine.loadModel(gguf, threads = 2, nCtx = 2048))
                 ggufLoaded()
@@ -123,6 +127,7 @@ class WhisperShortDraftTransactionFixtureTest {
             check(!vm.agentModelWork.hasOutstandingWork())
         }
         val worker = Executors.newSingleThreadExecutor()
+        val initialLease = CompletableDeferred<Unit>()
         try {
             context.startActivity(Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
@@ -137,6 +142,14 @@ class WhisperShortDraftTransactionFixtureTest {
                         if (current != null && owner.hasRuntimeAdmission() && !owner.agentModelWork.hasOutstandingWork() &&
                             !owner.chatModelWork.hasOutstandingWork() && !owner.uiState.isRunning &&
                             !owner.chatState.isStreaming && !owner.chatState.isModelLoading) {
+                            // Read the real resumed epoch and reserve the first
+                            // ordinary worker in one main-thread linearization.
+                            // A separate dispatch could observe a revoked epoch.
+                            check(owner.ownsVoiceForegroundEpoch(current)) { "Initial: foreground token not owned" }
+                            check(owner.agentModelWork.track(initialLease)) { "Initial: ordinary worker reservation refused" }
+                            check(owner.reserveExclusiveVoiceRuntime(current, explicitOptIn = true) == null) {
+                                "Initial: voice reservation must refuse tracked ordinary worker"
+                            }
                             activity = candidate
                             vm = owner
                             epoch = current
@@ -148,7 +161,11 @@ class WhisperShortDraftTransactionFixtureTest {
                 accepted
             }
             check(!vm.llamaEngine.nativeIsLoaded() && !vm.liteRtLmRuntime.isLoaded())
-            loadGgufUnderOwner()
+            loadGgufUnderOwner(initialLease)
+            inst.runOnMainSync {
+                check(vm.hasRuntimeAdmission()) { "After initial GGUF load: session runtime admission lost" }
+                check(vm.ownsVoiceForegroundEpoch(epoch)) { "After initial GGUF load: original foreground epoch revoked" }
+            }
             evidence("actual_current_epoch_resident_gguf_loaded")
             val tooLong = ShortArray(40961) { 7 }
             val notOptedIn = ShortArray(1600) { 7 }
@@ -164,8 +181,10 @@ class WhisperShortDraftTransactionFixtureTest {
             val speech = publicShortFixture(wav)
             try {
                 inst.runOnMainSync {
+                    check(vm.hasRuntimeAdmission()) { "Transaction: session runtime admission lost" }
+                    check(vm.ownsVoiceForegroundEpoch(epoch)) { "Transaction: original foreground epoch revoked" }
                     transaction = checkNotNull(vm.createExperimentalShortVoiceDraft(context, epoch, true,
-                        LocalDictationLanguage.ENGLISH, speech))
+                        LocalDictationLanguage.ENGLISH, speech)) { "Transaction: guarded factory refused admission" }
                     ordinaryBlocked()
                 }
                 check(speech.all { it == 0.toShort() })
@@ -226,6 +245,7 @@ class WhisperShortDraftTransactionFixtureTest {
                 SilentExecAccessibilityService.get() == null)
             evidence("both_actual_runtimes_idle_offline_no_mic_or_submission")
         } finally {
+            initialLease.complete(Unit) // also covers an assertion before native dispatch
             transaction?.cancel()
             worker.shutdown() // never interrupt a worker-owned native cleanup
             worker.awaitTermination(5, TimeUnit.SECONDS)
