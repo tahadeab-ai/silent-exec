@@ -1,0 +1,134 @@
+{
+  "source": "abdulkaderghandoura/arabic-speech-commands-dataset",
+  "source_revision": "72f3438212ff6cf8fbe5ae8068361840646429bd",
+  "tree": "949ac1549885a36440ce6f7cca44fe850aea12f9",
+  "license": "CC-BY-4.0",
+  "files": [
+    {
+      "label": "yes",
+      "path": "dataset/yes/00000026_NO_08.wav",
+      "git_blob_sha1": "fa468ac4225752dd6a55e0bd74a0fcb5ed7ebdb5",
+      "bytes": 32044
+    },
+    {
+      "label": "yes",
+      "path": "dataset/yes/00000003_NO_01.wav",
+      "git_blob_sha1": "93ad43e78b0206f14b95eeec774ecf319d2f6589",
+      "bytes": 32044
+    },
+    {
+      "label": "yes",
+      "path": "dataset/yes/00000014_NO_10.wav",
+      "git_blob_sha1": "85bb148c2157a1c0d9d915f25b2293909d5b7a57",
+      "bytes": 32044
+    },
+    {
+      "label": "no",
+      "path": "dataset/no/00000003_NO_05.wav",
+      "git_blob_sha1": "896f9a720a6f8afe607399d1e0fdabf34b88bd82",
+      "bytes": 32044
+    },
+    {
+      "label": "no",
+      "path": "dataset/no/00000014_NO_02.wav",
+      "git_blob_sha1": "e42c21891ff5880e1b87801239a16337723b458a",
+      "bytes": 32044
+    },
+    {
+      "label": "no",
+      "path": "dataset/no/00000026_NO_10.wav",
+      "git_blob_sha1": "7d17b7d4e0b3f99c60246c1b6f89d9010cc9ca7d",
+      "bytes": 32044
+    },
+    {
+      "label": "up",
+      "path": "dataset/up/00000028_NO_01.wav",
+      "git_blob_sha1": "741dc1765997ab99d242cfafc1ff744180bd3d95",
+      "bytes": 32044
+    },
+    {
+      "label": "up",
+      "path": "dataset/up/00000014_NO_03.wav",
+      "git_blob_sha1": "49f13f72ef0cdf15790f066b82212a68d2daabf5",
+      "bytes": 32044
+    },
+    {
+      "label": "up",
+      "path": "dataset/up/00000003_NO_03.wav",
+      "git_blob_sha1": "ec51f2814f50f716b1dfcb5b2f1cf1a9e8b38c0a",
+      "bytes": 32044
+    },
+    {
+      "label": "down",
+      "path": "dataset/down/00000028_NO_07.wav",
+      "git_blob_sha1": "3596ec95138a1b4c78de283974f3a37ceda09e1e",
+      "bytes": 32044
+    },
+    {
+      "label": "down",
+      "path": "dataset/down/00000026_NO_07.wav",
+      "git_blob_sha1": "52077e1169d523cffd8b36588388d3fa3e83c4eb",
+      "bytes": 32044
+    },
+    {
+      "label": "down",
+      "path": "dataset/down/00000010_NO_03.wav",
+      "git_blob_sha1": "001a04fa710e67c3feccaac0e438d0a143ce0711",
+      "bytes": 32044
+    },
+    {
+      "label": "left",
+      "path": "dataset/left/00000010_NO_03.wav",
+      "git_blob_sha1": "8680c8b5280273b501ba1a87367cb588b721f169",
+      "bytes": 32044
+    },
+    {
+      "label": "left",
+      "path": "dataset/left/00000003_NO_03.wav",
+      "git_blob_sha1": "ae594b8fdc625183bf7a7f449c8c786c27643037",
+      "bytes": 32044
+    },
+    {
+      "label": "left",
+      "path": "dataset/left/00000028_NO_07.wav",
+      "git_blob_sha1": "53a6b1252a216d0cc9d1ee6bc9bbd8bef6fd8155",
+      "bytes": 32044
+    },
+    {
+      "label": "right",
+      "path": "dataset/right/00000028_NO_06.wav",
+      "git_blob_sha1": "1365ce8b8e3d9841ce306fddd9d4781384d4148b",
+      "bytes": 32044
+    },
+    {
+      "label": "right",
+      "path": "dataset/right/00000010_NO_01.wav",
+      "git_blob_sha1": "c9c652c3062faf919b5780dd9f8c815847913b77",
+      "bytes": 32044
+    },
+    {
+      "label": "right",
+      "path": "dataset/right/00000026_NO_07.wav",
+      "git_blob_sha1": "f393e8cf7d34dcf083663605588ac49f9fe14075",
+      "bytes": 32044
+    },
+    {
+      "label": "stop",
+      "path": "dataset/stop/00000010_NO_04.wav",
+      "git_blob_sha1": "0443ca49531a7b9c5569c2fa72474096bc659d85",
+      "bytes": 32044
+    },
+    {
+      "label": "stop",
+      "path": "dataset/stop/00000004_NO_01.wav",
+      "git_blob_sha1": "8257af80824daa1daab79280b22c7c54d14dca52",
+      "bytes": 32044
+    },
+    {
+      "label": "stop",
+      "path": "dataset/stop/00000014_NO_10.wav",
+      "git_blob_sha1": "870cd6bf1559476c06d36c233213a3f0f7c2cfe6",
+      "bytes": 32044
+    }
+  ]
+}
