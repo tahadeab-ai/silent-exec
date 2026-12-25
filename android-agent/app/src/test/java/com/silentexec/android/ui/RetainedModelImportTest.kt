@@ -193,6 +193,12 @@ class RetainedModelImportTest {
                 assertTrue(runCatching { publishStagedModelImport(root, collision, { false }) }.isFailure)
                 assertArrayEquals(bytes, installed.readBytes())
             } finally { collision.discard() }
+            val changed = stageModelImport(root, "changed.gguf", { false }) { bytes.inputStream() }
+            try {
+                changed.file.appendText("changed")
+                assertTrue(runCatching { publishStagedModelImport(root, changed, { false }) }.isFailure)
+                assertFalse(File(root, "changed.gguf").exists())
+            } finally { changed.discard() }
             File(root, "a.task").writeText("fixture")
             File(root, "b.litertlm").writeText("fixture")
             File(root, "empty.gguf").createNewFile()

@@ -315,9 +315,11 @@ class SilentExecSessionViewModel : ViewModel() {
                         }
                         val staged = stageModelImport(downloader.modelsDir, filename, request::isCancelled, open)
                         try {
+                            staged.requireUnchanged()
                             if (ModelCatalog.isAraReasonGguf(filename)) {
                                 downloader.validateAraReasonStagedImport(staged.file, filename, request::isCancelled)
                             }
+                            staged.requireUnchanged()
                             requireModelImportActive(request::isCancelled)
                             staged
                         } catch (failure: Throwable) {

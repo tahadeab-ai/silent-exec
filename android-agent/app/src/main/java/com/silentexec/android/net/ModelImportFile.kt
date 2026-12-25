@@ -6,6 +6,12 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class ModelImportCleanupException : IOException("Temporary model import file could not be removed")
@@ -72,6 +78,28 @@ internal object ModelImportTransferGate {
 
 /** A private, non-discoverable staging file. Only the admitted install worker may publish it. */
 internal class StagedModelImport internal constructor(val file: File, val filename: String) {
+    private data class Identity(val bytes: Long, val modified: FileTime, val fileKey: Any?)
+    private var expected: Identity? = null
+
+    private fun readIdentity(): Identity {
+        val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        check(attrs.isRegularFile) { "Staged model is not a regular file" }
+        return Identity(attrs.size(), attrs.lastModifiedTime(), attrs.fileKey())
+    }
+
+    fun initialFileKey(): Any? = readIdentity().fileKey
+
+    fun seal(initialKey: Any?, copiedBytes: Long) {
+        val identity = readIdentity()
+        check(copiedBytes > 0L && identity.bytes == copiedBytes &&
+            (initialKey == null || identity.fileKey == initialKey)) { "Staged model changed during transfer" }
+        expected = identity
+    }
+
+    fun requireUnchanged() {
+        check(expected != null && readIdentity() == expected) { "Staged model changed before publication" }
+    }
+
     fun discard() {
         if (Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS) && !file.delete()) {
             throw ModelImportCleanupException()
@@ -101,19 +129,28 @@ internal fun stageModelImport(
     }
     // Do not lock, inspect or mutate the prospective destination during a
     // provider transfer. Only this unique .part is owned by this worker.
-    val staged = StagedModelImport(File.createTempFile("incoming-", ".part", staging), filename)
+    val staged = StagedModelImport(File(staging, "incoming-${UUID.randomUUID()}.part"), filename)
+    var created = false
+    var initialKey: Any? = null
+    var copiedBytes = 0L
     try {
-        cancellableModelInput(openInput(), cancelled).use { input ->
-            staged.file.outputStream().use { output ->
-                input.copyTo(output)
-                output.fd.sync()
-            }
+        // Atomically create and open our unique path BEFORE the provider call.
+        // Never reopen a potentially substituted staging path for writing.
+        FileChannel.open(staged.file.toPath(), StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { channel ->
+            created = true
+            initialKey = staged.initialFileKey()
+            val output = Channels.newOutputStream(channel)
+            requireModelImportActive(cancelled)
+            cancellableModelInput(openInput(), cancelled).use { input -> input.copyTo(output) }
+            channel.force(true)
+            copiedBytes = channel.size()
         }
         requireModelImportActive(cancelled)
-        check(staged.file.length() > 0L) { "Selected model file is empty" }
+        staged.seal(initialKey, copiedBytes)
         return staged
     } catch (failure: Throwable) {
-        staged.discard()
+        if (created) staged.discard()
         throw failure
     }
 }
@@ -125,6 +162,7 @@ internal fun publishStagedModelImport(directory: File, staged: StagedModelImport
     check(staged.file.parentFile == expectedStaging &&
         expectedStaging.canonicalFile == expectedStaging &&
         !Files.isSymbolicLink(staged.file.toPath()) && staged.file.isFile && staged.file.length() > 0L)
+    staged.requireUnchanged()
     val destination = File(root, staged.filename)
     requireModelImportActive(cancelled)
     check(!Files.exists(destination.toPath(), LinkOption.NOFOLLOW_LINKS)) { "A model with this filename already exists" }
