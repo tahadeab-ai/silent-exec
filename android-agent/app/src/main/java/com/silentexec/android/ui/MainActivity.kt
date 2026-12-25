@@ -89,6 +89,7 @@ import com.silentexec.android.exec.PlanStepStatus
 import com.silentexec.android.exec.ShizukuInputFallback
 import com.silentexec.android.exec.SilentExecAccessibilityService
 import com.silentexec.android.net.AppUpdater
+import com.silentexec.android.net.OtaForegroundDiscovery
 import com.silentexec.android.net.DownloadStatus
 import com.silentexec.android.net.GitHubReleaseClient
 import com.silentexec.android.net.ModelDownloader
@@ -385,6 +386,13 @@ class MainActivity : AppCompatActivity() {
         appUpdater = AppUpdater.obtain(this)
         uiState.autoUpdateDiscovery = appUpdater.autoDiscoveryEnabled()
         observeAppUpdater()
+        lifecycle.addObserver(OtaForegroundDiscovery(
+            isCurrentOwner = { ownedActivityInitialized && !isDestroyed && !isFinishing &&
+                activeInstance === this && sessionVm.hasRuntimeAdmission() },
+            due = appUpdater::automaticDue,
+            start = ::maybeAutoUpdateCheck,
+            pause = { if (appUpdateAutomatic) appUpdateJob?.cancel() }
+        ))
         overlayController = LiveOverlayController(this)
         voiceController = VoiceController(this, onFinalTranscript = ::acceptVoiceTranscript)
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
@@ -628,7 +636,6 @@ class MainActivity : AppCompatActivity() {
         uiState.developerDebugOverlay = settings.developerDebugOverlay
         overlayController.setAppForeground(true)
         FloatingBubbleService.setAppForeground(true)
-        maybeAutoUpdateCheck()
     }
 
     private fun refreshPermissionStates() {
@@ -691,7 +698,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
-        if (appUpdateAutomatic) appUpdateJob?.cancel()
         super.onStop()
         if (ownedActivityInitialized) sessionSaver.flushNow()
     }
@@ -1653,7 +1659,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun maybeAutoUpdateCheck() {
-        if (appUpdateJob?.isCompleted == false || !appUpdater.automaticDue() ||
+        if (!ownedActivityInitialized || isDestroyed || isFinishing || activeInstance !== this ||
+            !sessionVm.hasRuntimeAdmission() || appUpdateJob?.isCompleted == false || !appUpdater.automaticDue() ||
             !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
         appUpdateAutomatic = true
         appUpdateJob = lifecycleScope.launch {
@@ -1670,7 +1677,7 @@ class MainActivity : AppCompatActivity() {
                     lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
                     Toast.makeText(this@MainActivity,
                         if (uiState.isArabic) "تحديث متوفر في الإعدادات: v${available.versionName}"
-                        else "Update available in Settings: v${available.manifest.versionName}", Toast.LENGTH_LONG).show()
+                        else "Update available in Settings: v${available.versionName}", Toast.LENGTH_LONG).show()
                 }
             } finally { appUpdateAutomatic = false }
         }

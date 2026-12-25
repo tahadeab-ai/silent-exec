@@ -5,8 +5,11 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.ComponentName
+import android.content.pm.ResolveInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Network
 import android.os.Build
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
@@ -148,10 +151,7 @@ class AppUpdater private constructor(context: Context) {
     fun setAutoDiscoveryEnabled(enabled: Boolean) { autoPrefs.edit().putBoolean("enabled", enabled).apply() }
     private val connectivity get() = app.getSystemService(ConnectivityManager::class.java)
 
-    fun isUnmetered(): Boolean = runCatching {
-        val cm = connectivity ?: return false
-        cm.activeNetwork != null && !cm.isActiveNetworkMetered
-    }.getOrDefault(false)
+    fun isUnmetered(): Boolean = admittedNetwork(wifiOnly = false) != null
 
     /** Exact never-shared stages only; an installer handoff is conservatively protected. */
     suspend fun discardReady() {
@@ -190,17 +190,18 @@ class AppUpdater private constructor(context: Context) {
         mutableStatus.value = ready?.copy(installerFailed = true) ?: AppUpdateStatus.Failed(UpdateFailure.INSTALLER)
     }
 
-    fun automaticDue(): Boolean = automaticCheckDue(autoDiscoveryEnabled(), validatedUnmeteredWifi(),
+    fun automaticDue(): Boolean = automaticCheckDue(autoDiscoveryEnabled(), admittedNetwork(wifiOnly = true) != null,
         System.currentTimeMillis(), autoPrefs.getLong("last_attempt", 0L))
 
-    private fun validatedUnmeteredWifi(): Boolean = runCatching {
-        val cm = connectivity ?: return false
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+    private fun admittedNetwork(wifiOnly: Boolean): Network? = runCatching {
+        val cm = connectivity ?: return null
+        val network = cm.activeNetwork ?: return null
+        val caps = cm.getNetworkCapabilities(network) ?: return null
+        if ((!wifiOnly || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) && !cm.isActiveNetworkMetered
-    }.getOrDefault(false)
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) && !cm.isActiveNetworkMetered) network
+        else null
+    }.getOrNull()
 
     suspend fun check(automatic: Boolean = false) {
         if (automatic && (!automaticDue() || status.value is AppUpdateStatus.Available || status.value == AppUpdateStatus.InstallerOpened)) return
@@ -211,11 +212,12 @@ class AppUpdater private constructor(context: Context) {
         try {
             val result = withContext(Dispatchers.IO) {
                 val coroutine = currentCoroutineContext()
+                val admitted = if (automatic) admittedNetwork(wifiOnly = true) ?: return@withContext prior else null
                 if (automatic && (!automaticDue() || !autoPrefs.edit().putLong("last_attempt", System.currentTimeMillis()).commit())) return@withContext prior
                 val deadline = android.os.SystemClock.elapsedRealtime() + 60_000L
                 fun checkpoint() {
                     coroutine.ensureActive()
-                    if (automatic && (!autoDiscoveryEnabled() || !validatedUnmeteredWifi())) throw MeteredNetwork()
+                    if (automatic && (!autoDiscoveryEnabled() || admittedNetwork(wifiOnly = true) != admitted)) throw MeteredNetwork()
                     require(android.os.SystemClock.elapsedRealtime() <= deadline)
                 }
                 // Unhanded stages from an earlier process never had a URI grant.
@@ -245,7 +247,7 @@ class AppUpdater private constructor(context: Context) {
                     }
                     firstMaintenance = false
                 }
-                val response = open(URI(OtaManifest.LATEST), null, ::checkpoint)
+                val response = open(URI(OtaManifest.LATEST), null, admitted, ::checkpoint)
                 if (response == null) return@withContext AppUpdateStatus.NoEligible
                 val (connection, expectedTag) = response
                 try {
@@ -281,10 +283,11 @@ class AppUpdater private constructor(context: Context) {
         try {
             val ready = withContext(Dispatchers.IO) {
                 val coroutine = currentCoroutineContext()
+                val admitted = if (meteredConsent) null else admittedNetwork(wifiOnly = false) ?: throw MeteredNetwork()
                 val deadline = android.os.SystemClock.elapsedRealtime() + 15 * 60_000L
                 fun checkpoint() {
                     coroutine.ensureActive()
-                    if (!meteredConsent && !isUnmetered()) throw MeteredNetwork()
+                    if (!meteredConsent && admittedNetwork(wifiOnly = false) != admitted) throw MeteredNetwork()
                     require(android.os.SystemClock.elapsedRealtime() <= deadline)
                 }
                 checkpoint()
@@ -298,7 +301,7 @@ class AppUpdater private constructor(context: Context) {
                 val part = stage.part
                 require(part.createNewFile())
                 run {
-                    val (connection, _) = open(URI(manifest.apkUrl), manifest, ::checkpoint)
+                    val (connection, _) = open(URI(manifest.apkUrl), manifest, admitted, ::checkpoint)
                         ?: error("Release asset missing")
                     try {
                         val length = connection.contentLengthLong
@@ -377,11 +380,8 @@ class AppUpdater private constructor(context: Context) {
                 Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, "application/vnd.android.package-archive")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    val handlers = app.packageManager.queryIntentActivities(this, PackageManager.MATCH_SYSTEM_ONLY)
-                        .mapNotNull { it.activityInfo }
-                        .filter { (it.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 }
-                        .map { android.content.ComponentName(it.packageName, it.name) }.distinct()
-                    component = handlers.singleOrNull() ?: error("No unique system installer")
+                    component = selectUniqueSystemInstaller(app.packageManager.queryIntentActivities(
+                        this, PackageManager.MATCH_SYSTEM_ONLY)) ?: error("No unique trusted system installer")
                 }
             }
             pendingInstaller = exact
@@ -437,7 +437,7 @@ class AppUpdater private constructor(context: Context) {
             (requireNotNull(info.applicationInfo).flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)
     }
 
-    private fun open(initial: URI, manifest: OtaManifest?, checkpoint: () -> Unit): Pair<HttpURLConnection, String?>? {
+    private fun open(initial: URI, manifest: OtaManifest?, admitted: Network?, checkpoint: () -> Unit): Pair<HttpURLConnection, String?>? {
         var uri = initial
         var expectedTag: String? = null
         repeat(6) {
@@ -448,7 +448,9 @@ class AppUpdater private constructor(context: Context) {
                 require(expectedTag == null || expectedTag == tag)
                 expectedTag = tag
             }
-            val connection = uri.toURL().openConnection() as HttpURLConnection
+            // Bind the socket and DNS for every redirect hop; never fall back to the default network.
+            val connection = (if (admitted == null) uri.toURL().openConnection()
+                else admitted.openConnection(uri.toURL())) as HttpURLConnection
             connection.instanceFollowRedirects = false
             connection.requestMethod = "GET"
             connection.connectTimeout = 15_000
@@ -487,6 +489,19 @@ class AppUpdater private constructor(context: Context) {
 
     private class MeteredNetwork : Exception()
     private class CacheLimit : Exception()
+}
+
+/** Reject arbitrary system APK viewers: only known platform installer package identities are eligible.
+ * Unknown OEM handlers require separate compatibility evidence; never fall through to a chooser.
+ */
+internal fun selectUniqueSystemInstaller(candidates: List<ResolveInfo>): ComponentName? {
+    val known = setOf("com.android.packageinstaller", "com.google.android.packageinstaller")
+    return candidates.mapNotNull { it.activityInfo }
+        .filter { it.packageName in known && !it.name.isNullOrBlank() && it.enabled && it.exported &&
+            it.applicationInfo?.let { app -> app.enabled && (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                app.packageName == it.packageName } == true }
+        .map { ComponentName(it.packageName, it.name) }
+        .distinct().singleOrNull()
 }
 
 internal fun readBounded(input: InputStream, limit: Int, checkpoint: () -> Unit): ByteArray {

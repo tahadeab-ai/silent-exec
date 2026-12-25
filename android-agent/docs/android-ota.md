@@ -2,7 +2,7 @@
 
 This updater is a Settings action, not an Agent tool. Optional auto discovery is off by default; when enabled, the foreground app checks at most once per 24 hours on validated, unmetered Wi-Fi only. Manual checking remains available; discovery never downloads or opens the installer. No background schedule or new permission is used. It requests the fixed
 `https://github.com/tahadeab-ai/silent-exec/releases/latest/download/release.json`
-endpoint. A missing eligible stable manifest or a latest non-Android/RC release is not
+endpoint. Automatic requests start only after actual lifecycle RESUMED, pause on ON_PAUSE, and bind every redirect connection to the admitted validated unmetered Wi-Fi network. Unmetered-only APK downloads bind each hop to the admitted network; a changed or unavailable network stops the operation. A missing eligible stable manifest or a latest non-Android/RC release is not
 an update offer. HTTPS and redirect destinations are restricted to the same tagged
 GitHub repository asset and the GitHub release asset CDN. Metadata and APK sizes are
 bounded; the APK URL must match the derived tagged release path exactly.
@@ -20,8 +20,8 @@ an unmetered-only transfer stops if the network becomes metered. Cancellation st
 and discards the private partial file; the user must recheck and start a fresh transfer.
 A validated file is atomically staged under the existing private update cache. The
 separate Install action re-verifies it before a single Android installer handoff.
-Unknown-source permission is not bypassed: the user must manually enable the OS
-setting if desired. Activity destruction cancels the active operation, while the application-context process owner retains a verified Ready file across recreation. Exact staged files are tracked before atomic publication; cancellation cleans even after IO completion. A cleanup failure is explicit and blocks further downloads until retried. A protected handoff filename is established before sharing a URI. Potential installer-owned files are preserved, reused only after re-verification, and on a new process cleaned only after proving the signed obsolete version is already installed. The three-file cap remains; unknown or unconfirmed protected files remain intact and can cause an explicit cache-limit message. No background installer opens.
+Installer selection is restricted to a unique enabled, exported system Activity in the known AOSP/Google package installer. Unknown OEM handlers (including unverified Samsung variants) fail closed until device compatibility is established. Unknown-source permission is not bypassed: the user must manually enable the OS
+setting if desired. Activity destruction cancels the active operation, while the application-context process owner retains a verified Ready file across recreation. Exact staged files are tracked before atomic publication; cancellation cleans even after IO completion. Dangling or other symlink paths are not silently removed or reported as cleaned. A cleanup failure is explicit and blocks further downloads until retried. A protected handoff filename is established before sharing a URI. Potential installer-owned files are preserved, reused only after re-verification, and on a new process cleaned only after proving the signed obsolete version is already installed. The three-file cap remains; unknown or unconfirmed protected files remain intact and can cause an explicit cache-limit message. No background installer opens.
 
 The existing manual Android publication workflow creates only a prerelease after
 its exact main-revision CI and signed artifact gates, and now generates the manifest

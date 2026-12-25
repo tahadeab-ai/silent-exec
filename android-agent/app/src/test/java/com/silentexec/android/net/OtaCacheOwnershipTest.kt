@@ -59,6 +59,18 @@ class OtaCacheOwnershipTest {
         assertEquals(2, cache.countStages())
     }
 
+    @Test fun danglingSymlinkIsNotSilentlyCountedAsCleaned() {
+        val cache = OtaCacheOwnership(temp.root)
+        val stage = cache.newStage(manifest)
+        val missing = java.io.File(temp.root, "missing-target")
+        Files.createSymbolicLink(stage.part.toPath(), missing.toPath())
+        assertEquals(listOf(stage.part), cache.deleteUnhanded(listOf(stage.part)))
+        assertTrue(Files.isSymbolicLink(stage.part.toPath()))
+        assertFalse(missing.exists())
+        // Test-owned fixture cleanup only.
+        Files.delete(stage.part.toPath())
+    }
+
     @Test fun processMaintenanceSeparatesUnhandedAndPotentialInstallerFiles() {
         val cache = OtaCacheOwnership(temp.root)
         val stage = cache.newStage(manifest)

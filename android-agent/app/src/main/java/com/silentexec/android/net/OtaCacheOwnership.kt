@@ -2,13 +2,14 @@ package com.silentexec.android.net
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.UUID
 
 /** Names distinguish never-granted stages from potentially installer-owned paths. */
 internal class OtaCacheOwnership(private val directory: File,
     private val remove: (File) -> Boolean = { file ->
         Files.deleteIfExists(file.toPath())
-        Files.notExists(file.toPath())
+        Files.notExists(file.toPath(), NOFOLLOW_LINKS)
     }) {
     private val unhanded = Regex("ota-v2-[1-9][0-9]{0,9}-[0-9a-f]{64}-[0-9a-f-]{36}\\.(?:part|ready)\\.apk")
     private val protected = Regex("ota-v2-([1-9][0-9]{0,9})-([0-9a-f]{64})\\.handoff\\.apk")
@@ -41,8 +42,8 @@ internal class OtaCacheOwnership(private val directory: File,
     fun deleteConfirmedObsolete(file: File): Boolean = safeDelete(file, protected)
 
     private fun safeDelete(file: File, pattern: Regex): Boolean = runCatching {
-        pattern.matches(file.name) && file.canonicalFile.parentFile == directory.canonicalFile &&
+        pattern.matches(file.name) && !Files.isSymbolicLink(file.toPath()) && file.canonicalFile.parentFile == directory.canonicalFile &&
             file.canonicalFile.name == file.name &&
-            (Files.notExists(file.toPath()) || (file.isFile && remove(file) && Files.notExists(file.toPath())))
+            (Files.notExists(file.toPath(), NOFOLLOW_LINKS) || (Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) && remove(file) && Files.notExists(file.toPath(), NOFOLLOW_LINKS)))
     }.getOrDefault(false)
 }
