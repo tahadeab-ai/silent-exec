@@ -28,6 +28,27 @@ data class IndexedPlanningWindow(
     val foldChildLabels: Boolean = true
 )
 
+/**
+ * The caller has already established a unique editable resource in a verified
+ * active window. Refresh only that node; any obsolete or changed identity is
+ * unavailable, not permission to reuse its previous text.
+ */
+internal fun refreshExactEditableField(
+    node: AccessibilityNodeInfo,
+    packageName: String,
+    windowId: Int,
+    resourceId: String,
+    className: String,
+    bounds: Rect
+): Boolean {
+    if (!node.refresh()) return false
+    val refreshedBounds = Rect().also { node.getBoundsInScreen(it) }
+    return node.packageName?.toString() == packageName && node.windowId == windowId &&
+        node.viewIdResourceName == resourceId && node.className?.toString().orEmpty() == className &&
+        node.isVisibleToUser && node.isEnabled && node.isEditable && !node.isPassword &&
+        refreshedBounds == bounds && refreshedBounds.width() > 0 && refreshedBounds.height() > 0
+}
+
 data class PhoneState(
     val packageName: String,
     val activityName: String,
@@ -342,6 +363,9 @@ class SilentExecAccessibilityService : AccessibilityService() {
             val relevant = mutableListOf<UiNodeSnapshot>()
             var buttonCount = 0
             var fieldCount = 0
+            var uniqueField: AccessibilityNodeInfo? = null
+            var fieldVisibleIndex = -1
+            var fieldRelevantIndex = -1
             var exactFieldText: String? = null
             var visited = 0
             while (queue.isNotEmpty()) {
@@ -364,7 +388,9 @@ class SilentExecAccessibilityService : AccessibilityService() {
                     // otherwise may deduplicate identical controls.
                     if (WhatsAppSearchPlanner.isSearchButtonId(id)) buttonCount++ else {
                         fieldCount++
-                        exactFieldText = text
+                        uniqueField = node
+                        fieldVisibleIndex = visible.lastIndex
+                        fieldRelevantIndex = relevant.size
                     }
                     if (!node.isEnabled || bounds.width() <= 0 || bounds.height() <= 0 ||
                         (WhatsAppSearchPlanner.isSearchButtonId(id) && (!node.isClickable || node.isEditable)) ||
@@ -375,8 +401,30 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 }
                 for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
             }
-            if (visible.isEmpty() || buttonCount > 1 || fieldCount > 1 ||
-                SensitiveScreenGuard.evaluate(1, null, null, uiElements = visible) != null)
+            if (visible.isEmpty() || buttonCount > 1 || fieldCount > 1) return@runCatching unavailable
+            if (fieldCount == 1) {
+                // The indexed action reads refreshed node text; the independent
+                // observer must likewise avoid a stale traversal value. Only
+                // refresh after the full bounded scan proved this field unique.
+                val field = uniqueField ?: return@runCatching unavailable
+                val previous = relevant.getOrNull(fieldRelevantIndex) ?: return@runCatching unavailable
+                val previousVisible = visible.getOrNull(fieldVisibleIndex) ?: return@runCatching unavailable
+                val bounds = Rect(previous.left, previous.top, previous.right, previous.bottom)
+                if (!refreshExactEditableField(field, pkg, window.id, previous.resourceId,
+                        previous.className, bounds)) return@runCatching unavailable
+                val text = field.text?.toString().orEmpty()
+                val desc = field.contentDescription?.toString().orEmpty()
+                exactFieldText = text
+                relevant[fieldRelevantIndex] = previous.copy(
+                    text = text, contentDescription = desc,
+                    isClickable = field.isClickable, isEditable = field.isEditable)
+                visible[fieldVisibleIndex] = previousVisible.copy(
+                    text = text, contentDescription = desc, isClickable = field.isClickable,
+                    isEditable = field.isEditable, isScrollable = field.isScrollable)
+            }
+            // Apply the original sensitive-screen gate on refreshed field
+            // content, then check the actual active root/orientation as before.
+            if (SensitiveScreenGuard.evaluate(1, null, null, uiElements = visible) != null)
                 return@runCatching unavailable
             val current = rootInActiveWindow ?: return@runCatching unavailable
             val active = current.window ?: return@runCatching unavailable
