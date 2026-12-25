@@ -6,6 +6,8 @@ import android.provider.OpenableColumns
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.compose.runtime.snapshotFlow
 import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.core.ModelSelectionStamp
 import com.silentexec.android.core.CrashDiagnosticStore
@@ -25,11 +27,16 @@ import com.silentexec.android.net.requireModelImportActive
 import java.io.File
 import java.io.InputStream
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import java.util.concurrent.Executors
 
 data class DrawerFilterState(
@@ -221,6 +228,30 @@ class SilentExecSessionViewModel : ViewModel() {
 
     internal fun isModelImportTransferBusy(): Boolean = ModelImportTransferGate.isOccupied()
 
+    /** Main-thread-only slot. Never owns a runtime lease while waiting. */
+    private class PreparedImportWait(val request: RetainedModelImport.Request, val discard: () -> Unit) {
+        var job: Job? = null
+    }
+    private var preparedImportWait: PreparedImportWait? = null
+    private val _modelImportWaiting = MutableStateFlow(false)
+    internal val modelImportWaiting = _modelImportWaiting.asStateFlow()
+    private var modelImportWaitingNoticeShown = false
+
+    internal fun takeModelImportWaitingNotice(): Boolean {
+        val wait = preparedImportWait ?: return false
+        if (!hasRuntimeAdmission() || !modelImport.isCurrent(wait.request) || modelImportWaitingNoticeShown) return false
+        modelImportWaitingNoticeShown = true
+        return true
+    }
+
+    private fun discardPreparedImportWait(expected: PreparedImportWait) {
+        if (preparedImportWait !== expected) return
+        preparedImportWait = null
+        _modelImportWaiting.value = false
+        expected.job?.cancel()
+        expected.discard()
+    }
+
     // Provider access is deliberately NOT admitted as native/runtime work.
     // It can hang in query/open/read indefinitely, but it owns only a unique
     // private .part file. Promotion to the models directory is a separate,
@@ -237,6 +268,7 @@ class SilentExecSessionViewModel : ViewModel() {
             )) return false
         val appContext = context.applicationContext ?: return false
         val request = modelImport.begin(selection) ?: return false
+        modelImportWaitingNoticeShown = false
         if (!ModelImportTransferGate.tryEnter()) {
             modelImport.discardUnstarted(request)
             return false
@@ -255,11 +287,50 @@ class SilentExecSessionViewModel : ViewModel() {
         fun admitInstall(downloader: ModelDownloader, staged: StagedModelImport) {
             // Serialized with retirement and normal runtime admission on main.
             // A retired stage callback never gets a lease or touches a target.
-            if (!hasRuntimeAdmission() || !modelImport.isCurrent(request) ||
-                agentModelWork.blocksRuntimeMutation(
+            if (!hasRuntimeAdmission() || !modelImport.isCurrent(request)) {
+                finish(discardPrepared(staged))
+                return
+            }
+            if (agentModelWork.blocksRuntimeMutation(
                     uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, chatModelWork
                 )) {
-                finish(discardPrepared(staged))
+                // Preserve the one exact sealed stage when a task begins
+                // during transfer. Wait for actual runtime/UI idle events, not
+                // a polling loop or a native lease. The StateFlows replay
+                // their current values even if work ended before subscription.
+                check(preparedImportWait == null)
+                val wait = PreparedImportWait(request) { finish(discardPrepared(staged)) }
+                preparedImportWait = wait
+                _modelImportWaiting.value = true
+                val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        combine(
+                            snapshotFlow { uiState.isRunning || chatState.isStreaming || chatState.isModelLoading },
+                            agentModelWork.outstandingState,
+                            chatModelWork.outstandingState
+                        ) { uiBusy, agentBusy, chatBusy -> !uiBusy && !agentBusy && !chatBusy }
+                            .first { it }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Completion below discards the exact unpromoted slot.
+                        return@launch
+                    }
+                    if (preparedImportWait === wait) {
+                        preparedImportWait = null
+                        _modelImportWaiting.value = false
+                        // Recheck current owner, request and actual runtime
+                        // state on main before taking the install lease.
+                        admitInstall(downloader, staged)
+                    }
+                }
+                wait.job = job
+                job.invokeOnCompletion {
+                    // Covers collector cancellation even before it starts.
+                    // A successful promotion has already removed this slot.
+                    downloadHandler.post { discardPreparedImportWait(wait) }
+                }
+                if (!job.start()) discardPreparedImportWait(wait)
                 return
             }
             val lease = CompletableDeferred<Unit>()
@@ -363,6 +434,7 @@ class SilentExecSessionViewModel : ViewModel() {
                 // are cancelled without holding native/runtime ownership.
                 activeDownloads.forEach { retainedDownloader?.cancel(it) }
                 modelImport.retire()
+                preparedImportWait?.let { discardPreparedImportWait(it) }
                 val engine = activeEngine
                 activeEngine = null
                 runCatching { activeAgentJob?.cancel() }
@@ -404,6 +476,8 @@ class SilentExecSessionViewModel : ViewModel() {
 internal class AgentModelWork(private val reserve: (() -> AutoCloseable?)? = null) {
     private val lock = Any()
     private val outstanding = mutableSetOf<Job>()
+    private val _outstandingState = MutableStateFlow(false)
+    internal val outstandingState = _outstandingState.asStateFlow()
 
     /** Reserve the actual worker before dispatching it. */
     fun track(job: Job): Boolean {
@@ -413,10 +487,17 @@ internal class AgentModelWork(private val reserve: (() -> AutoCloseable?)? = nul
             lease = reserve?.invoke()
             if (reserve != null && lease == null) return false
             outstanding.add(job)
+            _outstandingState.value = true
         }
         job.invokeOnCompletion {
-            synchronized(lock) { outstanding.remove(job) }
-            lease?.close()
+            try {
+                lease?.close()
+            } finally {
+                synchronized(lock) {
+                    outstanding.remove(job)
+                    _outstandingState.value = outstanding.isNotEmpty()
+                }
+            }
         }
         return true
     }

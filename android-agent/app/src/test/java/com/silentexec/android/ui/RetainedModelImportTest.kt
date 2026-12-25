@@ -14,6 +14,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CompletableDeferred
 import com.silentexec.android.nlp.GgufFileStamp
 import org.junit.Assert.*
 import org.junit.Test
@@ -210,5 +211,30 @@ class RetainedModelImportTest {
             assertEquals(listOf("a.task", "z.gguf"), local.map { it.filename })
             assertTrue(local.all { it.downloadUrl.isBlank() && it.checksumsUrl == null && it.sizeBytes > 0 })
         } finally { root.deleteRecursively() }
+    }
+    @Test fun trackedIdleStateIsPublishedOnlyAfterAllActualLeaseClosures() {
+        lateinit var work: AgentModelWork
+        var closed = 0
+        work = AgentModelWork {
+            AutoCloseable {
+                // Even the final lease remains visibly busy during release.
+                assertTrue(work.outstandingState.value)
+                assertTrue(work.hasOutstandingWork())
+                closed++
+            }
+        }
+        val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        assertFalse(work.outstandingState.value)
+        assertTrue(work.track(first))
+        assertTrue(work.track(second))
+        assertTrue(work.outstandingState.value)
+        first.complete(Unit)
+        assertEquals(1, closed)
+        assertTrue(work.outstandingState.value)
+        second.complete(Unit)
+        assertEquals(2, closed)
+        assertFalse(work.hasOutstandingWork())
+        assertFalse(work.outstandingState.value)
     }
 }
