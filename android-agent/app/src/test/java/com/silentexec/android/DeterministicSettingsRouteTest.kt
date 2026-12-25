@@ -6,6 +6,7 @@ import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.AgentWorkingMemory
+import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.exec.ActionExecutionResult
 import com.silentexec.android.exec.AgentCompletionSource
 import com.silentexec.android.exec.AgentOrchestrator
@@ -262,26 +263,52 @@ class DeterministicSettingsRouteTest {
     @Test fun modelFreeCheckpointCannotFallThroughToRemoteOrOrdinaryPlanner() {
         val goal = "افتح الإعدادات"
         val checkpoint = PersistedTaskState(goal, AgentWorkingMemory(goal = goal, maxSteps = 3), modelFree = true)
-        for (source in listOf(InferenceSource.OFFLINE, InferenceSource.OPENAI_COMPAT)) {
-            for (route in listOf(null, FastIntent.ANDROID_SETTINGS)) {
-                val events = mutableListOf<AgentTraceEvent>()
-                var observations = 0
-                AgentOrchestrator(
-                    settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE; inferenceSource = source },
-                    observer = ScreenObserver { observations++; ScreenObservation("com.android.settings", emptyList()) },
-                    verifiedPerformer = { _, _ -> error("Already-visible Settings must not dispatch") },
-                    customDecider = { error("Model-free resume must never call a model") },
-                    resumedCheckpoint = checkpoint,
-                    fastIntent = route
-                ).run(goal) { events.add(it) }
-                if (source == InferenceSource.OFFLINE && route != null) {
-                    assertEquals(0, (events.last() as AgentTraceEvent.Finished).stepsTaken)
-                    assertTrue(observations > 0)
-                } else {
-                    assertTrue(events.last() is AgentTraceEvent.Failed)
-                    assertEquals(0, observations)
+        try {
+            for (source in listOf(InferenceSource.OFFLINE, InferenceSource.OPENAI_COMPAT)) {
+                for (route in listOf(null, FastIntent.ANDROID_SETTINGS)) {
+                    // A legitimate Resume must own the currently stored
+                    // checkpoint. An unregistered object is not authority.
+                    assertTrue(TaskStateStore.save(null, checkpoint))
+                    val events = mutableListOf<AgentTraceEvent>()
+                    var observations = 0
+                    var proofs = 0
+                    AgentOrchestrator(
+                        settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE; inferenceSource = source },
+                        observer = ScreenObserver { observations++; ScreenObservation("com.android.settings", emptyList()) },
+                        verifiedPerformer = { _, _ -> error("Already-visible Settings must not dispatch") },
+                        customDecider = { error("Model-free resume must never call a model") },
+                        resumedCheckpoint = checkpoint,
+                        fastIntent = route,
+                        fastLaunchForeground = { proofs++; "com.android.settings" }
+                    ).run(goal) { events.add(it) }
+                    assertTrue(events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Thinking })
+                    if (source == InferenceSource.OFFLINE && route != null) {
+                        assertEquals(0, (events.last() as AgentTraceEvent.Finished).stepsTaken)
+                        assertTrue(observations > 0)
+                        assertTrue(proofs > 0)
+                        assertNull(TaskStateStore.load(null))
+                    } else {
+                        assertTrue(events.last() is AgentTraceEvent.Failed)
+                        assertEquals(0, observations)
+                        assertEquals(0, proofs)
+                        assertEquals(checkpoint, TaskStateStore.load(null))
+                    }
                 }
             }
-        }
+            TaskStateStore.clear(null)
+            val unregistered = mutableListOf<AgentTraceEvent>()
+            AgentOrchestrator(
+                settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE; inferenceSource = InferenceSource.OFFLINE },
+                observer = ScreenObserver { error("Unregistered checkpoint must not observe") },
+                verifiedPerformer = { _, _ -> error("Unregistered checkpoint must not dispatch") },
+                customDecider = { error("Unregistered checkpoint must not call a model") },
+                resumedCheckpoint = checkpoint,
+                fastIntent = FastIntent.ANDROID_SETTINGS,
+                fastLaunchForeground = { error("Unregistered checkpoint must not claim proof") }
+            ).run(goal) { unregistered.add(it) }
+            assertTrue(unregistered.last() is AgentTraceEvent.Failed)
+            assertTrue(unregistered.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Thinking })
+            assertNull(TaskStateStore.load(null))
+        } finally { TaskStateStore.clear(null) }
     }
 }
