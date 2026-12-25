@@ -99,31 +99,60 @@ def task_record(dump, task):
     return matching[0] if matching else None
 
 
-def stopped_with_saved_state(task):
-    dump = activities()
-    if resumed_task(dump) is not None:
-        return None
+def record_status(dump, task):
     record = task_record(dump, task)
-    if not record:
-        return None
-    if (re.search(r"\bstate=STOPPED\b", record)
-            and re.search(r"\bstopped=true\b", record)
-            and re.search(r"\b(?:mHaveState|haveState)=true\b", record)
-            and re.search(r"\bmIcicle=Bundle\b", record)
-            and not re.search(r"\bfinishing=true\b", record)):
+    # API 34 ActivityRecord.dump() prints state but no legacy stopped boolean.
+    # Its setSavedState() sets mHaveState iff mIcicle is non-null.
+    # https://github.com/aosp-mirror/platform_frameworks_base/blob/android-14.0.0_r1/services/core/java/com/android/server/wm/ActivityRecord.java#L1187-L1191
+    body = record or ""
+    return {
+        "target_resumed": resumed_task(dump) is not None,
+        "target_record_found": record is not None,
+        "state_stopped": bool(re.search(r"\bstate=STOPPED\b", body)),
+        "saved_state_true": bool(re.search(r"\b(?:mHaveState|haveState)=true\b", body)),
+        "bundle_present": bool(re.search(r"\bmIcicle=Bundle\b", body)),
+        "finishing_false": bool(re.search(r"\bfinishing=false\b", body)),
+        # Reject explicit contradictory legacy field, but API34 omits it.
+        "legacy_stopped_present": bool(re.search(r"\bstopped=(?:true|false)\b", body)),
+        "legacy_stopped_false": bool(re.search(r"\bstopped=false\b", body)),
+    }
+
+
+def is_saved_background(status):
+    return (
+        not status["target_resumed"]
+        and status["target_record_found"]
+        and status["saved_state_true"]
+        and status["bundle_present"]
+        and status["finishing_false"]
+    )
+
+
+def stopped_with_saved_state(task):
+    status = record_status(activities(), task)
+    if (is_saved_background(status) and status["state_stopped"]
+            and not status["legacy_stopped_false"]):
         return True
     return None
 
 
 def retained_saved_task(task):
-    dump = activities()
-    record = task_record(dump, task)
-    if (resumed_task(dump) is None and record
-            and re.search(r"\b(?:mHaveState|haveState)=true\b", record)
-            and re.search(r"\bmIcicle=Bundle\b", record)
-            and not re.search(r"\bfinishing=true\b", record)):
-        return True
-    return None
+    status = record_status(activities(), task)
+    return True if is_saved_background(status) else None
+
+
+def await_saved_activity(label, task, verify):
+    try:
+        await_value(label, lambda: verify(task))
+    except AssertionError:
+        # One bounded diagnostic with booleans only. Never log the record,
+        # Bundle contents, UI hierarchy, intents, or another task's data.
+        try:
+            status = record_status(activities(), task)
+            print("PROCESS_DEATH_DIAGNOSTIC " + json.dumps(status, sort_keys=True), flush=True)
+        except (AssertionError, RuntimeError, subprocess.TimeoutExpired):
+            print("PROCESS_DEATH_DIAGNOSTIC target_record_unavailable=true", flush=True)
+        raise
 
 
 def nodes():
@@ -267,8 +296,8 @@ def main():
     assert_no_persisted_submission()
     marker("real_input_replaces_original_with_edited_draft")
     shell("input", "keyevent", "KEYCODE_HOME")
-    await_value("Original Activity did not become stopped with non-null saved Bundle",
-                lambda: stopped_with_saved_state(task))
+    await_saved_activity("Original Activity did not become stopped with non-null saved Bundle",
+                         task, stopped_with_saved_state)
     assert app_pid() == original
     marker("home_stopped_same_task_with_saved_state")
     # ActivityManager kills only processes Android considers safe to kill.
@@ -276,8 +305,8 @@ def main():
     shell("am", "kill", "--user", "current", APP)
     await_value("Background app did not actually die",
                 lambda: True if app_pid() is None else None, 25)
-    await_value("Process death removed or discarded the saved ActivityRecord",
-                lambda: retained_saved_task(task))
+    await_saved_activity("Process death removed or discarded the saved ActivityRecord",
+                         task, retained_saved_task)
     assert app_pid() is None
     marker("old_pid_absent_same_saved_task_retained")
     # Launcher-equivalent explicit MAIN/LAUNCHER with NEW_TASK|RESET_TASK_IF_NEEDED.
