@@ -134,6 +134,13 @@ class InMemorySharedPreferences : SharedPreferences {
     }
 }
 
+internal data class ModelSelectionStamp(
+    val revision: Long,
+    val inferenceSource: InferenceSource,
+    val activeModelFile: String,
+    val providerPreset: String
+)
+
 class AppSettings(
     context: Context? = null,
     injectedPrefs: SharedPreferences? = null
@@ -160,11 +167,21 @@ class AppSettings(
 
     var inferenceSource: InferenceSource
         get() = InferenceSource.fromString(prefs.getString(KEY_INFERENCE_SOURCE, InferenceSource.OFFLINE.name) ?: InferenceSource.OFFLINE.name)
-        set(value) = prefs.edit().putString(KEY_INFERENCE_SOURCE, value.name).apply()
+        set(value) = synchronized(modelSelectionLock) {
+            val changed = inferenceSource != value
+            prefs.edit().putString(KEY_INFERENCE_SOURCE, value.name).apply()
+            if (changed) modelSelectionRevision++
+            Unit
+        }
 
     var activeModelFile: String
         get() = prefs.getString(KEY_ACTIVE_MODEL_FILE, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_ACTIVE_MODEL_FILE, value).apply()
+        set(value) = synchronized(modelSelectionLock) {
+            val changed = activeModelFile != value
+            prefs.edit().putString(KEY_ACTIVE_MODEL_FILE, value).apply()
+            if (changed) modelSelectionRevision++
+            Unit
+        }
 
     var fastRouterEnabled: Boolean
         get() = prefs.getBoolean(KEY_FAST_ROUTER, true)
@@ -204,7 +221,17 @@ class AppSettings(
 
     var providerPreset: String
         get() = prefs.getString(KEY_PROVIDER_PRESET, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_PROVIDER_PRESET, value).apply()
+        set(value) = synchronized(modelSelectionLock) {
+            val changed = providerPreset != value
+            prefs.edit().putString(KEY_PROVIDER_PRESET, value).apply()
+            if (changed) modelSelectionRevision++
+            Unit
+        }
+
+    /** Process-local identity only; never includes provider credentials. */
+    internal fun modelSelectionStamp(): ModelSelectionStamp = synchronized(modelSelectionLock) {
+        ModelSelectionStamp(modelSelectionRevision, inferenceSource, activeModelFile, providerPreset)
+    }
 
     var executionEngine: String
         get() = prefs.getString(KEY_EXECUTION_ENGINE, "llama.cpp") ?: "llama.cpp"
@@ -273,6 +300,9 @@ class AppSettings(
     }
 
     companion object {
+        private val modelSelectionLock = Any()
+        private var modelSelectionRevision = 0L
+
         const val PREFS_NAME = "silent_exec_settings"
         const val KEY_LANGUAGE = "setting_language"
         const val KEY_THEME_MODE = "setting_theme_mode"
