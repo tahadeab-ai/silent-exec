@@ -237,7 +237,7 @@ class DeterministicOwnedSearchTest {
                             check(root.packageName?.toString() == ctx.packageName && window.isActive &&
                                 window.id == root.windowId && window.type == AccessibilityWindowInfo.TYPE_APPLICATION)
                             val modal = dialog?.isShowing == true
-                            val actualField = layout.findViewById<View>(R.id.qa_semantic_input) as? EditText
+                            val actualField = layout.findViewById<View>(R.id.qa_semantic_input) as? TextView
                             val actualDecoy = layout.findViewById<View>(R.id.qa_semantic_duplicate) as? EditText
                             val actualButton = layout.findViewById<View>(R.id.qa_semantic_search) as? Button
                             val actualDecoyButton = layout.findViewById<View>(R.id.qa_semantic_duplicate) as? Button
@@ -365,15 +365,44 @@ class DeterministicOwnedSearchTest {
                         if (case == "noneditable_field" && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_CLICK) {
                             inst.runOnMainSync {
                                 check(field.isShown && field.text.isEmpty())
-                                field.keyListener = null
-                                field.isEnabled = false
-                                // Keep the disabled synthetic control visible to the actual tree compressor.
-                                field.contentDescription = if (arabic) "حقل البحث غير متاح" else "Search field unavailable"
+                                // A disabled EditText may still advertise itself as editable to
+                                // Android accessibility. Replace it with a genuinely noneditable
+                                // visible TextView at the same exact field ID and position.
+                                val index = layout.indexOfChild(field)
+                                val params = field.layoutParams
+                                val height = field.height
+                                check(index >= 0 && height > 0)
+                                layout.removeView(field)
+                                val unavailableField = TextView(launched).apply {
+                                    id = R.id.qa_semantic_input
+                                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                                    text = ""
+                                    isEnabled = false
+                                    minimumHeight = height
+                                    contentDescription = if (arabic) "حقل البحث غير متاح" else "Search field unavailable"
+                                }
+                                layout.addView(unavailableField, index, params)
+                                check(unavailableField.isShown && unavailableField.text.isEmpty() &&
+                                    !unavailableField.onCheckIsTextEditor() && decoy.isShown)
                             }
                             await("Exact field not independently observed as noneditable") {
-                                val nodes = readBound()?.physical?.elements ?: return@await false
-                                nodes.any { it.resourceId == inputId && !it.isEditable } &&
-                                    nodes.any { it.resourceId == decoyId && it.isEditable }
+                                val bound = readBound()?.physical ?: return@await false
+                                if (bound.elements.count { it.resourceId == inputId && !it.isEditable } != 1 ||
+                                    bound.elements.count { it.resourceId == decoyId && it.isEditable } != 1) return@await false
+                                var rawProof = false
+                                inst.runOnMainSync {
+                                    val root = svc.rootInActiveWindow ?: return@runOnMainSync
+                                    if (root.packageName?.toString() != ctx.packageName || root.windowId != bound.windowId) return@runOnMainSync
+                                    val exact = root.findAccessibilityNodeInfosByViewId(inputId)
+                                    val other = root.findAccessibilityNodeInfosByViewId(decoyId)
+                                    rawProof = exact.size == 1 && exact.single().isVisibleToUser &&
+                                        !exact.single().isEditable && exact.single().packageName?.toString() == ctx.packageName &&
+                                        exact.single().windowId == root.windowId &&
+                                        other.size == 1 && other.single().isVisibleToUser &&
+                                        other.single().isEditable && other.single().packageName?.toString() == ctx.packageName &&
+                                        other.single().windowId == root.windowId
+                                }
+                                rawProof
                             }
                             injectionObserved = true
                         }
@@ -429,7 +458,11 @@ class DeterministicOwnedSearchTest {
                         }
                         "noneditable_field" -> {
                             check(actions == listOf(ActionType.UI_CLICK) && correctClicks.get() == 1 && events.last() is AgentTraceEvent.Failed)
-                            inst.runOnMainSync { check(!field.isEnabled && field.keyListener == null && field.text.isEmpty() && decoy.text.toString() == "untouched") }
+                            inst.runOnMainSync {
+                                val exact = layout.findViewById<View>(R.id.qa_semantic_input) as? TextView
+                                check(exact != null && exact !is EditText && !exact.isEnabled && exact.isShown &&
+                                    exact.text.isEmpty() && !exact.onCheckIsTextEditor() && decoy.text.toString() == "untouched")
+                            }
                             mark("${locale}_noneditable_field_safe_partial")
                         }
                     }
