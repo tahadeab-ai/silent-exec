@@ -5,6 +5,8 @@ import android.os.Looper
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
@@ -293,7 +295,7 @@ internal class VoiceAssetStore(
         val buffer = ByteArray(64 * 1024)
         try {
             open().use { input ->
-                Files.newOutputStream(
+                FileChannel.open(
                     destination.toPath(),
                     StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS
                 ).use { output ->
@@ -304,12 +306,22 @@ internal class VoiceAssetStore(
                         val count = input.read(buffer, 0, requested)
                         if (request.isCancelled()) return VoiceArtifactStatus.Unavailable
                         if (count <= 0 || count > requested) return VoiceArtifactStatus.WrongSize(artifact.kind)
-                        output.write(buffer, 0, count)
+                        val pending = ByteBuffer.wrap(buffer, 0, count)
+                        while (pending.hasRemaining()) {
+                            if (request.isCancelled()) return VoiceArtifactStatus.Unavailable
+                            if (output.write(pending) <= 0) throw IOException("Voice asset write made no progress")
+                        }
                         md.update(buffer, 0, count)
                         remaining -= count
                     }
                     if (request.isCancelled()) return VoiceArtifactStatus.Unavailable
                     if (input.read() != -1) return VoiceArtifactStatus.WrongSize(artifact.kind)
+                    if (request.isCancelled()) return VoiceArtifactStatus.Unavailable
+                    // Flush this verified-size staged file before directory
+                    // publication. This is NOT a parent-directory fsync or
+                    // proof of power-loss durability; both files are still
+                    // hash-verified under the load lease on every load.
+                    output.force(true)
                     if (request.isCancelled()) return VoiceArtifactStatus.Unavailable
                 }
             }
