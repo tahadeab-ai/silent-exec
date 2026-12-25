@@ -28,6 +28,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The test adapter maps only application-owned synthetic resource identities
@@ -43,6 +44,7 @@ class DeterministicOwnedSearchTest {
         val ctx = inst.targetContext
         check(ctx.packageName == "com.silentexec.android.debug")
         check(InstrumentationRegistry.getArguments().getString("ownedSearchFixture") == "true")
+        val exerciseScoped = InstrumentationRegistry.getArguments().getString("scopedSearchFixture") == "true"
         val connectivity = checkNotNull(ctx.getSystemService(ConnectivityManager::class.java))
         check(connectivity.activeNetwork == null)
         val auto = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
@@ -143,10 +145,19 @@ class DeterministicOwnedSearchTest {
                 val searchLabel = if (arabic) "بحث" else "Search"
                 val name = if (arabic) "أحمد اختبار" else "Ahmed fixture"
                 val goal = if (arabic) "افتح واتساب وابحث عن $name" else "Open WhatsApp and search for $name"
-                for (case in listOf("success", "stale", "cancel", "changed_input")) {
+                for (scoped in if (exerciseScoped) listOf(false, true) else listOf(false)) {
+                val cases = listOf("success", "stale", "cancel", "changed_input") +
+                    (if (scoped) listOf("post_click_stale", "post_settle_stale", "unchanged_click", "stop_wait") else emptyList())
+                for (case in cases) {
                     val correctClicks = AtomicInteger()
                     val decoyClicks = AtomicInteger()
                     val modelCalls = AtomicInteger()
+                    val scopedOutcomes = mutableListOf<SearchWindowSettling.Outcome>()
+                    val scopedArms = AtomicInteger()
+                    val scopedAwaitCalls = AtomicInteger()
+                    val legacyWaitCalls = AtomicInteger()
+                    val stopObservedInWait = AtomicBoolean()
+                    var postSettleReads = 0
                     lateinit var field: EditText
                     lateinit var decoy: EditText
                     lateinit var layout: LinearLayout
@@ -167,6 +178,7 @@ class DeterministicOwnedSearchTest {
                             contentDescription = searchLabel
                             setOnClickListener {
                                 correctClicks.incrementAndGet()
+                                if (case == "unchanged_click") return@setOnClickListener
                                 layout.removeAllViews()
                                 field = EditText(launched).apply {
                                     id = R.id.qa_semantic_input
@@ -181,6 +193,8 @@ class DeterministicOwnedSearchTest {
                                 layout.addView(field)
                                 layout.addView(decoy)
                                 decoy.requestFocus()
+                                if (scoped) field.sendAccessibilityEvent(
+                                    android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
                             }
                         }
                         layout.addView(other)
@@ -194,9 +208,108 @@ class DeterministicOwnedSearchTest {
                     val actions = mutableListOf<ActionType>()
                     val events = mutableListOf<AgentTraceEvent>()
                     lateinit var agent: AgentOrchestrator
+                    // New opt-in comparison uses the real AndroidActionExecutor
+                    // with a test-only owned driver. No package launch, coordinate
+                    // fallback or third-party app is permitted.
+                    val ownedDriver = object : UiActionDriver {
+                        override fun activePackageName(): String =
+                            readBound()?.physical?.packageName.orEmpty()
+                        override fun computeScreenSignature(): String =
+                            checkNotNull(readBound()).logical.signatureHash
+                        override fun focusedNodeSummary(): String? = null
+                        override fun performNodeClick(target: String): UiClickOutcome {
+                            val bound = checkNotNull(latest)
+                            val id = target.removePrefix("#").toInt()
+                            val selected = bound.physical.elements.single { it.index == id }
+                            check(selected.resourceId == searchId)
+                            actions.add(ActionType.UI_CLICK)
+                            var outcome: UiClickOutcome? = null
+                            inst.runOnMainSync {
+                                val actual = checkNotNull(svc.rootInActiveWindow)
+                                check(actual.packageName?.toString() == ctx.packageName)
+                                outcome = IndexedClickTarget.click(actual, bound.physical, id,
+                                    { svc.rootInActiveWindow }, { launched.resources.configuration.orientation })
+                            }
+                            if (case == "post_click_stale" && outcome is UiClickOutcome.Dispatched) {
+                                val original = bound.physical.windowId
+                                inst.runOnMainSync {
+                                    dialog = Dialog(launched).apply {
+                                        setContentView(TextView(launched).apply { text = "Owned replacement after click" })
+                                        show()
+                                    }
+                                }
+                                await("Post-click owned replacement not active") {
+                                    readBound()?.physical?.windowId?.let { it != original } == true
+                                }
+                            }
+                            return checkNotNull(outcome)
+                        }
+                        override fun performUiClickVerified(target: String): UiClickOutcome =
+                            error("Owned fixture permits only the exact indexed node click")
+                        override fun performUiTypeVerified(text: String, targetField: String?, pressEnter: Boolean): UiTypeOutcome {
+                            val bound = checkNotNull(latest)
+                            val id = checkNotNull(targetField).removePrefix("#").toInt()
+                            val selected = bound.physical.elements.single { it.index == id }
+                            check(selected.resourceId == inputId && text == name && !pressEnter)
+                            actions.add(ActionType.UI_TYPE)
+                            var outcome: UiTypeOutcome? = null
+                            inst.runOnMainSync {
+                                val actual = checkNotNull(svc.rootInActiveWindow)
+                                check(actual.packageName?.toString() == ctx.packageName)
+                                outcome = IndexedInputTarget.type(actual, bound.physical, id, text, false,
+                                    { svc.rootInActiveWindow }, { launched.resources.configuration.orientation })
+                                check(field.text.toString() == name && decoy.text.toString() == "untouched")
+                            }
+                            return checkNotNull(outcome)
+                        }
+                        override fun performUiScroll(direction: String): Boolean = error("No scroll permitted")
+                        override fun performUiBack(): Boolean = error("No back permitted")
+                        override fun performUiHome(): Boolean = error("No home permitted")
+                        override fun awaitSettled(maxWaitMs: Long): Boolean {
+                            legacyWaitCalls.incrementAndGet()
+                            return IdleWaiter.awaitSettled(maxWaitMs = maxWaitMs)
+                        }
+                    }
+                    val actualExecutor = AndroidActionExecutor(ctx) { ownedDriver }
+                    if (exerciseScoped && scoped && case == "success") {
+                        val physical = checkNotNull(readBound()).physical
+                        val unarmed = checkNotNull(svc.beginScopedSearchSettling())
+                        try {
+                            val command = com.silentexec.android.core.ActionCommand(ActionType.UI_CLICK, target = "#1",
+                                platform = com.silentexec.android.core.Platform.ANDROID, confidence = 1.0)
+                            check(actualExecutor.executeScopedSearchClickVerified(command, true, unarmed) { false }
+                                .execution is ActionExecutionResult.Blocked)
+                            check(unarmed.arm(physical, 1500))
+                            val denied = actualExecutor.executeScopedSearchClickVerified(command.copy(confidence = 0.1),
+                                false, unarmed) { false }
+                            val denial = denied.execution as? ActionExecutionResult.Blocked
+                            check(denial != null && denied.settling == null &&
+                                denial.reason.contains("Confirmation required"))
+                            check(actions.isEmpty() && legacyWaitCalls.get() == 0)
+                            mark("scoped_${locale}_policy_unarmed_rejected")
+                        } finally {
+                            unarmed.close()
+                        }
+                    }
                     agent = AgentOrchestrator(
                         settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE; inferenceSource = InferenceSource.OFFLINE },
                         observer = ScreenObserver {
+                            if (case == "post_settle_stale" &&
+                                scopedOutcomes.lastOrNull()?.state == SearchWindowSettling.State.SETTLED &&
+                                ++postSettleReads == 2) {
+                                // First fresh observation after settle was valid;
+                                // replace the actual window before the next plan.
+                                val original = checkNotNull(latest).physical.windowId
+                                inst.runOnMainSync {
+                                    dialog = Dialog(launched).apply {
+                                        setContentView(TextView(launched).apply { text = "Owned replacement before next plan" })
+                                        show()
+                                    }
+                                }
+                                await("Post-settle window replacement not active") {
+                                    readBound()?.physical?.windowId?.let { it != original } == true
+                                }
+                            }
                             latest = readBound()
                             latest?.logical ?: ScreenObservation("", emptyList())
                         },
@@ -247,9 +360,67 @@ class DeterministicOwnedSearchTest {
                                 else -> error("Unexpected action")
                             }
                         },
+                        approvalAwarePerformer = if (exerciseScoped) {
+                            { command, mode, approved ->
+                                actualExecutor.executeVerified(command,
+                                    confirmed = (mode == ExecutionMode.SILENT && approved))
+                            }
+                        } else null,
                         customDecider = { modelCalls.incrementAndGet(); error("Model must not run") },
-                        settleDelayMs = 0L,
-                        deterministicSearchEnabled = true
+                        settleDelayMs = if (scoped) 1500L else 0L,
+                        deterministicSearchEnabled = true,
+                        scopedSearchSettlingFactory = if (scoped) {
+                            {
+                                svc.beginScopedSearchSettling()?.let { actual ->
+                                    // Only the test maps its logical WhatsApp planning
+                                    // identity to the independently verified owned UI.
+                                    object : SearchWindowSettling {
+                                        override fun arm(window: IndexedPlanningWindow, maxWaitMs: Long): Boolean {
+                                            val bound = checkNotNull(latest)
+                                            check(window.packageName == logicalPackage &&
+                                                window.windowId == bound.physical.windowId &&
+                                                window.orientation == bound.physical.orientation)
+                                            scopedArms.incrementAndGet()
+                                            return actual.arm(bound.physical, maxWaitMs)
+                                        }
+                                        override fun isArmed(): Boolean = actual.isArmed()
+                                        override fun await(): SearchWindowSettling.Outcome {
+                                            scopedAwaitCalls.incrementAndGet()
+                                            if (case != "stop_wait") {
+                                                return actual.await().also { scopedOutcomes.add(it) }
+                                            }
+                                            val waitingWorker = Thread.currentThread()
+                                            val stopper = Thread {
+                                                val deadline = SystemClock.uptimeMillis() + 1000
+                                                while (SystemClock.uptimeMillis() < deadline) {
+                                                    if (waitingWorker.state == Thread.State.TIMED_WAITING) {
+                                                        stopObservedInWait.set(true)
+                                                        agent.cancel()
+                                                        return@Thread
+                                                    }
+                                                    SystemClock.sleep(5)
+                                                }
+                                            }
+                                            stopper.start()
+                                            return try {
+                                                actual.await().also { scopedOutcomes.add(it) }
+                                            } finally {
+                                                stopper.join(1500)
+                                                check(!stopper.isAlive)
+                                            }
+                                        }
+                                        override fun close() = actual.close()
+                                    }
+                                }
+                            }
+                        } else null,
+                        scopedSearchClickPerformer = if (scoped) {
+                            { command, mode, approved, scopedWait, cancelled ->
+                                actualExecutor.executeScopedSearchClickVerified(command,
+                                    confirmed = (mode == ExecutionMode.SILENT && approved),
+                                    scoped = scopedWait, isCancelled = cancelled)
+                            }
+                        } else null
                     )
                     agent.run(goal) { event ->
                         events.add(event)
@@ -278,23 +449,81 @@ class DeterministicOwnedSearchTest {
                             check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE))
                             val finished = events.last() as AgentTraceEvent.Finished
                             check(finished.source == AgentCompletionSource.SEARCH_ENTERED && finished.summary == name)
-                            mark("${locale}_two_real_indexed_steps_zero_model_calls")
+                            if (scoped) {
+                                val outcome = scopedOutcomes.single()
+                                check(scopedArms.get() == 1 &&
+                                    outcome.state == SearchWindowSettling.State.SETTLED &&
+                                    outcome.acceptedEvents > 0)
+                                mark("scoped_${locale}_real_service_event_two_steps")
+                            } else mark("${locale}_two_real_indexed_steps_zero_model_calls")
                         }
                         "stale" -> {
                             check(actions.isEmpty() && correctClicks.get() == 0 && events.last() is AgentTraceEvent.Failed)
                             inst.runOnMainSync { dialog?.dismiss(); dialog = null }
-                            mark("${locale}_stale_window_blocks_dispatch")
+                            if (scoped) {
+                                check(scopedArms.get() == 0 && scopedOutcomes.isEmpty())
+                                mark("scoped_${locale}_stale_window_blocks_dispatch")
+                            } else mark("${locale}_stale_window_blocks_dispatch")
                         }
                         "cancel" -> {
                             check(actions == listOf(ActionType.UI_CLICK) && events.last() is AgentTraceEvent.Cancelled)
                             inst.runOnMainSync { check(field.text.isEmpty() && decoy.text.toString() == "untouched") }
-                            mark("${locale}_stop_after_click_prevents_type")
+                            if (scoped) {
+                                check(scopedArms.get() == 1 &&
+                                    scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED)
+                                mark("scoped_${locale}_stop_releases_before_type")
+                            } else mark("${locale}_stop_after_click_prevents_type")
                         }
                         "changed_input" -> {
                             check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE) && events.last() is AgentTraceEvent.Failed)
-                            mark("${locale}_changed_query_prevents_success_claim")
+                            if (scoped) {
+                                check(scopedArms.get() == 1 &&
+                                    scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED)
+                                mark("scoped_${locale}_changed_query_prevents_success_claim")
+                            } else mark("${locale}_changed_query_prevents_success_claim")
+                        }
+                        "post_click_stale", "post_settle_stale" -> {
+                            check(actions == listOf(ActionType.UI_CLICK) && correctClicks.get() == 1 &&
+                                events.last() is AgentTraceEvent.Failed && scopedArms.get() == 1)
+                            if (case == "post_click_stale") {
+                                check(scopedOutcomes.single().state != SearchWindowSettling.State.SETTLED)
+                            } else {
+                                check(scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED &&
+                                    postSettleReads == 2)
+                            }
+                            inst.runOnMainSync { dialog?.dismiss(); dialog = null }
+                            mark("scoped_${locale}_${case}_replacement_blocks_type")
+                        }
+                        "unchanged_click" -> {
+                            check(actions == listOf(ActionType.UI_CLICK) && correctClicks.get() == 1 &&
+                                events.last() is AgentTraceEvent.Failed && scopedArms.get() == 1 &&
+                                scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED)
+                            check(events.filterIsInstance<AgentTraceEvent.Acted>().single().result.success.not())
+                            mark("scoped_${locale}_unchanged_signature_rejected")
+                        }
+                        "stop_wait" -> {
+                            check(stopObservedInWait.get() && actions == listOf(ActionType.UI_CLICK) &&
+                                events.last() is AgentTraceEvent.Cancelled && scopedArms.get() == 1 &&
+                                scopedOutcomes.single().state != SearchWindowSettling.State.SETTLED)
+                            inst.runOnMainSync { check(field.text.isEmpty() && decoy.text.toString() == "untouched") }
+                            mark("scoped_${locale}_stop_during_executor_wait_blocks_type")
                         }
                     }
+                    if (exerciseScoped) {
+                        if (scoped) {
+                            check(legacyWaitCalls.get() == 0)
+                            check(scopedAwaitCalls.get() == (if (case == "stale") 0 else 1))
+                        } else {
+                            check(legacyWaitCalls.get() == (if (case == "stale") 0 else 1))
+                            check(scopedAwaitCalls.get() == 0)
+                        }
+                    }
+                    if (scoped) {
+                        // The actual service must be available for another
+                        // explicitly started owner after every terminal path.
+                        checkNotNull(svc.beginScopedSearchSettling()).close()
+                    }
+                }
                 }
 
                 // A real actionable parent without its own text must retain the
@@ -516,6 +745,7 @@ class DeterministicOwnedSearchTest {
                 }
             }
             check(connectivity.activeNetwork == null)
+            if (exerciseScoped) mark("actual_executor_single_wait_comparison")
             mark("owned_only_offline_no_model_callback")
         } finally {
             inst.runOnMainSync { dialog?.dismiss(); activity?.finish() }
