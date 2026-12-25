@@ -88,7 +88,7 @@ class IncomingDraftLifecycleFixtureTest {
             }
             await("Same-task launch did not reuse the admitted owner") {
                 MainActivity.activeInstance === first && resumed(first) &&
-                    vm.chatState.composerText == "fixture same task share" &&
+                    vm.chatState.composerText == "$initial\n\nfixture same task share" &&
                     first.taskId == originalTask && vm.hasRuntimeAdmission()
             }
             evidence("same_task_real_intent_reuses_owner")
@@ -104,7 +104,7 @@ class IncomingDraftLifecycleFixtureTest {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
             await("Document/task launch lost the live owner or payload") {
                 MainActivity.activeInstance === first && resumed(first) &&
-                    vm.chatState.composerText == "fixture document share" &&
+                    vm.chatState.composerText == "$initial\n\nfixture same task share\n\nfixture document share" &&
                     first.taskId == originalTask && vm.hasRuntimeAdmission()
             }
             evidence("document_real_intent_reuses_owner")
@@ -153,7 +153,7 @@ class IncomingDraftLifecycleFixtureTest {
             }
             await("Fresh share after recreation was not delivered") {
                 MainActivity.activeInstance === next && resumed(next) &&
-                    vm.chatState.composerText == "fixture fresh post-restore share" &&
+                    vm.chatState.composerText == "$edited\n\nfixture fresh post-restore share" &&
                     vm.hasRuntimeAdmission() && !vm.uiState.isRunning &&
                     vm.activeEngine == null && !vm.chatState.isStreaming
             }

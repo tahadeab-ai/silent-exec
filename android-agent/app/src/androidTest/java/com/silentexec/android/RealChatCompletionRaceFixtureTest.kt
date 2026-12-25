@@ -265,7 +265,10 @@ class RealChatCompletionRaceFixtureTest {
             // Activity or start another Chat/Agent request.
             val originalTask = launched.taskId
             val shared = "Synthetic share while streaming"
+            val prior = "Synthetic unsent text"
+            val combined = "$prior\n\n$shared"
             inst.runOnMainSync {
+                vm.chatState.composerText = prior
                 context.startActivity(Intent(context, MainActivity::class.java)
                     .setAction(Intent.ACTION_SEND)
                     .putExtra(Intent.EXTRA_TEXT, shared)
@@ -275,7 +278,8 @@ class RealChatCompletionRaceFixtureTest {
                 MainActivity.activeInstance === launched && !launched.isDestroyed &&
                     launched.taskId == originalTask && vm.hasRuntimeAdmission() &&
                     ViewModelProvider(launched)[SilentExecSessionViewModel::class.java] === vm &&
-                    vm.chatState.composerText == shared &&
+                    vm.chatState.composerText == combined &&
+                    !vm.chatState.isAgentMode && vm.uiState.activeTab == AgentTab.CHAT &&
                     ActivityLifecycleMonitorRegistry.getInstance()
                         .getActivitiesInStage(Stage.RESUMED).contains(launched)
             }
@@ -288,7 +292,8 @@ class RealChatCompletionRaceFixtureTest {
             mark("actual_same_owner_relaunch_preserves_streaming_chat")
             finishNormally(second, exchanges[1])
             inst.runOnMainSync {
-                assertEquals(shared, vm.chatState.composerText)
+                assertEquals(combined, vm.chatState.composerText)
+                assertFalse(vm.chatState.isAgentMode)
                 vm.chatState.composerText = ""
                 vm.uiState.activeTab = AgentTab.CHAT
                 vm.chatState.isAgentMode = false
