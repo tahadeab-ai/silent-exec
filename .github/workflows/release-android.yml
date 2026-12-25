@@ -2,9 +2,29 @@ name: Release Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      release_channel:
+        description: Android release channel (stable is explicitly authorized only)
+        type: choice
+        options: [prerelease, stable]
+        default: prerelease
+        required: true
+      reviewed_commit:
+        description: Exact reviewed current main SHA (required for stable)
+        type: string
+        required: false
+      stable_tag_confirmation:
+        description: Type the exact stable Android tag to authorize it
+        type: string
+        required: false
+      stable_acceptance_confirmed:
+        description: Confirm physical-device acceptance and redistribution/signing review for this source
+        type: boolean
+        default: false
+        required: true
 
 concurrency:
-  group: android-release-${{ github.ref }}
+  group: android-release
   cancel-in-progress: false
 
 jobs:
@@ -42,60 +62,23 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x android-agent/gradlew
 
-      - name: Require an explicit Android release tag
+      - name: Require an explicit reviewed Android release channel and tag
         shell: bash
+        env:
+          RELEASE_CHANNEL: ${{ inputs.release_channel }}
+          REVIEWED_COMMIT: ${{ inputs.reviewed_commit }}
+          STABLE_TAG_CONFIRMATION: ${{ inputs.stable_tag_confirmation }}
+          STABLE_ACCEPTANCE_CONFIRMED: ${{ inputs.stable_acceptance_confirmed }}
         run: |
-          if [[ "$GITHUB_REF_TYPE" != tag || ! "$GITHUB_REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-android(-rc[1-9][0-9]*)?$ ]]; then
-            echo "Select an existing vX.Y.Z-android or vX.Y.Z-android-rcN tag." >&2
-            exit 1
-          fi
-          echo "EXPECTED_VERSION_NAME=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
-          version_code="$(sed -nE 's/^[[:space:]]*versionCode = ([1-9][0-9]{0,9})[[:space:]]*$/\1/p' android-agent/app/build.gradle.kts)"
-          if [[ ! "$version_code" =~ ^[1-9][0-9]{0,9}$ ]] || (( version_code <= 33 )); then
-            echo "Expected one Android versionCode greater than the v6.7.1 upgrade baseline (33)." >&2
-            exit 1
-          fi
-          echo "EXPECTED_VERSION_CODE=$version_code" >> "$GITHUB_ENV"
+          python3 android-agent/tools/android_release_policy.py dispatch \
+            android-agent/app/build.gradle.kts "$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "RELEASE_CHANNEL=$RELEASE_CHANNEL" >> "$GITHUB_ENV"
 
-      - name: Require successful Android checks on the tagged commit
+      - name: Require exact current main/tag, CI and newer APK versionCode
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          commit="$(git rev-parse HEAD)"
-          echo "RELEASE_COMMIT=$commit" >> "$GITHUB_ENV"
-          for workflow in android-ci.yml android-emulator-smoke.yml; do
-            eligible='[.workflow_runs[] | select(.head_sha == $commit and .head_branch == "main" and (.event == "push" or .event == "workflow_dispatch"))]'
-            if [[ "$workflow" == android-emulator-smoke.yml ]]; then
-              eligible+=' | map(select(.display_title == "Android core emulator suite"))'
-            fi
-            latest='{}'
-            # GitHub caps head/branch-filtered searches at 1000 results.
-            # Walk newest-first pages until the latest eligible run is found;
-            # do not skip a failed or incomplete eligible run.
-            for page in $(seq 1 10); do
-              runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
-                -f head_sha="$commit" -f branch=main -F per_page=100 -F page="$page")"
-              count="$(jq -er '.workflow_runs | if type == "array" then length else error("invalid run page") end' <<< "$runs")"
-              latest="$(jq -c --arg commit "$commit" "$eligible | first // {}" <<< "$runs")"
-              [[ "$latest" == '{}' ]] || break
-              if (( count < 100 )); then break; fi
-            done
-            if [[ "$latest" == '{}' ]]; then
-              echo "No eligible $workflow evidence found within the bounded search for $commit." >&2
-              exit 1
-            fi
-            if [[ "$(jq -r '.conclusion // ""' <<< "$latest")" != success ]]; then
-              echo "The latest required $workflow check on main must pass for $commit." >&2
-              exit 1
-            fi
-            if [[ "$workflow" == android-emulator-smoke.yml ]]; then
-              run_id="$(jq -er '.id' <<< "$latest")"
-              jobs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs" -F per_page=100)"
-              jq -e '[.jobs[] | select(.conclusion == "success") | .steps[] | select(.name == "Core emulator suite verified" and .conclusion == "success" and .status == "completed")] | length == 1' <<< "$jobs" >/dev/null ||
-                { echo "Required core emulator completion step missing for $commit." >&2; exit 1; }
-            fi
-          done
+        run: bash android-agent/tools/check_android_release_gate.sh
 
       - name: Run tests and build with the existing signing identity
         working-directory: android-agent
@@ -117,7 +100,7 @@ jobs:
           trap 'rm -f -- "$ANDROID_KEYSTORE_PATH"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
           unset KEYSTORE_BASE64
-          python3 -m unittest discover -s tools -p test_verify_release_apk.py -v
+          python3 -m unittest discover -s tools -p 'test_*.py' -v
           ./gradlew testDebugUnitTest assembleRelease --no-daemon --stacktrace
 
       - name: Verify signed Android APK and generate its checksum
@@ -141,13 +124,24 @@ jobs:
           (cd release_assets && sha256sum silent-exec-android-arm64.apk > SHA256SUMS.txt)
           python3 android-agent/tools/generate_ota_manifest.py release_assets "$GITHUB_REF_NAME"
 
-      - name: Create verified Android prerelease without replacing an existing release
+      - name: Stage all verified Android artifacts in a new unpublished draft
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ "$RELEASE_CHANNEL" == prerelease ]]; then
+            channel_flags=(--prerelease --latest=false)
+            channel_label="prerelease"
+            release_scope="Signed ARM64 Android candidate for device validation. This is not a production-readiness claim."
+          elif [[ "$RELEASE_CHANNEL" == stable ]]; then
+            channel_flags=(--prerelease=false --latest=false)
+            channel_label="stable"
+            release_scope="Signed ARM64 Android stable release, manually approved after the applicable device and redistribution checks."
+          else
+            exit 1
+          fi
           cat > "$RUNNER_TEMP/silentexec-release-notes.md" <<EOF
-          Signed ARM64 Android candidate for device validation. This is not a production-readiness claim.
+          $release_scope
 
           The attached verification report records the package, version, signer certificate and APK checksum.
           Install as an update without uninstalling the existing app. If Android refuses the update, stop and report the error.
@@ -155,7 +149,58 @@ jobs:
 
           Source commit: $RELEASE_COMMIT
           EOF
+          # Create only; never upload into or overwrite an existing release.
           gh release create "$GITHUB_REF_NAME" \
             release_assets/silent-exec-android-arm64.apk release_assets/SHA256SUMS.txt release_assets/android-verification.json release_assets/release.json \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
-            --title "SilentExec Android $GITHUB_REF_NAME (prerelease)" --notes-file "$RUNNER_TEMP/silentexec-release-notes.md"
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft "${channel_flags[@]}" \
+            --title "SilentExec Android $GITHUB_REF_NAME ($channel_label)" --notes-file "$RUNNER_TEMP/silentexec-release-notes.md"
+          draft="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId,tagName,isDraft,isPrerelease)"
+          expected_prerelease=false
+          [[ "$RELEASE_CHANNEL" == stable ]] || expected_prerelease=true
+          release_id="$(jq -er --arg tag "$GITHUB_REF_NAME" --argjson pre "$expected_prerelease" \
+            'select(.tagName == $tag and .isDraft == true and .isPrerelease == $pre) | .databaseId | select(type == "number" and . > 0)' <<< "$draft")"
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          echo "DRAFT_RELEASE_ID=$release_id" >> "$GITHUB_ENV"
+
+      - name: Verify uploaded draft assets and recheck release gates
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash android-agent/tools/check_android_release_gate.sh
+          draft="$(gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_RELEASE_ID")"
+          expected_prerelease=false
+          [[ "$RELEASE_CHANNEL" == stable ]] || expected_prerelease=true
+          jq -e --arg tag "$GITHUB_REF_NAME" --argjson id "$DRAFT_RELEASE_ID" --argjson pre "$expected_prerelease" \
+            '.id == $id and .tag_name == $tag and .draft == true and .prerelease == $pre' <<< "$draft" >/dev/null
+          assets_file="$RUNNER_TEMP/silentexec-draft-assets.json"
+          gh api --method GET "repos/$GITHUB_REPOSITORY/releases/$DRAFT_RELEASE_ID/assets" -F per_page=100 > "$assets_file"
+          python3 android-agent/tools/android_release_policy.py verify-assets release_assets "$assets_file"
+          # Any absent/pending/mismatched digest leaves the unpublished draft
+          # intact for explicit review. No deletion, replacement or retry here.
+
+      - name: Publish only the exact verified draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$RELEASE_CHANNEL" == stable ]]; then
+            pre=false
+            latest=true
+          elif [[ "$RELEASE_CHANNEL" == prerelease ]]; then
+            pre=true
+            latest=false
+          else
+            exit 1
+          fi
+          published="$(gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$DRAFT_RELEASE_ID" \
+            -F draft=false -F prerelease="$pre" -f make_latest="$latest")"
+          jq -e --arg tag "$GITHUB_REF_NAME" --argjson id "$DRAFT_RELEASE_ID" --argjson pre "$pre" \
+            '.id == $id and .tag_name == $tag and .draft == false and .prerelease == $pre' <<< "$published" >/dev/null
+          actual_latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.id')"
+          if [[ "$latest" == true ]]; then
+            [[ "$actual_latest" == "$DRAFT_RELEASE_ID" ]]
+          else
+            [[ "$actual_latest" != "$DRAFT_RELEASE_ID" ]]
+          fi
+          echo "Verified release and latest-channel state. If a post-publication check fails, inspect the existing release; do not rerun automatically."

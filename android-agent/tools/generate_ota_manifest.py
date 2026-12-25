@@ -16,7 +16,7 @@ def generate(directory, tag):
     code = report["version_code"]
     if (report["application_id"] != PACKAGE or report["signer_sha256"] != BASELINE_SIGNER
             or report["version_name"] != match[1] or type(code) is not int
-            or not 33 < code <= 2147483647 or report["abi"] != "arm64-v8a"):
+            or not 34 < code <= 2147483647 or report["abi"] != "arm64-v8a"):
         raise ValueError("Unexpected verified APK identity")
     size = apk.stat().st_size
     if not 0 < size <= 512 * 1024 * 1024:

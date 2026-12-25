@@ -23,14 +23,17 @@ separate Install action re-verifies it before a single Android installer handoff
 Installer selection is restricted to a unique enabled, exported system Activity in the known AOSP/Google package installer. Unknown OEM handlers (including unverified Samsung variants) fail closed until device compatibility is established. Unknown-source permission is not bypassed: the user must manually enable the OS
 setting if desired. Activity destruction cancels the active operation, while the application-context process owner retains a verified Ready file across recreation. Exact staged files are tracked before atomic publication; cancellation cleans even after IO completion. Dangling or other symlink paths are not silently removed or reported as cleaned. A cleanup failure is explicit and blocks further downloads until retried. A protected handoff filename is established before sharing a URI. Potential installer-owned files are preserved, reused only after re-verification, and on a new process cleaned only after proving the signed obsolete version is already installed. The three-file cap remains; unknown or unconfirmed protected files remain intact and can cause an explicit cache-limit message. No background installer opens.
 
-The existing manual Android publication workflow creates only a prerelease after
-its exact main-revision CI and signed artifact gates, and now generates the manifest
-from the actual verified artifact. It does not promote a prerelease to stable or
-overwrite an existing release. Stable publication is a separate authorized operation
-after device acceptance and required review: publish a stable Android tag/release
-with this manifest and designate it as the repository latest release. A future desktop
-or model release must not supersede this stable channel. Until that gate, the app
-may have no eligible OTA update. The final APK is not proven by debug CI alone.
+The manual Android publication workflow defaults to prerelease (matching RC tag,
+never latest). Stable publication is separately selected by an authorized operator
+with the matching non-RC tag, exact reviewed current main SHA, typed tag confirmation
+and explicit device/redistribution acceptance. Both channels require exact main CI,
+a newer versionCode than all published APK source tags, and verified signed artifact
+metadata. A new draft holds the APK, checksum, verification report and release.json;
+all uploaded asset sizes and SHA-256 digests must match before publishing. No release
+or draft is overwritten. Only the stable channel sets the repository latest release.
+A future desktop or model release must not supersede this stable channel. Until
+the stable gate is fulfilled, the app may have no eligible OTA update. The final
+APK is not proven by debug CI alone; see [release checklist](release-checklist.md).
 
 ## Verification still required
 
