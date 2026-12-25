@@ -1500,6 +1500,19 @@ class MainActivity : AppCompatActivity() {
     private fun observeRetainedModelImport() {
         lifecycleScope.launch {
             lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                sessionVm.modelImportWaiting.collect { waiting ->
+                    if (!waiting || !ownedActivityInitialized || !sessionVm.hasRuntimeAdmission() ||
+                        activeInstance !== this@MainActivity || isDestroyed ||
+                        !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) ||
+                        !sessionVm.takeModelImportWaitingNotice()) return@collect
+                    val notice = if (uiState.isArabic) "تم نسخ ملف النموذج. انتظر انتهاء العمل الحالي لتثبيته."
+                    else "Model file copied. Waiting for current work to finish before installing."
+                    Toast.makeText(this@MainActivity, notice, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        lifecycleScope.launch {
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
                 sessionVm.modelImportOutcome.collect { outcome ->
                     if (outcome == null || !ownedActivityInitialized || !sessionVm.hasRuntimeAdmission() ||
                         activeInstance !== this@MainActivity || isDestroyed ||
