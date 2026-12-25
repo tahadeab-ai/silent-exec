@@ -115,7 +115,27 @@ class AndroidPcmCaptureFixtureTest {
                 // A genuine AudioRecord start/read/stop/release, not a synthetic
                 // source or ASR. Collect at most 100 ms of virtual input per pass.
                 val result = BoundedPcm16Capture(
-                    { AndroidPcm16Source.open(context) }, SystemClock::elapsedRealtime,
+                    {
+                        val source = AndroidPcm16Source.open(context)
+                        object : Pcm16Source {
+                            override fun start() {
+                                source.start()
+                                // Actual recorder is already recording. A second
+                                // candidate must fail at our token gate, not at
+                                // an OEM-specific later AudioRecord failure.
+                                try {
+                                    AndroidPcm16Source.open(context).use { }
+                                    error("Overlapping recorder was admitted")
+                                } catch (failure: PcmRecorderAdmissionException) {
+                                    check(failure.reason == PcmRecorderAdmissionFailure.BUSY)
+                                }
+                                Log.i("AndroidPcmQA", "actual_active_recorder_second_open_rejected_${attempt + 1}")
+                            }
+                            override fun read(destination: ShortArray, count: Int) =
+                                source.read(destination, count)
+                            override fun close() = source.close()
+                        }
+                    }, SystemClock::elapsedRealtime,
                     maxSamples = 1600, maxMillis = 2500L
                 ).capture()
                 check(result is PcmCaptureOutcome.Completed) { "Actual recorder did not yield PCM: ${result.javaClass.simpleName}" }

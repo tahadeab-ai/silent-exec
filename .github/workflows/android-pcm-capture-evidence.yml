@@ -1,8 +1,8 @@
-name: Android bounded local PCM capture evidence
+name: Android PCM16 process-wide ownership evidence
 
 on:
   push:
-    branches: [test/android-pcm-capture]
+    branches: [test/android-pcm-recorder-ownership]
 
 permissions:
   contents: read
@@ -105,7 +105,7 @@ jobs:
           test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
           test -n "$test_apk"
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
-      - name: Verify actual offline AudioRecord admission and bounded release
+      - name: Verify actual offline AudioRecord exclusive admission and bounded release
         shell: bash
         run: |
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -166,7 +166,9 @@ jobs:
           expected={
               "denied":["permission_denied_before_recorder_creation"],
               "granted":["actual_activity_focused_resumed_admitted_unlocked_after_readiness",
+                         "actual_active_recorder_second_open_rejected_1",
                          "actual_pcm16_16khz_mono_bounded_and_released_1",
+                         "actual_active_recorder_second_open_rejected_2",
                          "actual_pcm16_16khz_mono_bounded_and_released_2",
                          "actual_recorder_reopened_offline_no_decoder"]
           }
@@ -176,7 +178,7 @@ jobs:
               assert rows and all(rows), "Missing or malformed proof"
               assert len({row.group(1) for row in rows})==1
               assert [row.group(2) for row in rows]==markers
-          print("ANDROID_PCM_CAPTURE permission_denial actual_bounded_recorder_reopen offline_virtual_input_no_asr")
+          print("ANDROID_PCM_CAPTURE permission_denial active_recorder_exclusive_reopen offline_virtual_input_no_asr")
           PYTHON
           test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
           adb shell am force-stop "$app"
