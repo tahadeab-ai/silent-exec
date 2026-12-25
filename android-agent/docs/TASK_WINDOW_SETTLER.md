@@ -60,3 +60,48 @@ watchdog. Before wiring, add Android emulator cases for target window changes,
 service disconnect, keyboard/notification noise, and Stop during a wait, then
 compare event-to-postcondition timings on a physical device. No runtime or
 latency claims follow merely from passing unit tests.
+
+## Test-only Android event adapter evidence
+
+`TaskWindowEventFixtureTest` is opt-in, debug-emulator-only, and requires the
+existing offline disposable test environment with no persistent accessibility
+services enabled. It binds the actual app accessibility service and uses
+`UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES` for a separate real
+framework event listener. The listener only copies original event uptime,
+event kind, the exact owned package/window ID and current orientation. It never
+reads event source, text, class, content description or screenshots. It does
+not route events into the production orchestrator or add a service hook.
+
+The fixture dispatches real Android content events from its own synthetic
+TextView, and a real window-state/content transition from a synthetic Dialog.
+It checks target event delivery against the original uptime and independently
+verified active application window, then confirms a settling hint. It replays
+metadata from the real event (not a fabricated timestamp) under a new lease to
+prove stale rejection. The Dialog's distinct window events must be rejected
+while the original step is still pending; a newly observed replacement
+invalidates that step. The Stop case ends ownership while a worker is waiting
+and verifies that a later actual content event cannot route into the old task.
+No third-party app is launched or controlled. The existing bound app service's
+global event timestamp is only corroborating evidence, not proof that its
+production callback delivered the identical event to this test adapter.
+
+Run only on the existing fresh, offline, debug-only GitHub Actions emulator
+after building the instrumentation APK:
+
+```sh
+adb shell am instrument -w -r -e taskWindowEventFixture true \
+  -e class com.silentexec.android.exec.TaskWindowEventFixtureTest \
+  com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+Required log markers under `TaskWindowEventQA`:
+- `actual_app_service_bound_offline`
+- `real_owned_content_event_original_uptime_settled`
+- `real_metadata_replay_stale_lease_and_timestamp_rejected`
+- `real_owned_window_state_and_off_target_content_rejected`
+- `stop_wakes_worker_real_post_stop_event_not_routed`
+
+The test restores pre-existing accessibility settings and dismisses its owned
+UI. A passing run would establish the above bounded emulator behavior, not
+production adapter integration, other-app coverage, event delivery under load,
+or physical-device latency/correctness.
