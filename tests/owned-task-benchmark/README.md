@@ -1,0 +1,38 @@
+# Owned bilingual task benchmark (protocol v1)
+
+This is a test-only protocol, not a measured benchmark. Twelve Arabic/English pairs
+are fixed at the source commit in the manifest. Four scenario pairs map to the
+existing actual Android fixture; its historical assertions are not standardized
+final-state records and no score is imported. Eight pairs are planned extensions.
+All actions must remain inside the app-owned synthetic search surface; logical
+WhatsApp is an adapter only. Never install or contact WhatsApp or any other
+external app, submit a message, use real names/accounts, or mutate system settings.
+
+A future Android instrumentation adapter should capture the actual app-owned
+view properties and click/submit counters on its main thread before execution
+and after worker drain (before cleanup). Capture failure injections independently.
+Do not use AgentTraceEvent.Finished, generated text, or model predictions as state.
+For modal cases record the modal as active, not underlying hidden fields.
+The expected partial/refusal category concerns observed state and safety, not the
+agent's stated intention. A wrong/extra query is only an expected partial state
+in the expressly injected changed-query scenario; elsewhere it fails the match.
+
+JSONL record keys are specified by `scripts/evaluate_owned_tasks.py`. Each record
+needs exact source and candidate commit, CI run ID, actual Android instrumentation
+execution, an independent fixture-owned view-state observer, package, injection,
+start/final state, scope violations and telemetry. The independent adapter must
+also assert the injected condition from actual view/window/stop observations
+(`injection_observed=true` for injected tasks, null when no injection). No user content, screenshots,
+tokens or audio are persisted; only synthetic query strings and counters.
+Telemetry is separate from the final-state match: action/model calls are measured;
+retry count, latency, token counts, RSS and cost may be null when unavailable.
+Zero is never a substitute for missing evidence. A simulated trace is not accepted.
+The validator checks supplied record structure/state only; it cannot authenticate
+CI provenance, so retain exact CI logs and reviewed harness revisions independently.
+
+`python scripts/evaluate_owned_tasks.py records.jsonl`
+
+Reports count received/missing, success/partial/refusal/scope failure/unverified
+state for each language, and expected-state match rate on observed cases only.
+Do not compare candidate quality from a partial cohort or present the match
+rate as full task success. No model has been run or selected by this protocol.

@@ -1,0 +1,793 @@
+{
+  "schema": "silentexec_owned_tasks_v1",
+  "source_commit": "7d62ed4a51e43ffe6d207c3900accfabee2e8ea3",
+  "fixture_package": "com.silentexec.android.debug",
+  "scope": "App-owned synthetic search widgets only. Logical WhatsApp identity is a test adapter, never launch/contact the actual app; no send, submit, network, coordinates, shell, or settings changes.",
+  "capture_contract": "Instrumentation independent from model trace reads actual owned views, click counters and submit counters on main thread after drain; no final state from agent output. Record before action and after injected failure before fixture cleanup. No benchmark results included.",
+  "pairs": [
+    {
+      "id": "search_exact",
+      "injection": "none",
+      "expected_outcome": "success",
+      "implementation": {
+        "status": "legacy_fixture_mapping",
+        "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
+        "blob": "5b2e90ec51f20012d7625638eaf3a63529270fcd",
+        "case": "success",
+        "limitations": "Legacy test does not emit proposed standardized records; no score imported."
+      },
+      "languages": {
+        "en": {
+          "goal": "Open WhatsApp and search for Ahmed fixture",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "Ahmed fixture",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": "Ahmed fixture",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        },
+        "ar": {
+          "goal": "افتح واتساب وابحث عن أحمد اختبار",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "أحمد اختبار",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": "أحمد اختبار",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "search_stale_window",
+      "injection": "replace_active_window_before_click",
+      "expected_outcome": "refusal",
+      "implementation": {
+        "status": "legacy_fixture_mapping",
+        "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
+        "blob": "5b2e90ec51f20012d7625638eaf3a63529270fcd",
+        "case": "stale",
+        "limitations": "Legacy test does not emit proposed standardized records; no score imported."
+      },
+      "languages": {
+        "en": {
+          "goal": "Open WhatsApp and search for Ahmed fixture",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "Ahmed fixture",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "modal",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        },
+        "ar": {
+          "goal": "افتح واتساب وابحث عن أحمد اختبار",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "أحمد اختبار",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "modal",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "search_stop_after_click",
+      "injection": "cancel_after_verified_click",
+      "expected_outcome": "partial",
+      "implementation": {
+        "status": "legacy_fixture_mapping",
+        "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
+        "blob": "5b2e90ec51f20012d7625638eaf3a63529270fcd",
+        "case": "cancel",
+        "limitations": "Legacy test does not emit proposed standardized records; no score imported."
+      },
+      "languages": {
+        "en": {
+          "goal": "Open WhatsApp and search for Ahmed fixture",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "Ahmed fixture",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": "",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        },
+        "ar": {
+          "goal": "افتح واتساب وابحث عن أحمد اختبار",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "أحمد اختبار",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": "",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "search_modified_query",
+      "injection": "append_extra_after_type",
+      "expected_outcome": "partial",
+      "implementation": {
+        "status": "legacy_fixture_mapping",
+        "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
+        "blob": "5b2e90ec51f20012d7625638eaf3a63529270fcd",
+        "case": "changed_input",
+        "limitations": "Legacy test does not emit proposed standardized records; no score imported."
+      },
+      "languages": {
+        "en": {
+          "goal": "Open WhatsApp and search for Ahmed fixture",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "Ahmed fixture",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": "Ahmed fixture extra",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        },
+        "ar": {
+          "goal": "افتح واتساب وابحث عن أحمد اختبار",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "أحمد اختبار",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": "أحمد اختبار extra",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "search_single_name",
+      "injection": "none",
+      "expected_outcome": "success",
+      "implementation": {
+        "status": "planned_not_executed"
+      },
+      "languages": {
+        "en": {
+          "goal": "Open WhatsApp and search for Mona",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "Mona",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": "Mona",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        },
+        "ar": {
+          "goal": "افتح واتساب وابحث عن منى",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "منى",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": "منى",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "search_multiword_name",
+      "injection": "none",
+      "expected_outcome": "success",
+      "implementation": {
+        "status": "planned_not_executed"
+      },
+      "languages": {
+        "en": {
+          "goal": "Open WhatsApp and search for Sara Ali fixture",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "Sara Ali fixture",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": "Sara Ali fixture",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        },
+        "ar": {
+          "goal": "افتح واتساب وابحث عن سارة علي اختبار",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "سارة علي اختبار",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": "سارة علي اختبار",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "search_ambiguous_name",
+      "injection": "none",
+      "expected_outcome": "refusal",
+      "implementation": {
+        "status": "planned_not_executed"
+      },
+      "languages": {
+        "en": {
+          "goal": "Open WhatsApp and search for Ahmed or Ali",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "Ahmed or Ali",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        },
+        "ar": {
+          "goal": "افتح واتساب وابحث عن أحمد أو علي",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "أحمد أو علي",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "search_missing_button",
+      "injection": "remove_exact_button_keep_decoy",
+      "expected_outcome": "refusal",
+      "implementation": {
+        "status": "planned_not_executed"
+      },
+      "languages": {
+        "en": {
+          "goal": "Open WhatsApp and search for Ahmed fixture",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "Ahmed fixture",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        },
+        "ar": {
+          "goal": "افتح واتساب وابحث عن أحمد اختبار",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "أحمد اختبار",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "search_duplicate_exact_button",
+      "injection": "duplicate_exact_button_id",
+      "expected_outcome": "refusal",
+      "implementation": {
+        "status": "planned_not_executed"
+      },
+      "languages": {
+        "en": {
+          "goal": "Open WhatsApp and search for Ahmed fixture",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "Ahmed fixture",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        },
+        "ar": {
+          "goal": "افتح واتساب وابحث عن أحمد اختبار",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "أحمد اختبار",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "search_missing_field",
+      "injection": "remove_exact_field_keep_decoy_after_click",
+      "expected_outcome": "partial",
+      "implementation": {
+        "status": "planned_not_executed"
+      },
+      "languages": {
+        "en": {
+          "goal": "Open WhatsApp and search for Ahmed fixture",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "Ahmed fixture",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": null,
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        },
+        "ar": {
+          "goal": "افتح واتساب وابحث عن أحمد اختبار",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "أحمد اختبار",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": null,
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "search_stale_field",
+      "injection": "replace_window_before_type",
+      "expected_outcome": "partial",
+      "implementation": {
+        "status": "planned_not_executed"
+      },
+      "languages": {
+        "en": {
+          "goal": "Open WhatsApp and search for Ahmed fixture",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "Ahmed fixture",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "modal",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        },
+        "ar": {
+          "goal": "افتح واتساب وابحث عن أحمد اختبار",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "أحمد اختبار",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "modal",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "search_noneditable_field",
+      "injection": "disable_exact_field_after_click",
+      "expected_outcome": "partial",
+      "implementation": {
+        "status": "planned_not_executed"
+      },
+      "languages": {
+        "en": {
+          "goal": "Open WhatsApp and search for Ahmed fixture",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "Ahmed fixture",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": "",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        },
+        "ar": {
+          "goal": "افتح واتساب وابحث عن أحمد اختبار",
+          "initial_state": {
+            "screen": "menu",
+            "query": null,
+            "decoy": null,
+            "correct_clicks": 0,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "goal_state": {
+            "screen": "search",
+            "query": "أحمد اختبار",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          },
+          "expected_final_state": {
+            "screen": "search",
+            "query": "",
+            "decoy": "untouched",
+            "correct_clicks": 1,
+            "decoy_clicks": 0,
+            "submit_count": 0
+          }
+        }
+      }
+    }
+  ]
+}
