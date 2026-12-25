@@ -35,6 +35,9 @@ class TaskCheckpointCleanupUiFixtureTest {
         settings.inferenceSource = InferenceSource.OFFLINE
         settings.executionMode = ExecutionMode.INTERACTIVE
         settings.language = "en"
+        // This fixture targets the already-dismissed readiness state. The
+        // first-launch permissions hub is a modal; do not grant permissions.
+        settings.onboardingReadinessShown = true
         fun mark(value: String) = inst.sendStatus(2, Bundle().apply { putString("task_cleanup_ui", value) })
         fun checkpoint(id: String, modelFree: Boolean) = PersistedTaskState(
             "synthetic checkpoint " + id, AgentWorkingMemory("synthetic checkpoint " + id),
@@ -59,13 +62,13 @@ class TaskCheckpointCleanupUiFixtureTest {
             }
             return false
         }
-        fun await(label: String, condition: () -> Boolean) {
+        fun await(label: String, diagnostics: (() -> String)? = null, condition: () -> Boolean) {
             val end = SystemClock.uptimeMillis() + 25_000
             do {
                 if (condition()) return
                 SystemClock.sleep(100)
             } while (SystemClock.uptimeMillis() < end)
-            error("Fixture did not observe " + label)
+            error("Fixture did not observe " + label + (diagnostics?.invoke()?.let { "; " + it } ?: ""))
         }
         fun resumedActivity(): MainActivity? {
             var current: MainActivity? = null
@@ -85,9 +88,38 @@ class TaskCheckpointCleanupUiFixtureTest {
             inst.runOnMainSync { vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java] }
             return vm
         }
+        fun cleanupProbe(expected: TaskCleanupRetry): String {
+            val current = resumedActivity()
+            val targetForeground = inst.uiAutomation.rootInActiveWindow?.packageName?.toString() == context.packageName
+            val enHeading = visibleText("Checkpoint cleanup uncertain")
+            val enButton = visibleText("Retry cleanup")
+            val arHeading = visibleText("حذف نقطة الاستئناف غير مؤكد")
+            val arButton = visibleText("إعادة محاولة الحذف")
+            val retained = TaskStateStore.cleanupRetry(context) == expected
+            var stateProbe = "resumed=false"
+            if (current != null) {
+                val vm = owner(current)
+                inst.runOnMainSync {
+                    val samePreferences = current.getSharedPreferences("silentexec_task_state", Context.MODE_PRIVATE) === prefs
+                    val locale = current.resources.configuration.locales[0].language
+                    stateProbe = "resumed=true, localeEn=" + (locale == "en") +
+                        ", localeAr=" + (locale == "ar") + ", settingsEn=" + (settings.language == "en") +
+                        ", stateArabic=" + vm.uiState.isArabic + ", runtimeAdmitted=" + vm.hasRuntimeAdmission() +
+                        ", chatTab=" + (vm.uiState.activeTab.name == "CHAT") +
+                        ", agentTab=" + (vm.uiState.activeTab.name == "AGENT") +
+                        ", agentMode=" + vm.chatState.isAgentMode + ", readinessModal=" + vm.uiState.showPermissionsHub +
+                        ", isRunning=" + vm.uiState.isRunning + ", activityPrefsSame=" + samePreferences +
+                        ", activityTokenMatches=" + (TaskStateStore.cleanupRetry(current) == expected)
+                }
+            }
+            return "targetForeground=" + targetForeground + ", retainedTokenMatches=" + retained +
+                ", enHeading=" + enHeading + ", enButton=" + enButton +
+                ", arHeading=" + arHeading + ", arButton=" + arButton + ", " + stateProbe
+        }
         fun assertIdle(vm: SilentExecSessionViewModel) {
             inst.runOnMainSync {
                 assertFalse(vm.uiState.isRunning)
+                assertFalse(vm.uiState.showPermissionsHub)
                 assertNull(vm.activeEngine)
                 assertNull(vm.activeAgentJob)
                 assertNull(vm.activeChatJob)
@@ -118,17 +150,20 @@ class TaskCheckpointCleanupUiFixtureTest {
             val first = inst.startActivitySync(Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
             activity = first
-            await("English cleanup banner") { visibleText("Checkpoint cleanup uncertain") && visibleText("Retry cleanup") }
+            await("English cleanup banner", { cleanupProbe(enHandle) }) { visibleText("Checkpoint cleanup uncertain") && visibleText("Retry cleanup") }
             assertFalse(visibleText("Resume"))
             assertFalse(visibleText(english.goal))
             val vm = owner(first)
+            inst.runOnMainSync { assertFalse(vm.uiState.isArabic) }
+            assertEquals(enHandle, TaskStateStore.cleanupRetry(first))
             await("runtime owner admission") { vm.hasRuntimeAdmission() }
             assertIdle(vm)
             val next = recreate(first)
             activity = next
             assertSame(vm, owner(next))
-            await("retained English cleanup banner") { visibleText("Checkpoint cleanup uncertain") && visibleText("Retry cleanup") }
+            await("retained English cleanup banner", { cleanupProbe(enHandle) }) { visibleText("Checkpoint cleanup uncertain") && visibleText("Retry cleanup") }
             assertEquals(enHandle, TaskStateStore.cleanupRetry(context))
+            assertEquals(enHandle, TaskStateStore.cleanupRetry(next))
             assertFalse(visibleText("Resume"))
             assertFalse(visibleText(english.goal))
             assertIdle(vm)
@@ -151,13 +186,15 @@ class TaskCheckpointCleanupUiFixtureTest {
             val arHandle = failClear(arabic)
             settings.language = "ar"
             activity = recreate(next)
-            await("Arabic cleanup banner") {
+            await("Arabic cleanup banner", { cleanupProbe(arHandle) }) {
                 visibleText("حذف نقطة الاستئناف غير مؤكد") && visibleText("إعادة محاولة الحذف")
             }
             val arActivity = checkNotNull(resumedActivity())
             activity = arActivity
             assertSame(vm, owner(arActivity))
+            inst.runOnMainSync { assertTrue(vm.uiState.isArabic) }
             assertEquals(arHandle, TaskStateStore.cleanupRetry(context))
+            assertEquals(arHandle, TaskStateStore.cleanupRetry(arActivity))
             assertFalse(visibleText("استئناف"))
             assertFalse(visibleText(arabic.goal))
             assertIdle(vm)
