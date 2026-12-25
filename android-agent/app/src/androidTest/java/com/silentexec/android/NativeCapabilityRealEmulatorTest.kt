@@ -33,7 +33,14 @@ class NativeCapabilityRealEmulatorTest {
         check(InstrumentationRegistry.getArguments().getString("nativeCapabilityRealFixture") == "true")
         check(context.packageName == "com.silentexec.android.debug")
         val connectivity = checkNotNull(context.getSystemService(ConnectivityManager::class.java))
-        check(connectivity.activeNetwork == null)
+        // Android can acknowledge radio commands before ConnectivityService
+        // withdraws its default network. Wait for actual offline state, not
+        // merely an exit code from the emulator shell.
+        val offlineDeadline = SystemClock.uptimeMillis() + 20_000
+        while (connectivity.activeNetwork != null && SystemClock.uptimeMillis() < offlineDeadline) {
+            SystemClock.sleep(100)
+        }
+        check(connectivity.activeNetwork == null) { "Emulator still has an active network after offline setup" }
         val auto = inst.uiAutomation
         val pm = context.packageManager
         val systemPackage = "com.android.settings"
@@ -174,7 +181,7 @@ class NativeCapabilityRealEmulatorTest {
             assertEquals(brightness, Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1))
             assertEquals(brightnessMode, Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, -1))
             assertEquals(0, driverReads)
-            check(connectivity.activeNetwork == null)
+            check(connectivity.activeNetwork == null) { "Emulator became connected during native admission fixture" }
             // Return to the fixture using Back only. Never touch a Settings control.
             check(auto.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
             awaitForeground(context.packageName)

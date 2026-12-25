@@ -145,7 +145,8 @@ jobs:
           # Keep tests offline: never install the fixture until both commands succeed.
           radios_disabled=false
           for attempt in $(seq 1 12); do
-            if timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable &&
+            if timeout 5 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable &&
+               timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable &&
                timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then
               radios_disabled=true
               break
@@ -154,6 +155,7 @@ jobs:
             sleep 2
           done
           [[ "$radios_disabled" == true ]] || { echo 'Could not disable emulator network'; exit 1; }
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
           adb install --no-streaming "$SMOKE_APK"
           adb install --no-streaming "$SMOKE_TEST_APK"
           adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '35'
@@ -173,4 +175,5 @@ jobs:
           for marker in invalid_and_unconfirmed_settings_no_dispatch explicit_missing_package_no_fuzzy_dispatch prepared_actions_no_dispatch generic_owned_read_and_reply_verified allowlisted_system_display_visible_dispatch_only_no_setting_change; do
             test "$(grep -Fxc "INSTRUMENTATION_STATUS: native_capability_real=$marker" "$report")" -eq 1
           done
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
           echo 'Native boundary assertions verified on API 35 x86_64 offline emulator; no physical device or model claim.'
