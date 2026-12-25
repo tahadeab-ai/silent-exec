@@ -20,6 +20,7 @@ import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.InferenceEngine
 import com.silentexec.android.nlp.LlamaCppRuntime
+import com.silentexec.android.nlp.LiteRtLmRuntime
 import com.silentexec.android.nlp.CactusInferenceEngine
 import com.silentexec.android.nlp.ModelRuntimeEngine
 import com.silentexec.android.nlp.ModelRuntimeType
@@ -1145,6 +1146,14 @@ class AgentOrchestrator(
                     systemPrompt = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT,
                     userPrompt = prompt,
                     grammarText = "",
+                    maxTokens = AGENT_MAX_TOKENS,
+                    isCancelled = requestCancelled
+                ).getOrThrow()
+            }
+            if (runtimeEngine is LiteRtLmRuntime) {
+                return runtimeEngine.generateActionJsonCancellable(
+                    systemPrompt = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT,
+                    userPrompt = prompt,
                     maxTokens = AGENT_MAX_TOKENS,
                     isCancelled = requestCancelled
                 ).getOrThrow()
