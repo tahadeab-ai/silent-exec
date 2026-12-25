@@ -2,6 +2,7 @@ package com.silentexec.android.net
 
 import android.content.Intent
 import android.os.SystemClock
+import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.ui.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +16,7 @@ class OtaCacheRotationFixtureTest {
     @Test fun activityRecreationRetainsExactReadyOwnerAndCanDiscard() {
         val inst = InstrumentationRegistry.getInstrumentation()
         assertEquals("true", InstrumentationRegistry.getArguments().getString("otaCacheFixture"))
+        fun mark(value: String) = inst.sendStatus(2, Bundle().apply { putString("ota_rotation", value) })
         val context = inst.targetContext
         assertEquals("com.silentexec.android.debug", context.packageName)
         val updater = AppUpdater.obtain(context)
@@ -53,9 +55,11 @@ class OtaCacheRotationFixtureTest {
             assertSame(updater, AppUpdater.obtain(replacement))
             assertEquals(fakeReady, updater.status.value)
             assertEquals("test", stage.ready.readText())
+            mark("synthetic_ready_preserved_across_actual_recreation")
             runBlocking { updater.discardReady() }
             assertEquals(AppUpdateStatus.Cancelled, updater.status.value)
             assertFalse(stage.ready.exists())
+            mark("exact_unshared_ready_discarded")
         } finally {
             inst.runOnMainSync { activity?.finish() }
             runBlocking { if (updater.status.value is AppUpdateStatus.Ready) updater.discardReady() }

@@ -2,6 +2,7 @@ package com.silentexec.android.net
 
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
@@ -10,7 +11,9 @@ import org.junit.Test
 class OtaArchiveIdentityFixtureTest {
     @Suppress("DEPRECATION")
     @Test fun realDebugArchiveCannotPassProductionIdentityGate() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val inst = InstrumentationRegistry.getInstrumentation()
+        assertEquals("true", InstrumentationRegistry.getArguments().getString("otaCacheFixture"))
+        val context = inst.targetContext
         assertEquals("com.silentexec.android.debug", context.packageName)
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         val archive = requireNotNull(context.packageManager.getPackageArchiveInfo(context.applicationInfo.sourceDir, flags))
@@ -22,8 +25,10 @@ class OtaArchiveIdentityFixtureTest {
         val candidate = ApkIdentity(archive.packageName,
             if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong(),
             archive.versionName, setOf(hash), (requireNotNull(archive.applicationInfo).flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
-        val manifest = OtaManifest("6.9.0", 35, "v6.9.0-android",
-            OtaManifest.REPO + "/releases/download/v6.9.0-android/" + OtaManifest.APK_NAME, 100,
+        assertEquals(35L, candidate.versionCode)
+        assertEquals("6.8.1", candidate.versionName)
+        val manifest = OtaManifest("6.8.1", 35, "v6.8.1-android",
+            OtaManifest.REPO + "/releases/download/v6.8.1-android/" + OtaManifest.APK_NAME, 100,
             "a".repeat(64), "")
         val installed = ApkIdentity(OtaManifest.APP_ID, 34, "6.8.0", setOf(OtaManifest.SIGNER), false)
         assertTrue(candidate.debuggable)
@@ -34,5 +39,6 @@ class OtaArchiveIdentityFixtureTest {
         assertTrue(runCatching { validateApkIdentity(installed, onlyWrongSigner, manifest) }.isFailure)
         val onlyWrongPackage = onlyWrongSigner.copy(packageName = archive.packageName, signerHashes = setOf(OtaManifest.SIGNER))
         assertTrue(runCatching { validateApkIdentity(installed, onlyWrongPackage, manifest) }.isFailure)
+        inst.sendStatus(2, Bundle().apply { putString("ota_archive", "actual_debug_archive_parsed_wrong_signer_package_rejected") })
     }
 }
