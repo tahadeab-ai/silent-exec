@@ -104,6 +104,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
@@ -131,6 +133,7 @@ import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.ui.AgentUiState
+import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.ChatUiState
 import com.silentexec.android.ui.DrawerFilterState
@@ -152,6 +155,7 @@ private val ChatActionSize = 48.dp
 private val ChatActionIconSize = 20.dp
 
 internal fun submitAgentComposerDraft(state: ChatUiState, submit: (String) -> Boolean) {
+    if (state.requiresComposerModeReview) return
     val draft = state.composerText
     val goal = draft.trim()
     if (goal.isNotEmpty() && submit(goal) && state.composerText == draft) {
@@ -853,6 +857,46 @@ fun ChatScreen(
             }
         }
 
+        fun chooseComposerMode(agent: Boolean) {
+            chatState.chooseComposerMode(agent)
+            agentState.activeTab = if (agent) AgentTab.AGENT else AgentTab.CHAT
+        }
+        if (chatState.composerLimitExceeded) {
+            Text(
+                text = when {
+                    chatState.composerRestoreRejected && ar -> "تعذر استعادة المسودة المحفوظة لأنها كبيرة جدًا."
+                    chatState.composerRestoreRejected -> "The saved draft was too large to restore."
+                    ar -> "النص كبير جدًا. لم تتغير مسودتك؛ استخدم نصًا أقصر."
+                    else -> "Text is too large. Your draft is unchanged; use a shorter text."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = SilentExecColors.Warning,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+            )
+        }
+        if (chatState.requiresComposerModeReview) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
+                Text(
+                    text = if (ar) "اختر وضع المسودة المستعادة قبل الإرسال."
+                        else "Choose a mode for the restored draft before sending.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SilentExecColors.Warning,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { chooseComposerMode(false) }, modifier = Modifier.weight(1f)
+                        .semantics { contentDescription = if (ar) "اختيار المحادثة للمسودة المستعادة" else "Choose Chat for restored draft" }) {
+                        Text(if (ar) "المحادثة" else "Chat")
+                    }
+                    OutlinedButton(onClick = { chooseComposerMode(true) }, modifier = Modifier.weight(1f)
+                        .semantics { contentDescription = if (ar) "اختيار الوكيل للمسودة المستعادة" else "Choose Agent for restored draft" }) {
+                        Text(if (ar) "الوكيل" else "Agent")
+                    }
+                }
+            }
+        }
+
         // Modern Tonal Capsule Composer Bar
         val composerBorderColor = if (composerFocused) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.70f)
@@ -879,7 +923,7 @@ fun ChatScreen(
                     ) {
                         BasicTextField(
                             value = chatState.composerText,
-                            onValueChange = { chatState.composerText = it },
+                            onValueChange = { chatState.acceptComposerText(it) },
                             textStyle = MaterialTheme.typography.bodyMedium.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 textDirection = TextDirection.Content
@@ -892,7 +936,7 @@ fun ChatScreen(
                                     val text = chatState.composerText.trim()
                                     val busy = chatState.isStreaming || agentState.isRunning
                                     if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) &&
-                                        !busy && !attachmentsBlockAgent
+                                        !busy && !attachmentsBlockAgent && !chatState.requiresComposerModeReview
                                     ) {
                                         if (chatState.isAgentMode) {
                                             submitAgentComposerDraft(chatState, onSendAgentGoal)
@@ -985,7 +1029,7 @@ fun ChatScreen(
                                 else -> "Switch to Agent mode"
                             }
                             Surface(
-                                onClick = { chatState.isAgentMode = !agentActive },
+                                onClick = { chooseComposerMode(!agentActive) },
                                 shape = RoundedCornerShape(16.dp),
                                 color = if (agentActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(
@@ -1043,7 +1087,7 @@ fun ChatScreen(
                                 )
                             }
 
-                            val canSend = !attachmentsBlockAgent &&
+                            val canSend = !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
                                 (chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty())
                             val isBusy = chatState.isStreaming || agentState.isRunning
                             if (isBusy) {

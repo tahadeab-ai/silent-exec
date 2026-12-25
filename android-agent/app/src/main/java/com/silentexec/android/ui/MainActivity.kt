@@ -129,6 +129,8 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_INITIAL_DRAFT_HANDLED = "silentexec.initial_draft_handled"
         // Same user-visible composer state previously held by ChatScreen rememberSaveable.
         private const val STATE_COMPOSER_DRAFT = "silentexec.composer_draft"
+        private const val STATE_COMPOSER_AGENT_MODE = "silentexec.composer_agent_mode"
+        private const val STATE_COMPOSER_MODE_REVIEW = "silentexec.composer_mode_review"
 
         @Volatile
         var activeInstance: MainActivity? = null
@@ -300,7 +302,12 @@ class MainActivity : AppCompatActivity() {
 
     /** A final recognition result is draft input, never a chat submission or a task command. */
     internal fun acceptVoiceTranscript(transcript: String) {
-        chatState.composerText = com.silentexec.android.voice.appendVoiceDraft(chatState.composerText, transcript)
+        val before = chatState.composerText
+        if (voiceDraftWouldExceedLimit(before, transcript)) {
+            chatState.reportComposerLimitExceeded()
+        } else {
+            chatState.acceptComposerText(com.silentexec.android.voice.appendVoiceDraft(before, transcript))
+        }
         uiState.activeTab = AgentTab.CHAT
         voiceController?.state?.isOverlayOpen = false
     }
@@ -313,7 +320,11 @@ class MainActivity : AppCompatActivity() {
         settings.applyTheme()
         // Restore the editable composer before reading the launch payload. Draft
         // delivery is local UI state, independent of process-wide runtime admission.
-        sessionVm.restoreComposerOnce(savedInstanceState?.getString(STATE_COMPOSER_DRAFT))
+        sessionVm.restoreComposerOnce(
+            savedInstanceState?.getString(STATE_COMPOSER_DRAFT),
+            savedInstanceState?.get(STATE_COMPOSER_AGENT_MODE) as? Boolean,
+            savedInstanceState?.getBoolean(STATE_COMPOSER_MODE_REVIEW) == true
+        )
         sessionVm.pendingIncomingDraft.offerInitial(
             restoredHandled = savedInstanceState?.getBoolean(STATE_INITIAL_DRAFT_HANDLED) == true
         ) { readIncomingDraft(intent) }
@@ -615,7 +626,16 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(STATE_INITIAL_DRAFT_HANDLED, sessionVm.pendingIncomingDraft.initialHandled)
         // The editable composer already contains accepted inbound text, even
         // before admission. Never save a second raw payload or ignored command.
-        outState.putString(STATE_COMPOSER_DRAFT, chatState.composerText)
+        val draft = chatState.composerText
+        // Defensive saved-state guard in addition to central composer admission.
+        // The per-composer budget reduces Binder risk; it cannot bound every Bundle contributor.
+        if (draft.length <= MAX_COMPOSER_CHARS) outState.putString(STATE_COMPOSER_DRAFT, draft)
+        else {
+            outState.remove(STATE_COMPOSER_DRAFT)
+            chatState.reportComposerLimitExceeded()
+        }
+        outState.putBoolean(STATE_COMPOSER_AGENT_MODE, chatState.isAgentMode)
+        outState.putBoolean(STATE_COMPOSER_MODE_REVIEW, chatState.requiresComposerModeReview)
     }
 
     override fun onStop() {
@@ -776,6 +796,12 @@ class MainActivity : AppCompatActivity() {
         "Ara-Reason is for Chat only. Select another model to run Agent."
     }
 
+    private fun composerModeReviewMessage(): String = if (uiState.isArabic) {
+        "اختر وضع المحادثة أو الوكيل للمسودة المستعادة قبل الإرسال."
+    } else {
+        "Choose Chat or Agent for the restored draft before sending."
+    }
+
     // All admissions and setting mutations run on the main thread; workers
     // keep their leases until actual completion, including after UI cancellation.
     private fun warnIfRuntimeBusy(): Boolean {
@@ -794,6 +820,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun runAgentGoal(goal: String, resumedTask: PersistedTaskState? = null): Boolean {
         if (!sessionVm.hasRuntimeAdmission()) return false
+        if (resumedTask == null && chatState.requiresComposerModeReview) {
+            Toast.makeText(this, composerModeReviewMessage(), Toast.LENGTH_LONG).show()
+            return false
+        }
+        if (goal.length > MAX_COMPOSER_CHARS) {
+            chatState.reportComposerLimitExceeded()
+            return false
+        }
         val clean = goal.trim()
         if (clean.isEmpty()) return false
         if (isAraReasonChatSelected()) {
@@ -1561,6 +1595,7 @@ class MainActivity : AppCompatActivity() {
     private fun applyIncomingDraft(draft: IncomingDraft?) {
         val before = chatState.composerText
         if (incomingDraftWouldExceedLimit(before, draft)) {
+            chatState.reportComposerLimitExceeded()
             Toast.makeText(
                 this,
                 if (settings.language != "en") "النص المشترك كبير جدًا. تم الاحتفاظ بمسودتك؛ شارك جزءًا أصغر."
@@ -1570,14 +1605,14 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val merged = mergeIncomingDraft(before, draft) ?: return
-        val preserveMode = before.isNotBlank() || chatState.pendingAttachments.isNotEmpty() ||
+        val preserveMode = chatState.requiresComposerModeReview || before.isNotBlank() || chatState.pendingAttachments.isNotEmpty() ||
             chatState.isStreaming || chatState.isModelLoading || uiState.isRunning
-        chatState.composerText = merged
+        if (!chatState.acceptComposerText(merged)) return
         // Only a fresh empty composer may switch to Agent. Sharing into an
         // existing Chat draft or while a reply is streaming must not change
         // how the user will submit it. Ara-Reason remains Chat-only.
-        val agentMode = !isAraReasonChatSelected() &&
-            (if (preserveMode) chatState.isAgentMode else true)
+        val agentMode = if (chatState.requiresComposerModeReview) chatState.isAgentMode else
+            !isAraReasonChatSelected() && (if (preserveMode) chatState.isAgentMode else true)
         chatState.isAgentMode = agentMode
         uiState.activeTab = if (agentMode) AgentTab.AGENT else AgentTab.CHAT
     }
@@ -1965,6 +2000,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun sendChatMessage(userText: String, confirmedCloudAttachments: Boolean = false) {
         if (activeInstance !== this || isDestroyed) return
+        if (chatState.requiresComposerModeReview) {
+            Toast.makeText(this, composerModeReviewMessage(), Toast.LENGTH_LONG).show()
+            return
+        }
+        if (userText.length > MAX_COMPOSER_CHARS) {
+            chatState.reportComposerLimitExceeded()
+            return
+        }
         if (!sessionVm.hasRuntimeAdmission()) {
             if (chatState.composerText.isBlank()) chatState.composerText = userText
             return
@@ -1973,8 +2016,8 @@ class MainActivity : AppCompatActivity() {
         if (clean.isEmpty() && chatState.pendingAttachments.isEmpty()) return
         if (chatState.isAgentMode) {
             if (isAraReasonChatSelected()) {
-                chatState.isAgentMode = false
-                if (uiState.activeTab == AgentTab.AGENT) uiState.activeTab = AgentTab.CHAT
+                // A chat-only model cannot execute Agent input. Keep the draft
+                // and its chosen routing mode until the user explicitly changes it.
                 if (chatState.composerText.isBlank()) chatState.composerText = userText
                 Toast.makeText(this, araReasonAgentBlockedMessage(), Toast.LENGTH_LONG).show()
                 return
@@ -2035,7 +2078,7 @@ class MainActivity : AppCompatActivity() {
                     val draftUnchanged = chatState.composerText.trim() == clean &&
                         chatState.pendingAttachments.toList() == attachmentsSnapshot
                     if (destinationUnchanged && draftUnchanged &&
-                        !chatState.isAgentMode && !chatState.isStreaming
+                        !chatState.requiresComposerModeReview && !chatState.isAgentMode && !chatState.isStreaming
                     ) {
                         chatState.composerText = ""
                         sendChatMessage(userText, confirmedCloudAttachments = true)

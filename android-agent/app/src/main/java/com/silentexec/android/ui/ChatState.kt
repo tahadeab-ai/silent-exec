@@ -187,7 +187,40 @@ class ChatUiState {
     val sessions = mutableStateListOf<ChatSession>()
     val messages = mutableStateListOf<ChatMessage>()
     val pendingAttachments = mutableStateListOf<ChatAttachment>()
-    var composerText by mutableStateOf("")
+    private var acceptedComposerText by mutableStateOf("")
+    var composerText: String
+        get() = acceptedComposerText
+        set(value) { acceptComposerText(value) }
+    var composerLimitExceeded by mutableStateOf(false)
+        private set
+    var composerRestoreRejected by mutableStateOf(false)
+        private set
+    var requiresComposerModeReview by mutableStateOf(false)
+        private set
+
+    /** All typed and programmatic writes share one bounded, exact-string admission. */
+    fun acceptComposerText(value: String): Boolean {
+        if (value.length > MAX_COMPOSER_CHARS) {
+            reportComposerLimitExceeded()
+            return false
+        }
+        acceptedComposerText = value
+        composerLimitExceeded = false
+        composerRestoreRejected = false
+        return true
+    }
+
+    fun reportComposerLimitExceeded() { composerLimitExceeded = true }
+    internal fun reportComposerRestoreRejected() {
+        composerLimitExceeded = true
+        composerRestoreRejected = true
+    }
+    internal fun requireComposerModeReview() { requiresComposerModeReview = true }
+    /** Explicit user choice only; ordinary programmatic mode updates do not clear review. */
+    fun chooseComposerMode(agent: Boolean) {
+        isAgentMode = agent
+        requiresComposerModeReview = false
+    }
     var isStreaming by mutableStateOf(false)
     internal var activeReplyId: String? = null
         private set

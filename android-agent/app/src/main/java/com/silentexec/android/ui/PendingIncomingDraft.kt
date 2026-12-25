@@ -3,15 +3,25 @@ package com.silentexec.android.ui
 /** A transient launch payload; accepted text belongs to the editable composer. */
 internal data class IncomingDraft(val text: String, val command: Boolean)
 
-// UTF-16 code-unit budget for accepting external text into the saved composer.
+// Shared UTF-16 code-unit budget for all writes into the saved composer.
 // Keep accepted shares well below the Binder transaction limit; never truncate
 // an existing user draft or persist a separate raw incoming payload.
-internal const val MAX_INCOMING_DRAFT_CHARS = 65_536
+internal const val MAX_COMPOSER_CHARS = 65_536
+internal const val MAX_INCOMING_DRAFT_CHARS = MAX_COMPOSER_CHARS
 
 internal fun incomingDraftWouldExceedLimit(current: String, draft: IncomingDraft?): Boolean {
     if (draft == null || draft.text.isBlank() || (draft.command && current.isNotBlank())) return false
     val retainedLength = if (current.isBlank()) 0L else current.length.toLong() + 2L
     return retainedLength + draft.text.length > MAX_INCOMING_DRAFT_CHARS
+}
+
+/** Mirrors appendVoiceDraft's trim/spacing without constructing an oversized merged string. */
+internal fun voiceDraftWouldExceedLimit(current: String, transcript: String): Boolean {
+    val first = transcript.indexOfFirst { !it.isWhitespace() }
+    if (first < 0) return false
+    val last = transcript.indexOfLast { !it.isWhitespace() }
+    val retained = if (current.isBlank()) 0L else current.trimEnd().length.toLong() + 1L
+    return retained + (last.toLong() - first + 1L) > MAX_COMPOSER_CHARS
 }
 
 /** The incoming text stays editable; a floating command never replaces a draft. */

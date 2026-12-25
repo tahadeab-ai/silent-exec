@@ -38,10 +38,22 @@ class SilentExecSessionViewModel : ViewModel() {
 
     // A retained VM is authoritative during Activity recreation. A fresh VM
     // restores the prior visible composer once before processing launch intents.
-    internal fun restoreComposerOnce(savedDraft: String?) {
+    internal fun restoreComposerOnce(savedDraft: String?, savedAgentMode: Boolean? = null,
+                                     savedModeReview: Boolean = false) {
         if (composerRestoreAttempted) return
         composerRestoreAttempted = true
-        if (savedDraft != null) chatState.composerText = savedDraft
+        if (savedDraft != null && !chatState.acceptComposerText(savedDraft)) {
+            chatState.reportComposerRestoreRejected()
+        }
+        if (savedAgentMode != null) {
+            chatState.isAgentMode = savedAgentMode
+            uiState.activeTab = if (savedAgentMode) AgentTab.AGENT else AgentTab.CHAT
+        }
+        // A legacy non-empty draft has no trustworthy routing mode. Never infer
+        // Chat (possibly cloud) or Agent; require an explicit user selection.
+        if (savedModeReview || (savedAgentMode == null && !savedDraft.isNullOrBlank())) {
+            chatState.requireComposerModeReview()
+        }
     }
     val llamaEngine = OnDeviceLlamaEngine()
     val liteRtLmRuntime = LiteRtLmRuntime()
