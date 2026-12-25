@@ -16,6 +16,7 @@ import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
 import com.silentexec.android.core.ScreenJournal
 import com.silentexec.android.core.TaskStateStore
+import com.silentexec.android.core.SettingsLaunchPhase
 import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.InferenceEngine
@@ -228,6 +229,13 @@ class AgentOrchestrator(
             onEvent(AgentTraceEvent.Failed("Model-free checkpoint requires its local deterministic route."))
             return
         }
+        val settingsDirect = direct == FastIntent.ANDROID_SETTINGS
+        val settingsResume = settingsDirect && resumedCheckpoint?.modelFree == true
+        if (settingsResume && (resumedCheckpoint?.goal != cleanGoal ||
+                settings.executionMode == ExecutionMode.DRY_RUN)) {
+            onEvent(AgentTraceEvent.Failed("Review the interrupted Settings launch in interactive Offline mode. No action dispatched."))
+            return
+        }
         if (direct != null && deterministicName != null) {
             onEvent(AgentTraceEvent.Failed("Ambiguous deterministic routes; no action dispatched."))
             return
@@ -275,6 +283,34 @@ class AgentOrchestrator(
                 }
             }
             onEvent(terminalEvent)
+        }
+
+        fun finishVisibleSettings(event: AgentTraceEvent.Finished) {
+            // The caller has independently observed the exact active Settings
+            // package. Persist that proof category before clearing the slot;
+            // a stale Stop/Resume/Dismiss cannot erase an intervening phase.
+            val owner = context
+            val prior = ownedCheckpoint
+            if (owner != null && prior != null && prior.settingsLaunchPhase != SettingsLaunchPhase.VERIFIED) {
+                val recorded = synchronized(checkpointLock) {
+                    if (isCancelled) false else {
+                        val verified = prior.copy(
+                            checkpointId = prior.checkpointId ?: java.util.UUID.randomUUID().toString(),
+                            settingsLaunchPhase = SettingsLaunchPhase.VERIFIED,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                        TaskStateStore.saveSettingsLaunch(owner, verified, prior).also {
+                            if (it) ownedCheckpoint = verified
+                        }
+                    }
+                }
+                if (!recorded) {
+                    onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
+                        "Settings is visible but the checkpoint could not be verified durably. No launch will be replayed."))
+                    return
+                }
+            }
+            finish(event)
         }
 
         val stepHistory = mutableListOf<String>()
@@ -580,11 +616,26 @@ class AgentOrchestrator(
 
             if (direct != null && settings.executionMode != ExecutionMode.DRY_RUN &&
                 beforeObs.packageName == direct.packageName) {
-                finish(AgentTraceEvent.Finished(direct.displayName, 0, AgentCompletionSource.APP_VISIBLE))
+                val visible = AgentTraceEvent.Finished(direct.displayName, 0, AgentCompletionSource.APP_VISIBLE)
+                if (settingsDirect) {
+                    if (awaitFastLaunchForeground(direct.packageName)) finishVisibleSettings(visible)
+                    else onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
+                        "Settings foreground no longer independently verified. No launch dispatched."))
+                } else finish(visible)
+                return
+            }
+            // An unknown legacy or admitted Settings launch could already
+            // have dispatched before interruption. Resume is review, not
+            // replay; only fresh exact foreground can complete that goal.
+            if (settingsResume && resumedCheckpoint?.settingsLaunchPhase != SettingsLaunchPhase.PREPARED) {
+                onEvent(AgentTraceEvent.Failed(
+                    "Interrupted Settings launch cannot be reconciled now. Review it or explicitly start a new task. No launch dispatched.",
+                    step = step
+                ))
                 return
             }
 
-            context?.let { ctx ->
+            context?.takeUnless { settingsDirect }?.let { ctx ->
                 workingMemory.scratchpad["last_step"] = "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""})"
                 synchronized(checkpointLock) {
                     if (isCancelled) return@synchronized
@@ -737,6 +788,57 @@ class AgentOrchestrator(
                 }
             }
 
+            // A real Settings launch may occur only after durable PREPARED
+            // and UNCERTAIN (dispatch admitted) phases in the existing slot.
+            // No draft/preview writes and no change to generic/other routes.
+            if (settingsDirect && settings.executionMode != ExecutionMode.DRY_RUN && context != null) {
+                val admitted = synchronized(checkpointLock) {
+                    if (isCancelled) false else {
+                        val prior = if (settingsResume) resumedCheckpoint else null
+                        val prepared = prior ?: PersistedTaskState(
+                            goal = cleanGoal,
+                            workingMemory = workingMemory,
+                            stepHistory = stepHistory.toList(),
+                            checkpointId = java.util.UUID.randomUUID().toString(),
+                            modelFree = true,
+                            settingsLaunchPhase = SettingsLaunchPhase.PREPARED
+                        )
+                        val preparedDurable = if (prior == null) {
+                            TaskStateStore.saveSettingsLaunch(context, prepared)
+                        } else {
+                            prior.settingsLaunchPhase == SettingsLaunchPhase.PREPARED
+                        }
+                        if (!preparedDurable) false else {
+                            ownedCheckpoint = prepared
+                            val uncertain = prepared.copy(
+                                settingsLaunchPhase = SettingsLaunchPhase.UNCERTAIN,
+                                updatedAtMs = System.currentTimeMillis()
+                            )
+                            TaskStateStore.saveSettingsLaunch(context, uncertain, prepared).also {
+                                if (it) ownedCheckpoint = uncertain
+                            }
+                        }
+                    }
+                }
+                if (!admitted) {
+                    onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
+                        "Unable to persist Settings launch before dispatch. No launch dispatched.", step = step))
+                    return
+                }
+                // Disk acknowledgment may take time. Revalidate the same
+                // safe active foreground again after persisting admission.
+                // If it changed, keep UNCERTAIN conservatively; do not launch.
+                val current = observer.observe()
+                if (isCancelled || current.packageName.isBlank() || current.packageName != beforeObs.packageName ||
+                    current.signatureHash != beforeObs.signatureHash ||
+                    !current.hasSamePlanningTargets(beforeObs) ||
+                    SensitiveScreenGuard.evaluate(step, cmd, null, uiStrings = current.elements) != null) {
+                    onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
+                        "Foreground changed while persisting Settings launch. No launch dispatched.", step = step))
+                    return
+                }
+            }
+
             // 4. Act
             val actStartMs = System.currentTimeMillis()
             val execResult = executeCommand(cmd, approval)
@@ -755,7 +857,8 @@ class AgentOrchestrator(
                     settings.executionMode != ExecutionMode.DRY_RUN &&
                     !execResult.detail.startsWith("DRY_RUN") &&
                     awaitFastLaunchForeground(direct.packageName)) {
-                    finish(AgentTraceEvent.Finished(direct.displayName, step, AgentCompletionSource.APP_VISIBLE))
+                    val visible = AgentTraceEvent.Finished(direct.displayName, step, AgentCompletionSource.APP_VISIBLE)
+                    if (settingsDirect) finishVisibleSettings(visible) else finish(visible)
                 } else if (isCancelled) {
                     onEvent(AgentTraceEvent.Cancelled)
                 } else {
