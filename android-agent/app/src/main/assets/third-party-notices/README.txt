@@ -7,6 +7,14 @@ It does not relicense third-party code, resources, SDKs, or models as MIT.
 - llama.cpp and ggml: MIT. Native inference is built from llama.cpp v1.1.1
   (1579b02545274244eb159d204218d8dfab37baf0). See llama.cpp-LICENSE.txt.
   Source: https://github.com/ggml-org/llama.cpp/tree/1579b02545274244eb159d204218d8dfab37baf0
+- Experimental Whisper native library: MIT. Separate hidden-symbol static
+  ggml/whisper.cpp build from 2eeeba56e9edd762b4b38467bab96c2517163158.
+  See Whisper.cpp-LICENSE.txt. No ASR model weights are bundled or auto-downloaded.
+  Source: https://github.com/ggml-org/whisper.cpp/tree/2eeeba56e9edd762b4b38467bab96c2517163158
+  Optional pinned future Small/VAD artifacts have MIT upstream terms; see
+  OpenAI-Whisper-LICENSE.txt and Silero-VAD-LICENSE.txt for their notices.
+  Sources: https://github.com/openai/whisper/tree/v20250625
+           https://github.com/snakers4/silero-vad/tree/v5.1.2
 - PDFBox Android 2.0.27.0: Apache 2.0 and bundled third-party terms. The full
   upstream LICENSE and NOTICE are included, including Adobe Font Metrics and
   CMap terms. See PDFBox-Android-LICENSE.txt and PDFBox-Android-NOTICE.txt.

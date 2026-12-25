@@ -25,6 +25,37 @@ import java.nio.file.attribute.FileTime
 import java.util.concurrent.atomic.AtomicBoolean
 
 class RetainedModelImportTest {
+    @Test fun pendingProviderStageAndUnconsumedOutcomeBlockExclusiveVoiceAdmission() {
+        val owner = RetainedModelImport()
+        val selection = AppSettings().modelSelectionStamp()
+        assertFalse(owner.hasPendingRequestOrOutcome())
+        val request = checkNotNull(owner.begin(selection))
+        // This stage intentionally owns no process runtime work lease.
+        assertTrue(owner.hasPendingRequestOrOutcome())
+        val installed = RetainedModelImport.Outcome.Installed(request, File("fixture.gguf"),
+            GgufFileStamp("fixture.gguf", 1, FileTime.fromMillis(0), null))
+        owner.complete(request, installed)
+        assertTrue(owner.hasPendingRequestOrOutcome())
+        assertNull(owner.take(installed.copy()))
+        assertTrue(owner.hasPendingRequestOrOutcome())
+        assertSame(installed, owner.take(installed))
+        assertFalse(owner.hasPendingRequestOrOutcome())
+        val abandoned = checkNotNull(owner.begin(selection))
+        owner.discardUnstarted(abandoned)
+        assertFalse(owner.hasPendingRequestOrOutcome())
+
+        // A retired provider stage may still be running in private staging.
+        // Its successor must not inherit that stale owner's voice fence.
+        val stale = checkNotNull(owner.begin(selection))
+        owner.retire()
+        assertTrue(stale.isCancelled())
+        assertFalse(owner.hasPendingRequestOrOutcome())
+        val successor = RetainedModelImport()
+        assertFalse(successor.hasPendingRequestOrOutcome())
+        owner.complete(stale, RetainedModelImport.Outcome.Failed(stale, false))
+        assertFalse(successor.hasPendingRequestOrOutcome())
+    }
+
     @Test fun selectionEpochDetectsAwayAndBackAcrossSettingsInstancesButNotSameValue() {
         val preferences = InMemorySharedPreferences()
         val first = AppSettings(injectedPrefs = preferences)

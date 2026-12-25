@@ -746,6 +746,17 @@ class OnDeviceLlamaEngine(
     }
 
     /**
+     * Worker-only proof after successful reusable unload. The JNI unload is
+     * synchronous; also verify the process flags and model/context limits.
+     * Missing JNI or a previous uncertain release cannot authorize a switch.
+     */
+    @Synchronized
+    internal fun hasConfirmedExclusiveRelease(): Boolean =
+        isNativeLoaded && !terminalClosure.started && !releaseUncertain &&
+            !nativeStateMayNeedRelease && !cachedLoaded &&
+            !nativeIsLoaded() && nativeGetActiveCtx() == 0 && nativeGetModelTrainCtx() == 0
+
+    /**
      * Final retirement only, after the full process-owner worker drain.
      * Unlike reusable unload, never conceal a native close failure or allow
      * this instance to dispatch work again. This is a background-only API.

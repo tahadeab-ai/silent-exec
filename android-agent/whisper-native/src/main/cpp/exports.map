@@ -1,0 +1,1 @@
+{ global: Java_com_silentexec_android_voice_WhisperSmallNative_nativeIsIdle; Java_com_silentexec_android_voice_WhisperSmallNative_nativeVAD; Java_com_silentexec_android_voice_WhisperSmallNative_nativeDecode; local: *; };

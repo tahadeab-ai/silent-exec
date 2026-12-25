@@ -98,6 +98,8 @@ kotlin {
 }
 
 dependencies {
+    // Separate native build graph; never add a second ggml to the llama CMake project.
+    implementation(project(":whisper-native"))
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")

@@ -59,6 +59,9 @@ internal class RetainedModelImport {
 
     fun isCleanupBlocked(): Boolean = cleanupBlocked
 
+    /** Main-thread voice admission must not discard an active provider stage or pending result. */
+    fun hasPendingRequestOrOutcome(): Boolean = !retired && (active != null || _outcome.value != null)
+
     fun retire() {
         retired = true
         active?.cancel()

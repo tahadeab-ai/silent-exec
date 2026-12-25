@@ -444,6 +444,15 @@ class LiteRtLmRuntime(
     }
 
     /**
+     * Worker-only proof of the pinned SDK close contract and cleared handles
+     * after successful reusable release. This does not assert physical RAM
+     * reclamation independently of the SDK.
+     */
+    internal fun hasConfirmedExclusiveRelease(): Boolean = synchronized(lock) {
+        !terminalClosure.started && !releaseUncertain && engine == null && conversation == null
+    }
+
+    /**
      * Final retirement only. Close the conversation/engine on their own
      * dispatcher, then close and drain the dispatcher from the cleanup worker.
      * Previous swallowed/uncertain release errors must not admit a new owner.
