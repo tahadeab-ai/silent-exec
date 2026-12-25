@@ -385,24 +385,67 @@ class DeterministicOwnedSearchTest {
                                 check(unavailableField.isShown && unavailableField.text.isEmpty() &&
                                     !unavailableField.onCheckIsTextEditor() && decoy.isShown)
                             }
+                            var lastDiagnostic: String? = null
                             await("Exact field not independently observed as noneditable") {
                                 val bound = readBound()?.physical ?: return@await false
-                                if (bound.elements.count { it.resourceId == inputId && !it.isEditable } != 1 ||
-                                    bound.elements.count { it.resourceId == decoyId && it.isEditable } != 1) return@await false
+                                val compressedExact = bound.elements.count { it.resourceId == inputId && !it.isEditable }
+                                val compressedDecoy = bound.elements.count { it.resourceId == decoyId && it.isEditable }
                                 var rawProof = false
+                                var diagnostic = "raw_window_unavailable compressed_exact=$compressedExact compressed_decoy=$compressedDecoy"
                                 inst.runOnMainSync {
                                     val root = svc.rootInActiveWindow ?: return@runOnMainSync
-                                    if (root.packageName?.toString() != ctx.packageName || root.windowId != bound.windowId) return@runOnMainSync
-                                    val exact = root.findAccessibilityNodeInfosByViewId(inputId)
-                                    val other = root.findAccessibilityNodeInfosByViewId(decoyId)
-                                    rawProof = exact.size == 1 && exact.single().isVisibleToUser &&
-                                        !exact.single().isEditable && exact.single().packageName?.toString() == ctx.packageName &&
-                                        exact.single().windowId == root.windowId &&
-                                        other.size == 1 && other.single().isVisibleToUser &&
-                                        other.single().isEditable && other.single().packageName?.toString() == ctx.packageName &&
-                                        other.single().windowId == root.windowId
+                                    val window = root.window ?: return@runOnMainSync
+                                    if (root.packageName?.toString() != ctx.packageName || root.windowId != bound.windowId ||
+                                        window.id != root.windowId || !window.isActive ||
+                                        window.type != AccessibilityWindowInfo.TYPE_APPLICATION) return@runOnMainSync
+                                    var visited = 0
+                                    var complete = true
+                                    var exactCount = 0
+                                    var exactNoneditable = 0
+                                    var decoyCount = 0
+                                    var decoyEditable = 0
+                                    fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+                                        if (node == null || !complete) return
+                                        if (depth > 40 || ++visited > 2000) { complete = false; return }
+                                        val id = node.viewIdResourceName
+                                        if (node.isVisibleToUser && (id == inputId || id == decoyId)) {
+                                            if (node.packageName?.toString() != ctx.packageName || node.windowId != window.id) {
+                                                complete = false
+                                                return
+                                            }
+                                            if (id == inputId) {
+                                                exactCount++
+                                                if (!node.isEditable) exactNoneditable++
+                                            } else {
+                                                decoyCount++
+                                                if (node.isEditable) decoyEditable++
+                                            }
+                                        }
+                                        val childCount = node.childCount
+                                        for (i in 0 until childCount) {
+                                            val child = node.getChild(i)
+                                            if (child == null) { complete = false; return }
+                                            walk(child, depth + 1)
+                                        }
+                                        if (node.childCount != childCount) complete = false
+                                    }
+                                    walk(root, 0)
+                                    val current = svc.rootInActiveWindow
+                                    val sameWindow = current != null && current.windowId == window.id &&
+                                        current.packageName?.toString() == ctx.packageName && current.window?.id == window.id &&
+                                        current.window?.isActive == true
+                                    rawProof = complete && sameWindow && exactCount == 1 && exactNoneditable == 1 &&
+                                        decoyCount == 1 && decoyEditable == 1
+                                    diagnostic = "raw_complete=$complete same_window=$sameWindow exact=$exactCount noneditable=$exactNoneditable " +
+                                        "decoy=$decoyCount editable=$decoyEditable compressed_exact=$compressedExact compressed_decoy=$compressedDecoy"
                                 }
-                                rawProof
+                                if (!rawProof || compressedExact != 1 || compressedDecoy != 1) {
+                                    if (diagnostic != lastDiagnostic) {
+                                        Log.i("OwnedSearchQA", "noneditable_fixture_counts $diagnostic")
+                                        lastDiagnostic = diagnostic
+                                    }
+                                }
+                                rawProof && compressedExact == 1 && compressedDecoy == 1
                             }
                             injectionObserved = true
                         }
