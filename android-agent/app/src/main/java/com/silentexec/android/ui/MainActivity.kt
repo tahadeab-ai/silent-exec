@@ -68,6 +68,8 @@ import com.silentexec.android.core.SkillManifest
 import com.silentexec.android.core.SkillRegistry
 import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.TaskStateStore
+import com.silentexec.android.core.TaskCleanupRetry
+import com.silentexec.android.core.TaskCleanupResult
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.core.TokenBatcher
 import com.silentexec.android.ui.components.EngineSwitcherSheet
@@ -179,6 +181,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val uiState: AgentUiState get() = sessionVm.uiState
+    private var checkpointCleanupRetry by mutableStateOf<TaskCleanupRetry?>(null)
     private val chatState: ChatUiState get() = sessionVm.chatState
     private var activeEngine: AgentOrchestrator?
         get() = sessionVm.activeEngine
@@ -514,10 +517,23 @@ class MainActivity : AppCompatActivity() {
                             uiState.microphoneEnabled = true
                         }
                     },
+                    checkpointCleanupRetryId = checkpointCleanupRetry?.id,
+                    onRetryCheckpointCleanup = { shownId ->
+                        if (!uiState.isRunning) {
+                            val result = TaskStateStore.retryCleanup(this, TaskCleanupRetry(shownId))
+                            reloadInterruptedTask()
+                            val message = when (result) {
+                                TaskCleanupResult.CLEARED -> if (uiState.isArabic) "تم حذف نقطة الاستئناف بأمان." else "Checkpoint cleanup confirmed."
+                                TaskCleanupResult.UNCERTAIN -> if (uiState.isArabic) "لا يزال حذف نقطة الاستئناف غير مؤكد؛ حاول مرة أخرى." else "Checkpoint cleanup remains uncertain; retry again."
+                                TaskCleanupResult.CHANGED -> if (uiState.isArabic) "تغيّرت نقطة الاستئناف؛ لم يُحذف أي شيء." else "Checkpoint changed; nothing was removed."
+                            }
+                            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                        }
+                    },
                     onResumeInterruptedTask = { shown ->
                         if (!uiState.isRunning) {
-                            val current = TaskStateStore.load(this)
-                            uiState.resumableTask = current
+                            reloadInterruptedTask()
+                            val current = uiState.resumableTask
                             // Never launch a different goal than the one displayed.
                             if (current != null && shown.isSameCheckpoint(current)) {
                                 runAgentGoal(current.goal, resumedTask = current)
@@ -526,8 +542,16 @@ class MainActivity : AppCompatActivity() {
                     },
                     onDismissResumableTask = { shown ->
                         if (!uiState.isRunning) {
-                            TaskStateStore.clearIfCurrent(this, shown)
-                            uiState.resumableTask = TaskStateStore.load(this)
+                            val cleared = TaskStateStore.clearIfCurrent(this, shown)
+                            reloadInterruptedTask()
+                            if (!cleared) {
+                                val message = if (checkpointCleanupRetry != null) {
+                                    if (uiState.isArabic) "لم يُؤكّد حذف نقطة الاستئناف؛ استخدم إعادة محاولة الحذف." else "Checkpoint removal was not confirmed; use Retry cleanup."
+                                } else {
+                                    if (uiState.isArabic) "تعذّر حذف نقطة الاستئناف الظاهرة؛ راجع الحالة الحالية." else "Could not remove the displayed checkpoint; review the current state."
+                                }
+                                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                            }
                         }
                     },
                     onSaveBridgeConfig = onSaveBridgeConfig@{
@@ -703,7 +727,7 @@ class MainActivity : AppCompatActivity() {
         uiState.apiKey = settings.openAiApiKey
         uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
         refreshPermissionStates()
-        uiState.resumableTask = TaskStateStore.load(this)
+        reloadInterruptedTask()
         uiState.developerDebugOverlay = settings.developerDebugOverlay
         uiState.executionEngine = settings.executionEngine
         uiState.inferenceSource = settings.inferenceSource
@@ -1132,7 +1156,7 @@ class MainActivity : AppCompatActivity() {
                 activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
-                uiState.resumableTask = TaskStateStore.load(this)
+                reloadInterruptedTask()
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
@@ -1146,7 +1170,7 @@ class MainActivity : AppCompatActivity() {
                 activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
-                uiState.resumableTask = TaskStateStore.load(this)
+                reloadInterruptedTask()
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
@@ -1166,7 +1190,7 @@ class MainActivity : AppCompatActivity() {
                 activeEngine = null
                 stopThinkingTicker()
                 activeAgentJob = null
-                uiState.resumableTask = TaskStateStore.load(this)
+                reloadInterruptedTask()
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
                 uiState.runningSessionId = null
@@ -1185,6 +1209,11 @@ class MainActivity : AppCompatActivity() {
     @androidx.annotation.MainThread
     internal fun tryStartFloatingAgentGoal(command: String): Boolean = runAgentGoal(command)
 
+    private fun reloadInterruptedTask() {
+        uiState.resumableTask = TaskStateStore.load(this)
+        checkpointCleanupRetry = TaskStateStore.cleanupRetry(this)
+    }
+
     private fun stopAgent(reason: String? = null) {
         if (!sessionVm.hasRuntimeAdmission()) return
         val engine = activeEngine ?: return
@@ -1193,7 +1222,7 @@ class MainActivity : AppCompatActivity() {
         engine.cancel()
         activeAgentJob?.cancel()
         activeAgentJob = null
-        uiState.resumableTask = TaskStateStore.load(this)
+        reloadInterruptedTask()
         llamaEngine.cancel()
         stopThinkingTicker()
         uiState.activeTakeOverPrompt = null
@@ -2529,6 +2558,8 @@ private fun SilentExecApp(
     onRequestBatteryUnrestricted: () -> Unit,
     onRequestNotifications: () -> Unit,
     onRequestMicrophone: () -> Unit,
+    checkpointCleanupRetryId: String?,
+    onRetryCheckpointCleanup: (String) -> Unit,
     onResumeInterruptedTask: (PersistedTaskState) -> Unit,
     onDismissResumableTask: (PersistedTaskState) -> Unit,
     onSaveBridgeConfig: () -> Unit,
@@ -2625,6 +2656,8 @@ private fun SilentExecApp(
                     onSendAgentGoal = onSendGoal,
                     onStopAgent = onStop,
                     onReadAloud = onReadAloud,
+                    checkpointCleanupRetryId = checkpointCleanupRetryId,
+                    onRetryCheckpointCleanup = onRetryCheckpointCleanup,
                     onResumeInterruptedTask = onResumeInterruptedTask,
                     onDismissResumableTask = onDismissResumableTask,
                     modifier = Modifier.padding(innerPadding)

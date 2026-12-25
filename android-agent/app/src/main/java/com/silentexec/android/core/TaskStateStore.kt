@@ -19,6 +19,9 @@ data class PersistedTaskState(
         if (checkpointId != null) other != null && checkpointId == other.checkpointId && modelFree == other.modelFree else this == other
 }
 
+internal data class TaskCleanupRetry(val id: String)
+internal enum class TaskCleanupResult { CLEARED, UNCERTAIN, CHANGED }
+
 /**
  * Resumable Task Persistence (inspired by ForrestGump618/mobile-agent MIT).
  * Persists the active task's goal, planSteps, scratchpad, and stepHistory to SharedPreferences/JSON
@@ -31,6 +34,7 @@ object TaskStateStore {
     // Older builds ignore unknown JSON fields. A model-free goal must never
     // be visible in their known key, even if the user keeps app data.
     private const val KEY_LOCAL_TASK_V1 = "active_model_free_task_v1_json"
+    private const val KEY_CLEANUP_ACK = "task_cleanup_ack_v1"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -46,6 +50,58 @@ object TaskStateStore {
     // successful persistence: a failed replacement can leave either old or
     // new value in the process map. Accessed under this object's monitor.
     private var failedLocalPersistence = false
+
+    // A cleanup retry has no goal/plan fields exposed to the UI or planner.
+    // Keep the exact previously admitted raw value only in this process and
+    // bind the opaque handle to one preference store and slot.
+    private data class PendingCleanup(
+        val handle: TaskCleanupRetry,
+        val prefs: SharedPreferences,
+        val slot: String,
+        val other: String,
+        val raw: String
+    )
+    private var pendingCleanup: PendingCleanup? = null
+
+    @Synchronized
+    internal fun cleanupRetry(context: Context): TaskCleanupRetry? = runCatching {
+        cleanupRetryFromPreferences(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+    }.getOrNull()
+
+    @Synchronized
+    internal fun cleanupRetryFromPreferences(prefs: SharedPreferences): TaskCleanupRetry? =
+        pendingCleanup?.takeIf { it.prefs === prefs }?.handle
+
+    @Synchronized
+    internal fun retryCleanup(context: Context, handle: TaskCleanupRetry): TaskCleanupResult = runCatching {
+        retryCleanupFromPreferences(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), handle)
+    }.getOrDefault(TaskCleanupResult.UNCERTAIN)
+
+    @Synchronized
+    internal fun retryCleanupFromPreferences(
+        prefs: SharedPreferences,
+        handle: TaskCleanupRetry,
+        commitClear: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): TaskCleanupResult = runCatching {
+        val pending = pendingCleanup?.takeIf { it.prefs === prefs && it.handle == handle }
+            ?: return TaskCleanupResult.CHANGED
+        val entries = prefs.all
+        if (entries.containsKey(pending.other) ||
+            (entries.containsKey(pending.slot) && entries[pending.slot] != pending.raw)) {
+            return TaskCleanupResult.CHANGED
+        }
+        // When the failed clear already altered the process map, remove()
+        // alone may be a no-op. A fresh non-sensitive marker forces a real
+        // preference mutation in the same transaction as slot retirement.
+        val ack = java.util.UUID.randomUUID().toString()
+        val committed = commitClear(prefs.edit().remove(pending.slot).putString(KEY_CLEANUP_ACK, ack))
+        if (!committed || !prefs.all.let {
+                !it.containsKey(pending.slot) && !it.containsKey(pending.other) && it[KEY_CLEANUP_ACK] == ack
+            }) return TaskCleanupResult.UNCERTAIN
+        pendingCleanup = null
+        failedLocalPersistence = false
+        TaskCleanupResult.CLEARED
+    }.getOrDefault(TaskCleanupResult.UNCERTAIN)
 
     /** Only an acknowledged save is allowed to authorize the next step. */
     @Synchronized
@@ -79,7 +135,7 @@ object TaskStateStore {
         // throws. Fence the local slot before the transaction.
         if (modelFree) failedLocalPersistence = true
         return runCatching {
-            val editor = prefs.edit()
+            val editor = prefs.edit().remove(KEY_CLEANUP_ACK)
             if (modelFree) {
                 editor.remove(KEY_ACTIVE_TASK).putString(KEY_LOCAL_TASK_V1, encoded)
             } else {
@@ -90,7 +146,10 @@ object TaskStateStore {
             val acknowledged = commitSave(editor) && prefs.all.let { entries ->
                 entries[slot] == encoded && !entries.containsKey(other)
             }
-            if (acknowledged) failedLocalPersistence = false
+            if (acknowledged) {
+                if (pendingCleanup?.prefs === prefs) pendingCleanup = null
+                failedLocalPersistence = false
+            }
             acknowledged
         }.getOrDefault(false)
     }
@@ -112,6 +171,9 @@ object TaskStateStore {
         commitMigration: (SharedPreferences.Editor) -> Boolean = { it.commit() }
     ): PersistedTaskState? {
         return runCatching {
+            // A failed terminal removal is a cleanup-only state, including
+            // when the affected checkpoint was in the ordinary slot.
+            if (pendingCleanup?.prefs === prefs) return null
             // Read an atomic snapshot, rather than two independently timed reads.
             val entries = prefs.all
             val legacyRaw = entries[KEY_ACTIVE_TASK] as? String
@@ -171,13 +233,20 @@ object TaskStateStore {
         val other = if (expected.modelFree) KEY_ACTIVE_TASK else KEY_LOCAL_TASK_V1
         val entries = prefs.all
         if (entries.containsKey(other)) return false
-        val current = decode(entries[slot] as? String) ?: return false
+        val raw = entries[slot] as? String ?: return false
+        val current = decode(raw) ?: return false
         if (!expected.isSameCheckpoint(current) || expected.goal != current.goal ||
             expected.modelFree != current.modelFree) return false
+        // Record cleanup authority only after validating the exact currently
+        // stored token, before an editor can mutate its in-memory map.
+        pendingCleanup = PendingCleanup(TaskCleanupRetry(java.util.UUID.randomUUID().toString()), prefs, slot, other, raw)
         if (expected.modelFree) failedLocalPersistence = true
-        val acknowledged = commitClear(prefs.edit().remove(slot)) &&
+        val acknowledged = commitClear(prefs.edit().remove(slot).remove(KEY_CLEANUP_ACK)) &&
             prefs.all.let { !it.containsKey(slot) && !it.containsKey(other) }
-        if (acknowledged) failedLocalPersistence = false
+        if (acknowledged) {
+            pendingCleanup = null
+            failedLocalPersistence = false
+        }
         acknowledged
     }.getOrDefault(false)
 
@@ -185,7 +254,8 @@ object TaskStateStore {
     @Synchronized
     fun clearIfCurrent(context: Context?, expected: PersistedTaskState): Boolean {
         if (!expected.isSameCheckpoint(load(context))) return false
-        return clearStorage(context)
+        if (context == null) return clearStorage(context)
+        return retireIfCurrent(context, expected)
     }
 
     @Synchronized
@@ -199,11 +269,15 @@ object TaskStateStore {
             return true
         }
         return runCatching {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
                 .remove(KEY_ACTIVE_TASK)
                 .remove(KEY_LOCAL_TASK_V1)
-                .commit().also { if (it) failedLocalPersistence = false }
+                .remove(KEY_CLEANUP_ACK)
+                .commit().also { if (it) {
+                    if (pendingCleanup?.prefs === prefs) pendingCleanup = null
+                    failedLocalPersistence = false
+                } }
         }.getOrDefault(false)
     }
 }

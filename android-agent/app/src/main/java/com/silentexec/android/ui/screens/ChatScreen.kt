@@ -193,6 +193,8 @@ fun ChatScreen(
     onSendAgentGoal: (String) -> Boolean = { false },
     onStopAgent: () -> Unit = {},
     onReadAloud: (String) -> Unit = {},
+    checkpointCleanupRetryId: String? = null,
+    onRetryCheckpointCleanup: (String) -> Unit = {},
     onResumeInterruptedTask: (PersistedTaskState) -> Unit = {},
     onDismissResumableTask: (PersistedTaskState) -> Unit = {},
     modifier: Modifier = Modifier
@@ -603,7 +605,32 @@ fun ChatScreen(
 
         // Resumable Interrupted Task Banner
         val resumable = agentState.resumableTask
-        if (resumable != null && !agentState.isRunning) {
+        if (checkpointCleanupRetryId != null && !agentState.isRunning) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(
+                        if (ar) "حذف نقطة الاستئناف غير مؤكد" else "Checkpoint cleanup uncertain",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Text(
+                        if (ar) "أعد محاولة الحذف فقط، دون استئناف المهمة. أبق التطبيق مفتوحًا حتى تأكيد الحذف."
+                        else "Retry cleanup only, without resuming the task. Keep the app open until cleanup is confirmed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    OutlinedButton(onClick = { onRetryCheckpointCleanup(checkpointCleanupRetryId) }) {
+                        Text(if (ar) "إعادة محاولة الحذف" else "Retry cleanup")
+                    }
+                }
+            }
+        } else if (resumable != null && !agentState.isRunning) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
