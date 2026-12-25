@@ -2,6 +2,7 @@ package com.silentexec.android.nlp
 
 import android.app.ActivityManager
 import android.content.Context
+import com.silentexec.android.BuildConfig
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.core.CrashDiagnosticStore
@@ -13,9 +14,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 enum class KvCacheQuant(val modeId: Int, val label: String, val bytesPerElem: Double) {
@@ -185,6 +184,15 @@ class OnDeviceLlamaEngine(
     private var cachedLoaded: Boolean = false
 
     @Volatile
+    private var loadedFileStamp: GgufFileStamp? = null
+
+    // Last successful JNI request, not the effective native cache type:
+    // native initialization can fall back to FP16.
+    @Volatile
+    internal var loadedKvRequest: KvCacheQuant? = null
+        private set
+
+    @Volatile
     private var configuredModelFile: File? = null
 
     @Volatile
@@ -200,6 +208,9 @@ class OnDeviceLlamaEngine(
     private var savedChatContextBeforeAgent: Int? = null
 
     @Volatile
+    private var agentContextAdmissionConfirmed = false
+
+    @Volatile
     private var cachedModelKvMeta: GgufKvMetadata? = null
 
     @Volatile
@@ -208,9 +219,13 @@ class OnDeviceLlamaEngine(
     @Volatile
     var strictGbnfGrammar: Boolean = false
 
-    private val inferenceDispatcher = Executors.newSingleThreadExecutor { r ->
+    private val inferenceExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "llama-inference").apply { isDaemon = true }
-    }.asCoroutineDispatcher()
+    }
+    private val inferenceDispatcher = inferenceExecutor.asCoroutineDispatcher()
+    private val terminalClosure = TerminalRuntimeClosure()
+    @Volatile private var releaseUncertain = false
+    @Volatile private var nativeStateMayNeedRelease = false
 
     fun attachContext(context: Context?) {
         appContext = context?.applicationContext ?: context
@@ -229,26 +244,77 @@ class OnDeviceLlamaEngine(
     external fun nativeGetLastError(): String
     external fun nativeIsLoaded(): Boolean
     external fun nativeCancelGeneration()
+    private external fun nativeGetCancellationEpoch(): Long
     external fun nativeUnload()
-    external fun nativeGenerateJson(prompt: String, grammarText: String, maxTokens: Int): ByteArray
-    external fun nativeGenerateStream(
-        prompt: String,
-        grammarText: String,
-        maxTokens: Int,
-        callback: TokenCallback?
+    private external fun nativeGenerateJsonAtEpoch(
+        prompt: String, grammarText: String, maxTokens: Int, expectedCancelEpoch: Long
     ): ByteArray
-    external fun nativeGenerateStreamWithTemp(
+    private external fun nativeGenerateStreamAtEpoch(
+        prompt: String, grammarText: String, maxTokens: Int, callback: TokenCallback?, expectedCancelEpoch: Long
+    ): ByteArray
+    external fun nativeGetLoadedModelGeneration(expectedModelPath: String): Long
+    private external fun nativeGenerateStreamWithTempAtEpoch(
         prompt: String,
         grammarText: String,
         maxTokens: Int,
         temperature: Float,
         araReasonMode: Int,
-        expectedAraReasonPath: String?,
-        callback: TokenCallback?
+        expectedModelPath: String?,
+        expectedModelGeneration: Long,
+        callback: TokenCallback?,
+        expectedCancelEpoch: Long
     ): ByteArray
 
+    // Preserve legacy direct callers. Owned logical requests use the same
+    // captured epoch across all attempts, rather than taking one per JNI call.
+    fun nativeGenerateJson(prompt: String, grammarText: String, maxTokens: Int): ByteArray =
+        nativeGenerateJsonAtEpoch(prompt, grammarText, maxTokens, nativeGetCancellationEpoch())
+
+    fun nativeGenerateStream(
+        prompt: String, grammarText: String, maxTokens: Int, callback: TokenCallback?
+    ): ByteArray = nativeGenerateStreamAtEpoch(prompt, grammarText, maxTokens, callback, nativeGetCancellationEpoch())
+
+    fun nativeGenerateStreamWithTemp(
+        prompt: String,
+        grammarText: String,
+        maxTokens: Int,
+        temperature: Float,
+        araReasonMode: Int,
+        expectedModelPath: String?,
+        expectedModelGeneration: Long,
+        callback: TokenCallback?
+    ): ByteArray = nativeGenerateStreamWithTempAtEpoch(
+        prompt, grammarText, maxTokens, temperature, araReasonMode,
+        expectedModelPath, expectedModelGeneration, callback, nativeGetCancellationEpoch()
+    )
+
+    @Volatile
+    internal var beforeGenerationForTest: (() -> Unit)? = null
+        set(value) {
+            check(BuildConfig.DEBUG || value == null)
+            field = value
+        }
+
+    private fun beginGeneration(isCancelled: () -> Boolean, preserveLoadDiagnostics: Boolean = true): Long {
+        if (!isNativeLoaded) {
+            // Preserve the existing closed/missing-model/native-library diagnostics.
+            // isLoaded() is false here and ensureLoadedBlocking() cannot enter JNI.
+            if (preserveLoadDiagnostics) ensureLoadedBlocking()
+            error("المكتبة الأصلية للنموذج غير محملة")
+        }
+        val epoch = nativeGetCancellationEpoch()
+        // Capture first, then check the caller's Stop predicate. If Stop
+        // follows this check, JNI rejects the now-stale epoch.
+        ensureGenerationActive(epoch, isCancelled)
+        return epoch
+    }
+
+    private fun ensureGenerationActive(epoch: Long, isCancelled: () -> Boolean) {
+        check(!isCancelled() && nativeGetCancellationEpoch() == epoch) { "تم إيقاف التوليد المحلي" }
+    }
+
     override fun cancel() {
-        if (isNativeLoaded) {
+        if (isNativeLoaded && !terminalClosure.started) {
             runCatching { nativeCancelGeneration() }
         }
     }
@@ -257,6 +323,7 @@ class OnDeviceLlamaEngine(
      * Configures the active GGUF model file for lazy background loading.
      */
     override fun setModelFile(modelFile: File?, threads: Int) {
+        check(!terminalClosure.started) { "Local runtime has closed" }
         configuredModelFile = modelFile
         configuredThreads = threads
         cachedModelKvMeta = readGgufKvMetadata(modelFile)
@@ -277,9 +344,22 @@ class OnDeviceLlamaEngine(
         }
     }
 
-    private fun generateAgentJson(prompt: String, grammar: String, maxTokens: Int): ByteArray {
+    private fun generateAgentJson(
+        prompt: String, grammar: String, maxTokens: Int, epoch: Long, isCancelled: () -> Boolean
+    ): ByteArray {
         requireAgentCompatibleModel()
-        return nativeGenerateJson(prompt, grammar, maxTokens)
+        ensureGenerationActive(epoch, isCancelled)
+        // A caller that entered the temporary Agent context policy must not
+        // generate after failed admission or a lazy reload into a larger context.
+        if (savedChatContextBeforeAgent != null) {
+            check(agentContextAdmissionConfirmed && (readVerifiedNativeContext()?.let { it in 1..4096 } == true)) {
+                "Agent context could not be verified"
+            }
+        }
+        if (BuildConfig.DEBUG) beforeGenerationForTest?.invoke()
+        val result = nativeGenerateJsonAtEpoch(prompt, grammar, maxTokens, epoch)
+        ensureGenerationActive(epoch, isCancelled)
+        return result
     }
 
     fun getEmbeddedChatTemplate(): String {
@@ -351,22 +431,23 @@ class OnDeviceLlamaEngine(
     }
 
     /**
-     * Safely clamps requested `n_ctx` so estimated KV-cache does not exceed 70% of free device RAM.
-     * Returns Pair(safeNCtx, optionalWarningMessage).
+     * Selects a context whose estimated KV cache fits the 70% free-RAM budget.
+     * A null context means neither the request nor a supported fallback fits.
      */
-    fun clampContextForAvailableRam(requestedCtx: Int, kvQuant: KvCacheQuant): Pair<Int, String?> {
-        val clampedReq = requestedCtx.coerceIn(512, 262144)
-        val availMb = getFreeRamMb() ?: return clampedReq to null
-        val budgetMb = (availMb * 0.70).toLong().coerceAtLeast(128L)
-        val estMb = estimateKvCacheRamMb(clampedReq, kvQuant)
-        if (estMb <= budgetMb) {
-            return clampedReq to null
+    private fun clampContextForAvailableRam(requestedCtx: Int, kvQuant: KvCacheQuant): Pair<Int?, String?> {
+        val requested = requestedCtx.coerceIn(512, 262144)
+        val availableMb = getFreeRamMb() ?: return requested to null
+        val budgetMb = (availableMb * 0.70).toLong()
+        val estimatedMb = estimateKvCacheRamMb(requested, kvQuant)
+        val selected = selectGgufContextForBudget(requested, budgetMb) { estimateKvCacheRamMb(it, kvQuant) }
+        if (selected == requested) return selected to null
+        val warning = if (selected == null) {
+            "Not enough free RAM for the estimated GGUF KV cache. Close other apps and try again."
+        } else {
+            "Requested ${requested} tokens (~${estimatedMb}MB KV) exceeds the ${budgetMb}MB KV budget. Reduced to ${selected} tokens."
         }
-        val presetsDesc = listOf(131072, 65536, 32768, 16384, 8192, 4096, 2048)
-        val safeCtx = presetsDesc.firstOrNull { it <= clampedReq && estimateKvCacheRamMb(it, kvQuant) <= budgetMb } ?: 2048
-        val warn = "Requested ${clampedReq / 1024}K ctx (~${estMb}MB KV) exceeds 70% of free RAM (${availMb}MB). Clamped to ${safeCtx / 1024}K."
-        CrashDiagnosticStore.recordEvent("RAM_GUARD", warn)
-        return safeCtx to warn
+        CrashDiagnosticStore.recordEvent("RAM_GUARD", warning)
+        return selected to warning
     }
 
     fun getActiveContextSize(): Int {
@@ -386,65 +467,123 @@ class OnDeviceLlamaEngine(
      * Preserves `configuredContextSize` (the user's requested setting) even when RAM-clamped;
      * updates `activeRuntimeCtx` to the actual clamped runtime value.
      */
+    fun reloadContextConfig(nCtx: Int, kvQuant: KvCacheQuant): Result<Pair<Int, String?>> =
+        reloadContextConfig(nCtx, kvQuant, ::clampContextForAvailableRam)
+
     @Synchronized
-    fun reloadContextConfig(nCtx: Int, kvQuant: KvCacheQuant): Result<Pair<Int, String?>> = runCatching {
+    internal fun reloadContextConfig(
+        nCtx: Int,
+        kvQuant: KvCacheQuant,
+        budget: (Int, KvCacheQuant) -> Pair<Int?, String?>
+    ): Result<Pair<Int, String?>> = runCatching {
+        check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
         val requested = nCtx.coerceIn(512, 262144)
         configuredContextSize = requested
         configuredKvQuant = kvQuant
-        val (safeCtx, warning) = clampContextForAvailableRam(requested, kvQuant)
+        if (savedChatContextBeforeAgent != null) savedChatContextBeforeAgent = requested
         val activeFile = configuredModelFile
+        // A matching context is already allocated. Free RAM is relevant only
+        // when selecting a context for a new allocation/reload.
+        if (activeFile != null && isLoadedFor(activeFile) &&
+            getActiveContextSize() == requested && loadedKvRequest == kvQuant) {
+            activeRuntimeCtx = requested
+            return@runCatching (requested to null)
+        }
+        val (safeCtx, warning) = budget(requested, kvQuant)
+        if (safeCtx == null) throw IllegalStateException(checkNotNull(warning))
         if (activeFile == null) {
             activeRuntimeCtx = safeCtx
             return@runCatching (safeCtx to warning)
         }
         if (isLoaded()) {
-            if (shouldSkipReload(true, configuredModelFile, activeFile, getActiveContextSize(), safeCtx, configuredKvQuant, kvQuant)) {
+            if (isLoadedFor(activeFile) && getActiveContextSize() == safeCtx && loadedKvRequest == kvQuant) {
                 activeRuntimeCtx = safeCtx
                 return@runCatching (safeCtx to warning)
             }
             activeRuntimeCtx = safeCtx
-            val ok = loadModel(activeFile, configuredThreads, safeCtx, kvQuant)
+            val ok = loadModelLocked(activeFile, configuredThreads, safeCtx, kvQuant, updateContextRequest = false)
             if (!ok) {
                 val err = runCatching { nativeGetLastError() }.getOrDefault("Failed to reload context")
                 throw IllegalStateException(err)
             }
-        } else {
-            activeRuntimeCtx = safeCtx
+            return@runCatching loadedGgufContextResult(safeCtx, getActiveContextSize(), warning)
         }
+        activeRuntimeCtx = safeCtx
         safeCtx to warning
     }
 
-    /**
-     * Temporarily switches runtime `activeRuntimeCtx` to 4096 for fast Agent execution
-     * without overwriting the user's saved `configuredContextSize`.
+    /** Temporarily cap the Agent's native context without replacing Chat's request.
+     *  A planned (unloaded) cap is not an admitted native runtime.
      */
+    fun ensureAgentContext4K(): Boolean = ensureAgentContext4K(
+        loaded = ::isLoaded,
+        readNativeContext = ::readVerifiedNativeContext,
+        reloadAt4K = { file ->
+            loadModelLocked(file, configuredThreads, 4096, configuredKvQuant, updateContextRequest = false)
+        }
+    )
+
+    private fun readVerifiedNativeContext(): Int? =
+        if (isNativeLoaded && isLoaded()) runCatching { nativeGetActiveCtx() }.getOrNull()?.takeIf { it > 0 }
+        else null
+
     @Synchronized
-    fun ensureAgentContext4K() {
+    internal fun ensureAgentContext4K(
+        loaded: () -> Boolean,
+        readNativeContext: () -> Int?,
+        reloadAt4K: (File) -> Boolean
+    ): Boolean {
+        agentContextAdmissionConfirmed = false
+        if (terminalClosure.started || releaseUncertain) return false
         if (savedChatContextBeforeAgent == null) {
             savedChatContextBeforeAgent = configuredContextSize
         }
-        if (activeRuntimeCtx > 4096) {
-            activeRuntimeCtx = 4096
+        fun fail(): Boolean {
+            CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Agent context admission unavailable; Chat restore pending")
+            return false
         }
-        if (isLoaded() && getActiveContextSize() > 4096) {
-            val activeFile = configuredModelFile
-            if (activeFile != null) {
-                runCatching { loadModel(activeFile, configuredThreads, 4096, configuredKvQuant) }
-            }
+        fun actual(): Int? = runCatching {
+            if (loaded()) readNativeContext()?.takeIf { it > 0 } else null
+        }.getOrNull()
+        if (!runCatching { loaded() }.getOrDefault(false)) {
+            // Preserve the temporary planned size for headless/no-runtime
+            // policy callers, but never offer admission without native proof.
+            activeRuntimeCtx = minOf(activeRuntimeCtx, 4096)
+            return fail()
         }
-        CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Runtime n_ctx=${getActiveContextSize()} (saved=${configuredContextSize})")
+        val current = actual() ?: return fail()
+        activeRuntimeCtx = current
+        if (current > 4096) {
+            val file = configuredModelFile ?: return fail()
+            val reloaded = runCatching { reloadAt4K(file) }.getOrDefault(false)
+            val verified = actual()
+            if (verified != null) activeRuntimeCtx = verified
+            if (!reloaded || verified == null || verified > 4096) return fail()
+        }
+        agentContextAdmissionConfirmed = true
+        CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Runtime n_ctx=$activeRuntimeCtx (saved=$configuredContextSize)")
+        return true
     }
 
     /**
      * Restores Chat's `n_ctx` automatically after an Agent run finishes.
      */
+    fun restoreChatContextAfterAgent(): Boolean = restoreChatContextAfterAgent(::reloadContextConfig)
+
     @Synchronized
-    fun restoreChatContextAfterAgent() {
-        val targetChatCtx = savedChatContextBeforeAgent ?: configuredContextSize
-        savedChatContextBeforeAgent = null
-        if (activeRuntimeCtx != targetChatCtx || (isLoaded() && getActiveContextSize() != targetChatCtx)) {
-            reloadContextConfig(targetChatCtx, configuredKvQuant)
+    internal fun restoreChatContextAfterAgent(
+        restore: (Int, KvCacheQuant) -> Result<Pair<Int, String?>>
+    ): Boolean {
+        if (terminalClosure.started || releaseUncertain) return false
+        val targetChatCtx = savedChatContextBeforeAgent ?: return true
+        val result = restore(targetChatCtx, configuredKvQuant)
+        if (result.isSuccess) {
+            savedChatContextBeforeAgent = null
+            agentContextAdmissionConfirmed = false
+            return true
         }
+        CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Chat context restore pending")
+        return false
     }
 
     /**
@@ -457,7 +596,18 @@ class OnDeviceLlamaEngine(
         threads: Int = 4,
         nCtx: Int = configuredContextSize,
         kvQuant: KvCacheQuant = configuredKvQuant
+    ): Boolean = loadModelLocked(modelFile, threads, nCtx, kvQuant, updateContextRequest = true)
+
+    // Called only under the engine monitor. Temporary runtime changes must
+    // not replace the user's Chat context request with an effective size.
+    private fun loadModelLocked(
+        modelFile: File,
+        threads: Int,
+        nCtx: Int,
+        kvQuant: KvCacheQuant,
+        updateContextRequest: Boolean
     ): Boolean {
+        if (terminalClosure.started || releaseUncertain) return false
         if (!isNativeLoaded) {
             CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Native library libllama_jni.so not loaded")
             return false
@@ -466,15 +616,17 @@ class OnDeviceLlamaEngine(
             return false
         }
         val (safeCtx, warn) = clampContextForAvailableRam(nCtx, kvQuant)
+        if (safeCtx == null) return false
         if (warn != null) {
             CrashDiagnosticStore.recordEvent("LLAMA_CTX_CLAMP", warn)
         }
-        if (shouldSkipReload(isLoaded(), configuredModelFile, modelFile, getActiveContextSize(), safeCtx, configuredKvQuant, kvQuant)) {
+        val targetStamp = GgufFileStamp.read(modelFile) ?: return false
+        if (updateContextRequest) configuredContextSize = nCtx.coerceIn(512, 262144)
+        if (isLoaded() && loadedFileStamp == targetStamp && getActiveContextSize() == safeCtx && loadedKvRequest == kvQuant) {
             return true
         }
         configuredModelFile = modelFile
         configuredThreads = threads
-        configuredContextSize = safeCtx
         activeRuntimeCtx = safeCtx
         configuredKvQuant = kvQuant
         CrashDiagnosticStore.updateRuntimeSnapshot(activeModel = modelFile.name)
@@ -483,12 +635,32 @@ class OnDeviceLlamaEngine(
             // Bind the catalog's classification to this native load; the runtime retains it
             // under its process-wide model lock for both Chat and Agent admission.
             val araReason = ModelCatalog.isAraReasonGguf(modelFile.name)
-            val ok = nativeLoadClassifiedModel(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId, araReason)
-            cachedLoaded = ok
+            cachedLoaded = false
+            loadedFileStamp = null
+            loadedKvRequest = null
+            loadedAraReasonFilename = null
+            nativeStateMayNeedRelease = true
+            val initialized = nativeLoadClassifiedModel(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId, araReason)
+            val ok = initialized && GgufFileStamp.read(modelFile) == targetStamp
+            if (initialized && !ok) {
+                try {
+                    nativeUnload()
+                    check(!nativeIsLoaded()) { "GGUF native state is still loaded" }
+                    nativeStateMayNeedRelease = false
+                } catch (failure: Throwable) {
+                    releaseUncertain = true
+                    throw failure
+                }
+                CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Model file changed during load")
+                return false
+            }
             if (ok) {
+                loadedFileStamp = targetStamp
+                loadedKvRequest = kvQuant
                 loadedAraReasonFilename = modelFile.name.takeIf { araReason }
                 val actualCtx = runCatching { nativeGetActiveCtx() }.getOrDefault(safeCtx)
                 if (actualCtx > 0) activeRuntimeCtx = actualCtx
+                cachedLoaded = true
                 CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loaded ${modelFile.name} OK (n_ctx=$actualCtx, kv=${kvQuant.label})")
             } else {
                 val err = runCatching { nativeGetLastError() }.getOrDefault("unknown")
@@ -505,50 +677,100 @@ class OnDeviceLlamaEngine(
      * Lazily loads the active GGUF file on a background thread if not yet loaded.
      */
     override fun loadModelAsync(modelFile: File, threads: Int, onComplete: (Result<Unit>) -> Unit) {
+        if (terminalClosure.started || releaseUncertain) {
+            onComplete(Result.failure(IllegalStateException("Local runtime is unavailable")))
+            return
+        }
         val validationError = validateModelFile(modelFile)
         if (validationError != null) {
             onComplete(Result.failure(IllegalStateException(validationError)))
             return
         }
-        if (isLoaded()) {
+        if (isLoadedFor(modelFile)) {
             onComplete(Result.success(Unit))
             return
         }
         thread(name = "llama-model-loader") {
-            val ok = loadModel(modelFile, threads)
-            if (ok) {
-                onComplete(Result.success(Unit))
-            } else {
-                val nativeErr = runCatching {
-                    if (isNativeLoaded) nativeGetLastError() else "Native library not loaded"
-                }.getOrDefault("")
-                val detail = if (nativeErr.isNotBlank()) " ($nativeErr)" else ""
-                onComplete(Result.failure(IllegalStateException("فشل تحميل النموذج المحلي: ${modelFile.name}$detail")))
-            }
+            onComplete(loadModelOnCurrentWorker(modelFile, threads))
         }
+    }
+
+    /** Used by serialized model preparation without starting a second worker. */
+    internal fun loadModelOnCurrentWorker(modelFile: File, threads: Int = 4): Result<Unit> {
+        if (terminalClosure.started || releaseUncertain) return Result.failure(IllegalStateException("Local runtime is unavailable"))
+        if (loadModel(modelFile, threads)) return Result.success(Unit)
+        val nativeErr = runCatching {
+            if (isNativeLoaded) nativeGetLastError() else "Native library not loaded"
+        }.getOrDefault("")
+        val detail = if (nativeErr.isNotBlank()) " ($nativeErr)" else ""
+        return Result.failure(IllegalStateException("فشل تحميل النموذج المحلي: ${modelFile.name}$detail"))
     }
 
     /**
      * Checks if the model is currently loaded in memory without blocking on g_llama_mutex.
      */
-    override fun isLoaded(): Boolean = isNativeLoaded && cachedLoaded
+    override fun isLoaded(): Boolean = isNativeLoaded && cachedLoaded && !terminalClosure.started && !releaseUncertain
+
+    internal fun isLoadedFor(file: File): Boolean {
+        val requested = GgufFileStamp.read(file) ?: return false
+        return isLoaded() && loadedFileStamp == requested
+    }
 
     /**
      * Releases model and context memory safely.
      */
-    @Synchronized
     override fun unload() {
+        releaseForBackendSwitch()
+    }
+
+    /** A backend switch must not proceed after uncertain native release. */
+    @Synchronized
+    internal fun releaseForBackendSwitch(): Result<Unit> = runCatching {
+        check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
         cachedLoaded = false
-        if (isNativeLoaded) {
+        loadedFileStamp = null
+        loadedKvRequest = null
+        loadedAraReasonFilename = null
+        if (nativeStateMayNeedRelease) {
             try {
+                check(isNativeLoaded) { "GGUF native library unavailable" }
                 nativeUnload()
-                loadedAraReasonFilename = null
+                check(!nativeIsLoaded()) { "GGUF native state is still loaded" }
+                nativeStateMayNeedRelease = false
                 CrashDiagnosticStore.recordEvent("LLAMA_UNLOAD", "Model unloaded")
-            } catch (_: Throwable) {}
+            } catch (failure: Throwable) {
+                releaseUncertain = true
+                throw failure
+            }
         }
     }
 
+    /**
+     * Final retirement only, after the full process-owner worker drain.
+     * Unlike reusable unload, never conceal a native close failure or allow
+     * this instance to dispatch work again. This is a background-only API.
+     */
+    internal fun closeAfterOwnerDrain(): Result<Unit> = terminalClosure.close(
+        {
+            synchronized(this) {
+                cachedLoaded = false
+                loadedFileStamp = null
+                loadedKvRequest = null
+                loadedAraReasonFilename = null
+                configuredModelFile = null
+                if (isNativeLoaded && nativeStateMayNeedRelease) {
+                    nativeUnload()
+                    check(!nativeIsLoaded()) { "GGUF native state is still loaded" }
+                    nativeStateMayNeedRelease = false
+                }
+                check(!releaseUncertain) { "Prior GGUF unload was uncertain" }
+            }
+        },
+        { closeRuntimeDispatcherAfterDrain(inferenceDispatcher, inferenceExecutor) }
+    )
+
     private fun ensureLoadedBlocking() {
+        check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
         if (isLoaded()) return
         val activeFile = configuredModelFile
             ?: throw IllegalStateException("يرجى تحميل نموذج من تبويب النماذج أو اختيار Cloud API من الإعدادات")
@@ -559,14 +781,10 @@ class OnDeviceLlamaEngine(
         if (!isNativeLoaded) {
             throw IllegalStateException("المكتبة الأصلية للنموذج غير محملة")
         }
-        val latch = CountDownLatch(1)
-        var loadResult: Result<Unit> = Result.failure(IllegalStateException("انتهت مهلة تحميل النموذج"))
-        loadModelAsync(activeFile, configuredThreads) { res ->
-            loadResult = res
-            latch.countDown()
-        }
-        latch.await(60, TimeUnit.SECONDS)
-        loadResult.getOrThrow()
+        // The inference caller already owns a background worker. A nested
+        // async loader could survive its 60-second waiter and mutate native
+        // state after the inference owner was considered drained.
+        loadModelOnCurrentWorker(activeFile, configuredThreads).getOrThrow()
     }
 
     /**
@@ -594,9 +812,17 @@ class OnDeviceLlamaEngine(
         userQuery: String,
         grammarText: String,
         maxTokens: Int
+    ): Result<ActionCommand> = inferActionCommandCancellable(userQuery, grammarText, maxTokens) { false }
+
+    internal fun inferActionCommandCancellable(
+        userQuery: String,
+        grammarText: String,
+        maxTokens: Int,
+        isCancelled: () -> Boolean
     ): Result<ActionCommand> {
         return runCatching {
             requireAgentCompatibleModel()
+            val epoch = beginGeneration(isCancelled)
             ensureLoadedBlocking()
             checkAvailableRamOrThrow()
 
@@ -620,7 +846,7 @@ class OnDeviceLlamaEngine(
                 var rawOutput = try {
                     prependPrefilledBraceIfNeeded(
                         prompt,
-                        String(generateAgentJson(prompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
+                        String(generateAgentJson(prompt, effectiveGrammar, effectiveMaxTokens, epoch, isCancelled), Charsets.UTF_8)
                     )
                 } catch (t: Throwable) {
                     CrashDiagnosticStore.recordEvent("LLAMA_ERR", "nativeGenerateJson threw: ${t.message}")
@@ -634,7 +860,7 @@ class OnDeviceLlamaEngine(
                     rawOutput = try {
                         prependPrefilledBraceIfNeeded(
                             retryPrompt,
-                            String(generateAgentJson(retryPrompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
+                            String(generateAgentJson(retryPrompt, effectiveGrammar, effectiveMaxTokens, epoch, isCancelled), Charsets.UTF_8)
                         )
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل إعادة المحاولة للنموذج المحلي: ${t.message ?: "Unknown error"}", t)
@@ -647,7 +873,7 @@ class OnDeviceLlamaEngine(
                     val fallbackOutput = try {
                         prependPrefilledBraceIfNeeded(
                             prompt,
-                            String(generateAgentJson(prompt, "", effectiveMaxTokens), Charsets.UTF_8)
+                            String(generateAgentJson(prompt, "", effectiveMaxTokens, epoch, isCancelled), Charsets.UTF_8)
                         )
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل تشغيل النموذج المحلي بدون GBNF: ${t.message ?: "Unknown error"}", t)
@@ -674,9 +900,17 @@ class OnDeviceLlamaEngine(
         userQuery: String,
         grammarText: String = PromptFormatter.ACTION_COMMAND_GBNF,
         maxTokens: Int = 320
+    ): Result<String> = inferPlanOrActionJsonCancellable(userQuery, grammarText, maxTokens) { false }
+
+    internal fun inferPlanOrActionJsonCancellable(
+        userQuery: String,
+        grammarText: String,
+        maxTokens: Int,
+        isCancelled: () -> Boolean
     ): Result<String> {
         return runCatching {
             requireAgentCompatibleModel()
+            val epoch = beginGeneration(isCancelled)
             ensureLoadedBlocking()
             checkAvailableRamOrThrow()
 
@@ -695,7 +929,7 @@ class OnDeviceLlamaEngine(
             val rawOutput = try {
                 prependPrefilledBraceIfNeeded(
                     prompt,
-                    String(generateAgentJson(prompt, effectiveGrammar, effectiveMaxTokens), Charsets.UTF_8)
+                    String(generateAgentJson(prompt, effectiveGrammar, effectiveMaxTokens, epoch, isCancelled), Charsets.UTF_8)
                 )
             } catch (t: Throwable) {
                 throw IllegalStateException("فشل تشغيل النموذج المحلي: ${t.message ?: "Unknown error"}", t)
@@ -719,11 +953,31 @@ class OnDeviceLlamaEngine(
         maxTokens: Int = 2048,
         temperature: Float = 0.7f,
         expectAraReason: Boolean? = null,
-        expectedAraReasonPath: String? = null,
+        expectedModelPath: String? = null,
+        expectedModelGeneration: Long = 0,
         onToken: (String) -> Unit
+    ): Result<String> = generateChatStreamCancellable(
+        prompt, maxTokens, temperature, expectAraReason, expectedModelPath, expectedModelGeneration,
+        onToken, { false }
+    )
+
+    internal fun generateChatStreamCancellable(
+        prompt: String,
+        maxTokens: Int = 2048,
+        temperature: Float = 0.7f,
+        expectAraReason: Boolean? = null,
+        expectedModelPath: String? = null,
+        expectedModelGeneration: Long = 0,
+        onToken: (String) -> Unit,
+        isCancelled: () -> Boolean
     ): Result<String> {
         return runCatching {
-            ensureLoadedBlocking()
+            check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
+            if (expectedModelPath != null) {
+                check(expectedModelGeneration > 0) { "The local chat model changed. Retry the message." }
+            }
+            val epoch = beginGeneration(isCancelled, preserveLoadDiagnostics = expectedModelPath == null)
+            if (expectedModelPath == null) ensureLoadedBlocking()
             checkAvailableRamOrThrow()
 
             val effectiveMaxTokens = resolveChatMaxTokens(maxTokens)
@@ -734,7 +988,9 @@ class OnDeviceLlamaEngine(
                 "Start stream (promptChars=${prompt.length}, maxTok=$effectiveMaxTokens, temp=$effectiveTemp)"
             )
             val raw = runBlocking(inferenceDispatcher) {
-                val bytes = nativeGenerateStreamWithTemp(
+                ensureGenerationActive(epoch, isCancelled)
+                if (BuildConfig.DEBUG) beforeGenerationForTest?.invoke()
+                val bytes = nativeGenerateStreamWithTempAtEpoch(
                     prompt = prompt,
                     grammarText = "",
                     maxTokens = effectiveMaxTokens,
@@ -744,14 +1000,17 @@ class OnDeviceLlamaEngine(
                         false -> 0
                         null -> -1
                     },
-                    expectedAraReasonPath = expectedAraReasonPath,
+                    expectedModelPath = expectedModelPath,
+                    expectedModelGeneration = expectedModelGeneration,
                     callback = TokenCallback { tokBytes ->
                         val decoded = String(tokBytes, Charsets.UTF_8)
-                        if (decoded.isNotEmpty()) {
+                        if (decoded.isNotEmpty() && !isCancelled() && nativeGetCancellationEpoch() == epoch) {
                             onToken(decoded)
                         }
-                    }
+                    },
+                    expectedCancelEpoch = epoch
                 )
+                ensureGenerationActive(epoch, isCancelled)
                 String(bytes, Charsets.UTF_8)
             }
             val elapsedMs = System.currentTimeMillis() - startMs

@@ -65,12 +65,35 @@ jobs:
           commit="$(git rev-parse HEAD)"
           echo "RELEASE_COMMIT=$commit" >> "$GITHUB_ENV"
           for workflow in android-ci.yml android-emulator-smoke.yml; do
-            runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
-              -f head_sha="$commit" -f branch=main -F per_page=20)"
-            conclusion="$(jq -r '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")] | first | .conclusion // ""' <<< "$runs")"
-            if [[ "$conclusion" != success ]]; then
-              echo "The latest $workflow check on main must pass for $commit." >&2
+            eligible='[.workflow_runs[] | select(.head_sha == $commit and .head_branch == "main" and (.event == "push" or .event == "workflow_dispatch"))]'
+            if [[ "$workflow" == android-emulator-smoke.yml ]]; then
+              eligible+=' | map(select(.display_title == "Android core emulator suite"))'
+            fi
+            latest='{}'
+            # GitHub caps head/branch-filtered searches at 1000 results.
+            # Walk newest-first pages until the latest eligible run is found;
+            # do not skip a failed or incomplete eligible run.
+            for page in $(seq 1 10); do
+              runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+                -f head_sha="$commit" -f branch=main -F per_page=100 -F page="$page")"
+              count="$(jq -er '.workflow_runs | if type == "array" then length else error("invalid run page") end' <<< "$runs")"
+              latest="$(jq -c --arg commit "$commit" "$eligible | first // {}" <<< "$runs")"
+              [[ "$latest" == '{}' ]] || break
+              if (( count < 100 )); then break; fi
+            done
+            if [[ "$latest" == '{}' ]]; then
+              echo "No eligible $workflow evidence found within the bounded search for $commit." >&2
               exit 1
+            fi
+            if [[ "$(jq -r '.conclusion // ""' <<< "$latest")" != success ]]; then
+              echo "The latest required $workflow check on main must pass for $commit." >&2
+              exit 1
+            fi
+            if [[ "$workflow" == android-emulator-smoke.yml ]]; then
+              run_id="$(jq -er '.id' <<< "$latest")"
+              jobs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs" -F per_page=100)"
+              jq -e '[.jobs[] | select(.conclusion == "success") | .steps[] | select(.name == "Core emulator suite verified" and .conclusion == "success" and .status == "completed")] | length == 1' <<< "$jobs" >/dev/null ||
+                { echo "Required core emulator completion step missing for $commit." >&2; exit 1; }
             fi
           done
 

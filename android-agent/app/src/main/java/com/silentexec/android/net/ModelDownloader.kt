@@ -10,6 +10,7 @@ import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -154,12 +155,12 @@ class ModelDownloader(
     }
 
     fun listDownloadedModels(): List<File> {
-        return modelsDir.listFiles { file ->
-            file.isFile &&
-                (file.extension.equals("gguf", ignoreCase = true) ||
-                    file.extension.equals("litertlm", ignoreCase = true)) &&
-                file.length() > 0
-        }?.toList() ?: emptyList()
+        val root = runCatching { modelsDir.canonicalFile }.getOrNull() ?: return emptyList()
+        return root.listFiles()?.filter { file ->
+            supportedLocalModelFilename(file.name) && !Files.isSymbolicLink(file.toPath()) &&
+                file.isFile && file.length() > 0L &&
+                runCatching { file.canonicalFile.parentFile == root }.getOrDefault(false)
+        }?.sortedBy { it.name } ?: emptyList()
     }
 
     fun deleteModel(filename: String): Boolean {
@@ -346,31 +347,56 @@ class ModelDownloader(
     }
 
     /** Publish a named Ara-Reason import only after copying and checking a private staging file. */
-    fun importAraReasonModel(filename: String, openInput: () -> InputStream): File {
+    fun importAraReasonModel(filename: String, isCancelled: () -> Boolean = { false }, openInput: () -> InputStream): File {
         require(filename == File(filename).name && ModelCatalog.isAraReasonGguf(filename))
         val target = getModelFile(filename)
         val key = target.absolutePath
         check(pinnedDownloads.add(key)) { "Model write already in progress: $filename" }
         try {
+            requireModelImportActive(isCancelled)
             check(!target.exists()) { "Model already installed: $filename. Import under a different Ara-Reason filename." }
             val staged = File.createTempFile("ara-reason-import-", ".part", modelsDir)
             try {
-                openInput().use { input -> staged.outputStream().use { output -> input.copyTo(output) } }
-                val isGguf = staged.inputStream().buffered().use { input ->
-                    input.read() == 0x47 && input.read() == 0x47 && input.read() == 0x55 && input.read() == 0x46
+                cancellableModelInput(openInput(), isCancelled).use { input ->
+                    staged.outputStream().use { output -> input.copyTo(output); output.fd.sync() }
                 }
-                require(isGguf) { "Invalid GGUF file: $filename" }
-                if (filename.equals(ModelCatalog.ARA_REASON_FILENAME, ignoreCase = true)) {
-                    val catalog = ModelCatalog.ENTRIES.single { it.filename == ModelCatalog.ARA_REASON_FILENAME }
-                    require(staged.length() == catalog.sizeBytes &&
-                        computeSha256(staged).equals(catalog.expectedSha256, ignoreCase = true)
-                    ) { "Imported file does not match the catalog size and SHA-256: $filename" }
-                }
-                check(!target.exists() && staged.renameTo(target)) { "Could not install model: $filename" }
+                requireModelImportActive(isCancelled)
+                validateAraReasonStagedImport(staged, filename, isCancelled)
+                requireModelImportActive(isCancelled)
+                check(!target.exists()) { "Model already installed: $filename" }
+                Files.move(staged.toPath(), target.toPath()) // Same directory, no replacement.
                 return target
             } finally {
-                staged.delete()
+                if (staged.exists() && !staged.delete()) throw ModelImportCleanupException()
             }
+        } finally {
+            pinnedDownloads.remove(key)
+        }
+    }
+
+    /** Provider transfer already returned; checks occur before acquiring the install lease. */
+    internal fun validateAraReasonStagedImport(staged: File, filename: String, isCancelled: () -> Boolean) {
+        requireModelImportActive(isCancelled)
+        require(ModelCatalog.isAraReasonGguf(filename))
+        val isGguf = staged.inputStream().buffered().use { input ->
+            input.read() == 0x47 && input.read() == 0x47 && input.read() == 0x55 && input.read() == 0x46
+        }
+        require(isGguf) { "Invalid GGUF file: $filename" }
+        if (filename.equals(ModelCatalog.ARA_REASON_FILENAME, ignoreCase = true)) {
+            val catalog = ModelCatalog.ENTRIES.single { it.filename == ModelCatalog.ARA_REASON_FILENAME }
+            require(staged.length() == catalog.sizeBytes &&
+                computeSha256(staged).equals(catalog.expectedSha256, ignoreCase = true)
+            ) { "Imported file does not match the catalog size and SHA-256: $filename" }
+        }
+        requireModelImportActive(isCancelled)
+    }
+
+    /** Short install only; the caller owns the real worker lease. */
+    internal fun publishPreparedImport(staged: StagedModelImport, isCancelled: () -> Boolean): File {
+        val key = getModelFile(staged.filename).absolutePath
+        check(pinnedDownloads.add(key)) { "Model write already in progress" }
+        try {
+            return publishStagedModelImport(modelsDir, staged, isCancelled)
         } finally {
             pinnedDownloads.remove(key)
         }
@@ -382,14 +408,27 @@ class ModelDownloader(
     fun downloadModelItemWithState(
         item: ModelReleaseItem,
         onStateUpdate: (DownloadState) -> Unit = {}
+    ): Result<File> = downloadModelItemControlled(item, resetFlags = true, onStateUpdate = onStateUpdate)
+
+    // The retained session initializes flags before dispatch, so a control
+    // click between admission and actual worker entry is never overwritten.
+    internal fun downloadPreparedModelItemWithState(
+        item: ModelReleaseItem,
+        onStateUpdate: (DownloadState) -> Unit = {}
+    ): Result<File> = downloadModelItemControlled(item, resetFlags = false, onStateUpdate = onStateUpdate)
+
+    private fun downloadModelItemControlled(
+        item: ModelReleaseItem,
+        resetFlags: Boolean,
+        onStateUpdate: (DownloadState) -> Unit
     ): Result<File> {
-        if (item.expectedSha256 == null) return downloadModelItemInternal(item, onStateUpdate)
+        if (item.expectedSha256 == null) return downloadModelItemInternal(item, resetFlags, onStateUpdate)
         val key = getModelFile(item.filename).absolutePath
         if (!pinnedDownloads.add(key)) {
             return Result.failure(IllegalStateException("Model download already in progress: ${item.filename}"))
         }
         return try {
-            downloadModelItemInternal(item, onStateUpdate)
+            downloadModelItemInternal(item, resetFlags, onStateUpdate)
         } finally {
             pinnedDownloads.remove(key)
         }
@@ -397,6 +436,7 @@ class ModelDownloader(
 
     private fun downloadModelItemInternal(
         item: ModelReleaseItem,
+        resetFlags: Boolean,
         onStateUpdate: (DownloadState) -> Unit
     ): Result<File> {
         val targetFile = getModelFile(item.filename)
@@ -406,10 +446,17 @@ class ModelDownloader(
 
         val pauseFlag = pauseFlags.computeIfAbsent(downloadId) { AtomicBoolean(false) }
         val cancelFlag = cancelFlags.computeIfAbsent(downloadId) { AtomicBoolean(false) }
-        pauseFlag.set(false)
-        cancelFlag.set(false)
+        if (resetFlags) {
+            pauseFlag.set(false)
+            cancelFlag.set(false)
+        }
+        fun checkControl() {
+            check(!cancelFlag.get()) { "Download cancelled by user" }
+            check(!pauseFlag.get()) { "Download paused by user" }
+        }
 
         return runCatching {
+            checkControl()
             cleanupStalePartFiles()
 
             val pinnedHash = item.expectedSha256
@@ -428,9 +475,7 @@ class ModelDownloader(
                 (pinnedHash == null || targetFile.length() == authoritativeSize) &&
                 verifySha256(targetFile, expectedHash)
             ) {
-                if (pinnedHash != null && cancelFlag.get()) {
-                    throw IllegalStateException("Download cancelled by user")
-                }
+                checkControl()
                 val size = targetFile.length()
                 onStateUpdate(DownloadState(size, size, 0.0, 0, DownloadStatus.COMPLETED))
                 return@runCatching targetFile
@@ -438,12 +483,14 @@ class ModelDownloader(
             if (expectedHash == null && targetFile.exists() && targetFile.length() > 0L) {
                 val matchesHead = authoritativeSize <= 0L || targetFile.length() == authoritativeSize
                 if (matchesHead) {
+                    checkControl()
                     val size = targetFile.length()
                     onStateUpdate(DownloadState(size, size, 0.0, 0, DownloadStatus.COMPLETED))
                     return@runCatching targetFile
                 }
             }
 
+            checkControl()
             if (pinnedHash != null && remoteSize > 0L && remoteSize != authoritativeSize) {
                 throw IllegalStateException("Published size changed for ${item.filename}: expected $authoritativeSize bytes, got $remoteSize bytes")
             }
@@ -487,9 +534,7 @@ class ModelDownloader(
             if (expectedHash != null) {
                 onStateUpdate(DownloadState(partFile.length(), partFile.length(), 0.0, 0, DownloadStatus.VERIFYING))
                 val computed = computeSha256(partFile)
-                if (pinnedHash != null && cancelFlag.get()) {
-                    throw IllegalStateException("Download cancelled by user")
-                }
+                checkControl()
                 if (!computed.equals(expectedHash.trim(), ignoreCase = true) ||
                     (pinnedHash != null && partFile.length() != authoritativeSize)
                 ) {
@@ -505,6 +550,7 @@ class ModelDownloader(
                 }
             }
 
+            checkControl()
             if (targetFile.exists()) {
                 targetFile.delete()
             }

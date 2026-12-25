@@ -10,6 +10,9 @@ import com.silentexec.android.ui.ChatRole
 import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.DebouncedSessionSaver
 import com.silentexec.android.ui.SilentExecSessionViewModel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -141,7 +144,12 @@ class V660Queue2FixesTest {
             messages = listOf(ChatMessage(role = ChatRole.USER, content = "Buy apples"))
         )
         vm.updateDrawerSessions(listOf(s1, s2), query = "coroutines")
-        Thread.sleep(150)
-        assertEquals(listOf("s1"), vm.filteredDrawerSessions.value.map { it.id })
+        val result = runBlocking {
+            withTimeout(5_000) {
+                vm.drawerFilterState.first { it.query == "coroutines" && it.matches != null }
+            }
+        }
+        assertEquals(listOf(s1, s2), result.source)
+        assertEquals(listOf("s1"), checkNotNull(result.matches).map { it.id })
     }
 }

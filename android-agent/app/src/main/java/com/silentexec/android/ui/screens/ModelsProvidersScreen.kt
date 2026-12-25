@@ -816,7 +816,7 @@ internal fun EdgeModelCard(
                             )
                         }
                     }
-                    else -> {
+                    model.release.downloadUrl.isNotBlank() -> {
                         Button(
                             onClick = onDownload,
                             shape = DesignTokens.CompactButtonShape,
@@ -828,6 +828,7 @@ internal fun EdgeModelCard(
                             Text(if (isArabic) "تنزيل" else "Download", style = MaterialTheme.typography.labelMedium)
                         }
                     }
+                    else -> Unit
                 }
             }
         }

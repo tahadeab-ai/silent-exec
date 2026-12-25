@@ -57,10 +57,20 @@ class CactusInferenceEngine(
         grammarText: String,
         maxTokens: Int
     ): Result<ActionCommand> {
-        return fallbackEngine.inferActionCommand(
+        return inferActionCommandCancellable(userQuery, grammarText, maxTokens) { false }
+    }
+
+    internal fun inferActionCommandCancellable(
+        userQuery: String,
+        grammarText: String,
+        maxTokens: Int,
+        isCancelled: () -> Boolean
+    ): Result<ActionCommand> {
+        return fallbackEngine.inferActionCommandCancellable(
             userQuery = userQuery,
             grammarText = grammarText,
-            maxTokens = maxTokens
+            maxTokens = maxTokens,
+            isCancelled = isCancelled
         )
     }
 

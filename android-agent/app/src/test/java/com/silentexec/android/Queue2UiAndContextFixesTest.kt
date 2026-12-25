@@ -196,18 +196,85 @@ class Queue2UiAndContextFixesTest {
         assertEquals(16384, engine.activeRuntimeCtx)
 
         // Agent temporarily drops activeRuntimeCtx to 4096 without overwriting configuredContextSize
-        engine.ensureAgentContext4K()
+        assertFalse("An unloaded planned cap is not Agent admission", engine.ensureAgentContext4K())
         assertEquals(16384, engine.configuredContextSize)
         assertEquals(4096, engine.activeRuntimeCtx)
 
-        // After Agent finishes, Chat's 16K context is restored automatically
-        engine.restoreChatContextAfterAgent()
+        // A no-fit RAM failure leaves the request pending; a later Chat retry
+        // reconciles it instead of treating the smaller Agent state as restored.
+        assertFalse(engine.restoreChatContextAfterAgent { requested, _ ->
+            assertEquals(16384, requested)
+            Result.failure(IllegalStateException("Synthetic no-fit RAM"))
+        })
+        assertEquals(4096, engine.activeRuntimeCtx)
+        assertEquals(16384, engine.configuredContextSize)
+        assertTrue(engine.restoreChatContextAfterAgent())
         assertEquals(16384, engine.configuredContextSize)
         assertEquals(16384, engine.activeRuntimeCtx)
 
         // KV estimate uses 32 * 4 * 128 (16384 per layer-head-dim) * 2 * 1.0 bytes = 32768 B/token -> 512 MB at 16384 ctx
         val estMb = engine.estimateKvCacheRamMb(16384, KvCacheQuant.Q8_0)
         assertEquals(512L, estMb)
+    }
+
+    @Test
+    fun agentCapRequiresVerifiedNativeContextAndPreservesChatRestore() {
+        val engine = OnDeviceLlamaEngine(context = null)
+        engine.configuredContextSize = 8192
+        engine.activeRuntimeCtx = 8192
+        var actual: Int? = 8192
+        // Without a configured file, a larger native context cannot be capped.
+        assertFalse(engine.ensureAgentContext4K({ true }, { actual }) { error("No configured model") })
+        assertEquals(8192, engine.activeRuntimeCtx)
+        val file = tempFolder.newFile("agent-cap.gguf")
+        writeSyntheticGgufV3(file, nLayer = 32, nHeadKv = 4, headDim = 128)
+        engine.setModelFile(file, threads = 4)
+        assertFalse(engine.ensureAgentContext4K({ true }, { actual }) { false })
+        assertEquals(8192, engine.activeRuntimeCtx)
+        assertFalse(engine.ensureAgentContext4K({ true }, { actual }) { throw IllegalStateException("Synthetic reload failure") })
+        assertFalse(engine.ensureAgentContext4K({ true }, { actual }) { true })
+        assertEquals(8192, engine.activeRuntimeCtx)
+        assertFalse(engine.ensureAgentContext4K({ true }, { actual }) { actual = null; true })
+        actual = 4096
+        // Already within cap: do not reload or reduce an existing context.
+        assertTrue(engine.ensureAgentContext4K({ true }, { actual }) { error("Unnecessary reload") })
+        assertEquals(4096, engine.activeRuntimeCtx)
+        actual = 8192
+        assertTrue(engine.ensureAgentContext4K({ true }, { actual }) { actual = 2048; true })
+        assertEquals(2048, engine.activeRuntimeCtx)
+        assertEquals(8192, engine.configuredContextSize)
+        assertFalse(engine.restoreChatContextAfterAgent { requested, _ ->
+            assertEquals(8192, requested)
+            Result.failure(IllegalStateException("Synthetic restore failure"))
+        })
+        assertTrue(engine.restoreChatContextAfterAgent())
+        assertEquals(8192, engine.configuredContextSize)
+        assertEquals(8192, engine.activeRuntimeCtx)
+    }
+
+    @Test
+    fun agentOrchestratorStopsBeforePlanningWhenNativeCapUnavailable() {
+        for (wrapper in listOf(false, true)) {
+            val engine = OnDeviceLlamaEngine(context = null)
+            engine.configuredContextSize = 8192
+            engine.activeRuntimeCtx = 8192
+            val events = mutableListOf<com.silentexec.android.exec.AgentTraceEvent>()
+            val settings = com.silentexec.android.core.AppSettings().apply {
+                inferenceSource = com.silentexec.android.core.InferenceSource.OFFLINE
+            }
+            com.silentexec.android.exec.AgentOrchestrator(
+                settings = settings,
+                llamaEngine = engine.takeUnless { wrapper },
+                runtimeEngine = if (wrapper) com.silentexec.android.nlp.LlamaCppRuntime(engine) else null,
+                observer = com.silentexec.android.exec.ScreenObserver { error("No observation before native admission") },
+                customDecider = { error("No generation before native admission") }
+            ).run("Synthetic local model action") { events.add(it) }
+            assertEquals(2, events.size)
+            assertTrue(events.first() is com.silentexec.android.exec.AgentTraceEvent.Started)
+            assertTrue(events.last() is com.silentexec.android.exec.AgentTraceEvent.Failed)
+            assertTrue(engine.restoreChatContextAfterAgent())
+            assertEquals(8192, engine.configuredContextSize)
+        }
     }
 
     private fun writeSyntheticGgufV3(file: File, nLayer: Int, nHeadKv: Int, headDim: Int) {

@@ -18,6 +18,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+/** Local-only identity of the window and untruncated indexed targets used for planning. */
+data class IndexedPlanningWindow(
+    val packageName: String,
+    val windowId: Int,
+    val orientation: Int,
+    val elements: List<CompressedUiElement>,
+    val foldChildLabels: Boolean = true
+)
+
 data class PhoneState(
     val packageName: String,
     val activityName: String,
@@ -286,21 +295,109 @@ class SilentExecAccessibilityService : AccessibilityService() {
     }
 
     @Volatile
-    private var lastCompressedElements: List<CompressedUiElement> = emptyList()
+    private var lastPlanningWindow: IndexedPlanningWindow? = null
 
     /**
      * Extracts a full node snapshot tree with parent links and scroll flags, then runs
      * `TreeCompressor` to fold child labels, deduplicate, and cap at 22 compact lines.
      */
-    fun extractCompressedUiTree(goal: String = ""): List<CompressedUiElement> {
+    /**
+     * Strict local search-route observer. Never substitute an inactive window.
+     * Scan the actual active window for sensitive UI, but return only package
+     * identity and the exact allowlisted search nodes. No screenshot, model,
+     * cloud call, or text from unrelated screen content is returned.
+     */
+    internal fun observeDeterministicSearch(): ScreenObservation {
+        val unavailable = ScreenObservation("", emptyList())
+        lastPlanningWindow = null
         return runCatching {
-            val root = resolveTargetWindowRoot() ?: return emptyList()
+            val root = rootInActiveWindow ?: return@runCatching unavailable
+            val window = root.window ?: return@runCatching unavailable
+            val pkg = root.packageName?.toString().orEmpty()
+            val orientation = resources.configuration.orientation
+            if (pkg.isBlank() || root.childCount == 0 || window.id != root.windowId ||
+                window.type != AccessibilityWindowInfo.TYPE_APPLICATION || !window.isActive) return@runCatching unavailable
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            val visible = mutableListOf<UiElementInfo>()
+            val relevant = mutableListOf<UiNodeSnapshot>()
+            var buttonCount = 0
+            var fieldCount = 0
+            var exactFieldText: String? = null
+            var visited = 0
+            while (queue.isNotEmpty()) {
+                if (++visited > 256) return@runCatching unavailable
+                val node = queue.removeFirst()
+                if (!node.isVisibleToUser) continue
+                if (node.isPassword || node.packageName?.toString() != pkg ||
+                    node.windowId != window.id) return@runCatching unavailable
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                val id = node.viewIdResourceName.orEmpty()
+                val text = node.text?.toString().orEmpty()
+                val desc = node.contentDescription?.toString().orEmpty()
+                val clazz = node.className?.toString().orEmpty()
+                visible.add(UiElementInfo(visited, text, desc, clazz, node.isClickable,
+                    node.isEditable, node.isScrollable, Rect(), id))
+                if (pkg == "com.whatsapp" &&
+                    (WhatsAppSearchPlanner.isSearchButtonId(id) || WhatsAppSearchPlanner.isSearchFieldId(id))) {
+                    // Count the whole bounded window before compression, which
+                    // otherwise may deduplicate identical controls.
+                    if (WhatsAppSearchPlanner.isSearchButtonId(id)) buttonCount++ else {
+                        fieldCount++
+                        exactFieldText = text
+                    }
+                    if (!node.isEnabled || bounds.width() <= 0 || bounds.height() <= 0 ||
+                        (WhatsAppSearchPlanner.isSearchButtonId(id) && (!node.isClickable || node.isEditable)) ||
+                        (WhatsAppSearchPlanner.isSearchFieldId(id) && !node.isEditable)) return@runCatching unavailable
+                    relevant.add(UiNodeSnapshot(id = visited, className = clazz, text = text, contentDescription = desc,
+                        resourceId = id, left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom,
+                        isClickable = node.isClickable, isEditable = node.isEditable))
+                }
+                for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+            }
+            if (visible.isEmpty() || buttonCount > 1 || fieldCount > 1 ||
+                SensitiveScreenGuard.evaluate(1, null, null, uiElements = visible) != null)
+                return@runCatching unavailable
+            val current = rootInActiveWindow ?: return@runCatching unavailable
+            val active = current.window ?: return@runCatching unavailable
+            if (current.packageName?.toString() != pkg || current.windowId != window.id ||
+                active.id != window.id || !active.isActive || active.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+                resources.configuration.orientation != orientation) return@runCatching unavailable
+            val identity = "$pkg|${window.id}|$orientation"
+            if (pkg != "com.whatsapp") return@runCatching ScreenObservation(pkg, emptyList(), signatureHash = identity)
+            val elements = TreeCompressor.compress(relevant, maxElements = TreeCompressor.MAX_AGENT_ELEMENTS)
+            val planned = IndexedPlanningWindow(pkg, window.id, orientation, elements, foldChildLabels = false)
+            lastPlanningWindow = planned
+            ScreenObservation(pkg, elements.map { it.formatUltraCompact() }, signatureHash = identity,
+                indexedTargets = elements.map { it.index }.toSet(),
+                clickableTargets = elements.filter { it.isClickable }.map { it.index }.toSet(),
+                planningWindow = planned,
+                editableTargets = elements.filter { it.isEditable }.map { it.index }.toSet(),
+                exactSearchFieldText = exactFieldText)
+        }.getOrElse {
+            lastPlanningWindow = null
+            unavailable
+        }
+    }
+
+    fun extractCompressedUiTree(goal: String = ""): List<CompressedUiElement> =
+        extractCompressedPlanningWindow(goal)?.elements.orEmpty()
+
+    fun extractCompressedPlanningWindow(goal: String = ""): IndexedPlanningWindow? {
+        val observed = runCatching {
+            val root = resolveTargetWindowRoot() ?: return@runCatching null
+            val packageName = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return@runCatching null
+            val windowId = root.windowId
+            if (windowId < 0 || isSelfPackage(packageName)) return@runCatching null
+            val orientation = resources.configuration.orientation
             val dm = resources.displayMetrics
             val snapshots = mutableListOf<UiNodeSnapshot>()
             var nextId = 1
+            val budget = IndexedTreeLimits.Budget()
 
             fun walk(node: AccessibilityNodeInfo?, parentId: Int, depth: Int) {
-                if (node == null || depth > 40) return
+                if (node == null || !budget.visit(depth)) return
                 val visible = runCatching { node.isVisibleToUser }.getOrDefault(false)
                 if (!visible) return
 
@@ -340,11 +437,18 @@ class SilentExecAccessibilityService : AccessibilityService() {
             }
 
             walk(root, -1, 0)
+            // Do not offer an index from a partial tree that dispatch would reject.
+            if (budget.incomplete) return@runCatching null
             val keywords = goal.split(Regex("\\s+")).filter { it.length >= 2 }
             val compressed = TreeCompressor.compress(snapshots, keywords, dm.heightPixels)
-            lastCompressedElements = compressed
-            compressed
-        }.getOrDefault(emptyList())
+            // Never associate the old tree with a replacement window.
+            val current = resolveTargetWindowRoot() ?: return@runCatching null
+            if (current.windowId != windowId || current.packageName?.toString() != packageName ||
+                resources.configuration.orientation != orientation) return@runCatching null
+            IndexedPlanningWindow(packageName, windowId, orientation, compressed)
+        }.getOrNull()
+        lastPlanningWindow = observed
+        return observed
     }
 
     /**
@@ -427,6 +531,64 @@ class SilentExecAccessibilityService : AccessibilityService() {
     fun extractPrunedUiStrings(): List<String> {
         return extractPrunedUiTree().map { it.formatForPrompt() }
     }
+
+    /**
+     * A launch-only route must see the actual active application, including SilentExec.
+     * The normal semantic observer deliberately excludes the host and may fall back to
+     * a non-active window. Never use that fallback as proof of launch foreground.
+     * Only return package/window identity and a local signature, not screen text.
+     */
+    fun observeFastLaunchForeground(): ScreenObservation {
+        return runCatching {
+            val unavailable = ScreenObservation("", emptyList())
+            val root = rootInActiveWindow ?: return unavailable
+            val win = root.window ?: return unavailable
+            val pkg = root.packageName?.toString().orEmpty()
+            if (pkg.isBlank() || win.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+                !win.isActive || root.childCount == 0) return unavailable
+
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            val visible = mutableListOf<UiElementInfo>()
+            var visited = 0
+            while (queue.isNotEmpty()) {
+                if (++visited > 256) return unavailable
+                val node = queue.removeFirst()
+                if (!node.isVisibleToUser) continue
+                if (node.isPassword) return unavailable
+                val text = node.text?.toString().orEmpty()
+                val description = node.contentDescription?.toString().orEmpty()
+                visible.add(UiElementInfo(
+                    index = visited, text = text, contentDescription = description,
+                    className = node.className?.toString().orEmpty(),
+                    isClickable = node.isClickable, isEditable = node.isEditable,
+                    isScrollable = node.isScrollable, bounds = Rect(),
+                    resourceId = node.viewIdResourceName.orEmpty()
+                ))
+                for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+            }
+            if (visible.isEmpty() ||
+                SensitiveScreenGuard.evaluate(1, null, null, uiElements = visible) != null) {
+                return unavailable
+            }
+            // This launch never targets screen coordinates or node IDs. The window
+            // identity is sufficient; the sensitive-content guard runs again before dispatch.
+            ScreenObservation(pkg, emptyList(), signatureHash = "$pkg|${win.id}")
+        }.getOrElse { ScreenObservation("", emptyList()) }
+    }
+
+    /**
+     * Read identity only for the terminal postcondition of a launch-only action.
+     * No text, node enumeration, screenshots or fallback to an inactive window.
+     * Never use this to authorize dispatch or further interactions.
+     */
+    fun verifyFastLaunchActivePackage(): String = runCatching {
+        val root = rootInActiveWindow ?: return ""
+        val win = root.window ?: return ""
+        if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION || !win.isActive ||
+            root.childCount == 0) return ""
+        root.packageName?.toString().orEmpty()
+    }.getOrDefault("")
 
     fun activePackageName(): String {
         val resolvedPkg = resolveTargetWindowRoot()?.packageName?.toString().orEmpty()
@@ -516,13 +678,16 @@ class SilentExecAccessibilityService : AccessibilityService() {
 
         val indexMatch = Regex("""^\[?#?(\d+)]?$""").matchEntire(trimmed)
         if (indexMatch != null) {
-            val targetIndex = indexMatch.groupValues[1].toInt()
-            val element = findElementByIndex(targetIndex) ?: return UiClickOutcome.TargetNotFound(target)
-            val node = findNodeNearBounds(element.bounds)
-            if (node != null) {
-                tryNodeClickChain(node, "#$targetIndex")?.let { return it }
-            }
-            return UiClickOutcome.Failed("No clickable node for index #$targetIndex")
+            val targetIndex = indexMatch.groupValues[1].toIntOrNull()
+                ?: return UiClickOutcome.TargetNotFound(target)
+            val planned = lastPlanningWindow ?: return UiClickOutcome.TargetNotFound(target)
+            val root = rootInActiveWindow ?: return UiClickOutcome.TargetNotFound(target)
+            if (isSelfPackage(planned.packageName)) return UiClickOutcome.Failed("Click window changed")
+            return IndexedClickTarget.click(
+                root = root, planned = planned, index = targetIndex,
+                activeRoot = { rootInActiveWindow },
+                orientation = { resources.configuration.orientation }
+            )
         }
 
         val candidate = findTextCandidateNode(trimmed) ?: run {
@@ -581,65 +746,12 @@ class SilentExecAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun findElementByIndex(targetIndex: Int): UiElementInfo? {
-        val compressed = lastCompressedElements.find { it.index == targetIndex }
-        if (compressed != null) {
-            return UiElementInfo(
-                index = compressed.index,
-                text = compressed.label,
-                contentDescription = "",
-                className = compressed.className,
-                isClickable = compressed.isClickable,
-                isEditable = compressed.isEditable,
-                isScrollable = compressed.isScrollable,
-                bounds = Rect(
-                    compressed.centerX - 10,
-                    compressed.centerY - 10,
-                    compressed.centerX + 10,
-                    compressed.centerY + 10
-                )
-            )
-        }
-        return extractPrunedUiTree().find { it.index == targetIndex }
-    }
-
-    private fun findNodeNearBounds(targetBounds: Rect): AccessibilityNodeInfo? {
-        val root = rootInActiveWindow ?: return null
-        val cx = targetBounds.centerX()
-        val cy = targetBounds.centerY()
-        var best: AccessibilityNodeInfo? = null
-        var bestArea = Int.MAX_VALUE
-        fun visit(node: AccessibilityNodeInfo?) {
-            if (node == null || !node.isVisibleToUser) return
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            if (rect.contains(cx, cy)) {
-                val area = rect.width() * rect.height()
-                if (area in 1 until bestArea) {
-                    best = node
-                    bestArea = area
-                }
-            }
-            for (i in 0 until node.childCount) {
-                visit(node.getChild(i))
-            }
-        }
-        visit(root)
-        return best
-    }
-
     private fun resolveTapCoordinates(target: String): Pair<Float, Float>? {
         val trimmed = target.trim()
         if (trimmed.isEmpty()) return null
-        val indexMatch = Regex("""^\[?#?(\d+)]?$""").matchEntire(trimmed)
-        if (indexMatch != null) {
-            val targetIndex = indexMatch.groupValues[1].toInt()
-            val compressed = lastCompressedElements.find { it.index == targetIndex }
-            if (compressed != null) return compressed.centerX.toFloat() to compressed.centerY.toFloat()
-            val matched = extractPrunedUiTree().find { it.index == targetIndex }
-            if (matched != null) return matched.bounds.centerX().toFloat() to matched.bounds.centerY().toFloat()
-            return null
-        }
+        // A compact index authorizes a specific node, not any element at its
+        // former coordinates. Neither coordinate nor shell fallbacks may reuse it.
+        if (Regex("""^\[?#?(\d+)]?$""").matches(trimmed)) return null
         val candidate = findTextCandidateNode(trimmed) ?: return null
         val bounds = Rect()
         candidate.getBoundsInScreen(bounds)
@@ -715,25 +827,21 @@ class SilentExecAccessibilityService : AccessibilityService() {
             return UiTypeOutcome.Typed(actualText = text, detail = "WhatsApp search input verified")
         }
 
-        // 1. If targetField index provided ("#2", "[2]", "2")
+        // An explicit numeric field never falls through to gestures, focus,
+        // an unrelated editable field, shell input or generic Send/Search.
         if (!targetField.isNullOrBlank()) {
             val indexMatch = Regex("""^\[?#?(\d+)]?$""").matchEntire(targetField.trim())
             if (indexMatch != null) {
-                val targetIndex = indexMatch.groupValues[1].toInt()
-                val compressedMatch = lastCompressedElements.find { it.index == targetIndex }
-                if (compressedMatch != null) {
-                    dispatchTapGesture(compressedMatch.centerX.toFloat(), compressedMatch.centerY.toFloat())
-                    try { Thread.sleep(220) } catch (_: InterruptedException) {}
-                    targetNode = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                } else {
-                    val elements = extractPrunedUiTree()
-                    val matched = elements.find { it.index == targetIndex }
-                    if (matched != null) {
-                        dispatchTapGesture(matched.bounds.centerX().toFloat(), matched.bounds.centerY().toFloat())
-                        try { Thread.sleep(220) } catch (_: InterruptedException) {}
-                        targetNode = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                    }
-                }
+                val index = indexMatch.groupValues[1].toIntOrNull()
+                    ?: return UiTypeOutcome.TargetNotFound(targetField)
+                val planned = lastPlanningWindow ?: return UiTypeOutcome.TargetNotFound(targetField)
+                if (resources.configuration.orientation != planned.orientation ||
+                    isSelfPackage(planned.packageName)) return UiTypeOutcome.Failed("Input window changed")
+                return IndexedInputTarget.type(
+                    root = root, planned = planned, index = index, text = text, pressEnter = pressEnter,
+                    activeRoot = { rootInActiveWindow },
+                    orientation = { resources.configuration.orientation }
+                )
             }
         }
 

@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ApplicationInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
@@ -406,9 +407,17 @@ class AndroidActionExecutor(
         val resolveInfos = pm.queryIntentActivities(mainIntent, 0)
 
         // 1. Try exact package name
-        var launchIntent = pm.getLaunchIntentForPackage(target.trim())
+        var launchIntent = if (targetNorm == FastIntent.ANDROID_SETTINGS.packageName) {
+            // Only the platform Settings activity, never a fuzzy label match.
+            val intent = Intent(Settings.ACTION_SETTINGS).setPackage(targetNorm)
+            val resolved = pm.resolveActivity(intent, PackageManager.MATCH_SYSTEM_ONLY)
+            resolved?.activityInfo?.takeIf {
+                it.packageName == targetNorm &&
+                    (it.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            }?.let { intent.setClassName(it.packageName, it.name) }
+        } else pm.getLaunchIntentForPackage(target.trim())
         // 2. Fuzzy match application label
-        if (launchIntent == null && targetNorm != "com.whatsapp") {
+        if (launchIntent == null && !FastIntentRouter.requiresExactPackage(targetNorm)) {
             val match = resolveInfos.firstOrNull { ri ->
                 val label = ri.loadLabel(pm).toString().lowercase()
                 label == targetNorm || label.contains(targetNorm) || targetNorm.contains(label)
@@ -424,6 +433,9 @@ class AndroidActionExecutor(
             val expectedPackage = launchIntent.component?.packageName ?: launchIntent.`package`
             if (expectedPackage.isNullOrBlank()) {
                 return AndroidExecutionResult.Error("open_android_app", "Launch intent did not resolve to an explicit package")
+            }
+            if (FastIntentRouter.requiresExactPackage(targetNorm) && expectedPackage != targetNorm) {
+                return AndroidExecutionResult.Error("open_android_app", "Application resolved to a different package")
             }
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             ctx.startActivity(launchIntent)

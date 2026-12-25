@@ -1,8 +1,9 @@
 name: Android Emulator Smoke
+run-name: ${{ inputs.warm_gguf == true && 'Android warm GGUF only' || 'Android core emulator suite' }}
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, fix/android-adaptive-reviewed]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -15,6 +16,10 @@ on:
       - android-agent/gradlew
   workflow_dispatch:
     inputs:
+      warm_gguf:
+        description: Run only the warm GGUF model-switch instrumentation fixture
+        type: boolean
+        default: false
       wide_ui:
         description: Capture a wider portrait layout
         type: boolean
@@ -32,7 +37,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-emulator-smoke-${{ github.ref }}
+  group: android-emulator-smoke-${{ github.ref }}-${{ inputs.warm_gguf == true && 'warm' || 'core' }}
   cancel-in-progress: true
 
 jobs:
@@ -43,11 +48,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
         with:
           # Reuse emulator-only dependencies on trusted, long-lived development pushes.
           cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/android-v6.8-product-overhaul' }}
@@ -131,6 +136,7 @@ jobs:
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
         env:
+          RUN_WARM_GGUF: ${{ inputs.warm_gguf == true }}
           RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
           RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
           RUN_SCALED_COMPOSER: ${{ contains(github.event.head_commit.message, '[android-scaled-composer-evidence]') || inputs.scaled_composer == true }}
@@ -395,15 +401,45 @@ jobs:
           adb install --no-streaming "$SMOKE_TEST_APK"
           instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
           adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
+          if [[ "$RUN_WARM_GGUF" == true ]]; then
+            # Test-only, Apache-2.0: SmolLM2 135M/360M with exact HF revisions and digests.
+            # No model is added to the APK, persisted as an artifact, or sent to a service.
+            stage_fixture() {
+              local slot="$1" max_bytes="$2" expected="$3" url="$4"
+              local path="$RUNNER_TEMP/ci-warm-gguf-$slot.gguf" target="files/ci-warm-gguf-$slot.gguf" observed
+              curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+                --max-filesize "$max_bytes" --max-time 150 --output "$path" "$url"
+              printf '%s  %s\n' "$expected" "$path" | sha256sum -c -
+              timeout 90 "$adb_bin" -s emulator-5554 shell -T \
+                "run-as com.silentexec.android.debug sh -c 'mkdir -p files && cat > $target'" < "$path"
+              observed="$(adb shell run-as com.silentexec.android.debug sha256sum "$target" | tr -d '\r' | cut -d ' ' -f 1)"
+              [[ "$observed" == "$expected" ]]
+            }
+            stage_fixture a 110000000 bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169 \
+              'https://huggingface.co/lmstudio-community/SmolLM2-135M-Instruct-GGUF/resolve/bc0c9750aafd6018c0bf14262d2e6a58017bf500/SmolLM2-135M-Instruct-Q4_K_M.gguf'
+            stage_fixture b 390000000 48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201 \
+              'https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/smollm2-360m-instruct-q8_0.gguf'
+            report="$RUNNER_TEMP/silentexec-warm-gguf.txt"
+            adb shell am force-stop com.silentexec.android.debug
+            timeout 225 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e warmGgufFixture true \
+              -e class com.silentexec.android.WarmGgufSwitchFixtureTest "$instrumentation" \
+              | tr -d '\r' | tee "$report"
+            grep -Fx 'OK (1 test)' "$report"
+            for stage in native_a_loaded matching_context_reused_before_budget same_path_stale_generation_rejected missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded replaced_model_generation_rejected; do
+              grep -Fx "INSTRUMENTATION_STATUS: warm_gguf=$stage" "$report"
+            done
+            assert_screen_control_off
+            exit 0
+          fi
           timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
             -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest,com.silentexec.android.ModelRemovalUiTest,com.silentexec.android.LauncherIconTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
           # Keep the exact suite size and named regression coverage checked.
-          if ! grep -Fx 'OK (44 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
-            echo "::error::Expected all 44 Android instrumentation tests to complete and pass."
+          if ! grep -Fx 'OK (45 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
+            echo "::error::Expected all 45 Android instrumentation tests to complete and pass."
             exit 1
           fi
-          for test_name in coldFloatingCommandOpensEditableDraftWithoutStartingAgent remoteAttachmentApprovalGatesDocumentAndImageInLoopback reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess foregroundSwitchRejectsAnIdenticalElementInAnotherApp visibleStopCancelsAnIsolatedInFlightFakeAction activeFixtureReturnsFromHomeAndCanStillBeStopped activityRecreationStopsTaskWithoutReplayingTheNextStep dependentStepsRecoverFromMissingTargetAndReadFixtureResult stoppingAfterAMissingTargetSkipsDependentRecoveryAndReply textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl permissionsExplainScreenControlAndCanBeSkipped voiceTranscriptJoinsAnEditableDraftWithoutSending engineSetupShowsMissingModelsWithoutSelectingAProvider sampledImageAttachmentRespectsOutputDimensions oversizedImageStreamIsRejectedBeforeDecode pdfExtractionBoundsTextAndReportsPageLimit mixedPdfOcrPreservesNativeTextAndReportsPagesWithoutText oversizedPdfIsRejectedBeforeParsing historyDeleteControlsIdentifyEachConversationInBothLanguages modelRemovalRequiresExplicitConfirmationInBothLanguages settingsDistinguishesRequestedAndObservedLocalContext runningAgentMissionLabelsPreviewSeparatelyFromExecution imageStarterOffersTextExtractionInBothLanguages interruptedTaskDismissHasAccessibleTouchTargetInBothLanguages permissionSettingsExplainsScreenControlWithoutImplyingChatRequiresIt launcherIconsExposeAdaptiveLayers; do
+          for test_name in missingLocalChatModelShowsErrorAndKeepsUserTurn coldFloatingCommandOpensEditableDraftWithoutStartingAgent remoteAttachmentApprovalGatesDocumentAndImageInLoopback reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess foregroundSwitchRejectsAnIdenticalElementInAnotherApp visibleStopCancelsAnIsolatedInFlightFakeAction activeFixtureReturnsFromHomeAndCanStillBeStopped activityRecreationStopsTaskWithoutReplayingTheNextStep dependentStepsRecoverFromMissingTargetAndReadFixtureResult stoppingAfterAMissingTargetSkipsDependentRecoveryAndReply textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl permissionsExplainScreenControlAndCanBeSkipped voiceTranscriptJoinsAnEditableDraftWithoutSending engineSetupShowsMissingModelsWithoutSelectingAProvider sampledImageAttachmentRespectsOutputDimensions oversizedImageStreamIsRejectedBeforeDecode pdfExtractionBoundsTextAndReportsPageLimit mixedPdfOcrPreservesNativeTextAndReportsPagesWithoutText oversizedPdfIsRejectedBeforeParsing historyDeleteControlsIdentifyEachConversationInBothLanguages modelRemovalRequiresExplicitConfirmationInBothLanguages settingsDistinguishesRequestedAndObservedLocalContext runningAgentMissionLabelsPreviewSeparatelyFromExecution imageStarterOffersTextExtractionInBothLanguages interruptedTaskDismissHasAccessibleTouchTargetInBothLanguages permissionSettingsExplainsScreenControlWithoutImplyingChatRequiresIt launcherIconsExposeAdaptiveLayers; do
             grep -Fx "INSTRUMENTATION_STATUS: test=$test_name" "$RUNNER_TEMP/silentexec-instrumentation.txt"
           done
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
@@ -606,7 +642,7 @@ jobs:
           PY
           # Finish baseline permissions and capture evidence before focused fixtures
           # change the active app, keyboard, or DocumentsUI state.
-          if [[ "$GITHUB_REF_NAME" == 'main' || "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' ]]; then
+          if [[ "$GITHUB_REF_NAME" == 'main' || "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' || "$GITHUB_REF_NAME" == 'fix/android-adaptive-reviewed' ]]; then
             (
               set -euo pipefail
               previous_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
@@ -637,7 +673,7 @@ jobs:
             )
             assert_screen_control_off
           fi
-          if [[ "$GITHUB_REF_NAME" == 'main' || "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' ]]; then
+          if [[ "$GITHUB_REF_NAME" == 'main' || "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' || "$GITHUB_REF_NAME" == 'fix/android-adaptive-reviewed' ]]; then
             adb shell am force-stop com.silentexec.android.debug
             adb logcat -c
             picker_output="$RUNNER_TEMP/silentexec-system-document-picker.txt"
@@ -723,9 +759,15 @@ jobs:
           PY
 
       - name: Attach synthetic Android UI screenshots
-        uses: actions/upload-artifact@v4
+        if: ${{ inputs.warm_gguf != true }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: android-permission-ui-evidence
           path: ${{ runner.temp }}/silentexec-ui-evidence/*.png
           if-no-files-found: error
           retention-days: 7
+
+
+      - name: Core emulator suite verified
+        if: ${{ inputs.warm_gguf != true }}
+        run: echo "All core emulator assertions and evidence steps completed."

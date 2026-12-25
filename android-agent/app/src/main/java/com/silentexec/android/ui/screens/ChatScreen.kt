@@ -92,6 +92,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -102,6 +104,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
@@ -129,8 +133,10 @@ import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.ui.AgentUiState
+import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.ChatUiState
+import com.silentexec.android.ui.DrawerFilterState
 import com.silentexec.android.ui.SmartScrollLatch
 import com.silentexec.android.ui.components.ChatParametersSheet
 import com.silentexec.android.ui.components.ContextUsageBar
@@ -140,6 +146,7 @@ import com.silentexec.android.ui.components.springPressScale
 import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.ui.theme.SilentExecColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
@@ -148,6 +155,7 @@ private val ChatActionSize = 48.dp
 private val ChatActionIconSize = 20.dp
 
 internal fun submitAgentComposerDraft(state: ChatUiState, submit: (String) -> Boolean) {
+    if (state.requiresComposerModeReview) return
     val draft = state.composerText
     val goal = draft.trim()
     if (goal.isNotEmpty() && submit(goal) && state.composerText == draft) {
@@ -160,6 +168,8 @@ internal fun submitAgentComposerDraft(state: ChatUiState, submit: (String) -> Bo
 fun ChatScreen(
     agentState: AgentUiState,
     chatState: ChatUiState,
+    drawerFilterState: StateFlow<DrawerFilterState>,
+    onUpdateDrawerSessions: (List<ChatSession>, String) -> Unit,
     onOpenEngineSwitcher: () -> Unit,
     onSendMessage: (String) -> Unit,
     onStopStreaming: () -> Unit,
@@ -183,6 +193,8 @@ fun ChatScreen(
     onSendAgentGoal: (String) -> Boolean = { false },
     onStopAgent: () -> Unit = {},
     onReadAloud: (String) -> Unit = {},
+    checkpointCleanupRetryId: String? = null,
+    onRetryCheckpointCleanup: (String) -> Unit = {},
     onResumeInterruptedTask: (PersistedTaskState) -> Unit = {},
     onDismissResumableTask: (PersistedTaskState) -> Unit = {},
     modifier: Modifier = Modifier
@@ -195,15 +207,10 @@ fun ChatScreen(
     var showAttachMenu by remember { mutableStateOf(false) }
     var showChatActions by remember { mutableStateOf(false) }
     var drawerSearch by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-    var savedDraft by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(chatState.composerText) }
-    LaunchedEffect(chatState.composerText) {
-        if (savedDraft != chatState.composerText) savedDraft = chatState.composerText
-    }
-    LaunchedEffect(savedDraft) {
-        if (chatState.composerText.isEmpty() && savedDraft.isNotEmpty()) {
-            chatState.composerText = savedDraft
-        }
-    }
+    val drawerSnapshot = chatState.sessions.toList()
+    val drawerResult by drawerFilterState.collectAsState()
+    SideEffect { onUpdateDrawerSessions(drawerSnapshot, drawerSearch) }
+    // MainActivity owns the composer saved state, restoring it before incoming intents.
     var composerFocused by remember { mutableStateOf(false) }
 
     val docPickerLauncher = rememberLauncherForActivityResult(
@@ -341,7 +348,11 @@ fun ChatScreen(
 
                     OutlinedTextField(
                         value = drawerSearch,
-                        onValueChange = { drawerSearch = it },
+                        onValueChange = {
+                            drawerSearch = it
+                            // Invalidate old work immediately, before recomposition.
+                            onUpdateDrawerSessions(chatState.sessions.toList(), it)
+                        },
                         placeholder = {
                             Text(
                                 text = if (ar) "ابحث في المحادثات..." else "Search chats...",
@@ -362,17 +373,21 @@ fun ChatScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
-                    val sessionMetaKeys = chatState.sessions.map { Triple(it.id, it.updatedAtMs, it.title) }
-                    val filteredSessions = remember(sessionMetaKeys, drawerSearch) {
-                        val q = drawerSearch.trim().lowercase()
-                        if (q.isEmpty()) chatState.sessions.toList()
-                        else chatState.sessions.filter {
-                            it.title.lowercase().contains(q) ||
-                                it.messages.any { m -> m.content.lowercase().contains(q) }
-                        }
+                    val normalizedQuery = drawerSearch.trim().lowercase()
+                    val filteredSessions = when {
+                        normalizedQuery.isEmpty() -> drawerSnapshot
+                        drawerResult.source == drawerSnapshot && drawerResult.query == normalizedQuery ->
+                            drawerResult.matches
+                        else -> null
                     }
 
-                    if (filteredSessions.isEmpty()) {
+                    if (filteredSessions == null) {
+                        Text(
+                            text = if (ar) "جارٍ البحث في المحادثات…" else "Searching chats…",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(vertical = 16.dp)
+                        )
+                    } else if (filteredSessions.isEmpty()) {
                         Text(
                             text = if (ar) "لا توجد محادثات محفوظة" else "No saved chats",
                             style = MaterialTheme.typography.bodySmall,
@@ -590,7 +605,32 @@ fun ChatScreen(
 
         // Resumable Interrupted Task Banner
         val resumable = agentState.resumableTask
-        if (resumable != null && !agentState.isRunning) {
+        if (checkpointCleanupRetryId != null && !agentState.isRunning) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(
+                        if (ar) "حذف نقطة الاستئناف غير مؤكد" else "Checkpoint cleanup uncertain",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Text(
+                        if (ar) "أعد محاولة الحذف فقط، دون استئناف المهمة. أبق التطبيق مفتوحًا حتى تأكيد الحذف."
+                        else "Retry cleanup only, without resuming the task. Keep the app open until cleanup is confirmed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    OutlinedButton(onClick = { onRetryCheckpointCleanup(checkpointCleanupRetryId) }) {
+                        Text(if (ar) "إعادة محاولة الحذف" else "Retry cleanup")
+                    }
+                }
+            }
+        } else if (resumable != null && !agentState.isRunning) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -844,6 +884,46 @@ fun ChatScreen(
             }
         }
 
+        fun chooseComposerMode(agent: Boolean) {
+            chatState.chooseComposerMode(agent)
+            agentState.activeTab = if (agent) AgentTab.AGENT else AgentTab.CHAT
+        }
+        if (chatState.composerLimitExceeded) {
+            Text(
+                text = when {
+                    chatState.composerRestoreRejected && ar -> "تعذر استعادة المسودة المحفوظة لأنها كبيرة جدًا."
+                    chatState.composerRestoreRejected -> "The saved draft was too large to restore."
+                    ar -> "النص كبير جدًا. لم تتغير مسودتك؛ استخدم نصًا أقصر."
+                    else -> "Text is too large. Your draft is unchanged; use a shorter text."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = SilentExecColors.Warning,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+            )
+        }
+        if (chatState.requiresComposerModeReview) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
+                Text(
+                    text = if (ar) "اختر وضع المسودة المستعادة قبل الإرسال."
+                        else "Choose a mode for the restored draft before sending.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SilentExecColors.Warning,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { chooseComposerMode(false) }, modifier = Modifier.weight(1f)
+                        .semantics { contentDescription = if (ar) "اختيار المحادثة للمسودة المستعادة" else "Choose Chat for restored draft" }) {
+                        Text(if (ar) "المحادثة" else "Chat")
+                    }
+                    OutlinedButton(onClick = { chooseComposerMode(true) }, modifier = Modifier.weight(1f)
+                        .semantics { contentDescription = if (ar) "اختيار الوكيل للمسودة المستعادة" else "Choose Agent for restored draft" }) {
+                        Text(if (ar) "الوكيل" else "Agent")
+                    }
+                }
+            }
+        }
+
         // Modern Tonal Capsule Composer Bar
         val composerBorderColor = if (composerFocused) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.70f)
@@ -870,7 +950,7 @@ fun ChatScreen(
                     ) {
                         BasicTextField(
                             value = chatState.composerText,
-                            onValueChange = { chatState.composerText = it },
+                            onValueChange = { chatState.acceptComposerText(it) },
                             textStyle = MaterialTheme.typography.bodyMedium.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 textDirection = TextDirection.Content
@@ -883,7 +963,7 @@ fun ChatScreen(
                                     val text = chatState.composerText.trim()
                                     val busy = chatState.isStreaming || agentState.isRunning
                                     if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) &&
-                                        !busy && !attachmentsBlockAgent
+                                        !busy && !attachmentsBlockAgent && !chatState.requiresComposerModeReview
                                     ) {
                                         if (chatState.isAgentMode) {
                                             submitAgentComposerDraft(chatState, onSendAgentGoal)
@@ -976,7 +1056,7 @@ fun ChatScreen(
                                 else -> "Switch to Agent mode"
                             }
                             Surface(
-                                onClick = { chatState.isAgentMode = !agentActive },
+                                onClick = { chooseComposerMode(!agentActive) },
                                 shape = RoundedCornerShape(16.dp),
                                 color = if (agentActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(
@@ -1034,7 +1114,7 @@ fun ChatScreen(
                                 )
                             }
 
-                            val canSend = !attachmentsBlockAgent &&
+                            val canSend = !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
                                 (chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty())
                             val isBusy = chatState.isStreaming || agentState.isRunning
                             if (isBusy) {

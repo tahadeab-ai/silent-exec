@@ -8,6 +8,7 @@
 #include <thread>
 #include <mutex>
 #include <atomic>
+#include <cstdint>
 #include <chrono>
 #include <exception>
 #include <stdexcept>
@@ -19,7 +20,8 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 static std::mutex g_llama_mutex;
-static std::atomic<bool> g_cancel_requested{false};
+// Monotonic process-wide cancellation generation. A new call samples this before admission.
+static std::atomic<uint64_t> g_cancel_epoch{1};
 static std::atomic<bool> g_is_loaded{false};
 static std::atomic<int> g_active_ctx{0};
 static llama_model* g_model = nullptr;
@@ -29,7 +31,8 @@ static std::vector<llama_token> g_cached_tokens;
 static std::string g_last_error;
 // Protected by g_llama_mutex, like the loaded model itself.
 static bool g_loaded_ara_reason = false;
-static std::string g_loaded_ara_reason_path;
+static std::string g_loaded_model_path;
+static jlong g_loaded_model_generation = 0;
 
 static void clear_kv_cache_locked() {
     g_cached_tokens.clear();
@@ -44,7 +47,7 @@ static void clear_kv_cache_locked() {
 static void release_llama_state_locked() {
     g_is_loaded.store(false);
     g_loaded_ara_reason = false;
-    g_loaded_ara_reason_path.clear();
+    g_loaded_model_path.clear();
     g_active_ctx.store(0);
     if (g_ctx != nullptr) {
         clear_kv_cache_locked();
@@ -191,7 +194,8 @@ static jboolean load_model_internal(
     const uint32_t loaded_ctx = llama_n_ctx(g_ctx);
     g_active_ctx.store(static_cast<int>(loaded_ctx));
     g_loaded_ara_reason = ara_reason == JNI_TRUE;
-    if (g_loaded_ara_reason) g_loaded_ara_reason_path = path_str;
+    g_loaded_model_path = path_str;
+    ++g_loaded_model_generation;
     g_is_loaded.store(true);
     LOGI("Model loaded successfully (n_ctx=%u, n_batch=256, n_threads=%d, kv_mode=%d)",
          loaded_ctx, safe_threads, kv_quant_mode);
@@ -261,12 +265,20 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeIsLoaded(
     return g_is_loaded.load() ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jlong JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGetCancellationEpoch(
+    JNIEnv* /* env */,
+    jobject /* this */
+) {
+    return static_cast<jlong>(g_cancel_epoch.load());
+}
+
 JNIEXPORT void JNICALL
 Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeCancelGeneration(
     JNIEnv* /* env */,
     jobject /* this */
 ) {
-    g_cancel_requested.store(true);
+    g_cancel_epoch.fetch_add(1);
     LOGI("nativeCancelGeneration requested");
 }
 
@@ -275,7 +287,7 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeUnload(
     JNIEnv* /* env */,
     jobject /* this */
 ) {
-    g_cancel_requested.store(true);
+    g_cancel_epoch.fetch_add(1);
     std::lock_guard<std::mutex> lock(g_llama_mutex);
     release_llama_state_locked();
     llama_backend_free();
@@ -349,12 +361,23 @@ static std::string run_generation_locked(
     const std::string& prompt_text,
     const std::string& grammar_str,
     int max_tokens,
+    jlong expected_cancel_epoch,
     bool stop_on_json,
     jobject callback,
     float temperature = -1.0f
 ) {
     try {
-        g_cancel_requested.store(false);
+        const auto cancelled = [expected_cancel_epoch]() {
+            return g_cancel_epoch.load() != static_cast<uint64_t>(expected_cancel_epoch);
+        };
+        // Stop may win before JNI entry or while waiting for the native model lock.
+        // Do not touch the previous valid KV state on a rejected admission.
+        if (cancelled()) {
+#ifndef NDEBUG
+            LOGI("Generation rejected before entry: cancellation epoch changed");
+#endif
+            return "{\"error\":\"Generation cancelled\"}";
+        }
 #ifndef NDEBUG
         const auto json_trace_start = std::chrono::steady_clock::now();
         const auto trace_json_stage = [&](const char* stage) {
@@ -422,6 +445,8 @@ static std::string run_generation_locked(
             n_tokens = static_cast<int>(prompt_tokens.size());
         }
 
+        if (cancelled()) return "{\"error\":\"Generation cancelled\"}";
+
         // Prompt prefix / KV cache reuse: preserve longest common token prefix across turns
         size_t common_prefix = 0;
         const size_t max_match = std::min(g_cached_tokens.size(), prompt_tokens.size());
@@ -454,7 +479,7 @@ static std::string run_generation_locked(
         const uint32_t ctx_batch = llama_n_batch(g_ctx);
         const int chunk_size = static_cast<int>(std::min<uint32_t>(ctx_batch > 0 ? ctx_batch : 256, 256));
         for (int offset = static_cast<int>(common_prefix); offset < n_tokens; offset += chunk_size) {
-            if (g_cancel_requested.load()) {
+            if (cancelled()) {
                 clear_kv_cache_locked();
                 return "{\"error\":\"Generation cancelled\"}";
             }
@@ -485,7 +510,7 @@ static std::string run_generation_locked(
                 return "{\"error\":\"Prompt decode failed\"}";
             }
             llama_batch_free(batch);
-            if (g_cancel_requested.load()) {
+            if (cancelled()) {
                 clear_kv_cache_locked();
                 return "{\"error\":\"Generation cancelled\"}";
             }
@@ -588,7 +613,7 @@ static std::string run_generation_locked(
         bool was_cancelled = false;
 
         for (int i = 0; i < limit; ++i) {
-            if (g_cancel_requested.load()) {
+            if (cancelled()) {
                 was_cancelled = true;
                 break;
             }
@@ -704,7 +729,7 @@ static std::string run_generation_locked(
             gen_batch.logits[0] = 1;
             gen_batch.n_tokens = 1;
 
-            if (g_cancel_requested.load()) {
+            if (cancelled()) {
                 llama_batch_free(gen_batch);
                 was_cancelled = true;
                 break;
@@ -720,14 +745,17 @@ static std::string run_generation_locked(
             g_cached_tokens.push_back(new_token);
         }
 
-        if (!utf8_pending.empty()) {
+        // Cancellation can race the final JSON closure, token or decode.
+        // Never publish a successful terminal result for a cancelled epoch.
+        was_cancelled = was_cancelled || cancelled();
+        if (!was_cancelled && !utf8_pending.empty()) {
             emit_token_bytes(utf8_pending);
             utf8_pending.clear();
         }
 
         trace_json_stage(was_cancelled ? "cancelled" : "loop_finished");
         llama_sampler_free(smpl);
-        if (was_cancelled) {
+        if (was_cancelled || cancelled()) {
             clear_kv_cache_locked();
             return "{\"error\":\"Generation cancelled\"}";
         }
@@ -746,12 +774,13 @@ static std::string run_generation_locked(
 }
 
 JNIEXPORT jbyteArray JNICALL
-Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJsonAtEpoch(
     JNIEnv* env,
     jobject /* this */,
     jstring prompt,
     jstring grammar_text,
-    jint max_tokens
+    jint max_tokens,
+    jlong expected_cancel_epoch
 ) {
     if (env == nullptr) {
         return nullptr;
@@ -780,18 +809,19 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJson(
     if (g_loaded_ara_reason) {
         return to_jbyte_array(env, "{\"error\":\"Ara-Reason is Chat only. Select another model for Agent.\"}");
     }
-    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, true, nullptr);
+    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, expected_cancel_epoch, true, nullptr);
     return to_jbyte_array(env, result);
 }
 
 JNIEXPORT jbyteArray JNICALL
-Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStream(
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamAtEpoch(
     JNIEnv* env,
     jobject /* this */,
     jstring prompt,
     jstring grammar_text,
     jint max_tokens,
-    jobject callback
+    jobject callback,
+    jlong expected_cancel_epoch
 ) {
     if (env == nullptr) {
         return nullptr;
@@ -817,12 +847,25 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStream(
     }
 
     std::lock_guard<std::mutex> lock(g_llama_mutex);
-    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, false, callback, -1.0f);
+    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, expected_cancel_epoch, false, callback, -1.0f);
     return to_jbyte_array(env, result);
 }
 
+JNIEXPORT jlong JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGetLoadedModelGeneration(
+    JNIEnv* env, jobject /* this */, jstring expected_model_path
+) {
+    if (env == nullptr || expected_model_path == nullptr) return 0;
+    const char* path = env->GetStringUTFChars(expected_model_path, nullptr);
+    if (path == nullptr) return 0;
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
+    const bool matches = g_model != nullptr && g_loaded_model_path == path;
+    env->ReleaseStringUTFChars(expected_model_path, path);
+    return matches ? g_loaded_model_generation : 0;
+}
+
 JNIEXPORT jbyteArray JNICALL
-Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp(
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTempAtEpoch(
     JNIEnv* env,
     jobject /* this */,
     jstring prompt,
@@ -830,8 +873,10 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp
     jint max_tokens,
     jfloat temperature,
     jint ara_reason_mode,
-    jstring expected_ara_reason_path,
-    jobject callback
+    jstring expected_model_path,
+    jlong expected_model_generation,
+    jobject callback,
+    jlong expected_cancel_epoch
 ) {
     if (env == nullptr) {
         return nullptr;
@@ -857,14 +902,13 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp
     }
 
     std::lock_guard<std::mutex> lock(g_llama_mutex);
-    // A shared Ara profile does not make two files interchangeable. Check the
-    // requested file with the same lock held for generation.
-    if (expected_ara_reason_path != nullptr) {
-        const char* path = env->GetStringUTFChars(expected_ara_reason_path, nullptr);
+    // Bind the prompt to the exact native load observed before formatting.
+    if (expected_model_path != nullptr) {
+        const char* path = env->GetStringUTFChars(expected_model_path, nullptr);
         if (path == nullptr) return nullptr;
-        const bool matches = g_model != nullptr && g_loaded_ara_reason &&
-                             g_loaded_ara_reason_path == path;
-        env->ReleaseStringUTFChars(expected_ara_reason_path, path);
+        const bool matches = g_model != nullptr && g_loaded_model_path == path &&
+                             expected_model_generation > 0 && g_loaded_model_generation == expected_model_generation;
+        env->ReleaseStringUTFChars(expected_model_path, path);
         if (!matches) {
             return to_jbyte_array(env, "{\"error\":\"The local chat model changed. Retry the message.\"}");
         }
@@ -873,7 +917,7 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp
     if (g_model != nullptr && ara_reason_mode >= 0 && g_loaded_ara_reason != (ara_reason_mode == 1)) {
         return to_jbyte_array(env, "{\"error\":\"The local chat model changed. Retry the message.\"}");
     }
-    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, false, callback, temperature);
+    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, expected_cancel_epoch, false, callback, temperature);
     return to_jbyte_array(env, result);
 }
 

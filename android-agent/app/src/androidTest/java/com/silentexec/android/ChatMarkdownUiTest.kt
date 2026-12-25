@@ -112,6 +112,54 @@ class VoiceOverlayUiTest {
 
 class ChatMarkdownUiTest {
     @Test
+    fun missingLocalChatModelShowsErrorAndKeepsUserTurn() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val settings = AppSettings(context)
+        val previousSource = settings.inferenceSource
+        val previousModel = settings.activeModelFile
+        val prompt = "Synthetic local readiness fixture"
+        val missingModel = "test-missing-" + java.util.UUID.randomUUID() + ".litertlm"
+        var activity: MainActivity? = null
+        try {
+            settings.inferenceSource = InferenceSource.OFFLINE
+            settings.activeModelFile = missingModel
+            val started = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+            activity = started
+            lateinit var vm: SilentExecSessionViewModel
+            var originalCount = 0
+            inst.runOnMainSync {
+                vm = ViewModelProvider(started)[SilentExecSessionViewModel::class.java]
+                vm.uiState.isArabic = false
+                vm.uiState.showPermissionsHub = false
+                vm.uiState.activeTab = AgentTab.CHAT
+                vm.chatState.isAgentMode = false
+                originalCount = vm.chatState.messages.size
+                vm.chatState.composerText = prompt
+            }
+            // Poll the exact, enabled action rather than the first label snapshot.
+            val send = awaitAction(inst, context.packageName, "Send")
+            inst.runOnMainSync { assertEquals(prompt, vm.chatState.composerText) }
+            tap(inst, send, sync = false)
+            val errorPrefix = "The local model could not be prepared."
+            awaitText(inst, context.packageName, errorPrefix, waitForIdle = false)
+            inst.runOnMainSync {
+                val turns = vm.chatState.messages.drop(originalCount)
+                assertEquals(listOf(ChatRole.USER, ChatRole.SYSTEM_ERROR), turns.map { it.role })
+                assertEquals(prompt, turns.first().content)
+                assertTrue(turns.last().content.startsWith(errorPrefix))
+                assertTrue("Failed load must not leave a streaming placeholder", turns.none { it.isStreaming })
+                assertTrue("Chat must leave its busy state", !vm.chatState.isStreaming && !vm.chatState.isModelLoading)
+            }
+        } finally {
+            inst.runOnMainSync { activity?.finish() }
+            settings.inferenceSource = previousSource
+            settings.activeModelFile = previousModel
+        }
+    }
+
+    @Test
     fun remoteAttachmentApprovalGatesDocumentAndImageInLoopback() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext

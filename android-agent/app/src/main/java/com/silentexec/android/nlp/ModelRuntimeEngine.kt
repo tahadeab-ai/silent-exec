@@ -112,6 +112,8 @@ class LlamaCppRuntime(
 
     override fun isLoaded(): Boolean = llamaEngine.isLoaded()
 
+    internal fun ensureAgentContext4K(): Boolean = llamaEngine.ensureAgentContext4K()
+
     override fun activeContextLimit(): Int {
         val active = if (OnDeviceLlamaEngine.isNativeLoaded && llamaEngine.isLoaded()) {
             runCatching { llamaEngine.nativeGetActiveCtx() }.getOrDefault(0)
@@ -128,14 +130,11 @@ class LlamaCppRuntime(
 
     override fun loadModel(modelFile: File, threads: Int, contextSize: Int): Result<Unit> {
         llamaEngine.configuredContextSize = contextSize
-        var outcome: Result<Unit> = Result.failure(IllegalStateException("Load did not complete"))
-        val latch = java.util.concurrent.CountDownLatch(1)
-        llamaEngine.loadModelAsync(modelFile, threads) { res ->
-            outcome = res
-            latch.countDown()
-        }
-        latch.await()
-        return outcome
+        val validationError = llamaEngine.validateModelFile(modelFile)
+        if (validationError != null) return Result.failure(IllegalStateException(validationError))
+        if (llamaEngine.isLoadedFor(modelFile)) return Result.success(Unit)
+        // The synchronous runtime API is already invoked by an owning worker.
+        return llamaEngine.loadModelOnCurrentWorker(modelFile, threads)
     }
 
     override fun generateStream(
@@ -156,11 +155,12 @@ class LlamaCppRuntime(
             enableThinking = enableThinking,
             contextLimitTokens = activeContextLimit()
         )
-        return llamaEngine.generateChatStream(
+        return llamaEngine.generateChatStreamCancellable(
             prompt = prompt,
             maxTokens = maxTokens,
             temperature = temperature,
-            onToken = onToken
+            onToken = onToken,
+            isCancelled = isCancelled
         )
     }
 
@@ -169,6 +169,14 @@ class LlamaCppRuntime(
         userPrompt: String,
         grammarText: String,
         maxTokens: Int
+    ): Result<String> = generateActionJsonCancellable(systemPrompt, userPrompt, grammarText, maxTokens) { false }
+
+    internal fun generateActionJsonCancellable(
+        systemPrompt: String,
+        userPrompt: String,
+        grammarText: String,
+        maxTokens: Int,
+        isCancelled: () -> Boolean
     ): Result<String> {
         val prompt = PromptFormatter.buildChatMLPrompt(
             systemPrompt = systemPrompt,
@@ -176,10 +184,11 @@ class LlamaCppRuntime(
             enableThinking = false,
             jsonPrefill = true
         )
-        return llamaEngine.inferActionCommand(
+        return llamaEngine.inferActionCommandCancellable(
             userQuery = prompt,
             grammarText = grammarText,
-            maxTokens = maxTokens
+            maxTokens = maxTokens,
+            isCancelled = isCancelled
         ).map { com.silentexec.android.core.ActionJson.toJson(it) }
     }
 
@@ -214,6 +223,8 @@ class LiteRtLmRuntime(
         Thread(r, "litertlm-runtime").apply { isDaemon = true }
     }
     private val dispatcher = executor.asCoroutineDispatcher()
+    private val terminalClosure = TerminalRuntimeClosure()
+    @Volatile private var releaseUncertain = false
 
     @Volatile
     private var engine: Engine? = null
@@ -222,7 +233,7 @@ class LiteRtLmRuntime(
     private var conversation: Conversation? = null
 
     @Volatile
-    private var activeModelPath: String? = null
+    private var activeModelStamp: GgufFileStamp? = null
 
     @Volatile
     private var loadedContextSize: Int = 4096
@@ -233,16 +244,25 @@ class LiteRtLmRuntime(
     private val lock = Any()
     private val isClosing = AtomicBoolean(false)
 
-    override fun isLoaded(): Boolean = engine != null && !isClosing.get()
+    override fun isLoaded(): Boolean = engine != null && !isClosing.get() && !terminalClosure.started && !releaseUncertain
+
+    internal fun isLoadedFor(file: File): Boolean {
+        val observedEngine = engine ?: return false
+        val observedStamp = activeModelStamp ?: return false
+        return isLiteRtModelMatch(file, observedStamp) &&
+            engine === observedEngine && activeModelStamp === observedStamp && !isClosing.get() &&
+            !terminalClosure.started && !releaseUncertain
+    }
 
     override fun activeContextLimit(): Int = loadedContextSize
     override fun modelMaxContext(): Int = loadedContextSize
 
     override fun loadModel(modelFile: File, threads: Int, contextSize: Int): Result<Unit> = runCatching {
-        require(modelFile.exists() && modelFile.isFile) {
-            "LiteRT-LM model file not found: ${modelFile.absolutePath}"
-        }
-        unload()
+        check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
+        val requestedStamp = GgufFileStamp.read(modelFile)?.takeIf { modelFile.canRead() }
+            ?: throw IllegalArgumentException("LiteRT-LM model file is missing, empty or unreadable")
+        releaseForBackendSwitch().getOrThrow()
+        check(!terminalClosure.started && !releaseUncertain) { "Previous LiteRT-LM cleanup is uncertain" }
         isClosing.set(false)
         loadedContextSize = contextSize.coerceIn(1024, 32768)
 
@@ -254,9 +274,9 @@ class LiteRtLmRuntime(
                         modelPath = modelFile.absolutePath,
                         backend = selectedBackend
                     )
-                    Engine(cfg).also { it.initialize() }
+                    initializeEngine(cfg)
                 } catch (gpuErr: Throwable) {
-                    if (preferGpu) {
+                    if (preferGpu && !releaseUncertain) {
                         CrashDiagnosticStore.recordEvent(
                             "LITERTLM",
                             "GPU backend init failed (${gpuErr.message}), falling back to CPU"
@@ -265,13 +285,17 @@ class LiteRtLmRuntime(
                             modelPath = modelFile.absolutePath,
                             backend = Backend.CPU()
                         )
-                        Engine(cpuCfg).also { it.initialize() }
+                        initializeEngine(cpuCfg)
                     } else {
                         throw gpuErr
                     }
                 }
+                if (!isLiteRtModelMatch(modelFile, requestedStamp)) {
+                    runCatching { initialized.close() }.onFailure { releaseUncertain = true }
+                    throw IllegalStateException("LiteRT-LM model changed during initialization")
+                }
+                activeModelStamp = requestedStamp
                 engine = initialized
-                activeModelPath = modelFile.absolutePath
                 CrashDiagnosticStore.recordEvent("LITERTLM", "Loaded ${modelFile.name}")
             }
         }
@@ -286,6 +310,7 @@ class LiteRtLmRuntime(
         onToken: (String) -> Unit,
         isCancelled: () -> Boolean
     ): Result<String> = runCatching {
+        check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
         val activeEngine = engine ?: throw IllegalStateException("LiteRT-LM model is not loaded")
         cancelRequested = false
 
@@ -357,27 +382,97 @@ class LiteRtLmRuntime(
         cancelRequested = true
     }
 
+    private fun initializeEngine(config: EngineConfig): Engine {
+        val candidate = Engine(config)
+        try {
+            candidate.initialize()
+            return candidate
+        } catch (failure: Throwable) {
+            // The pinned 0.18.0 API has no handle if initialization failed
+            // before nativeCreateEngine returned; close() requires a handle.
+            try { if (candidate.isInitialized()) candidate.close() } catch (cleanup: Throwable) {
+                releaseUncertain = true
+                if (cleanup !== failure) failure.addSuppressed(cleanup)
+            }
+            throw failure
+        }
+    }
+
     private fun closeConversationSafely() {
         val conv = conversation
         conversation = null
-        if (conv != null) {
-            runCatching { conv.close() }
+        try {
+            conv?.close()
+        } catch (failure: Throwable) {
+            releaseUncertain = true
+            throw failure
+        }
+    }
+
+    // Called only under lock after generation has drained. Still attempt the
+    // engine close if conversation cleanup failed; retain failure evidence.
+    private fun releaseEngineResources() {
+        val eng = engine
+        engine = null
+        activeModelStamp = null
+        try {
+            runAllRuntimeCleanupSteps(
+                { closeConversationSafely() },
+                { eng?.close() }
+            )
+        } catch (failure: Throwable) {
+            releaseUncertain = true
+            throw failure
         }
     }
 
     override fun unload() {
-        if (!isClosing.compareAndSet(false, true)) return
+        releaseForBackendSwitch()
+    }
+
+    /** Called by an owning worker after prior inference has drained. */
+    internal fun releaseForBackendSwitch(): Result<Unit> = runCatching {
         synchronized(lock) {
-            closeConversationSafely()
-            val eng = engine
-            engine = null
-            activeModelPath = null
-            if (eng != null) {
-                runCatching { eng.close() }
+            check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
+            isClosing.set(true)
+            cancelRequested = true
+            if (engine != null || conversation != null) {
+                releaseEngineResources()
             }
+            check(!releaseUncertain) { "Previous LiteRT-LM cleanup is uncertain" }
         }
     }
+
+    /**
+     * Final retirement only. Close the conversation/engine on their own
+     * dispatcher, then close and drain the dispatcher from the cleanup worker.
+     * Previous swallowed/uncertain release errors must not admit a new owner.
+     */
+    internal fun closeAfterOwnerDrain(): Result<Unit> = terminalClosure.close(
+        {
+            isClosing.set(true)
+            cancelRequested = true
+            // The owner has drained every worker. If no resource was ever
+            // created (or reusable unload already released it), there is no
+            // backend call to dispatch. Still close the owning executor and
+            // fail closed if any earlier release was uncertain.
+            if (engine != null || conversation != null) {
+                runBlocking(dispatcher) {
+                    synchronized(lock) {
+                        releaseEngineResources()
+                    }
+                }
+            }
+            check(!releaseUncertain) { "Prior LiteRT-LM release was uncertain" }
+        },
+        { closeRuntimeDispatcherAfterDrain(dispatcher, executor) }
+    )
 }
+
+// Only a stable observed file may reuse an initialized engine. This is a
+// reload identity hint, not a cryptographic verification of model contents.
+internal fun isLiteRtModelMatch(file: File, loaded: GgufFileStamp?): Boolean =
+    loaded != null && runCatching { file.canRead() && GgufFileStamp.read(file) == loaded }.getOrDefault(false)
 
 /**
  * Runtime 3: Remote OpenAI-compatible Cloud APIs (Gemini, Groq, OpenRouter, OpenAI)

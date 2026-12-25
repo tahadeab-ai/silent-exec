@@ -19,12 +19,18 @@ import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.InferenceEngine
+import com.silentexec.android.nlp.LlamaCppRuntime
+import com.silentexec.android.nlp.CactusInferenceEngine
 import com.silentexec.android.nlp.ModelRuntimeEngine
+import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PlanOrAction
 import com.silentexec.android.nlp.PromptFormatter
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -37,7 +43,13 @@ data class ScreenObservation(
     val elements: List<String>,
     val signatureHash: String = "$packageName|${elements.joinToString("\n")}".hashCode().toString(),
     val indexedTargets: Set<Int>? = null,
-    val clickableTargets: Set<Int>? = null
+    val clickableTargets: Set<Int>? = null,
+    // Not included in model prompts; compare exact local identities before numeric dispatch.
+    val planningWindow: IndexedPlanningWindow? = null,
+    val editableTargets: Set<Int>? = null,
+    // Present only for the strict local search observer's verified input.
+    // Never include this in prompt construction or screen diagnostics.
+    val exactSearchFieldText: String? = null
 )
 
 fun interface ScreenObserver {
@@ -126,7 +138,11 @@ class AgentOrchestrator(
     private val runtimeEngine: ModelRuntimeEngine? = null,
     private val context: Context? = null,
     private val approvalAwarePerformer: ((ActionCommand, ExecutionMode, Boolean) -> ActionExecutionResult)? = null,
-    private val resumedCheckpoint: PersistedTaskState? = null
+    private val resumedCheckpoint: PersistedTaskState? = null,
+    private val fastIntent: FastIntent? = null,
+    private val fastLaunchForeground: () -> String = { observer.observe().packageName },
+    // Prototype remains opt-in on an isolated test branch until device acceptance.
+    private val deterministicSearchEnabled: Boolean = false
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -137,7 +153,15 @@ class AgentOrchestrator(
 
     fun cancel() {
         synchronized(checkpointLock) { isCancelled = true }
-        llamaEngine?.cancel()
+        cancelInference()
+    }
+
+    private fun cancelInference() {
+        // Runtime cancellation is cooperative. Never interrupt a synchronous
+        // caller waiting on a native dispatcher: its native work may outlive it.
+        val runtime = runtimeEngine
+        if (runtime != null) runCatching { runtime.cancel() }
+        else runCatching { (inferenceEngine ?: llamaEngine)?.cancel() }
     }
 
     fun run(
@@ -154,8 +178,32 @@ class AgentOrchestrator(
         try {
             runWithWorker(cleanGoal, inferenceWorker, onEvent)
         } finally {
-            inferenceWorker.shutdownNow()
+            // A timed-out Future can be cancelled while its native work is
+            // still executing. Keep the outer Agent job (and runtime lease)
+            // alive until this worker has really returned. This runs on IO.
+            drainAgentInferenceWorker(inferenceWorker)
         }
+    }
+
+    /**
+     * An app launch is complete only after a fresh active-window identity check.
+     * The pre-dispatch sensitive-screen observer is deliberately separate: after
+     * launch we need no screen text, no planning and no further action.
+     */
+    private fun awaitFastLaunchForeground(expectedPackage: String): Boolean {
+        repeat(6) { attempt ->
+            if (isCancelled || Thread.currentThread().isInterrupted) return false
+            if (fastLaunchForeground() == expectedPackage) return !isCancelled
+            if (attempt < 5) {
+                try {
+                    Thread.sleep(125L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+        }
+        return false
     }
 
     private fun runWithWorker(
@@ -165,9 +213,64 @@ class AgentOrchestrator(
     ) {
         onEvent(AgentTraceEvent.Started(cleanGoal))
 
-        // Enforce fast 4096 context for local llama.cpp before Step 1
-        if (settings.inferenceSource == InferenceSource.OFFLINE) {
-            llamaEngine?.ensureAgentContext4K()
+        val direct = fastIntent?.takeIf {
+            FastIntentRouter.select(cleanGoal, enabled = true, resumed = resumedCheckpoint != null && !resumedCheckpoint.modelFree) == it
+        }
+        if (fastIntent != null && direct == null) {
+            onEvent(AgentTraceEvent.Failed("Invalid deterministic route; no action dispatched."))
+            return
+        }
+
+        val deterministicName = WhatsAppSearchPlanner.parse(cleanGoal, deterministicSearchEnabled, resumedCheckpoint != null && !resumedCheckpoint.modelFree)
+        var deterministicPhase = WhatsAppSearchPlanner.Phase.ENTER_APP
+        if (resumedCheckpoint?.modelFree == true &&
+            (settings.inferenceSource != InferenceSource.OFFLINE || (direct == null && deterministicName == null))) {
+            onEvent(AgentTraceEvent.Failed("Model-free checkpoint requires its local deterministic route."))
+            return
+        }
+        if (direct != null && deterministicName != null) {
+            onEvent(AgentTraceEvent.Failed("Ambiguous deterministic routes; no action dispatched."))
+            return
+        }
+        // The legacy model-assisted WhatsApp search also forces a literal
+        // name into the search-only field. It must use exactly the same slot
+        // validation as the deterministic route, rather than silently typing
+        // alternatives or other ambiguous phrases rejected by that route.
+        val literalSearchShape = WhatsAppSearchPlanner.hasRequestShape(cleanGoal)
+        val legacySearchResume = resumedCheckpoint?.let { !it.modelFree && it.goal == cleanGoal } == true
+        val searchName = WhatsAppSearchPlanner.parse(cleanGoal, enabled = true, resumed = false)
+            ?: if (legacySearchResume && TaskStateStore.load(context) == resumedCheckpoint) {
+                // Exact current old ordinary checkpoint only. The model-assisted
+                // route below still permits only opening/search-field click/type
+                // with the literal name, never a call or message.
+                WhatsAppSearchPlanner.parseLegacySingleLiteral(cleanGoal)
+            } else null
+        if (literalSearchShape && searchName == null) {
+            val recovery = if (legacySearchResume) {
+                if (settings.language == "en") "This saved search cannot be safely resumed. Dismiss the checkpoint, start a new task with one unambiguous name, or search manually in WhatsApp."
+                else "لا يمكن استئناف هذا البحث المحفوظ بأمان. احذف المهمة المتوقفة وابدأ باسم واضح واحد، أو ابحث يدويًا في واتساب."
+            } else {
+                if (settings.language == "en") "Specify one exact contact name to search in WhatsApp."
+                else "حدّد اسمًا واحدًا واضحًا للبحث عنه في واتساب."
+            }
+            onEvent(AgentTraceEvent.Failed(recovery))
+            return
+        }
+
+        // Neither deterministic route needs model preparation.
+        if (direct == null && deterministicName == null && settings.inferenceSource == InferenceSource.OFFLINE &&
+            runtimeEngine?.runtimeType != ModelRuntimeType.LITERT_LM) {
+            val admitted = runCatching {
+                if (runtimeEngine is LlamaCppRuntime) runtimeEngine.ensureAgentContext4K()
+                else llamaEngine?.ensureAgentContext4K() ?: true
+            }.getOrDefault(false)
+            if (!admitted) {
+                onEvent(if (isCancelled || Thread.currentThread().isInterrupted) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
+                    if (settings.language == "en") "Local Agent context could not be verified. Reduce context or close other apps."
+                    else "تعذّر التحقق من سياق الوكيل المحلي. خفّض حجم السياق أو أغلق التطبيقات الأخرى."
+                ))
+                return
+            }
         }
 
         var ownedCheckpoint = resumedCheckpoint
@@ -178,8 +281,21 @@ class AgentOrchestrator(
                 if (isCancelled) {
                     AgentTraceEvent.Cancelled
                 } else {
-                    ownedCheckpoint?.let { TaskStateStore.clearIfCurrent(context, it) }
-                    event
+                    val retired = ownedCheckpoint?.let { TaskStateStore.retireIfCurrent(context, it) } ?: true
+                    if (!retired && context != null) {
+                        // The observed effect and durable retirement are distinct.
+                        // Do not claim unqualified completion or clear a newer task.
+                        val verified = event.source == AgentCompletionSource.APP_VISIBLE ||
+                            event.source == AgentCompletionSource.SEARCH_ENTERED
+                        val message = if (settings.language == "en") {
+                            if (verified) "The requested screen state was verified, but checkpoint cleanup is uncertain. Review the task before resuming."
+                            else "The task ended, but checkpoint cleanup is uncertain. Review the task before resuming."
+                        } else {
+                            if (verified) "تم التحقق من حالة الشاشة المطلوبة، لكن حذف نقطة الاستئناف غير مؤكد. راجع المهمة قبل استئنافها."
+                            else "انتهت المهمة، لكن حذف نقطة الاستئناف غير مؤكد. راجع المهمة قبل استئنافها."
+                        }
+                        AgentTraceEvent.Failed(message, step = event.stepsTaken)
+                    } else event
                 }
             }
             onEvent(terminalEvent)
@@ -211,8 +327,6 @@ class AgentOrchestrator(
         // Keep launch-only and compound requests distinct.
         val whatsappOnly = Regex("""(?:[اأ]فتح|شغل|open|launch)\s+(?:ال)?(?:واتس\s*[اأ]ب|whatsapp)[.!؟]?""",
             RegexOption.IGNORE_CASE).matches(cleanGoal)
-        val searchName = Regex("""(?:[اأ]فتح\s+(?:ال)?واتس\s*[اأ]ب\s*و\s*[اإا]بحث\s+عن|open\s+whatsapp\s+and\s+search\s+for)\s+([\p{L}\p{M}]+(?: +[\p{L}\p{M}]+){0,3})""",
-            RegexOption.IGNORE_CASE).matchEntire(cleanGoal)?.groupValues?.get(1)
         var searchTapped = false
         for (step in 1..maxSteps) {
             if (isCancelled) {
@@ -225,6 +339,10 @@ class AgentOrchestrator(
             val beforeObs = observer.observe()
             if (isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
+                return
+            }
+            if (direct != null && beforeObs.packageName.isBlank()) {
+                onEvent(AgentTraceEvent.Failed("Cannot verify current foreground; no direct launch dispatched.", step = step))
                 return
             }
             val observeMs = System.currentTimeMillis() - obsStartMs
@@ -242,7 +360,7 @@ class AgentOrchestrator(
             )
 
             // 2. Plan / Reason (dequeue multi-step plan or infer with <= 2400 chars prompt)
-            onEvent(AgentTraceEvent.Thinking(step))
+            if (direct == null) onEvent(AgentTraceEvent.Thinking(step))
             if (isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
                 return
@@ -250,7 +368,7 @@ class AgentOrchestrator(
             val compactScreen = beforeObs.elements
                 .take(TreeCompressor.MAX_AGENT_ELEMENTS)
                 .joinToString(" ")
-            val prompt = PromptFormatter.buildCompactAgentPrompt(
+            val prompt = if (deterministicName != null) "" else PromptFormatter.buildCompactAgentPrompt(
                 userGoal = cleanGoal,
                 foregroundPkg = beforeObs.packageName,
                 compactScreen = compactScreen,
@@ -265,7 +383,7 @@ class AgentOrchestrator(
             val inferStartMs: Long
             val rawOutput: String
             val proposed: ActionCommand
-            if (whatsappOnly && beforeObs.packageName == "com.whatsapp" && settings.executionMode != ExecutionMode.DRY_RUN) {
+            if (direct == null && whatsappOnly && beforeObs.packageName == "com.whatsapp" && settings.executionMode != ExecutionMode.DRY_RUN) {
                 finish(AgentTraceEvent.Finished("WhatsApp", step - 1, AgentCompletionSource.APP_VISIBLE))
                 return
             }
@@ -275,7 +393,25 @@ class AgentOrchestrator(
                 pendingPlanQueue.clear()
                 queuedPlanObservation = null
             }
-            if (pendingPlanQueue.isNotEmpty()) {
+            val deterministicAdvance = deterministicName?.let { name ->
+                when (val decision = WhatsAppSearchPlanner.plan(name, deterministicPhase, beforeObs)) {
+                    is WhatsAppSearchPlanner.Decision.Advance -> decision
+                    is WhatsAppSearchPlanner.Decision.Stop -> {
+                        onEvent(AgentTraceEvent.Failed("WhatsApp search stopped: ${decision.reason}", step = step))
+                        return
+                    }
+                }
+            }
+            if (direct != null) {
+                inferStartMs = System.currentTimeMillis()
+                proposed = ActionCommand(ActionType.OPEN_ANDROID_APP, target = direct.packageName,
+                    platform = Platform.ANDROID, confidence = 1.0)
+                rawOutput = ActionJson.toJson(proposed)
+            } else if (deterministicAdvance != null) {
+                inferStartMs = System.currentTimeMillis()
+                proposed = deterministicAdvance.action
+                rawOutput = ActionJson.toJson(proposed)
+            } else if (pendingPlanQueue.isNotEmpty()) {
                 inferStartMs = System.currentTimeMillis()
                 proposed = pendingPlanQueue.removeFirst()
                 rawOutput = ActionJson.toJson(proposed)
@@ -289,7 +425,12 @@ class AgentOrchestrator(
                 val initialRaw = try {
                     decideNextJsonWithTimeout(inferenceWorker, prompt, stepTimeoutMs)
                 } catch (t: Throwable) {
-                    onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
+                    if (isCancelled) onEvent(AgentTraceEvent.Cancelled)
+                    else onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
+                    return
+                }
+                if (isCancelled) {
+                    onEvent(AgentTraceEvent.Cancelled)
                     return
                 }
                 CrashDiagnosticStore.recordEvent("AGENT_OUTPUT", "Step $step output received")
@@ -299,13 +440,20 @@ class AgentOrchestrator(
                     rawOutput = initialRaw
                     firstParsed.getOrThrow()
                 } else {
+                    // Stop may arrive while parsing a completed first result;
+                    // do not start repair after cancellation.
+                    if (isCancelled) {
+                        onEvent(AgentTraceEvent.Cancelled)
+                        return
+                    }
                     // 1 in-loop JSON repair retry before failing
                     val repairPrompt = "Fix malformed JSON and reply ONLY 1 valid ActionCommand JSON. " +
                         "Invalid output: ${initialRaw.take(240)}\n$prompt"
                     val repairedRaw = try {
                         decideNextJsonWithTimeout(inferenceWorker, repairPrompt, stepTimeoutMs)
                     } catch (t: Throwable) {
-                        onEvent(
+                        if (isCancelled) onEvent(AgentTraceEvent.Cancelled)
+                        else onEvent(
                             AgentTraceEvent.Failed(
                                 message = "Invalid action JSON at Step $step: ${firstParsed.exceptionOrNull()?.message}",
                                 rawOutput = initialRaw,
@@ -314,11 +462,16 @@ class AgentOrchestrator(
                         )
                         return
                     }
+                    if (isCancelled) {
+                        onEvent(AgentTraceEvent.Cancelled)
+                        return
+                    }
                     rawOutput = repairedRaw
                     try {
                         PromptFormatter.parsePlanOrSingleAction(repairedRaw)
                     } catch (t: Throwable) {
-                        onEvent(
+                        if (isCancelled) onEvent(AgentTraceEvent.Cancelled)
+                        else onEvent(
                             AgentTraceEvent.Failed(
                                 message = "Invalid action JSON at Step $step after repair retry: ${t.message}",
                                 rawOutput = repairedRaw,
@@ -329,6 +482,10 @@ class AgentOrchestrator(
                     }
                 }
 
+                if (isCancelled) {
+                    onEvent(AgentTraceEvent.Cancelled)
+                    return
+                }
                 proposed = when (parsed) {
                     is PlanOrAction.Action -> parsed.actionCommand
                     is PlanOrAction.Plan -> {
@@ -344,7 +501,7 @@ class AgentOrchestrator(
                 }
             }
             // Validate the proposed operation against the current screen and user intent.
-            val cmd = if (searchName == null && !whatsappOnly) proposed else {
+            val cmd = if (direct != null || deterministicAdvance != null || (searchName == null && !whatsappOnly)) proposed else {
                 pendingPlanQueue.clear()
                 val inApp = beforeObs.packageName == "com.whatsapp"
                 val launch = proposed.action in setOf(ActionType.OPEN_ANDROID_APP, ActionType.LAUNCH_APP) &&
@@ -372,7 +529,7 @@ class AgentOrchestrator(
                 }
             }
             val inferMs = System.currentTimeMillis() - inferStartMs
-            if (pendingPlanQueue.isEmpty()) {
+            if (direct == null && deterministicAdvance == null && pendingPlanQueue.isEmpty()) {
                 totalInferMs += inferMs
                 inferCount++
             }
@@ -445,19 +602,34 @@ class AgentOrchestrator(
                 return
             }
 
-            context?.let { ctx ->
+            if (direct != null && settings.executionMode != ExecutionMode.DRY_RUN &&
+                beforeObs.packageName == direct.packageName) {
+                finish(AgentTraceEvent.Finished(direct.displayName, 0, AgentCompletionSource.APP_VISIBLE))
+                return
+            }
+
+            val checkpointSaved = context?.let { ctx ->
                 workingMemory.scratchpad["last_step"] = "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""})"
                 synchronized(checkpointLock) {
-                    if (isCancelled) return@synchronized
+                    if (isCancelled) return@synchronized false
                     val checkpoint = PersistedTaskState(
                         goal = cleanGoal,
                         workingMemory = workingMemory,
                         stepHistory = stepHistory.toList(),
-                        checkpointId = java.util.UUID.randomUUID().toString()
+                        checkpointId = java.util.UUID.randomUUID().toString(),
+                        modelFree = direct != null || deterministicName != null
                     )
-                    TaskStateStore.save(ctx, checkpoint)
-                    ownedCheckpoint = checkpoint
+                    TaskStateStore.save(ctx, checkpoint).also { saved ->
+                        if (saved) ownedCheckpoint = checkpoint
+                    }
                 }
+            } ?: true
+            if (!checkpointSaved) {
+                val message = if (settings.language == "en")
+                    "Could not durably save the task checkpoint. No further action was dispatched. Review previous effects before retrying."
+                else "تعذّر حفظ نقطة الاستئناف بأمان. لم يُنفّذ إجراء إضافي. راجع الخطوات السابقة قبل المحاولة."
+                onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(message, step = step))
+                return
             }
 
             // Universal Action Fingerprint Loop-Breaker (last 3 steps across ALL actions)
@@ -472,7 +644,7 @@ class AgentOrchestrator(
                         it.currentPackage == beforeObs.packageName
                 }
 
-            if (alreadyInsideTarget) {
+            if (direct == null && alreadyInsideTarget) {
                 pendingPlanQueue.clear()
                 consecutiveRecoveryTurns++
                 if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
@@ -533,11 +705,17 @@ class AgentOrchestrator(
             }
 
             // Numeric IDs are local to the exact observation used for planning.
-            val indexedTarget = if (cmd.action == ActionType.UI_CLICK || cmd.action == ActionType.UI_TYPE) {
-                OBSERVATION_ELEMENT_ID.matchEntire(cmd.target.orEmpty().trim())
-            } else {
-                null
+            // UI_TYPE.target is the text, not the field ID. Validate the same
+            // explicit field/id argument that the Android executor will use.
+            val indexedValue = when (cmd.action) {
+                ActionType.UI_CLICK -> cmd.target
+                ActionType.UI_TYPE -> (cmd.args as? JsonObject)?.let { args ->
+                    (args["field"] as? JsonPrimitive)?.contentOrNull
+                        ?: (args["id"] as? JsonPrimitive)?.contentOrNull
+                }
+                else -> null
             }
+            val indexedTarget = indexedValue?.trim()?.let { OBSERVATION_ELEMENT_ID.matchEntire(it) }
             if (indexedTarget != null) {
                 val dispatchObs = observer.observe()
                 if (isCancelled) {
@@ -549,13 +727,20 @@ class AgentOrchestrator(
                 val isUnknownId = id == null || beforeObs.indexedTargets?.contains(id) == false
                 val isReadOnlyTarget = id != null && cmd.action == ActionType.UI_CLICK &&
                     beforeObs.clickableTargets?.contains(id) == false
-                if (screenChanged || isUnknownId || isReadOnlyTarget) {
+                val isNonEditableTarget = id != null && cmd.action == ActionType.UI_TYPE &&
+                    beforeObs.editableTargets?.contains(id) == false
+                if (screenChanged || isUnknownId || isReadOnlyTarget || isNonEditableTarget) {
+                    if (deterministicAdvance != null) {
+                        onEvent(AgentTraceEvent.Failed("Search target changed before dispatch; no stale action executed.", step = step))
+                        return
+                    }
                     pendingPlanQueue.clear()
                     consecutiveRecoveryTurns++
                     lastScreenChanged = screenChanged
                     val reason = when {
                         screenChanged -> "The screen changed before dispatch."
                         isUnknownId -> "That element ID is not in the current observation."
+                        isNonEditableTarget -> "That ID is not an editable field."
                         else -> "That ID is not a clickable element. Read visible text without tapping it."
                     }
                     recoveryDirective = "$reason Choose a fresh target from the latest UI."
@@ -568,6 +753,22 @@ class AgentOrchestrator(
                 }
             }
 
+            // Revalidate the foreground identity before deterministic launch.
+            if (direct != null || (deterministicAdvance != null && cmd.action == ActionType.OPEN_ANDROID_APP)) {
+                val fresh = observer.observe()
+                if (isCancelled) {
+                    onEvent(AgentTraceEvent.Cancelled)
+                    return
+                }
+                if (fresh.packageName.isBlank() || fresh.packageName != beforeObs.packageName ||
+                    fresh.signatureHash != beforeObs.signatureHash ||
+                    !fresh.hasSamePlanningTargets(beforeObs) ||
+                    SensitiveScreenGuard.evaluate(step, cmd, null, uiStrings = fresh.elements) != null) {
+                    onEvent(AgentTraceEvent.Failed("Foreground changed before deterministic launch dispatch.", step = step))
+                    return
+                }
+            }
+
             // 4. Act
             val actStartMs = System.currentTimeMillis()
             val execResult = executeCommand(cmd, approval)
@@ -576,6 +777,58 @@ class AgentOrchestrator(
             if (isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
                 return
+            }
+
+            if (direct != null) {
+                if (settings.executionMode == ExecutionMode.DRY_RUN &&
+                    execResult is ActionExecutionResult.Success) {
+                    finish(AgentTraceEvent.Finished(direct.displayName, step, AgentCompletionSource.LAUNCH_PREVIEW))
+                } else if (execResult is ActionExecutionResult.Success && execResult.verified &&
+                    settings.executionMode != ExecutionMode.DRY_RUN &&
+                    !execResult.detail.startsWith("DRY_RUN") &&
+                    awaitFastLaunchForeground(direct.packageName)) {
+                    finish(AgentTraceEvent.Finished(direct.displayName, step, AgentCompletionSource.APP_VISIBLE))
+                } else if (isCancelled) {
+                    onEvent(AgentTraceEvent.Cancelled)
+                } else {
+                    onEvent(AgentTraceEvent.Failed("${direct.displayName} foreground not independently verified. " +
+                        execResult.toAgentActionResult().message, step = step))
+                }
+                return
+            }
+            if (deterministicAdvance != null && deterministicName != null) {
+                if (execResult !is ActionExecutionResult.Success || !execResult.verified) {
+                    val reason = if (cmd.action == ActionType.OPEN_ANDROID_APP) {
+                        "WhatsApp search could not open the exact application: " + execResult.toAgentActionResult().message
+                    } else "WhatsApp search action could not be verified."
+                    onEvent(AgentTraceEvent.Failed(reason, step = step))
+                    return
+                }
+                if (settings.executionMode == ExecutionMode.DRY_RUN || execResult.detail.startsWith("DRY_RUN")) {
+                    finish(AgentTraceEvent.Finished("WhatsApp search preview", step, AgentCompletionSource.LAUNCH_PREVIEW))
+                    return
+                }
+                val nextPhase = deterministicAdvance.nextPhase
+                if (nextPhase == null) {
+                    // The indexed executor verifies the exact node text; a fresh
+                    // observation must still identify the same search-only field.
+                    val after = observer.observe()
+                    if (isCancelled) {
+                        onEvent(AgentTraceEvent.Cancelled)
+                        return
+                    }
+                    if (!WhatsAppSearchPlanner.queryObserved(deterministicName, cmd, beforeObs, after)) {
+                        onEvent(AgentTraceEvent.Failed("Search input or window could not be verified.", step = step))
+                        return
+                    }
+                    finish(AgentTraceEvent.Finished(deterministicName, step, AgentCompletionSource.SEARCH_ENTERED))
+                    return
+                }
+                deterministicPhase = nextPhase
+                stepHistory.add("Step $step: verified search route ${cmd.action.wireName} -> ok")
+                if (settleDelayMs > 0L) IdleWaiter.awaitSettled(
+                    maxWaitMs = settleDelayMs.coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS), isCancelled = { isCancelled })
+                continue
             }
 
             if (searchName != null) {
@@ -755,7 +1008,9 @@ class AgentOrchestrator(
     // Reuse the same visible-target comparison for queued and immediately dispatched actions.
     private fun ScreenObservation.hasSamePlanningTargets(other: ScreenObservation): Boolean =
         packageName == other.packageName && elements == other.elements &&
-            indexedTargets == other.indexedTargets && clickableTargets == other.clickableTargets
+            indexedTargets == other.indexedTargets && clickableTargets == other.clickableTargets &&
+            planningWindow == other.planningWindow && editableTargets == other.editableTargets &&
+            exactSearchFieldText == other.exactSearchFieldText
 
     private fun executeCommand(
         cmd: ActionCommand,
@@ -856,18 +1111,32 @@ class AgentOrchestrator(
         prompt: String,
         timeoutMs: Long
     ): String {
+        if (isCancelled) throw CancellationException("Agent cancelled")
         customDecider?.let { return it(prompt) }
-        val future = inferenceWorker.submit<String> { decideNextJson(prompt) }
+        val stepAborted = AtomicBoolean(false)
+        val requestCancelled = { isCancelled || stepAborted.get() }
+        val future = inferenceWorker.submit<String> {
+            // Carry this logical request's cancellation through native admission and retries.
+            if (requestCancelled()) throw CancellationException("Agent cancelled")
+            decideNextJson(prompt, requestCancelled)
+        }
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
-            llamaEngine?.cancel()
-            future.cancel(true)
+            stepAborted.set(true)
+            cancelInference()
+            future.cancel(false)
             throw IllegalStateException("Step timed out after ${timeoutMs / 1000}s")
+        } catch (interrupted: InterruptedException) {
+            stepAborted.set(true)
+            cancelInference()
+            future.cancel(false)
+            Thread.currentThread().interrupt()
+            throw interrupted
         }
     }
 
-    private fun decideNextJson(prompt: String): String {
+    private fun decideNextJson(prompt: String, requestCancelled: () -> Boolean): String {
         customDecider?.let { return it(prompt) }
 
         if (settings.inferenceSource == InferenceSource.OPENAI_COMPAT) {
@@ -903,6 +1172,15 @@ class AgentOrchestrator(
         }
 
         if (runtimeEngine != null && runtimeEngine.isLoaded()) {
+            if (runtimeEngine is LlamaCppRuntime) {
+                return runtimeEngine.generateActionJsonCancellable(
+                    systemPrompt = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT,
+                    userPrompt = prompt,
+                    grammarText = "",
+                    maxTokens = AGENT_MAX_TOKENS,
+                    isCancelled = requestCancelled
+                ).getOrThrow()
+            }
             return runtimeEngine.generateActionJson(
                 systemPrompt = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT,
                 userPrompt = prompt,
@@ -914,11 +1192,16 @@ class AgentOrchestrator(
         val engine = inferenceEngine ?: llamaEngine
             ?: throw IllegalStateException("Local GGUF engine not initialized")
         if (engine is OnDeviceLlamaEngine) {
-            return engine.inferPlanOrActionJson(
+            return engine.inferPlanOrActionJsonCancellable(
                 userQuery = prompt,
                 grammarText = "",
-                maxTokens = AGENT_MAX_TOKENS
+                maxTokens = AGENT_MAX_TOKENS,
+                isCancelled = requestCancelled
             ).getOrThrow()
+        }
+        if (engine is CactusInferenceEngine) {
+            val cmd = engine.inferActionCommandCancellable(prompt, "", AGENT_MAX_TOKENS, requestCancelled).getOrThrow()
+            return ActionJson.toJson(cmd)
         }
         val cmd = engine.inferActionCommand(
             userQuery = prompt,
@@ -1051,17 +1334,19 @@ class AgentOrchestrator(
             if (svc == null) {
                 ScreenObservation(packageName = "", elements = emptyList(), indexedTargets = emptySet())
             } else {
-                var pkg = svc.activePackageName()
-                var compressed = svc.extractCompressedUiTree()
+                var planningWindow = svc.extractCompressedPlanningWindow()
+                var pkg = planningWindow?.packageName.orEmpty()
+                var compressed = planningWindow?.elements.orEmpty()
                 if (pkg.isBlank() || compressed.isEmpty()) {
                     val polled = svc.awaitNonSelfWindowWithNodes(
                         selfPkg = svc.applicationContext.packageName,
                         timeoutMs = 2000L,
                         intervalMs = 200L
                     )
-                    pkg = polled.first
-                    compressed = svc.extractCompressedUiTree()
-                    if (compressed.isEmpty() && polled.second.isNotEmpty()) {
+                    planningWindow = svc.extractCompressedPlanningWindow()
+                    pkg = planningWindow?.packageName ?: polled.first
+                    compressed = planningWindow?.elements.orEmpty()
+                    if (compressed.isEmpty() && polled.first == pkg && polled.second.isNotEmpty()) {
                         val compact = TreeCompressor.compressForAgent(
                             nodes = polled.second.mapIndexed { idx, el ->
                                 UiNodeSnapshot(
@@ -1095,7 +1380,9 @@ class AgentOrchestrator(
                     packageName = pkg,
                     elements = compact.nodeMap.values.map { it.formatUltraCompact() },
                     indexedTargets = compact.nodeMap.keys,
-                    clickableTargets = compact.nodeMap.filterValues { it.isClickable }.keys
+                    clickableTargets = compact.nodeMap.filterValues { it.isClickable }.keys,
+                    planningWindow = planningWindow,
+                    editableTargets = compact.nodeMap.filterValues { it.isEditable }.keys
                 )
             }
         }
