@@ -142,7 +142,9 @@ class AgentOrchestrator(
     private val fastIntent: FastIntent? = null,
     private val fastLaunchForeground: () -> String = { observer.observe().packageName },
     // Prototype remains opt-in on an isolated test branch until device acceptance.
-    private val deterministicSearchEnabled: Boolean = false
+    private val deterministicSearchEnabled: Boolean = false,
+    // Explicit only for the local deterministic search-click transition.
+    private val scopedSearchSettlingFactory: (() -> SearchWindowSettling?)? = null
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -150,10 +152,28 @@ class AgentOrchestrator(
     private var isCancelled: Boolean = false
 
     private val checkpointLock = Any()
+    private var activeSearchSettling: SearchWindowSettling? = null
 
     fun cancel() {
-        synchronized(checkpointLock) { isCancelled = true }
+        val scoped = synchronized(checkpointLock) {
+            isCancelled = true
+            activeSearchSettling.also { activeSearchSettling = null }
+        }
+        runCatching { scoped?.close() }
         cancelInference()
+    }
+
+    private fun beginSearchSettling(): SearchWindowSettling? = synchronized(checkpointLock) {
+        if (isCancelled) return@synchronized null
+        activeSearchSettling ?: runCatching { scopedSearchSettlingFactory?.invoke() }.getOrNull()
+            ?.also { activeSearchSettling = it }
+    }
+
+    private fun closeSearchSettling() {
+        val scoped = synchronized(checkpointLock) {
+            activeSearchSettling.also { activeSearchSettling = null }
+        }
+        runCatching { scoped?.close() }
     }
 
     private fun cancelInference() {
@@ -178,6 +198,7 @@ class AgentOrchestrator(
         try {
             runWithWorker(cleanGoal, inferenceWorker, onEvent)
         } finally {
+            closeSearchSettling()
             // A timed-out Future can be cancelled while its native work is
             // still executing. Keep the outer Agent job (and runtime lease)
             // alive until this worker has really returned. This runs on IO.
@@ -223,6 +244,7 @@ class AgentOrchestrator(
 
         val deterministicName = WhatsAppSearchPlanner.parse(cleanGoal, deterministicSearchEnabled, resumedCheckpoint != null && !resumedCheckpoint.modelFree)
         var deterministicPhase = WhatsAppSearchPlanner.Phase.ENTER_APP
+        var scopedSearchIdentity: TaskWindowSettler.WindowKey? = null
         if (resumedCheckpoint?.modelFree == true &&
             (settings.inferenceSource != InferenceSource.OFFLINE || (direct == null && deterministicName == null))) {
             onEvent(AgentTraceEvent.Failed("Model-free checkpoint requires its local deterministic route."))
@@ -316,6 +338,15 @@ class AgentOrchestrator(
             if (isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
                 return
+            }
+            scopedSearchIdentity?.let { expected ->
+                val current = beforeObs.planningWindow
+                if (current == null || beforeObs.packageName != expected.packageName ||
+                    current.packageName != expected.packageName ||
+                    current.windowId != expected.windowId || current.orientation != expected.orientation) {
+                    onEvent(AgentTraceEvent.Failed("Search window changed before the next step.", step = step))
+                    return
+                }
             }
             if (direct != null && beforeObs.packageName.isBlank()) {
                 onEvent(AgentTraceEvent.Failed("Cannot verify current foreground; no direct launch dispatched.", step = step))
@@ -737,6 +768,24 @@ class AgentOrchestrator(
                 }
             }
 
+            // Arm only the opt-in deterministic search-click, before executing
+            // its already-authorized indexed action. Never scope a different-
+            // window launch, final type, generic/model route, or dry run.
+            val scopedClick = deterministicAdvance != null && deterministicName != null &&
+                cmd.action == ActionType.UI_CLICK && settings.executionMode != ExecutionMode.DRY_RUN &&
+                settleDelayMs > 0L && scopedSearchSettlingFactory != null
+            val scopedWait = if (scopedClick) {
+                val plannedWindow = beforeObs.planningWindow
+                val scoped = beginSearchSettling()
+                if (plannedWindow == null || scoped == null ||
+                    !scoped.arm(plannedWindow, settleDelayMs.coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS))) {
+                    onEvent(if (isCancelled) AgentTraceEvent.Cancelled else
+                        AgentTraceEvent.Failed("Search window could not be armed; no click dispatched.", step = step))
+                    return
+                }
+                scoped
+            } else null
+
             // 4. Act
             val actStartMs = System.currentTimeMillis()
             val execResult = executeCommand(cmd, approval)
@@ -792,10 +841,53 @@ class AgentOrchestrator(
                     finish(AgentTraceEvent.Finished(deterministicName, step, AgentCompletionSource.SEARCH_ENTERED))
                     return
                 }
+                if (scopedWait != null) {
+                    val settled = scopedWait.await()
+                    closeSearchSettling()
+                    if (isCancelled || Thread.currentThread().isInterrupted ||
+                        settled.state == SearchWindowSettling.State.INTERRUPTED) {
+                        onEvent(AgentTraceEvent.Cancelled)
+                        return
+                    }
+                    if (settled.state != SearchWindowSettling.State.SETTLED) {
+                        val reason = if (settled.state == SearchWindowSettling.State.TIMED_OUT)
+                            "Search screen did not settle before the timeout."
+                        else "Search window changed or became unavailable during settling."
+                        onEvent(AgentTraceEvent.Failed(reason, step = step))
+                        return
+                    }
+                    // The event is only a settling hint. Re-observe independently
+                    // and demand same identity plus a unique search-only field.
+                    // The next loop still observes again and applies all gates.
+                    val fresh = observer.observe()
+                    if (isCancelled || Thread.currentThread().isInterrupted) {
+                        onEvent(AgentTraceEvent.Cancelled)
+                        return
+                    }
+                    val beforeWindow = beforeObs.planningWindow
+                    val afterWindow = fresh.planningWindow
+                    val sameWindow = beforeWindow != null && afterWindow != null &&
+                        fresh.packageName == beforeObs.packageName &&
+                        beforeWindow.packageName == afterWindow.packageName &&
+                        beforeWindow.windowId == afterWindow.windowId &&
+                        beforeWindow.orientation == afterWindow.orientation
+                    val next = WhatsAppSearchPlanner.plan(deterministicName, nextPhase, fresh)
+                    if (!sameWindow || next !is WhatsAppSearchPlanner.Decision.Advance ||
+                        next.action.action != ActionType.UI_TYPE) {
+                        onEvent(AgentTraceEvent.Failed("Search field or window could not be verified after settling.", step = step))
+                        return
+                    }
+                    // Bind the next iteration to this verified window even if
+                    // the user changes foreground between these observations.
+                    val verifiedWindow = checkNotNull(afterWindow)
+                    scopedSearchIdentity = TaskWindowSettler.WindowKey(verifiedWindow.packageName,
+                        verifiedWindow.windowId, verifiedWindow.orientation)
+                } else if (settleDelayMs > 0L) {
+                    IdleWaiter.awaitSettled(
+                        maxWaitMs = settleDelayMs.coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS), isCancelled = { isCancelled })
+                }
                 deterministicPhase = nextPhase
                 stepHistory.add("Step $step: verified search route ${cmd.action.wireName} -> ok")
-                if (settleDelayMs > 0L) IdleWaiter.awaitSettled(
-                    maxWaitMs = settleDelayMs.coerceAtMost(IdleWaiter.DEFAULT_MAX_WAIT_MS), isCancelled = { isCancelled })
                 continue
             }
 

@@ -7,6 +7,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Base64
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
@@ -92,6 +93,20 @@ class SilentExecAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastActivityName: String = ""
 
+    private val scopedSearchEvents = ScopedSearchWindowEvents(SystemClock::uptimeMillis, ::activeSettlingWindow)
+
+    internal fun beginScopedSearchSettling(): SearchWindowSettling? = scopedSearchEvents.begin()
+
+    /** Exact active application identity only; no nodes or user content are read. */
+    private fun activeSettlingWindow(): TaskWindowSettler.WindowKey? {
+        val root = rootInActiveWindow ?: return null
+        val window = root.window ?: return null
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg.isBlank() || window.id < 0 || window.id != root.windowId ||
+            window.type != AccessibilityWindowInfo.TYPE_APPLICATION || !window.isActive) return null
+        return TaskWindowSettler.WindowKey(pkg, window.id, resources.configuration.orientation)
+    }
+
     override fun onServiceConnected() {
         runCatching {
             super.onServiceConnected()
@@ -106,6 +121,9 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
             ) {
                 lastAccessibilityEventAtMs.set(System.currentTimeMillis())
+                val kind = if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+                    TaskWindowSettler.EventKind.WINDOW_STATE else TaskWindowSettler.EventKind.WINDOW_CONTENT
+                scopedSearchEvents.offer(event.packageName?.toString(), event.windowId, event.eventTime, kind)
             }
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 val cls = event.className?.toString().orEmpty()
@@ -118,10 +136,11 @@ class SilentExecAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        // Service interrupted
+        scopedSearchEvents.disconnect()
     }
 
     override fun onDestroy() {
+        scopedSearchEvents.disconnect()
         super.onDestroy()
         instance.clear()
     }

@@ -887,7 +887,10 @@ class MainActivity : AppCompatActivity() {
             fastLaunchForeground = {
                 SilentExecAccessibilityService.get()?.verifyFastLaunchActivePackage().orEmpty()
             },
-            deterministicSearchEnabled = deterministicSearch
+            deterministicSearchEnabled = deterministicSearch,
+            scopedSearchSettlingFactory = if (deterministicSearch) {
+                { SilentExecAccessibilityService.get()?.beginScopedSearchSettling() }
+            } else null
         )
         activeEngine = engine
         overlayController.show(
