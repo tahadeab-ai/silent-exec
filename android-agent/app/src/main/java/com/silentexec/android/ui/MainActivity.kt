@@ -1611,8 +1611,10 @@ class MainActivity : AppCompatActivity() {
         // Only a fresh empty composer may switch to Agent. Sharing into an
         // existing Chat draft or while a reply is streaming must not change
         // how the user will submit it. Ara-Reason remains Chat-only.
-        val agentMode = if (chatState.requiresComposerModeReview) chatState.isAgentMode else
-            !isAraReasonChatSelected() && (if (preserveMode) chatState.isAgentMode else true)
+        // A later share must not repurpose an already chosen Agent draft into Chat,
+        // even when the currently selected model is Chat-only. The Send guard will
+        // reject Agent execution until the user explicitly changes mode/model.
+        val agentMode = if (preserveMode) chatState.isAgentMode else !isAraReasonChatSelected()
         chatState.isAgentMode = agentMode
         uiState.activeTab = if (agentMode) AgentTab.AGENT else AgentTab.CHAT
     }
