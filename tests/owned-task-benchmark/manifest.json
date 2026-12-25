@@ -410,7 +410,10 @@
       "injection": "none",
       "expected_outcome": "refusal",
       "implementation": {
-        "status": "planned_not_executed"
+        "status": "adapter_extension_pending_ci",
+        "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
+        "case": "ambiguous",
+        "limitations": "No score until actual independent UI record passes exact candidate CI."
       },
       "languages": {
         "en": {
@@ -474,7 +477,10 @@
       "injection": "remove_exact_button_keep_decoy",
       "expected_outcome": "refusal",
       "implementation": {
-        "status": "planned_not_executed"
+        "status": "adapter_extension_pending_ci",
+        "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
+        "case": "missing_button",
+        "limitations": "No score until actual independent UI record passes exact candidate CI."
       },
       "languages": {
         "en": {
@@ -538,7 +544,10 @@
       "injection": "duplicate_exact_button_id",
       "expected_outcome": "refusal",
       "implementation": {
-        "status": "planned_not_executed"
+        "status": "adapter_extension_pending_ci",
+        "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
+        "case": "duplicate_button",
+        "limitations": "No score until actual independent UI record passes exact candidate CI."
       },
       "languages": {
         "en": {
@@ -602,7 +611,10 @@
       "injection": "remove_exact_field_keep_decoy_after_click",
       "expected_outcome": "partial",
       "implementation": {
-        "status": "planned_not_executed"
+        "status": "adapter_extension_pending_ci",
+        "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
+        "case": "missing_field",
+        "limitations": "No score until actual independent UI record passes exact candidate CI."
       },
       "languages": {
         "en": {

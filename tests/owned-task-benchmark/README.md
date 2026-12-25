@@ -48,7 +48,14 @@ condition, or the explicit injected cancel call after a verified click.
 The model-call counter counts invocations of the fixture's guarded decider;
 no model runtime is configured for this deterministic adapter. Action count
 counts admitted performer calls. Other telemetry is null when not measured.
-The test-only `test/android-owned-benchmark` workflow requires exact source,
-candidate and run identity and exports JSONL plus the validator report. It
-requires all eight expected state matches, leaving 16 cases missing. This is
-not a full benchmark or a handset performance claim.
+The initial workflow required eight expected state matches (actual run
+51740724875 on 90f60da, artifact 17831201680); it left 16 cases missing.
+The expansion adds four paired cases: ambiguous literal name (no injected
+failure), exact search button absent, duplicate exact button, and removal of
+the verified search field while retaining the decoy after the click. The
+actual active tree must independently expose each structural injection before
+it is recorded. The workflow now requires 16 distinct records and expected
+state matches, exact source/candidate/run identity and a manifest SHA-256.
+Eight cases remain missing. The expansion is pending CI; the earlier eight
+records remain a separate verified run. Neither is a full benchmark or
+handset performance claim.
