@@ -94,7 +94,8 @@ import com.silentexec.android.net.GitHubReleaseClient
 import com.silentexec.android.net.ModelDownloader
 import com.silentexec.android.net.ModelReleaseItem
 import com.silentexec.android.net.localImportedModelReleases
-import com.silentexec.android.net.UpdateCheckResult
+import com.silentexec.android.net.AppUpdateStatus
+import com.silentexec.android.net.UpdateFailure
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.KvCacheQuant
 import com.silentexec.android.nlp.LiteRtLmRuntime
@@ -147,6 +148,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var executor: AndroidActionExecutor
     private val modelDownloader: ModelDownloader get() = sessionVm.modelDownloader(applicationContext)
     private lateinit var appUpdater: AppUpdater
+    private var appUpdateJob: Job? = null
+    private var appUpdateConsent: AlertDialog? = null
     private lateinit var overlayController: LiveOverlayController
     private val releaseClient = GitHubReleaseClient()
     private val sessionVm: SilentExecSessionViewModel by lazy {
@@ -378,7 +381,8 @@ class MainActivity : AppCompatActivity() {
 
         executor = AndroidActionExecutor(this)
         sessionVm.modelDownloader(applicationContext)
-        appUpdater = AppUpdater(this, releaseClient)
+        appUpdater = AppUpdater(this)
+        observeAppUpdater()
         overlayController = LiveOverlayController(this)
         voiceController = VoiceController(this, onFinalTranscript = ::acceptVoiceTranscript)
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
@@ -562,6 +566,11 @@ class MainActivity : AppCompatActivity() {
                     },
                     onCheckForUpdate = { checkForAppUpdate() },
                     onInstallUpdate = { downloadAndInstallAppUpdate() },
+                    onCancelUpdate = {
+                        if (appUpdateJob?.isCompleted == false) appUpdateJob?.cancel()
+                        else if (appUpdater.status.value is AppUpdateStatus.Ready)
+                            appUpdateJob = lifecycleScope.launch { appUpdater.discardReady() }
+                    },
                     voiceController = voiceController,
                     onReadAloud = { text -> voiceController?.speak(text) }
                 )
@@ -676,6 +685,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        appUpdateConsent?.dismiss()
+        appUpdateJob?.cancel()
         cloudAttachmentConfirmation?.dismiss()
         if (ownedActivityInitialized && sessionVm.hasRuntimeAdmission() &&
             activeInstance === this && chatState.isStreaming
@@ -1589,57 +1600,87 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun checkForAppUpdate() {
-        uiState.isCheckingUpdate = true
-        uiState.updateMessage = null
-        thread(name = "app-update-check") {
-            val res = appUpdater.checkForUpdate()
-            postOwned {
-                uiState.isCheckingUpdate = false
-                res.fold(
-                    onSuccess = { result ->
-                        when (result) {
-                            is UpdateCheckResult.UpdateAvailable -> {
-                                uiState.availableRelease = result.release
-                                uiState.updateMessage = if (uiState.isArabic) {
-                                    "تحديث متوفر: v${result.release.versionName}"
-                                } else {
-                                    "Update available: v${result.release.versionName}"
-                                }
-                            }
-                            is UpdateCheckResult.UpToDate -> {
-                                uiState.availableRelease = null
-                                uiState.updateMessage = if (uiState.isArabic) {
-                                    "أنت على أحدث إصدار (v${result.currentVersion})"
-                                } else {
-                                    "You are up to date (v${result.currentVersion})"
-                                }
-                            }
-                        }
-                    },
-                    onFailure = { e ->
-                        uiState.updateMessage = "✕ ${e.message ?: "Update check failed"}"
-                    }
-                )
+    private fun observeAppUpdater() {
+        fun render(status: AppUpdateStatus) {
+            val ar = uiState.isArabic
+            uiState.isCheckingUpdate = status == AppUpdateStatus.Checking || status == AppUpdateStatus.Verifying
+            uiState.updateDownloadProgress = (status as? AppUpdateStatus.Downloading)?.percent
+            uiState.availableRelease = (status as? AppUpdateStatus.Available)?.manifest
+            uiState.updateReady = status is AppUpdateStatus.Ready
+            uiState.updateMessage = when (status) {
+                AppUpdateStatus.Idle -> null
+                AppUpdateStatus.Checking -> if (ar) "جارٍ فحص التحديث..." else "Checking for an update..."
+                AppUpdateStatus.NoEligible -> if (ar) "لا يوجد تحديث Android مستقر مؤهل." else "No eligible stable Android update."
+                AppUpdateStatus.Current -> if (ar) "أنت على أحدث إصدار مستقر." else "You are up to date."
+                is AppUpdateStatus.Available -> (if (ar) "تحديث متوفر" else "Update available") +
+                    ": v${status.manifest.versionName} (${status.manifest.sizeBytes} bytes)"
+                is AppUpdateStatus.Downloading -> if (ar) "جارٍ تنزيل التحديث..." else "Downloading update..."
+                is AppUpdateStatus.Ready -> if (ar) "تحققنا من التحديث؛ اضغط تثبيت لفتح مثبت Android." else "Update verified. Tap Install to open the Android installer."
+                AppUpdateStatus.Verifying -> if (ar) "جارٍ التحقق من التحديث..." else "Verifying update..."
+                AppUpdateStatus.InstallerOpened -> if (ar) "فُتح مثبت Android؛ أكمل أو ألغِ التثبيت هناك." else "Android installer opened; confirm or cancel there."
+                AppUpdateStatus.Cancelled -> if (ar) "أُلغي التحديث." else "Update cancelled."
+                is AppUpdateStatus.Failed -> when (status.reason) {
+                    UpdateFailure.NETWORK -> if (ar) "تغير اتصال الشبكة؛ استخدم اتصالًا غير محدود أو وافق على البيانات." else "Network changed; use unmetered Wi-Fi or approve mobile data."
+                    UpdateFailure.CHECK -> if (ar) "تعذر التحقق من بيانات التحديث المستقر." else "Could not verify the stable update metadata."
+                    UpdateFailure.DOWNLOAD, UpdateFailure.VERIFY -> if (ar) "تعذر تنزيل التحديث أو التحقق منه. لم يُفتح المثبت." else "Update download or verification failed. Installer was not opened."
+                    else -> if (ar) "تعذر فتح مثبت Android." else "Could not open Android installer."
+                }
+            }
+        }
+        render(appUpdater.status.value)
+        lifecycleScope.launch {
+            appUpdater.status.collect { status ->
+                if (!isDestroyed && activeInstance === this@MainActivity && sessionVm.hasRuntimeAdmission()) render(status)
             }
         }
     }
 
+    private fun checkForAppUpdate() {
+        if (appUpdateJob?.isCompleted == false) return
+        appUpdateJob = lifecycleScope.launch { appUpdater.check() }
+    }
+
     private fun downloadAndInstallAppUpdate() {
-        val release = uiState.availableRelease ?: return
-        uiState.updateDownloadProgress = 0
-        thread(name = "app-update-download") {
-            val res = appUpdater.downloadAndInstallUpdate(release) { pct ->
-                postOwned { uiState.updateDownloadProgress = pct }
+        if (appUpdateJob?.isCompleted == false || appUpdateConsent?.isShowing == true) return
+        val ar = uiState.isArabic
+        if (appUpdater.status.value is AppUpdateStatus.Ready) {
+            if (!appUpdater.canRequestInstall()) {
+                Toast.makeText(this, if (ar) "اسمح بالتثبيت من هذا المصدر يدويًا في إعدادات Android، ثم اضغط تثبيت مجددًا."
+                    else "Manually allow installation from this source in Android Settings, then tap Install again.", Toast.LENGTH_LONG).show()
+                return
             }
-            postOwned {
-                uiState.updateDownloadProgress = null
-                res.fold(
-                    onSuccess = { appUpdater.installApk(it) },
-                    onFailure = { e -> uiState.updateMessage = "✕ ${e.message ?: "Download failed"}" }
-                )
+            appUpdateJob = lifecycleScope.launch {
+                val intent = appUpdater.prepareInstaller() ?: return@launch
+                if (!isDestroyed && !isFinishing && activeInstance === this@MainActivity &&
+                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                    sessionVm.hasRuntimeAdmission() && appUpdater.canRequestInstall()) {
+                    try {
+                        startActivity(intent)
+                        appUpdater.installerOpened()
+                    } catch (_: Exception) { appUpdater.installationFailed() }
+                } else appUpdater.installationFailed()
             }
+            return
         }
+        val release = (appUpdater.status.value as? AppUpdateStatus.Available)?.manifest ?: return
+        val metered = !appUpdater.isUnmetered()
+        val message = (if (ar) "حجم التنزيل: " else "Download size: ") + "${release.sizeBytes} bytes\n\n" +
+            (if (metered) (if (ar) "قد يستخدم هذا التنزيل بيانات الهاتف. هل توافق؟" else "This may use metered/mobile data. Continue?")
+            else (if (ar) "سيُنزّل التحديث فقط عبر اتصال غير محدود." else "Download on an unmetered connection only.")) +
+            if (release.changelog.isNotBlank()) "\n\n${release.changelog}" else ""
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (ar) "تأكيد تنزيل التحديث" else "Confirm update download")
+            .setMessage(message)
+            .setNegativeButton(if (ar) "إلغاء" else "Cancel", null)
+            .setPositiveButton(if (ar) "تنزيل" else "Download") { _, _ ->
+                if (appUpdateJob?.isCompleted != false && !isDestroyed && activeInstance === this &&
+                    appUpdater.status.value == AppUpdateStatus.Available(release)) {
+                    appUpdateJob = lifecycleScope.launch { appUpdater.download(release, meteredConsent = metered) }
+                }
+            }.create()
+        appUpdateConsent = dialog
+        dialog.setOnDismissListener { if (appUpdateConsent === dialog) appUpdateConsent = null }
+        dialog.show()
     }
 
     private fun openAccessibilitySettings() {
@@ -2578,6 +2619,7 @@ private fun SilentExecApp(
     onSaveBridgeConfig: () -> Unit,
     onCheckForUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onCancelUpdate: () -> Unit,
     voiceController: VoiceController? = null,
     onReadAloud: (String) -> Unit = {}
 ) {
@@ -2727,6 +2769,7 @@ private fun SilentExecApp(
                 onToggleDeveloperDebugOverlay = onToggleDeveloperDebugOverlay,
                 onCheckForUpdate = onCheckForUpdate,
                 onInstallUpdate = onInstallUpdate,
+                 onCancelUpdate = onCancelUpdate,
                 modifier = Modifier.padding(innerPadding)
             )
         }

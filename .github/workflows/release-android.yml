@@ -139,6 +139,7 @@ jobs:
             --expected-version-name "$EXPECTED_VERSION_NAME" --expected-version-code "$EXPECTED_VERSION_CODE" \
             > release_assets/android-verification.json
           (cd release_assets && sha256sum silent-exec-android-arm64.apk > SHA256SUMS.txt)
+          python3 android-agent/tools/generate_ota_manifest.py release_assets "$GITHUB_REF_NAME"
 
       - name: Create verified Android prerelease without replacing an existing release
         shell: bash
@@ -155,6 +156,6 @@ jobs:
           Source commit: $RELEASE_COMMIT
           EOF
           gh release create "$GITHUB_REF_NAME" \
-            release_assets/silent-exec-android-arm64.apk release_assets/SHA256SUMS.txt release_assets/android-verification.json \
+            release_assets/silent-exec-android-arm64.apk release_assets/SHA256SUMS.txt release_assets/android-verification.json release_assets/release.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --title "SilentExec Android $GITHUB_REF_NAME (prerelease)" --notes-file "$RUNNER_TEMP/silentexec-release-notes.md"

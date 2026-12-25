@@ -106,6 +106,7 @@ fun SettingsScreen(
     onToggleDeveloperDebugOverlay: (Boolean) -> Unit = {},
     onCheckForUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onCancelUpdate: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ar = state.isArabic
@@ -625,7 +626,7 @@ fun SettingsScreen(
                         Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         LtrTechnicalBanner(text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
                         Spacer(Modifier.weight(1f))
-                        OutlinedButton(onClick = onCheckForUpdate, enabled = !state.isCheckingUpdate) {
+                        OutlinedButton(onClick = onCheckForUpdate, enabled = !state.isCheckingUpdate && state.updateDownloadProgress == null && !state.updateReady) {
                             Text(if (ar) "فحص التحديث" else "Check Update")
                         }
                     }
@@ -637,10 +638,14 @@ fun SettingsScreen(
                         Spacer(Modifier.height(8.dp))
                         LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth())
                     }
-                    if (state.availableRelease != null && state.updateDownloadProgress == null) {
+                    if (state.isCheckingUpdate || state.updateDownloadProgress != null || state.updateReady) {
+                        OutlinedButton(onClick = onCancelUpdate) { Text(if (ar) "إلغاء التحديث" else "Cancel update") }
+                    }
+                    if ((state.availableRelease != null || state.updateReady) && !state.isCheckingUpdate && state.updateDownloadProgress == null) {
                         Spacer(Modifier.height(8.dp))
                         Button(onClick = onInstallUpdate, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (ar) "تنزيل وتثبيت التحديث" else "Download & Install Update")
+                            Text(if (state.updateReady) (if (ar) "تثبيت التحديث" else "Install Update")
+                            else (if (ar) "تنزيل التحديث" else "Download Update"))
                         }
                     }
                     Spacer(Modifier.height(6.dp))
