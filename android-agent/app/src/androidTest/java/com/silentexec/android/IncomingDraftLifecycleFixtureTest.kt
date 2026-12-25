@@ -133,11 +133,15 @@ class IncomingDraftLifecycleFixtureTest {
                 assertTrue(state.getBoolean("silentexec.initial_draft_handled"))
                 assertEquals(edited, state.getString("silentexec.composer_draft"))
                 val fresh = ViewModelProvider(store, ViewModelProvider.NewInstanceFactory())[SilentExecSessionViewModel::class.java]
-                fresh.restoreComposerOnce(state.getString("silentexec.composer_draft"))
+                assertTrue(state.containsKey("silentexec.composer_agent_mode"))
+                fresh.restoreComposerOnce(state.getString("silentexec.composer_draft"),
+                    state.getBoolean("silentexec.composer_agent_mode"), state.getBoolean("silentexec.composer_mode_review"))
                 fresh.pendingIncomingDraft.offerInitial(state.getBoolean("silentexec.initial_draft_handled")) {
                     error("The original launch payload must not be replayed")
                 }
                 assertEquals(edited, fresh.chatState.composerText)
+                assertEquals(state.getBoolean("silentexec.composer_agent_mode"), fresh.chatState.isAgentMode)
+                assertFalse(fresh.chatState.requiresComposerModeReview)
                 assertNull(fresh.pendingIncomingDraft.take())
                 fresh.restoreComposerOnce("stale")
                 assertEquals(edited, fresh.chatState.composerText)

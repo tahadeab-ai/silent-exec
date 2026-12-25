@@ -109,11 +109,15 @@ class IncomingDraftWaitingFixtureTest {
                 assertTrue(state.getBoolean("silentexec.initial_draft_handled"))
                 assertEquals(expected, state.getString("silentexec.composer_draft"))
                 val restored = ViewModelProvider(store, ViewModelProvider.NewInstanceFactory())[SilentExecSessionViewModel::class.java]
-                restored.restoreComposerOnce(state.getString("silentexec.composer_draft"))
+                assertTrue(state.containsKey("silentexec.composer_agent_mode"))
+                restored.restoreComposerOnce(state.getString("silentexec.composer_draft"),
+                    state.getBoolean("silentexec.composer_agent_mode"), state.getBoolean("silentexec.composer_mode_review"))
                 restored.pendingIncomingDraft.offerInitial(state.getBoolean("silentexec.initial_draft_handled")) {
                     error("Initial launch payload must not replay after accepted share was saved")
                 }
                 assertEquals(expected, restored.chatState.composerText)
+                assertEquals(state.getBoolean("silentexec.composer_agent_mode"), restored.chatState.isAgentMode)
+                assertFalse(restored.chatState.requiresComposerModeReview)
                 assertNull(restored.pendingIncomingDraft.take())
                 store.clear()
             }
