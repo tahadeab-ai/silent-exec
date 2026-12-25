@@ -4,13 +4,15 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.AlarmClock
-import android.provider.Settings
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.Platform
-import kotlinx.serialization.json.JsonObject
+import com.silentexec.android.core.NativeCapabilityAdmission
+import com.silentexec.android.core.NativeCapabilityAdmission.Kind
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -93,23 +95,7 @@ object NativeIntentExecutors {
         "الصور" to "com.google.android.apps.photos"
     )
 
-    private val SETTINGS_SECTION_MAP: Map<String, String> = mapOf(
-        "wifi" to Settings.ACTION_WIFI_SETTINGS,
-        "wi-fi" to Settings.ACTION_WIFI_SETTINGS,
-        "واي فاي" to Settings.ACTION_WIFI_SETTINGS,
-        "الواي فاي" to Settings.ACTION_WIFI_SETTINGS,
-        "bluetooth" to Settings.ACTION_BLUETOOTH_SETTINGS,
-        "بلوتوث" to Settings.ACTION_BLUETOOTH_SETTINGS,
-        "البلوتوث" to Settings.ACTION_BLUETOOTH_SETTINGS,
-        "display" to Settings.ACTION_DISPLAY_SETTINGS,
-        "الشاشة" to Settings.ACTION_DISPLAY_SETTINGS,
-        "sound" to Settings.ACTION_SOUND_SETTINGS,
-        "الصوت" to Settings.ACTION_SOUND_SETTINGS,
-        "battery" to Settings.ACTION_BATTERY_SAVER_SETTINGS,
-        "البطارية" to Settings.ACTION_BATTERY_SAVER_SETTINGS,
-        "location" to Settings.ACTION_LOCATION_SOURCE_SETTINGS,
-        "الموقع" to Settings.ACTION_LOCATION_SOURCE_SETTINGS
-    )
+    private val SETTINGS_SECTION_MAP = NativeCapabilityAdmission.settingsSections
 
     fun resolvePackageName(appQuery: String): String? {
         val norm = appQuery.trim().lowercase(Locale.ROOT)
@@ -164,10 +150,11 @@ object NativeIntentExecutors {
         }
 
         // 3. set_alarm: "اضبط منبه الساعة 7:30" / "set alarm 07:30"
-        val alarmRegex = Regex("""(?:اضبط\s*منبه|منبه|set\s+alarm).*?(\d{1,2})(?::(\d{2}))?""", RegexOption.IGNORE_CASE)
-        alarmRegex.find(trimmed)?.let { m ->
-            val hour = m.groupValues[1].toIntOrNull()?.coerceIn(0, 23) ?: return@let
-            val minute = m.groupValues[2].toIntOrNull()?.coerceIn(0, 59) ?: 0
+        val alarmRegex = Regex("""^(?:اضبط\s*منبه|منبه|set\s+alarm)(?:\s+(?:الساعة|الساعه|على|at|for))*\s+(\d{1,2})(?::(\d{2}))?[.!؟]?$""", RegexOption.IGNORE_CASE)
+        alarmRegex.matchEntire(trimmed)?.let { m ->
+            val hour = m.groupValues[1].toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+            val minute = if (m.groupValues[2].isEmpty()) 0
+                else m.groupValues[2].toIntOrNull()?.takeIf { it in 0..59 } ?: return null
             return ActionCommand(
                 action = ActionType.LAUNCH_APP,
                 target = String.format(Locale.US, "%02d:%02d", hour, minute),
@@ -256,41 +243,53 @@ object NativeIntentExecutors {
     }
 
     /**
-     * Executes a native intent ActionCommand if it carries an `intent_type` in `args` or is a known package launch.
-     * Returns null if standard AndroidActionExecutor handling should be used.
+     * Executes an admitted explicit native capability. An unknown/malformed
+     * capability is blocked; only absence of the reserved key returns null.
      */
     fun executeNative(context: Context?, cmd: ActionCommand): AndroidExecutionResult? {
-        val argsObj = cmd.args as? JsonObject ?: return null
-        val intentType = argsObj["intent_type"]?.jsonPrimitive?.content ?: return null
+        val native = when (val admission = NativeCapabilityAdmission.evaluate(cmd)) {
+            NativeCapabilityAdmission.Decision.NotRequested -> return null
+            is NativeCapabilityAdmission.Decision.Rejected ->
+                return AndroidExecutionResult.Blocked(cmd.action.wireName, admission.reason)
+            is NativeCapabilityAdmission.Decision.Accepted -> admission
+        }
+        val argsObj = native.args
 
         if (context == null) {
             return AndroidExecutionResult.Success(
                 action = cmd.action.wireName,
-                details = "Simulated native intent ($intentType): ${cmd.target}",
+                details = "Simulated native intent (${native.kind.wire}): ${cmd.target}",
                 targetResolved = cmd.target
             )
         }
 
-        return when (intentType) {
-            "dial_number" -> {
-                val num = argsObj["number"]?.jsonPrimitive?.content ?: cmd.target.orEmpty()
+        return when (native.kind) {
+            Kind.DIAL -> {
+                val num = argsObj.getValue("number").jsonPrimitive.content
                 val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$num")).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
                 AndroidExecutionResult.Success("launch_app", "Opened dialer for $num", num)
             }
-            "open_settings_section" -> {
-                val actionStr = argsObj["settings_action"]?.jsonPrimitive?.content ?: Settings.ACTION_SETTINGS
-                val intent = Intent(actionStr).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            Kind.SETTINGS -> {
+                val actionStr = argsObj.getValue("settings_action").jsonPrimitive.content
+                val pkg = NativeCapabilityAdmission.SETTINGS_PACKAGE
+                val intent = Intent(actionStr).setPackage(pkg)
+                val resolved = context.packageManager.resolveActivity(intent, PackageManager.MATCH_SYSTEM_ONLY)
+                    ?.activityInfo
+                if (resolved == null || resolved.packageName != pkg ||
+                    (resolved.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) == 0) {
+                    return AndroidExecutionResult.Error("toggle_setting", "Platform Settings section unavailable")
                 }
+                intent.setClassName(resolved.packageName, resolved.name)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(intent)
-                AndroidExecutionResult.Success("toggle_setting", "Opened settings: $actionStr", actionStr)
+                AndroidExecutionResult.Success("toggle_setting", "Dispatched Settings section; not independently verified", pkg)
             }
-            "set_alarm" -> {
-                val hour = argsObj["hour"]?.jsonPrimitive?.content?.toIntOrNull() ?: 7
-                val minute = argsObj["minute"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+            Kind.ALARM -> {
+                val hour = argsObj.getValue("hour").jsonPrimitive.content.toInt()
+                val minute = argsObj.getValue("minute").jsonPrimitive.content.toInt()
                 val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
                     putExtra(AlarmClock.EXTRA_HOUR, hour)
                     putExtra(AlarmClock.EXTRA_MINUTES, minute)
@@ -298,10 +297,10 @@ object NativeIntentExecutors {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
-                AndroidExecutionResult.Success("launch_app", "Set alarm for $hour:$minute", cmd.target)
+                AndroidExecutionResult.Success("launch_app", "Opened alarm setup; alarm not independently verified", cmd.target)
             }
-            "share_text" -> {
-                val text = argsObj["text"]?.jsonPrimitive?.content ?: cmd.target.orEmpty()
+            Kind.SHARE -> {
+                val text = argsObj.getValue("text").jsonPrimitive.content
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     putExtra(Intent.EXTRA_TEXT, text)
                     type = "text/plain"
@@ -312,8 +311,8 @@ object NativeIntentExecutors {
                 context.startActivity(chooser)
                 AndroidExecutionResult.Success("launch_app", "Opened share sheet", text)
             }
-            "youtube_search" -> {
-                val query = argsObj["query"]?.jsonPrimitive?.content ?: ""
+            Kind.YOUTUBE_SEARCH -> {
+                val query = argsObj.getValue("query").jsonPrimitive.content
                 val intent = Intent(Intent.ACTION_SEARCH).apply {
                     setPackage("com.google.android.youtube")
                     putExtra("query", query)
@@ -330,19 +329,18 @@ object NativeIntentExecutors {
                 }
                 AndroidExecutionResult.Success("launch_app", "Launched YouTube search for '$query'", query)
             }
-            "open_app" -> {
-                val pkg = cmd.target.orEmpty()
-                val launchIntent = context.packageManager?.getLaunchIntentForPackage(pkg)?.apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (launchIntent != null) {
+            Kind.OPEN_APP -> {
+                val pkg = checkNotNull(cmd.target)
+                val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)
+                val actualPackage = launchIntent?.component?.packageName ?: launchIntent?.`package`
+                if (launchIntent == null || actualPackage != pkg) {
+                    AndroidExecutionResult.Error("open_android_app", "Exact application unavailable")
+                } else {
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(launchIntent)
                     AndroidExecutionResult.Success("open_android_app", "Launched $pkg", pkg)
-                } else {
-                    null
                 }
             }
-            else -> null
         }
     }
 

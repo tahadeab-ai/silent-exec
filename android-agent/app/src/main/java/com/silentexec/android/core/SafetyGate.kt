@@ -48,6 +48,11 @@ object SafetyGate {
         if (cmd.action == ActionType.WAIT || cmd.action == ActionType.WEB_FETCH) {
             return SafetyDecision.Block("Action '${cmd.action.wireName}' is disabled on Android")
         }
+        // Model-supplied native args may not select a different action tier.
+        val native = NativeCapabilityAdmission.evaluate(cmd)
+        if (native is NativeCapabilityAdmission.Decision.Rejected) {
+            return SafetyDecision.Block(native.reason)
+        }
         // 1. Validate confidence bounds
         if (cmd.confidence !in 0.0..1.0) {
             return SafetyDecision.Block(
@@ -100,6 +105,13 @@ object SafetyGate {
                         )
                     }
                     SafetyDecision.AllowSilent -> Unit
+                }
+                val childNative = NativeCapabilityAdmission.evaluate(sub)
+                if (childNative is NativeCapabilityAdmission.Decision.Accepted &&
+                    childNative.kind != NativeCapabilityAdmission.Kind.OPEN_APP) {
+                    return SafetyDecision.Block(
+                        "Batch sub-action ${idx + 1}: native preparation or dispatch-only capability must be standalone"
+                    )
                 }
             }
         } else if (cmd.actions != null || cmd.batch != null) {
