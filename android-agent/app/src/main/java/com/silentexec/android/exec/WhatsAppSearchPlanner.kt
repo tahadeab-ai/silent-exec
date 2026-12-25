@@ -39,6 +39,18 @@ internal object WhatsAppSearchPlanner {
     // Distinguish an invalid literal slot from a different request entirely.
     internal fun hasRequestShape(goal: String): Boolean = request.matches(goal.trim())
 
+    // The old ordinary checkpoint grammar accepted a lone action-word
+    // surname (for example Call). This exact English single-token subset
+    // admits no compound suffix. Only an authenticated legacy Resume caller
+    // may use it; never use it for new or deterministic model-free goals.
+    private val legacySingleActionLiteral = Regex(
+        """open\s+whatsapp\s+and\s+search\s+for\s+(call|send|message|open|click|delete|search)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun parseLegacySingleLiteral(goal: String): String? =
+        legacySingleActionLiteral.matchEntire(goal.trim())?.groupValues?.get(1)
+
     internal fun isSearchButtonId(resourceId: String): Boolean = resourceId in searchButtons
     internal fun isSearchFieldId(resourceId: String): Boolean = resourceId in searchFields
 

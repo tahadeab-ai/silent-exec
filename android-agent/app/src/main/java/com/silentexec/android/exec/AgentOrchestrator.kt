@@ -237,12 +237,23 @@ class AgentOrchestrator(
         // validation as the deterministic route, rather than silently typing
         // alternatives or other ambiguous phrases rejected by that route.
         val literalSearchShape = WhatsAppSearchPlanner.hasRequestShape(cleanGoal)
+        val legacySearchResume = resumedCheckpoint?.let { !it.modelFree && it.goal == cleanGoal } == true
         val searchName = WhatsAppSearchPlanner.parse(cleanGoal, enabled = true, resumed = false)
+            ?: if (legacySearchResume && TaskStateStore.load(context) == resumedCheckpoint) {
+                // Exact current old ordinary checkpoint only. The model-assisted
+                // route below still permits only opening/search-field click/type
+                // with the literal name, never a call or message.
+                WhatsAppSearchPlanner.parseLegacySingleLiteral(cleanGoal)
+            } else null
         if (literalSearchShape && searchName == null) {
-            onEvent(AgentTraceEvent.Failed(
+            val recovery = if (legacySearchResume) {
+                if (settings.language == "en") "This saved search cannot be safely resumed. Dismiss the checkpoint, start a new task with one unambiguous name, or search manually in WhatsApp."
+                else "لا يمكن استئناف هذا البحث المحفوظ بأمان. احذف المهمة المتوقفة وابدأ باسم واضح واحد، أو ابحث يدويًا في واتساب."
+            } else {
                 if (settings.language == "en") "Specify one exact contact name to search in WhatsApp."
                 else "حدّد اسمًا واحدًا واضحًا للبحث عنه في واتساب."
-            ))
+            }
+            onEvent(AgentTraceEvent.Failed(recovery))
             return
         }
 
@@ -270,8 +281,21 @@ class AgentOrchestrator(
                 if (isCancelled) {
                     AgentTraceEvent.Cancelled
                 } else {
-                    ownedCheckpoint?.let { TaskStateStore.clearIfCurrent(context, it) }
-                    event
+                    val retired = ownedCheckpoint?.let { TaskStateStore.retireIfCurrent(context, it) } ?: true
+                    if (!retired && context != null) {
+                        // The observed effect and durable retirement are distinct.
+                        // Do not claim unqualified completion or clear a newer task.
+                        val verified = event.source == AgentCompletionSource.APP_VISIBLE ||
+                            event.source == AgentCompletionSource.SEARCH_ENTERED
+                        val message = if (settings.language == "en") {
+                            if (verified) "The requested screen state was verified, but checkpoint cleanup is uncertain. Review the task before resuming."
+                            else "The task ended, but checkpoint cleanup is uncertain. Review the task before resuming."
+                        } else {
+                            if (verified) "تم التحقق من حالة الشاشة المطلوبة، لكن حذف نقطة الاستئناف غير مؤكد. راجع المهمة قبل استئنافها."
+                            else "انتهت المهمة، لكن حذف نقطة الاستئناف غير مؤكد. راجع المهمة قبل استئنافها."
+                        }
+                        AgentTraceEvent.Failed(message, step = event.stepsTaken)
+                    } else event
                 }
             }
             onEvent(terminalEvent)
@@ -584,10 +608,10 @@ class AgentOrchestrator(
                 return
             }
 
-            context?.let { ctx ->
+            val checkpointSaved = context?.let { ctx ->
                 workingMemory.scratchpad["last_step"] = "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""})"
                 synchronized(checkpointLock) {
-                    if (isCancelled) return@synchronized
+                    if (isCancelled) return@synchronized false
                     val checkpoint = PersistedTaskState(
                         goal = cleanGoal,
                         workingMemory = workingMemory,
@@ -595,9 +619,17 @@ class AgentOrchestrator(
                         checkpointId = java.util.UUID.randomUUID().toString(),
                         modelFree = direct != null || deterministicName != null
                     )
-                    TaskStateStore.save(ctx, checkpoint)
-                    ownedCheckpoint = checkpoint
+                    TaskStateStore.save(ctx, checkpoint).also { saved ->
+                        if (saved) ownedCheckpoint = checkpoint
+                    }
                 }
+            } ?: true
+            if (!checkpointSaved) {
+                val message = if (settings.language == "en")
+                    "Could not durably save the task checkpoint. No further action was dispatched. Review previous effects before retrying."
+                else "تعذّر حفظ نقطة الاستئناف بأمان. لم يُنفّذ إجراء إضافي. راجع الخطوات السابقة قبل المحاولة."
+                onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(message, step = step))
+                return
             }
 
             // Universal Action Fingerprint Loop-Breaker (last 3 steps across ALL actions)

@@ -7,6 +7,9 @@ import com.silentexec.android.core.Platform
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.AgentWorkingMemory
+import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.exec.ActionExecutionResult
 import com.silentexec.android.exec.AgentCompletionSource
 import com.silentexec.android.exec.AgentOrchestrator
@@ -224,6 +227,87 @@ class DeterministicSearchOrchestrationTest {
             assertEquals("whatsapp:search-only", (command.args as JsonObject)["field"]?.jsonPrimitive?.content)
             assertEquals(AgentCompletionSource.SEARCH_ENTERED, (events.last() as AgentTraceEvent.Finished).source)
         }
+    }
+
+    @Test fun exactLegacySingleLiteralResumeTypesSurnameButNeverCallsOrSends() {
+        val goal = "Open WhatsApp and search for Call"
+        val checkpoint = PersistedTaskState(goal, AgentWorkingMemory(goal), checkpointId = "legacy-call")
+        try {
+            assertTrue(TaskStateStore.save(null, checkpoint))
+            val actions = mutableListOf<ActionCommand>()
+            val events = mutableListOf<AgentTraceEvent>()
+            AgentOrchestrator(
+                settings = AppSettings().apply {
+                    executionMode = ExecutionMode.INTERACTIVE
+                    inferenceSource = InferenceSource.OFFLINE
+                },
+                observer = ScreenObserver { inputState("Call") },
+                verifiedPerformer = { command, _ ->
+                    actions += command
+                    ActionExecutionResult.Success("Synthetic verified literal search", true)
+                },
+                customDecider = { ActionJson.toJson(ActionCommand(ActionType.UI_TYPE, target = "wrong model",
+                    platform = Platform.ANDROID, confidence = 1.0)) },
+                resumedCheckpoint = checkpoint,
+                settleDelayMs = 0L,
+                deterministicSearchEnabled = true
+            ).run(goal) { events += it }
+            assertEquals(1, actions.size)
+            assertEquals(ActionType.UI_TYPE, actions.single().action)
+            assertEquals("Call", actions.single().target)
+            assertEquals("whatsapp:search-only", (actions.single().args as JsonObject)["field"]?.jsonPrimitive?.content)
+            assertEquals(AgentCompletionSource.SEARCH_ENTERED, (events.last() as AgentTraceEvent.Finished).source)
+            assertNull(TaskStateStore.load(null))
+
+            for ((action, target) in listOf(ActionType.SEND_MESSAGE to "Call", ActionType.LAUNCH_APP to "tel:5550100")) {
+                assertTrue(TaskStateStore.save(null, checkpoint))
+                val rejected = mutableListOf<AgentTraceEvent>()
+                AgentOrchestrator(
+                    settings = AppSettings().apply { inferenceSource = InferenceSource.OFFLINE },
+                    observer = ScreenObserver { inputState() },
+                    verifiedPerformer = { _, _ -> error("Legacy literal cannot call or send") },
+                    customDecider = { ActionJson.toJson(ActionCommand(action, target = target,
+                        platform = Platform.ANDROID, confidence = 1.0)) },
+                    resumedCheckpoint = checkpoint,
+                    settleDelayMs = 0L
+                ).run(goal) { rejected += it }
+                assertTrue(rejected.last() is AgentTraceEvent.Failed)
+                assertTrue(rejected.none { it is AgentTraceEvent.Acted })
+            }
+        } finally { TaskStateStore.clear(null) }
+    }
+
+    @Test fun incompatibleLegacyCompoundOrStaleIdentityRequiresReviewAndFreshCallStaysBlocked() {
+        val goals = listOf("Open WhatsApp and search for Call then send",
+            "افتح واتساب وابحث عن أحمد واتصل", "Open WhatsApp and search for Call")
+        try {
+            for (goal in goals) {
+                val checkpoint = PersistedTaskState(goal, AgentWorkingMemory(goal), checkpointId = "legacy-review")
+                // Compound checkpoint is current; the single-literal one is stale.
+                val stored = if (goal.endsWith("for Call")) checkpoint.copy(checkpointId = "newer") else checkpoint
+                assertTrue(TaskStateStore.save(null, stored))
+                val events = mutableListOf<AgentTraceEvent>()
+                AgentOrchestrator(
+                    settings = AppSettings().apply { inferenceSource = InferenceSource.OFFLINE; language = "en" },
+                    observer = ScreenObserver { error("Incompatible resume must not observe") },
+                    verifiedPerformer = { _, _ -> error("Incompatible resume must not dispatch") },
+                    customDecider = { error("Incompatible resume must not call a model") },
+                    resumedCheckpoint = checkpoint,
+                    deterministicSearchEnabled = true
+                ).run(goal) { events += it }
+                assertTrue((events.last() as AgentTraceEvent.Failed).message.contains("Dismiss"))
+                assertEquals(stored, TaskStateStore.load(null))
+            }
+            val fresh = mutableListOf<AgentTraceEvent>()
+            AgentOrchestrator(
+                settings = AppSettings().apply { inferenceSource = InferenceSource.OFFLINE },
+                observer = ScreenObserver { error("Fresh ambiguous goal must not observe") },
+                customDecider = { error("Fresh ambiguous goal must not invoke a model") },
+                verifiedPerformer = { _, _ -> error("Fresh ambiguous goal must not dispatch") },
+                deterministicSearchEnabled = true
+            ).run("Open WhatsApp and search for Call") { fresh += it }
+            assertTrue(fresh.last() is AgentTraceEvent.Failed)
+        } finally { TaskStateStore.clear(null) }
     }
 
 }

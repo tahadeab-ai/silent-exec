@@ -47,16 +47,17 @@ object TaskStateStore {
     // new value in the process map. Accessed under this object's monitor.
     private var failedLocalPersistence = false
 
+    /** Only an acknowledged save is allowed to authorize the next step. */
     @Synchronized
-    fun save(context: Context?, state: PersistedTaskState) {
-        val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return
+    fun save(context: Context?, state: PersistedTaskState): Boolean {
+        val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return false
         if (context == null) {
             inMemoryFallback = encoded
-            return
+            return true
         }
-        runCatching {
+        return runCatching {
             saveEncoded(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), state.modelFree, encoded) { it.commit() }
-        }
+        }.getOrDefault(false)
     }
 
     @Synchronized
@@ -64,28 +65,34 @@ object TaskStateStore {
         prefs: SharedPreferences,
         state: PersistedTaskState,
         commitSave: (SharedPreferences.Editor) -> Boolean = { it.commit() }
-    ) {
-        val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return
-        saveEncoded(prefs, state.modelFree, encoded, commitSave)
+    ): Boolean {
+        val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return false
+        return saveEncoded(prefs, state.modelFree, encoded, commitSave)
     }
 
     // Caller owns this object's monitor. One transaction switches slots.
     private fun saveEncoded(
         prefs: SharedPreferences, modelFree: Boolean, encoded: String,
         commitSave: (SharedPreferences.Editor) -> Boolean
-    ) {
+    ): Boolean {
         // A failed save may update the process map even if disk I/O fails or
         // throws. Fence the local slot before the transaction.
         if (modelFree) failedLocalPersistence = true
-        runCatching {
+        return runCatching {
             val editor = prefs.edit()
             if (modelFree) {
                 editor.remove(KEY_ACTIVE_TASK).putString(KEY_LOCAL_TASK_V1, encoded)
             } else {
                 editor.remove(KEY_LOCAL_TASK_V1).putString(KEY_ACTIVE_TASK, encoded)
             }
-            if (commitSave(editor)) failedLocalPersistence = false
-        }
+            val slot = if (modelFree) KEY_LOCAL_TASK_V1 else KEY_ACTIVE_TASK
+            val other = if (modelFree) KEY_ACTIVE_TASK else KEY_LOCAL_TASK_V1
+            val acknowledged = commitSave(editor) && prefs.all.let { entries ->
+                entries[slot] == encoded && !entries.containsKey(other)
+            }
+            if (acknowledged) failedLocalPersistence = false
+            acknowledged
+        }.getOrDefault(false)
     }
 
     private fun decode(raw: String?): PersistedTaskState? =
@@ -140,6 +147,39 @@ object TaskStateStore {
             decode(localRaw)?.takeIf { it.modelFree }
         }.getOrNull()
     }
+
+    /**
+     * Terminal retirement is not Resume admission. The running task already
+     * owns the last acknowledged checkpoint, and may clear that exact raw slot
+     * even if Resume reads are fenced. Never migrate or clear another slot.
+     */
+    @Synchronized
+    internal fun retireIfCurrent(context: Context?, expected: PersistedTaskState): Boolean {
+        if (context == null) return clearIfCurrent(context, expected)
+        return runCatching {
+            retireFromPreferences(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), expected)
+        }.getOrDefault(false)
+    }
+
+    @Synchronized
+    internal fun retireFromPreferences(
+        prefs: SharedPreferences,
+        expected: PersistedTaskState,
+        commitClear: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): Boolean = runCatching {
+        val slot = if (expected.modelFree) KEY_LOCAL_TASK_V1 else KEY_ACTIVE_TASK
+        val other = if (expected.modelFree) KEY_ACTIVE_TASK else KEY_LOCAL_TASK_V1
+        val entries = prefs.all
+        if (entries.containsKey(other)) return false
+        val current = decode(entries[slot] as? String) ?: return false
+        if (!expected.isSameCheckpoint(current) || expected.goal != current.goal ||
+            expected.modelFree != current.modelFree) return false
+        if (expected.modelFree) failedLocalPersistence = true
+        val acknowledged = commitClear(prefs.edit().remove(slot)) &&
+            prefs.all.let { !it.containsKey(slot) && !it.containsKey(other) }
+        if (acknowledged) failedLocalPersistence = false
+        acknowledged
+    }.getOrDefault(false)
 
     /** Only remove the checkpoint the caller owns, not an intervening save. */
     @Synchronized
