@@ -1560,6 +1560,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyIncomingDraft(draft: IncomingDraft?) {
         val before = chatState.composerText
+        if (incomingDraftWouldExceedLimit(before, draft)) {
+            Toast.makeText(
+                this,
+                if (settings.language != "en") "النص المشترك كبير جدًا. تم الاحتفاظ بمسودتك؛ شارك جزءًا أصغر."
+                else "Shared text is too large. Your draft is unchanged; share a smaller part.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
         val merged = mergeIncomingDraft(before, draft) ?: return
         val preserveMode = before.isNotBlank() || chatState.pendingAttachments.isNotEmpty() ||
             chatState.isStreaming || chatState.isModelLoading || uiState.isRunning

@@ -20,6 +20,22 @@ class PendingIncomingDraftTest {
         assertNull(mergeIncomingDraft("existing", null))
     }
 
+    @Test fun externalDraftLimitRejectsRatherThanTruncatingOrReplacing() {
+        val current = "a".repeat(MAX_INCOMING_DRAFT_CHARS - 3)
+        val exact = IncomingDraft("ب", command = false)
+        val excessive = IncomingDraft("اب", command = false)
+        assertFalse(incomingDraftWouldExceedLimit(current, exact))
+        assertEquals(current + "\n\nب", mergeIncomingDraft(current, exact))
+        assertTrue(incomingDraftWouldExceedLimit(current, excessive))
+        assertNull(mergeIncomingDraft(current, excessive))
+        val oversized = IncomingDraft("x".repeat(MAX_INCOMING_DRAFT_CHARS + 1), command = false)
+        assertTrue(incomingDraftWouldExceedLimit("", oversized))
+        assertNull(mergeIncomingDraft("", oversized))
+        // A command which is already ineligible to replace text remains ignored.
+        assertFalse(incomingDraftWouldExceedLimit(current, oversized.copy(command = true)))
+        assertNull(mergeIncomingDraft(current, oversized.copy(command = true)))
+    }
+
     @Test fun firstCommandSurvivesEmptyAndLaterCommands() {
         val slot = PendingIncomingDraft()
         val first = IncomingDraft("first", command = true)
