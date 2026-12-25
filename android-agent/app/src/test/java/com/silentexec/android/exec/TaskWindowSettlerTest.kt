@@ -193,6 +193,29 @@ class TaskWindowSettlerTest {
         }
     }
 
+    @Test
+    fun preDispatchLivenessDoesNotConsumeQuietAndRejectsExpiredOrStaleLease() {
+        var now = 100L
+        val router = TaskWindowSettler { now }
+        val owner = router.beginTask()!!
+        val step = router.arm(owner, appWindow)!!
+        now = 400
+        // Quiet duration elapsed before dispatch. Liveness is an admission
+        // check, not a settlement result and must not consume the lease.
+        assertTrue(router.isLive(step))
+        now = 401
+        assertTrue(router.offer(step, appWindow, EventKind.WINDOW_CONTENT, 401))
+        assertEquals(Result.PENDING, router.inspect(step))
+        now = 1600
+        assertFalse(router.isLive(step))
+        assertEquals(Result.TIMED_OUT, router.inspect(step))
+        val replacement = router.arm(owner, appWindow)!!
+        assertFalse(router.isLive(step))
+        assertTrue(router.isLive(replacement))
+        assertTrue(router.endTask(owner))
+        assertFalse(router.isLive(replacement))
+    }
+
     @Test(timeout = 1000)
     fun ordinaryMonotonicClockCompletesConditionWaitWithoutPollingCallback() {
         val anchor = System.nanoTime()
