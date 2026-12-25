@@ -456,7 +456,7 @@ class AndroidActionExecutor(
                 return AndroidExecutionResult.Error("open_android_app", "Launch intent did not resolve to an explicit package")
             }
             if ((exactPackageOnly || FastIntentRouter.requiresExactPackage(targetNorm)) &&
-                expectedPackage != (if (exactPackageOnly) target.trim() else targetNorm)) {
+                expectedPackage != target.trim()) {
                 return AndroidExecutionResult.Error("open_android_app", "Application resolved to a different package")
             }
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

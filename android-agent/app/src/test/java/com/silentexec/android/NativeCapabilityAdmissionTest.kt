@@ -124,6 +124,12 @@ class NativeCapabilityAdmissionTest {
         assertTrue(executor.executeVerified(exact) is ActionExecutionResult.Success)
         assertFalse(allowFuzzyAppLabel("com.example.fixture", exactPackageOnly = true))
         assertFalse(allowFuzzyAppLabel("com.android.settings", exactPackageOnly = false))
+        // A syntactically valid missing package can contain the name of an
+        // installed app. This generic route must not attempt a fuzzy launch.
+        for (pkg in listOf("com.silentexec.android.debug.fixture_missing", "org.example.CustomApp",
+            "com.example.unlisted", " com.example.unlisted ")) {
+            assertFalse(allowFuzzyAppLabel(pkg, exactPackageOnly = false))
+        }
         assertTrue(allowFuzzyAppLabel("fixture", exactPackageOnly = false))
         assertBlocked(exact.copy(target = "Fixture"))
         assertBlocked(command(ActionType.OPEN_ANDROID_APP, "com.google.android.youtube", "open_app",

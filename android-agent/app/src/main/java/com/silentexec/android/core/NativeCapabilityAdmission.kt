@@ -51,6 +51,8 @@ internal object NativeCapabilityAdmission {
     private val numberPattern = Regex("""^\+?[0-9]{4,15}$""")
     private val packagePattern = Regex("""^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$""")
 
+    fun isExplicitPackageName(value: String): Boolean = packagePattern.matches(value)
+
     fun evaluate(cmd: ActionCommand): Decision {
         val args = cmd.args as? JsonObject ?: return Decision.NotRequested
         if ("intent_type" !in args) return Decision.NotRequested
@@ -86,7 +88,7 @@ internal object NativeCapabilityAdmission {
                 !value.isNullOrBlank() && target == value
             }
             Kind.YOUTUBE_SEARCH -> target == YOUTUBE_PACKAGE && !text(args, "query").isNullOrBlank()
-            Kind.OPEN_APP -> target != null && packagePattern.matches(target) &&
+            Kind.OPEN_APP -> target != null && isExplicitPackageName(target) &&
                 ("app_label" !in args || !text(args, "app_label").isNullOrBlank())
         }
         return if (valid) Decision.Accepted(kind, args)
