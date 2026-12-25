@@ -21,6 +21,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.collect
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
@@ -93,6 +95,7 @@ import com.silentexec.android.net.UpdateCheckResult
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.KvCacheQuant
 import com.silentexec.android.nlp.LiteRtLmRuntime
+import com.silentexec.android.nlp.GgufFileStamp
 import com.silentexec.android.nlp.LlamaCppRuntime
 import com.silentexec.android.nlp.ModelPromptFamily
 import com.silentexec.android.nlp.ModelRuntimeEngine
@@ -378,6 +381,7 @@ class MainActivity : AppCompatActivity() {
 
         syncStateFromSettings()
         uiState.bindSession(chatState.activeSessionId)
+        observeRetainedModelImport()
         scheduleLegacyModelMigration()
         // Lazy on-demand model loading & background pre-first-frame I/O:
         // Do NOT block main thread with disk I/O or SkillRegistry asset copy before first frame.
@@ -1473,56 +1477,64 @@ class MainActivity : AppCompatActivity() {
 
     private fun importLocalModelUri(uri: Uri) {
         if (warnIfRuntimeBusy()) return
-        val importJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            val res = runCatching<File> {
-                val resolver = contentResolver
-                var displayName = "imported_model.gguf"
-                resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) {
-                        val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) displayName = c.getString(idx) ?: displayName
+        if (!sessionVm.startModelImport(applicationContext, uri, settings.modelSelectionStamp())) {
+            val notice = if (sessionVm.isModelImportCleanupBlocked()) {
+                if (uiState.isArabic) "تعذّر حذف ملف استيراد مؤقت. أعد تشغيل التطبيق قبل المحاولة."
+                else "Temporary import cleanup is uncertain. Restart the app before retrying."
+            } else if (uiState.isArabic) "هناك استيراد قيد التنفيذ أو نتيجة تنتظر المراجعة."
+            else "A model import is still running or awaiting review."
+            Toast.makeText(this, notice, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun observeRetainedModelImport() {
+        lifecycleScope.launch {
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                sessionVm.modelImportOutcome.collect { outcome ->
+                    if (outcome == null || !ownedActivityInitialized || !sessionVm.hasRuntimeAdmission() ||
+                        activeInstance !== this@MainActivity || isDestroyed ||
+                        !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@collect
+                    val current = sessionVm.takeModelImport(outcome) ?: return@collect
+                    when (current) {
+                        is RetainedModelImport.Outcome.Installed -> {
+                            val dest = current.file
+                            val stillInstalled = GgufFileStamp.read(dest) == current.stamp
+                            val maySelect = stillInstalled && settings.modelSelectionStamp() == current.request.selection &&
+                                !sessionVm.agentModelWork.blocksRuntimeMutation(
+                                    uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork
+                                )
+                            if (maySelect) {
+                                settings.providerPreset = "LOCAL_GGUF"
+                                settings.inferenceSource = InferenceSource.OFFLINE
+                                settings.activeModelFile = dest.name
+                                uiState.inferenceSource = InferenceSource.OFFLINE
+                                uiState.activeModelFile = dest.name
+                                uiState.selectedPresetId = "LOCAL_GGUF"
+                                uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
+                            }
+                            refreshModelsList()
+                            if (maySelect) loadActiveModelIfAvailable()
+                            val notice = when {
+                                !stillInstalled -> if (uiState.isArabic) "ملف النموذج المستورد لم يعد متاحًا. راجع قائمة النماذج."
+                                    else "The imported model file is no longer available. Review Models."
+                                maySelect -> if (uiState.isArabic) "تم استيراد النموذج: ${dest.name}" else "Imported model: ${dest.name}"
+                                else -> if (uiState.isArabic) "تم استيراد ${dest.name}. اختره من قائمة النماذج."
+                                    else "Imported ${dest.name}. Select it from Models."
+                            }
+                            Toast.makeText(this@MainActivity, notice, Toast.LENGTH_SHORT).show()
+                        }
+                        is RetainedModelImport.Outcome.Failed -> {
+                            val notice = if (current.cleanupUncertain) {
+                                if (uiState.isArabic) "فشل الاستيراد وتعذّر حذف الملف المؤقت. أعد تشغيل التطبيق قبل المحاولة."
+                                else "Import failed and temporary-file cleanup is uncertain. Restart the app before retrying."
+                            } else if (uiState.isArabic) "تعذّر استيراد النموذج. تحقق من الملف أو الاسم وحاول مجددًا."
+                            else "Model import failed. Check the selected file or filename and try again."
+                            Toast.makeText(this@MainActivity, notice, Toast.LENGTH_LONG).show()
+                        }
                     }
-                }
-                val lower = displayName.lowercase(Locale.ROOT)
-                require(lower.endsWith(".gguf") || lower.endsWith(".litertlm") || lower.endsWith(".task")) {
-                    "Unsupported model file: $displayName. Select a .gguf or .litertlm file."
-                }
-                val modelsDir = ModelDownloader.resolveModelsDir(this@MainActivity)
-                val dest = File(modelsDir, File(displayName).name)
-                if (ModelCatalog.isAraReasonGguf(dest.name)) {
-                    modelDownloader.importAraReasonModel(dest.name.trim()) {
-                        checkNotNull(resolver.openInputStream(uri)) { "Unable to read selected file" }
-                    }
-                } else {
-                    resolver.openInputStream(uri)?.use { input ->
-                        dest.outputStream().use { output -> input.copyTo(output) }
-                    } ?: throw IllegalStateException("Unable to read selected file")
-                    dest
-                }
-            }
-            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                res.onSuccess { dest ->
-                    settings.providerPreset = "LOCAL_GGUF"
-                    settings.inferenceSource = InferenceSource.OFFLINE
-                    settings.activeModelFile = dest.name
-                    uiState.inferenceSource = InferenceSource.OFFLINE
-                    uiState.activeModelFile = dest.name
-                    uiState.selectedPresetId = "LOCAL_GGUF"
-                    uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
-                    refreshModelsList()
-                    loadActiveModelIfAvailable()
-                    Toast.makeText(
-                        this@MainActivity,
-                        if (uiState.isArabic) "تم استيراد النموذج: ${dest.name}" else "Imported model: ${dest.name}",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }.onFailure { err ->
-                    Toast.makeText(this@MainActivity, err.message ?: "Import failed", Toast.LENGTH_LONG).show()
                 }
             }
         }
-        if (sessionVm.agentModelWork.track(importJob)) importJob.start()
-        else importJob.cancel()
     }
 
     private fun checkForAppUpdate() {

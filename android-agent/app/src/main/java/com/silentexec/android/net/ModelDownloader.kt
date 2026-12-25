@@ -10,6 +10,7 @@ import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -346,16 +347,20 @@ class ModelDownloader(
     }
 
     /** Publish a named Ara-Reason import only after copying and checking a private staging file. */
-    fun importAraReasonModel(filename: String, openInput: () -> InputStream): File {
+    fun importAraReasonModel(filename: String, isCancelled: () -> Boolean = { false }, openInput: () -> InputStream): File {
         require(filename == File(filename).name && ModelCatalog.isAraReasonGguf(filename))
         val target = getModelFile(filename)
         val key = target.absolutePath
         check(pinnedDownloads.add(key)) { "Model write already in progress: $filename" }
         try {
+            requireModelImportActive(isCancelled)
             check(!target.exists()) { "Model already installed: $filename. Import under a different Ara-Reason filename." }
             val staged = File.createTempFile("ara-reason-import-", ".part", modelsDir)
             try {
-                openInput().use { input -> staged.outputStream().use { output -> input.copyTo(output) } }
+                cancellableModelInput(openInput(), isCancelled).use { input ->
+                    staged.outputStream().use { output -> input.copyTo(output); output.fd.sync() }
+                }
+                requireModelImportActive(isCancelled)
                 val isGguf = staged.inputStream().buffered().use { input ->
                     input.read() == 0x47 && input.read() == 0x47 && input.read() == 0x55 && input.read() == 0x46
                 }
@@ -366,10 +371,12 @@ class ModelDownloader(
                         computeSha256(staged).equals(catalog.expectedSha256, ignoreCase = true)
                     ) { "Imported file does not match the catalog size and SHA-256: $filename" }
                 }
-                check(!target.exists() && staged.renameTo(target)) { "Could not install model: $filename" }
+                requireModelImportActive(isCancelled)
+                check(!target.exists()) { "Model already installed: $filename" }
+                Files.move(staged.toPath(), target.toPath()) // Same directory, no replacement.
                 return target
             } finally {
-                staged.delete()
+                if (staged.exists() && !staged.delete()) throw ModelImportCleanupException()
             }
         } finally {
             pinnedDownloads.remove(key)
