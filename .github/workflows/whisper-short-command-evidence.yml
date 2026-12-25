@@ -1,0 +1,133 @@
+name: Whisper short-command offline CPU evidence
+on:
+  push:
+    branches: ["test/cloud-whisper-short-command-v1"]
+permissions:
+  contents: read
+concurrency:
+  group: whisper-short-command-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  short-command:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: 2eeeba56e9edd762b4b38467bab96c2517163158
+          path: whisper-src
+          persist-credentials: false
+      - name: Build the previously verified MIT CPU engine
+        shell: bash
+        run: |
+          test "$(git -C whisper-src rev-parse HEAD)" = 2eeeba56e9edd762b4b38467bab96c2517163158
+          grep -Fxq "MIT License" whisper-src/LICENSE
+          cmake -S whisper-src -B "$RUNNER_TEMP/whisper-short-build" -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DGGML_CUDA=OFF -DGGML_NATIVE=OFF
+          cmake --build "$RUNNER_TEMP/whisper-short-build" --target whisper-cli whisper-vad-speech-segments --parallel 4
+          test -x "$RUNNER_TEMP/whisper-short-build/bin/whisper-cli"
+          test -x "$RUNNER_TEMP/whisper-short-build/bin/whisper-vad-speech-segments"
+      - name: Verify pinned corpus intake, then evaluate with no reachable network
+        shell: bash
+        run: |
+          umask 077
+          workspace="$(mktemp -d "$RUNNER_TEMP/whisper-short-command.XXXXXX")"
+          trap 'rm -rf -- "$workspace"' EXIT
+          model="$workspace/models"
+          mkdir -m 700 "$model"
+          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 240 --max-filesize 250000000 \
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-small-q5_1.bin" -o "$model/ggml-small-q5_1.bin"
+          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 1000000 \
+            "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin" -o "$model/ggml-silero-v5.1.2.bin"
+          (
+            cd "$model"
+            test "$(stat -c %s ggml-small-q5_1.bin)" = 190085487
+            printf '%s  %s\n' ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb ggml-small-q5_1.bin | sha256sum -c -
+            test "$(stat -c %s ggml-silero-v5.1.2.bin)" = 885098
+            printf '%s  %s\n' 29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf ggml-silero-v5.1.2.bin | sha256sum -c -
+          )
+          PYTHONPATH="$PWD/scripts" python3 - "$workspace" <<'PY'
+          import hashlib
+          import json
+          import sys
+          import time
+          import urllib.request
+          from pathlib import Path
+          from whisper_short_command_evidence import AR_ROOT, AR_REV, AR_CSV, EN_BYTES, EN_SHA, ar_selection, git_blob_sha
+
+          class RestrictedRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  # The only permitted alternate authority is the official Google
+                  # Storage object corresponding exactly to the official EN URL.
+                  if req.full_url != EN_URL or newurl != EN_STORAGE:
+                      raise RuntimeError("Unexpected acquisition redirect")
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+          EN_URL = "https://download.tensorflow.org/data/speech_commands_test_set_v0.02.tar.gz"
+          EN_STORAGE = "https://storage.googleapis.com/download.tensorflow.org/data/speech_commands_test_set_v0.02.tar.gz"
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RestrictedRedirect())
+          root = Path(sys.argv[1])
+          ar = root / "ar-source"
+          ar.mkdir(mode=0o700)
+
+          def download(url, target, cap, expected_size=None):
+              if url not in (EN_URL, EN_STORAGE) and not url.startswith(AR_ROOT):
+                  raise RuntimeError("Unapproved data URL")
+              start = time.monotonic()
+              count = 0
+              digest = hashlib.sha256()
+              try:
+                  request = urllib.request.Request(url, headers={"User-Agent": "SilentExec-Voice-Evidence/1"})
+                  with opener.open(request, timeout=30) as response, target.open("xb") as out:
+                      while chunk := response.read(1024 * 1024):
+                          count += len(chunk)
+                          if count > cap or time.monotonic()-start > 180:
+                              raise RuntimeError("Acquisition bound")
+                          digest.update(chunk)
+                          out.write(chunk)
+                  if not count or (expected_size is not None and count != expected_size):
+                      raise RuntimeError("Wrong data size")
+                  return count, digest.hexdigest()
+              except Exception as exc:
+                  # No payload, private path, speaker identifier, URL, or headers in logs.
+                  raise RuntimeError("Bounded acquisition failed: " + type(exc).__name__) from None
+
+          for split, (expected_blob, _, _) in AR_CSV.items():
+              path = ar / (split + ".csv")
+              download(AR_ROOT + path.name, path, 400_000)
+              if git_blob_sha(path.read_bytes()) != expected_blob:
+                  raise RuntimeError("Pinned source metadata mismatch")
+          picked = ar_selection(ar)
+          if len(picked) != 21:
+              raise RuntimeError("Wrong preregistered selection count")
+          intake = []
+          for expected in picked:
+              path = expected["path"]
+              target = ar / path
+              target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+              url = AR_ROOT + path
+              size, digest = download(url, target, expected["bytes"], expected["bytes"])
+              raw = target.read_bytes()
+              if not (raw.startswith(b"RIFF") and raw[8:12] == b"WAVE"
+                      and git_blob_sha(raw) == expected["git_blob_sha1"]):
+                  raise RuntimeError("Wrong pinned WAV blob or LFS pointer")
+              intake.append({**expected, "url": url, "sha256": digest})
+          with (root / "ar-intake.private.json").open("x", encoding="utf-8") as f:
+              json.dump({"source_revision": AR_REV, "files": intake}, f, sort_keys=True)
+
+          size, digest = download(EN_URL, root / "en-test.tar.gz", EN_BYTES, EN_BYTES)
+          if size != EN_BYTES or digest != EN_SHA:
+              raise RuntimeError("Wrong official English test archive")
+          print("SHORT_COMMAND_INTAKE_VERIFIED: Arabic 21 pinned WAVs and official English test archive only")
+          PY
+          host_netns="$(readlink /proc/self/ns/net)"
+          # Same constrained unprivileged execution as the previous verified
+          # voice run. The harness checks every interface and routing table.
+          timeout 900 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            python3 scripts/whisper_short_command_evidence.py evaluate \
+              "$workspace/ar-source" "$workspace/ar-intake.private.json" "$workspace/en-test.tar.gz" "$model" \
+              "$RUNNER_TEMP/whisper-short-build/bin/whisper-vad-speech-segments" "$RUNNER_TEMP/whisper-short-build/bin/whisper-cli" \
+              "$workspace/fixtures" --host-netns "$host_netns"
