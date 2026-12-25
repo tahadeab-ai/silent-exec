@@ -26,9 +26,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA 029f6409ce5fb79df01d7c32fe2218c523f106c5"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA c648eca6e7c00c09765b44f0344b6126f84b5733"
           test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/TaskWindowSettler.kt)" = 0de0a4379350e53a2837e6b202a7018987a4a0b5
-          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/exec/TaskWindowEventFixtureTest.kt)" = 2ad6c5f16195acef740ea0ab7a99d1b5865c2f0a
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/exec/TaskWindowEventFixtureTest.kt)" = 640b21fb5988858a84799b3af3be6c362d32b792
           expected_paths="$(printf '%s\n' .github/workflows/android-task-window-event-fixture.yml android-agent/app/src/androidTest/java/com/silentexec/android/exec/TaskWindowEventFixtureTest.kt | sort)"
           test "$(git diff-tree --no-commit-id --name-only -r HEAD | sort)" = "$expected_paths"
           echo "Exact isolated fixture source verified at $GITHUB_SHA"

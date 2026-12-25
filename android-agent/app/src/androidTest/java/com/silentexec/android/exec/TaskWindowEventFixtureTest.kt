@@ -11,7 +11,9 @@ import android.util.Log
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.silentexec.android.R
@@ -104,6 +106,9 @@ class TaskWindowEventFixtureTest {
                 } && SilentExecAccessibilityService.get() != null
             }
             val svc = checkNotNull(SilentExecAccessibilityService.get())
+            check((checkNotNull(svc.serviceInfo).flags and AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS) != 0) {
+                "Bound service does not report resource IDs"
+            }
             mark("actual_app_service_bound_offline")
 
             // Match the already-passing app-owned indexed fixture: bind the
@@ -111,13 +116,14 @@ class TaskWindowEventFixtureTest {
             // synthetic child in an application-owned layout.
             lateinit var baseView: TextView
             inst.runOnMainSync {
-                baseView = TextView(launched).apply {
+                baseView = Button(launched).apply {
                     id = R.id.qa_semantic_search
                     text = "Owned synthetic fixture"
+                    contentDescription = "Owned synthetic fixture"
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                     isFocusable = true
                     isFocusableInTouchMode = true
-                    isClickable = true
+                    setOnClickListener { /* no action; this is only an owned visibility marker */ }
                 }
                 val layout = LinearLayout(launched).apply {
                     orientation = LinearLayout.VERTICAL
@@ -127,14 +133,20 @@ class TaskWindowEventFixtureTest {
                 baseView.requestFocus()
             }
             inst.waitForIdleSync()
+            inst.runOnMainSync {
+                // Notify the framework about the owned view replacement; do
+                // not route this setup event through a task (none is armed).
+                baseView.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+            }
             val lastWindowDiagnostic = AtomicReference("not_observed")
 
-            // Independently verify the active application window; no text/node
-            // traversal and no fallback to a previously active window.
+            // Independently verify the active application window; no raw UI
+            // content and no fallback to a previously active window.
             val syntheticId = ctx.resources.getResourceName(R.id.qa_semantic_search)
             fun currentWindow(requireBase: Boolean = false): TaskWindowSettler.WindowKey? {
                 var result: TaskWindowSettler.WindowKey? = null
                 inst.runOnMainSync {
+                    val orientation = launched.resources.configuration.orientation
                     val focus = launched.hasWindowFocus()
                     val attached = baseView.isAttachedToWindow
                     val root = svc.rootInActiveWindow
@@ -153,15 +165,40 @@ class TaskWindowEventFixtureTest {
                     if (!owned || !window.isActive || window.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
                         !matchingId || window.id < 0) return@runOnMainSync
                     if (requireBase) {
-                        val visible = focus && attached && root.findAccessibilityNodeInfosByViewId(syntheticId).orEmpty().any {
-                            it.isVisibleToUser && it.packageName?.toString() == ctx.packageName &&
-                                it.windowId == root.windowId
+                        // Identical direct resource-name predicate and traversal
+                        // bounds to the passing DeterministicOwnedSearchTest.
+                        // No text, description, class, bounds, or node contents
+                        // are inspected; only redacted counts are diagnostic.
+                        var visited = 0
+                        var complete = true
+                        var exactIds = 0
+                        var visibleExact = 0
+                        var suffixOnly = 0
+                        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+                            if (node == null || !complete) return
+                            if (depth > 40 || ++visited > 2000) { complete = false; return }
+                            val name = node.viewIdResourceName
+                            if (name == syntheticId) {
+                                exactIds++
+                                if (node.isVisibleToUser && node.packageName?.toString() == ctx.packageName &&
+                                    node.windowId == window.id) visibleExact++
+                            } else if (name?.substringAfterLast('/') == "qa_semantic_search") {
+                                suffixOnly++ // diagnostic only; never accept a suffix match
+                            }
+                            for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1)
                         }
-                        lastWindowDiagnostic.set("${lastWindowDiagnostic.get()} synthetic_visible=$visible")
+                        walk(root, 0)
+                        val current = svc.rootInActiveWindow
+                        val sameRoot = current != null && current.windowId == window.id &&
+                            current.packageName?.toString() == ctx.packageName &&
+                            launched.resources.configuration.orientation == orientation &&
+                            current.window?.let { it.id == window.id && it.isActive &&
+                                it.type == AccessibilityWindowInfo.TYPE_APPLICATION } == true
+                        val visible = focus && attached && complete && exactIds == 1 && visibleExact == 1 && sameRoot
+                        lastWindowDiagnostic.set("${lastWindowDiagnostic.get()} synthetic_visible=$visible visited=$visited traversal_complete=$complete exact_id_count=$exactIds visible_owned_exact_count=$visibleExact suffix_only_count=$suffixOnly same_root=$sameRoot")
                         if (!visible) return@runOnMainSync
                     }
-                    result = TaskWindowSettler.WindowKey(ctx.packageName, window.id,
-                        launched.resources.configuration.orientation)
+                    result = TaskWindowSettler.WindowKey(ctx.packageName, window.id, orientation)
                 }
                 return result
             }
