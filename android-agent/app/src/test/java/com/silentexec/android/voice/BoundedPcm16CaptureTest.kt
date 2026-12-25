@@ -144,4 +144,22 @@ class BoundedPcm16CaptureTest {
             BoundedPcm16Capture({ cleanupFailed }, { 0L }, maxSamples = 1).capture())
         assertEquals(1, cleanupFailed.closes)
     }
+
+    @Test fun unexpectedFatalReadStillClosesAndWipesScratch() {
+        var observedScratch: ShortArray? = null
+        val source = FakeSource(onRead = { out, _ ->
+            observedScratch = out
+            out[0] = 123
+            throw AssertionError("fixture fatal read")
+        })
+        val failure = try {
+            BoundedPcm16Capture({ source }, { 0L }, maxSamples = 8).capture()
+            null
+        } catch (failure: AssertionError) {
+            failure
+        }
+        assertEquals("fixture fatal read", failure?.message)
+        assertEquals(1, source.closes)
+        assertTrue(checkNotNull(observedScratch).all { it == 0.toShort() })
+    }
 }

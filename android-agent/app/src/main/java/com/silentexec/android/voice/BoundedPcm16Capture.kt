@@ -75,67 +75,66 @@ internal class BoundedPcm16Capture(
 
         val accumulated = ShortArray(maxSamples)
         val scratch = ShortArray(minOf(maxSamples, READ_SAMPLES))
-        var source: Pcm16Source? = null
-        var count = 0
-        var failure: PcmCaptureFailure? = null
-        var end = PcmCaptureEnd.STOPPED
-        val startedAt = elapsedMillis()
         try {
-            source = newSource()
-            if (state.get() == State.RUNNING) source.start()
-            while (state.get() == State.RUNNING) {
-                if (elapsedMillis() - startedAt >= maxMillis) {
-                    end = PcmCaptureEnd.TIME_LIMIT
-                    break
-                }
-                val requested = minOf(scratch.size, maxSamples - count)
-                if (requested == 0) {
-                    end = PcmCaptureEnd.BUFFER_LIMIT
-                    break
-                }
-                val actual = try {
-                    source.read(scratch, requested)
-                } catch (_: RuntimeException) {
-                    failure = PcmCaptureFailure.READ
-                    break
-                }
-                if (actual !in 0..requested) {
-                    failure = PcmCaptureFailure.READ
-                    break
-                }
-                // Cancellation may arrive while an in-flight nonblocking read
-                // returns. It never publishes that data, even on final read.
-                if (state.get() == State.CANCELLED) break
-                if (actual == 0) {
-                    idleWait()
-                    continue
-                }
-                scratch.copyInto(accumulated, count, 0, actual)
-                count += actual
-            }
-        } catch (_: InterruptedException) {
-            cancel()
-            Thread.currentThread().interrupt()
-        } catch (_: RuntimeException) {
-            failure = PcmCaptureFailure.SOURCE
-        } finally {
+            var source: Pcm16Source? = null
+            var count = 0
+            var failure: PcmCaptureFailure? = null
+            var end = PcmCaptureEnd.STOPPED
+            val startedAt = elapsedMillis()
             try {
-                source?.close()
+                source = newSource()
+                if (state.get() == State.RUNNING) source.start()
+                while (state.get() == State.RUNNING) {
+                    if (elapsedMillis() - startedAt >= maxMillis) {
+                        end = PcmCaptureEnd.TIME_LIMIT
+                        break
+                    }
+                    val requested = minOf(scratch.size, maxSamples - count)
+                    if (requested == 0) {
+                        end = PcmCaptureEnd.BUFFER_LIMIT
+                        break
+                    }
+                    val actual = try {
+                        source.read(scratch, requested)
+                    } catch (_: RuntimeException) {
+                        failure = PcmCaptureFailure.READ
+                        break
+                    }
+                    if (actual !in 0..requested) {
+                        failure = PcmCaptureFailure.READ
+                        break
+                    }
+                    // Cancellation may arrive while an in-flight nonblocking read
+                    // returns. It never publishes that data, even on final read.
+                    if (state.get() == State.CANCELLED) break
+                    if (actual == 0) {
+                        idleWait()
+                        continue
+                    }
+                    scratch.copyInto(accumulated, count, 0, actual)
+                    count += actual
+                }
+            } catch (_: InterruptedException) {
+                cancel()
+                Thread.currentThread().interrupt()
             } catch (_: RuntimeException) {
-                failure = PcmCaptureFailure.CLEANUP
+                failure = PcmCaptureFailure.SOURCE
             } finally {
-                scratch.fill(0)
+                try {
+                    source?.close()
+                } catch (_: RuntimeException) {
+                    failure = PcmCaptureFailure.CLEANUP
+                }
             }
-        }
 
-        return try {
             val outcome = when {
                 failure != null -> PcmCaptureOutcome.Failed(failure!!)
                 count == 0 -> PcmCaptureOutcome.Empty
                 else -> PcmCaptureOutcome.Completed(accumulated.copyOf(count), end)
             }
-            complete(outcome)
+            return complete(outcome)
         } finally {
+            scratch.fill(0)
             accumulated.fill(0)
         }
     }
