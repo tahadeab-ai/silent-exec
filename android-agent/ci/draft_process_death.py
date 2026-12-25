@@ -21,7 +21,14 @@ SEND = {"Send", "إرسال"}
 STOP = {"Stop", "إيقاف", "Stop agent task", "إيقاف مهمة الوكيل"}
 SERIAL = "emulator-5554"
 DUMP = "/sdcard/silentexec-process-death.xml"
-TASK = re.compile(r"\bt(\d+)\b")
+# AOSP 14 TaskFragment passes "Hist " (trailing space), and
+# ActivityRecord.dumpActivity prints label then " #" (a second space).
+# Parse the complete identity, not substring matches to another component/task.
+ACTIVITY_ID = re.compile(
+    r"ActivityRecord\{[0-9a-fA-F]+\s+u\d+\s+(?P<component>\S+)\s+t(?P<task>\d+)(?=[ \t}])"
+)
+HISTORY_HEADING = re.compile(r"^\s*\*\s+Hist\s+#\d+:\s+ActivityRecord\{")
+RESUMED_HEADING = re.compile(r"^\s*(?:topResumedActivity=|mResumedActivity[=:]|ResumedActivity:|Resumed:)\s*")
 BASE = None
 
 
@@ -66,27 +73,36 @@ def activities():
 def resumed_task(dump):
     found = set()
     for line in dump.splitlines():
-        if ("topResumedActivity" in line or "mResumedActivity" in line
-                or re.search(r"\bResumedActivity:", line)):
-            if COMPONENT in line:
-                match = TASK.search(line)
-                assert match, "Resumed app task ID absent"
-                found.add(int(match.group(1)))
+        heading = RESUMED_HEADING.match(line)
+        if not heading:
+            continue
+        identity = ACTIVITY_ID.search(line, heading.end())
+        if identity and identity.group("component") == COMPONENT:
+            found.add(int(identity.group("task")))
+        elif not identity and COMPONENT in line:
+            # Do not turn an unrecognized target heading into a false
+            # negative of the pre-kill "not resumed" predicate.
+            raise AssertionError("Target resumed ActivityRecord identity unrecognized")
     assert len(found) <= 1, "App has multiple resumed task IDs"
     return next(iter(found)) if found else None
 
 
 def task_record(dump, task):
-    # API34 dumps each ActivityRecord as '* Hist #N: ActivityRecord{... tID}'.
-    # Restrict the detail block to that record's indentation to avoid accidentally
-    # attributing another activity's saved state to the target.
+    # AOSP 14 emits "* Hist  #N: ActivityRecord{... tID}" and the
+    # dump body from r.dump with prefix + two spaces.
+    # https://github.com/aosp-mirror/platform_frameworks_base/blob/android-14.0.0_r1/services/core/java/com/android/server/wm/TaskFragment.java#L3010-L3012
+    # https://github.com/aosp-mirror/platform_frameworks_base/blob/android-14.0.0_r1/services/core/java/com/android/server/wm/ActivityRecord.java
     lines = dump.splitlines()
     matching = []
     for i, line in enumerate(lines):
-        if not re.match(r"^\s*\*\s+Hist #\d+:\s+ActivityRecord\{", line):
+        if not HISTORY_HEADING.match(line):
             continue
-        match = TASK.search(line)
-        if COMPONENT not in line or not match or int(match.group(1)) != task:
+        identity = ACTIVITY_ID.search(line)
+        if not identity:
+            if COMPONENT in line:
+                raise AssertionError("Target history ActivityRecord identity unrecognized")
+            continue
+        if identity.group("component") != COMPONENT or int(identity.group("task")) != task:
             continue
         indent = len(line) - len(line.lstrip())
         content = []
@@ -99,19 +115,44 @@ def task_record(dump, task):
     return matching[0] if matching else None
 
 
+def dump_structure(dump, task):
+    # Counts/booleans only; never print raw dump lines, IDs of other
+    # components, activity contents, Bundles, intents, or UI hierarchy.
+    headings = [line for line in dump.splitlines()
+                if HISTORY_HEADING.match(line)]
+    targets = []
+    for line in headings:
+        identity = ACTIVITY_ID.search(line)
+        if identity and identity.group("component") == COMPONENT:
+            targets.append(int(identity.group("task")) == task)
+    return {
+        "history_heading_count": len(headings),
+        "aosp_double_space_history_heading": any(
+            re.search(r"\bHist  #\d+:", line) for line in headings
+        ),
+        "target_history_component_count": len(targets),
+        "target_history_task_count": sum(targets),
+        "target_component_token_in_history_heading": any(COMPONENT in line for line in headings),
+    }
+
+
 def record_status(dump, task):
     record = task_record(dump, task)
     # API 34 ActivityRecord.dump() prints state but no legacy stopped boolean.
     # Its setSavedState() sets mHaveState iff mIcicle is non-null.
     # https://github.com/aosp-mirror/platform_frameworks_base/blob/android-14.0.0_r1/services/core/java/com/android/server/wm/ActivityRecord.java#L1187-L1191
     body = record or ""
+    # Match the top-level AOSP state and Bundle rows, not arbitrary embedded
+    # intent text or values that merely contain state-like substrings.
+    saved_row = re.search(r"^\s*(?:mHaveState|haveState)=(true|false)\s+mIcicle=(\S+)", body, re.MULTILINE)
+    state_row = re.search(r"^\s*state=(\w+)\s+delayedResume=(?:true|false)\s+finishing=(true|false)\b", body, re.MULTILINE)
     return {
         "target_resumed": resumed_task(dump) is not None,
         "target_record_found": record is not None,
-        "state_stopped": bool(re.search(r"\bstate=STOPPED\b", body)),
-        "saved_state_true": bool(re.search(r"\b(?:mHaveState|haveState)=true\b", body)),
-        "bundle_present": bool(re.search(r"\bmIcicle=Bundle\b", body)),
-        "finishing_false": bool(re.search(r"\bfinishing=false\b", body)),
+        "state_stopped": bool(state_row and state_row.group(1) == "STOPPED"),
+        "saved_state_true": bool(saved_row and saved_row.group(1) == "true"),
+        "bundle_present": bool(saved_row and re.match(r"Bundle\b", saved_row.group(2))),
+        "finishing_false": bool(state_row and state_row.group(2) == "false"),
         # Reject explicit contradictory legacy field, but API34 omits it.
         "legacy_stopped_present": bool(re.search(r"\bstopped=(?:true|false)\b", body)),
         "legacy_stopped_false": bool(re.search(r"\bstopped=false\b", body)),
@@ -148,7 +189,10 @@ def await_saved_activity(label, task, verify):
         # One bounded diagnostic with booleans only. Never log the record,
         # Bundle contents, UI hierarchy, intents, or another task's data.
         try:
-            status = record_status(activities(), task)
+            dump = activities()
+            structure = dump_structure(dump, task)
+            print("PROCESS_DEATH_DIAGNOSTIC_STRUCTURE " + json.dumps(structure, sort_keys=True), flush=True)
+            status = record_status(dump, task)
             print("PROCESS_DEATH_DIAGNOSTIC " + json.dumps(status, sort_keys=True), flush=True)
         except (AssertionError, RuntimeError, subprocess.TimeoutExpired):
             print("PROCESS_DEATH_DIAGNOSTIC target_record_unavailable=true", flush=True)
@@ -272,11 +316,55 @@ def marker(name):
     print("PROCESS_DEATH_DRAFT " + name, flush=True)
 
 
+def parser_self_test():
+    # Synthetic fixtures derived from AOSP 14 printer syntax, not device
+    # captures. The CI emulator must still independently prove actual state.
+    record = (
+        f"    * Hist  #0: ActivityRecord{{b6a39c u0 {COMPONENT} t31}}\n"
+        "      mHaveState=true mIcicle=Bundle[mParcelledData.dataSize=132]\n"
+        "      state=STOPPED delayedResume=false finishing=false\n"
+    )
+    neighbor = (
+        "    * Hist  #1: ActivityRecord{de3ab u0 example.other/.Main t31}\n"
+        "      mHaveState=true mIcicle=Bundle[mParcelledData.dataSize=132]\n"
+        "      state=STOPPED delayedResume=false finishing=false\n"
+    )
+    stopped = record_status(record + neighbor, 31)
+    assert is_saved_background(stopped) and stopped["state_stopped"]
+    assert dump_structure(record + neighbor, 31)["target_history_task_count"] == 1
+    assert not record_status(record + neighbor, 32)["target_record_found"]
+    assert not record_status(neighbor, 31)["target_record_found"]
+    assert not record_status(record.replace(COMPONENT, COMPONENT + "Alias"), 31)["target_record_found"]
+    assert not is_saved_background(record_status(record.replace("mIcicle=Bundle[mParcelledData.dataSize=132]", "mIcicle=null") + neighbor, 31))
+    assert not is_saved_background(record_status(record.replace("mHaveState=true", "mHaveState=false") + neighbor, 31))
+    assert not is_saved_background(record_status(record.replace("finishing=false", "finishing=true") + neighbor, 31))
+    assert not record_status(record.replace("state=STOPPED", "state=STOPPING") + neighbor, 31)["state_stopped"]
+    assert record_status(record + "      stopped=false\n", 31)["legacy_stopped_false"]
+    assert not is_saved_background(record_status(record + f"    Resumed: ActivityRecord{{b6a39c u0 {COMPONENT} t31}}\n", 31))
+    assert resumed_task(f"      topResumedActivity=ActivityRecord{{b6a39c u0 {COMPONENT} t31}}\n") == 31
+    assert resumed_task(f"      mResumedActivity: ActivityRecord{{b6a39c u0 {COMPONENT} t31}}\n") == 31
+    assert resumed_task(f"      Resumed: ActivityRecord{{b6a39c u0 {COMPONENT}Alias t31}}\n") is None
+    try:
+        task_record(record + record, 31)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("Duplicate target record accepted")
+    print("PROCESS_DEATH_PARSER_SELF_TEST aosp14_format_and_strict_gates_verified")
+
+
 def main():
     global BASE
     parser = argparse.ArgumentParser()
-    parser.add_argument("--adb", required=True)
-    BASE = parser.parse_args().adb
+    parser.add_argument("--adb")
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    if args.self_test:
+        parser_self_test()
+        return
+    if not args.adb:
+        parser.error("--adb is required for actual emulator verification")
+    BASE = args.adb
     assert_offline_permissions()
     assert app_pid() is None, "Fresh APK unexpectedly running before initial share"
     assert_no_persisted_submission()
