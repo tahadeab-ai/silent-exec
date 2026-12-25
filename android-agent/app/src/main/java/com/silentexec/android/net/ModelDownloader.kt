@@ -10,6 +10,7 @@ import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -371,7 +372,8 @@ class ModelDownloader(
                     ) { "Imported file does not match the catalog size and SHA-256: $filename" }
                 }
                 requireModelImportActive(isCancelled)
-                check(!target.exists() && staged.renameTo(target)) { "Could not install model: $filename" }
+                check(!target.exists()) { "Model already installed: $filename" }
+                Files.move(staged.toPath(), target.toPath()) // Same directory, no replacement.
                 return target
             } finally {
                 if (staged.exists() && !staged.delete()) throw ModelImportCleanupException()
