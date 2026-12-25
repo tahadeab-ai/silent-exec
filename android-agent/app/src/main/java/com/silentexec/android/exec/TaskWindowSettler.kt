@@ -107,6 +107,21 @@ internal class TaskWindowSettler(private val uptimeMs: () -> Long) {
         true
     }
 
+    /**
+     * Check current ownership and hard deadline without consuming the quiet
+     * interval. The executor uses this before the first dispatch (and fallback).
+     */
+    fun isLive(lease: StepLease): Boolean = synchronized(monitor) {
+        val s = step?.takeIf { it.lease === lease } ?: return@synchronized false
+        if (s.terminal != null) return@synchronized false
+        val now = readClock(s) ?: return@synchronized false
+        if (now - s.startedAt >= s.maxWaitMs) {
+            terminate(s, Result.TIMED_OUT)
+            return@synchronized false
+        }
+        true
+    }
+
     /** Nonblocking state inspection (also suitable for deterministic tests). */
     fun inspect(lease: StepLease): Result = synchronized(monitor) {
         val s = step?.takeIf { it.lease === lease } ?: return@synchronized Result.INVALIDATED

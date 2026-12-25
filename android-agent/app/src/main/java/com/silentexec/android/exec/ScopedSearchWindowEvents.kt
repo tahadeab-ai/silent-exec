@@ -10,9 +10,16 @@ interface SearchWindowSettling : AutoCloseable {
     data class Outcome(val state: State, val acceptedEvents: Int)
 
     fun arm(window: IndexedPlanningWindow, maxWaitMs: Long): Boolean
+    fun isArmed(): Boolean
     fun await(): Outcome
     override fun close()
 }
+
+/** The typed scoped execution result cannot imply success without its settling outcome. */
+data class ScopedSearchClickExecution(
+    val execution: ActionExecutionResult,
+    val settling: SearchWindowSettling.Outcome? = null
+)
 
 /** A service-instance-local, single-owner adapter; holds only identity/timing metadata. */
 internal class ScopedSearchWindowEvents(
@@ -74,6 +81,16 @@ internal class ScopedSearchWindowEvents(
                 val lease = router.arm(owner, key, quietMs, maxWaitMs) ?: return false
                 route = Route(key, lease)
                 return true
+            }
+        }
+
+        override fun isArmed(): Boolean {
+            val current = synchronized(lock) {
+                if (session !== this) null else route
+            } ?: return false
+            val active = runCatching(readActive).getOrNull()
+            return synchronized(lock) {
+                session === this && route === current && active == current.key && router.isLive(current.lease)
             }
         }
 

@@ -144,7 +144,8 @@ class AgentOrchestrator(
     // Prototype remains opt-in on an isolated test branch until device acceptance.
     private val deterministicSearchEnabled: Boolean = false,
     // Explicit only for the local deterministic search-click transition.
-    private val scopedSearchSettlingFactory: (() -> SearchWindowSettling?)? = null
+    private val scopedSearchSettlingFactory: (() -> SearchWindowSettling?)? = null,
+    private val scopedSearchClickPerformer: ((ActionCommand, ExecutionMode, Boolean, SearchWindowSettling, () -> Boolean) -> ScopedSearchClickExecution)? = null
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -775,6 +776,10 @@ class AgentOrchestrator(
                 cmd.action == ActionType.UI_CLICK && settings.executionMode != ExecutionMode.DRY_RUN &&
                 settleDelayMs > 0L && scopedSearchSettlingFactory != null
             val scopedWait = if (scopedClick) {
+                if (scopedSearchClickPerformer == null) {
+                    onEvent(AgentTraceEvent.Failed("Scoped search executor unavailable; no click dispatched.", step = step))
+                    return
+                }
                 val plannedWindow = beforeObs.planningWindow
                 val scoped = beginSearchSettling()
                 if (plannedWindow == null || scoped == null ||
@@ -788,10 +793,18 @@ class AgentOrchestrator(
 
             // 4. Act
             val actStartMs = System.currentTimeMillis()
-            val execResult = executeCommand(cmd, approval)
+            val scopedExecution = if (scopedWait != null) executeScopedSearchCommand(cmd, approval, scopedWait) else null
+            if (scopedWait != null) closeSearchSettling()
+            val execResult = if (scopedExecution != null) {
+                if (scopedExecution.execution is ActionExecutionResult.Success &&
+                    scopedExecution.settling?.state != SearchWindowSettling.State.SETTLED) {
+                    ActionExecutionResult.VerificationFailed("Scoped search click missing a verified settle result.")
+                } else scopedExecution.execution
+            } else executeCommand(cmd, approval)
             val actMs = System.currentTimeMillis() - actStartMs
             onEvent(AgentTraceEvent.Acted(step, cmd, execResult.toAgentActionResult()))
-            if (isCancelled) {
+            if (isCancelled || (scopedExecution != null && (Thread.currentThread().isInterrupted ||
+                    scopedExecution.settling?.state == SearchWindowSettling.State.INTERRUPTED))) {
                 onEvent(AgentTraceEvent.Cancelled)
                 return
             }
@@ -817,6 +830,8 @@ class AgentOrchestrator(
                 if (execResult !is ActionExecutionResult.Success || !execResult.verified) {
                     val reason = if (cmd.action == ActionType.OPEN_ANDROID_APP) {
                         "WhatsApp search could not open the exact application: " + execResult.toAgentActionResult().message
+                    } else if (scopedExecution != null) {
+                        "WhatsApp search action could not be verified: " + execResult.toAgentActionResult().message
                     } else "WhatsApp search action could not be verified."
                     onEvent(AgentTraceEvent.Failed(reason, step = step))
                     return
@@ -842,18 +857,10 @@ class AgentOrchestrator(
                     return
                 }
                 if (scopedWait != null) {
-                    val settled = scopedWait.await()
-                    closeSearchSettling()
-                    if (isCancelled || Thread.currentThread().isInterrupted ||
-                        settled.state == SearchWindowSettling.State.INTERRUPTED) {
-                        onEvent(AgentTraceEvent.Cancelled)
-                        return
-                    }
-                    if (settled.state != SearchWindowSettling.State.SETTLED) {
-                        val reason = if (settled.state == SearchWindowSettling.State.TIMED_OUT)
-                            "Search screen did not settle before the timeout."
-                        else "Search window changed or became unavailable during settling."
-                        onEvent(AgentTraceEvent.Failed(reason, step = step))
+                    // The executor already waited exactly once and verified
+                    // actual before/after change. Never await the same lease twice.
+                    if (scopedExecution?.settling?.state != SearchWindowSettling.State.SETTLED) {
+                        onEvent(AgentTraceEvent.Failed("Scoped search click did not settle.", step = step))
                         return
                     }
                     // The event is only a settling hint. Re-observe independently
@@ -1072,19 +1079,42 @@ class AgentOrchestrator(
             planningWindow == other.planningWindow && editableTargets == other.editableTargets &&
             exactSearchFieldText == other.exactSearchFieldText
 
+    private fun commandBlockReason(cmd: ActionCommand, mode: ExecutionMode, explicitlyApproved: Boolean): String? {
+        if (isCancelled) return "Task cancelled"
+        val decision = SafetyGate.evaluate(cmd)
+        if (decision is SafetyDecision.Block) return decision.reason
+        if (mode != ExecutionMode.DRY_RUN && !explicitlyApproved &&
+            (decision is SafetyDecision.RequireConfirm || hasSensitiveUiTarget(cmd))) {
+            return "Explicit confirmation required"
+        }
+        return null
+    }
+
+    private fun executeScopedSearchCommand(
+        cmd: ActionCommand,
+        approval: StepApproval,
+        scoped: SearchWindowSettling
+    ): ScopedSearchClickExecution {
+        val mode = settings.executionMode
+        val explicitlyApproved = approval == StepApproval.APPROVED && mode != ExecutionMode.DRY_RUN
+        commandBlockReason(cmd, mode, explicitlyApproved)?.let {
+            return ScopedSearchClickExecution(ActionExecutionResult.Blocked(it))
+        }
+        if (mode == ExecutionMode.DRY_RUN || cmd.action != ActionType.UI_CLICK) {
+            return ScopedSearchClickExecution(ActionExecutionResult.Blocked("Invalid scoped search execution route"))
+        }
+        val performer = scopedSearchClickPerformer
+            ?: return ScopedSearchClickExecution(ActionExecutionResult.Blocked("Scoped search executor unavailable"))
+        return performer(cmd, mode, explicitlyApproved, scoped) { isCancelled || Thread.currentThread().isInterrupted }
+    }
+
     private fun executeCommand(
         cmd: ActionCommand,
         approval: StepApproval = StepApproval.NOT_REQUIRED
     ): ActionExecutionResult {
-        if (isCancelled) return ActionExecutionResult.Blocked("Task cancelled")
         val mode = settings.executionMode
-        val decision = SafetyGate.evaluate(cmd)
-        if (decision is SafetyDecision.Block) return ActionExecutionResult.Blocked(decision.reason)
         val explicitlyApproved = approval == StepApproval.APPROVED && mode != ExecutionMode.DRY_RUN
-        if (mode != ExecutionMode.DRY_RUN && !explicitlyApproved &&
-            (decision is SafetyDecision.RequireConfirm || hasSensitiveUiTarget(cmd))) {
-            return ActionExecutionResult.Blocked("Explicit confirmation required")
-        }
+        commandBlockReason(cmd, mode, explicitlyApproved)?.let { return ActionExecutionResult.Blocked(it) }
         approvalAwarePerformer?.let { return it(cmd, mode, explicitlyApproved) }
         verifiedPerformer?.let { return it(cmd, mode) }
         val legacy = performer?.perform(cmd, mode)

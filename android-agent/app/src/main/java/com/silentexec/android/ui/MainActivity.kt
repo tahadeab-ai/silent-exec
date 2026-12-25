@@ -890,6 +890,13 @@ class MainActivity : AppCompatActivity() {
             deterministicSearchEnabled = deterministicSearch,
             scopedSearchSettlingFactory = if (deterministicSearch) {
                 { SilentExecAccessibilityService.get()?.beginScopedSearchSettling() }
+            } else null,
+            scopedSearchClickPerformer = if (deterministicSearch) {
+                { cmd, mode, explicitlyApproved, scoped, cancelled ->
+                    executor.executeScopedSearchClickVerified(cmd,
+                        confirmed = (mode == ExecutionMode.SILENT && explicitlyApproved),
+                        scoped = scoped, isCancelled = cancelled)
+                }
             } else null
         )
         activeEngine = engine

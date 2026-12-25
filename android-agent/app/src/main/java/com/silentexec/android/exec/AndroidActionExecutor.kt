@@ -15,6 +15,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.MemoryStore
+import com.silentexec.android.core.Platform
 import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
 import kotlinx.serialization.json.JsonElement
@@ -135,17 +136,17 @@ class AndroidActionExecutor(
         }
     }
 
+    private fun verifiedPolicyFailure(cmd: ActionCommand, confirmed: Boolean): ActionExecutionResult.Blocked? =
+        when (val decision = SafetyGate.evaluate(cmd)) {
+            is SafetyDecision.Block -> ActionExecutionResult.Blocked(decision.reason)
+            is SafetyDecision.RequireConfirm -> if (!confirmed)
+                ActionExecutionResult.Blocked("Confirmation required: ${decision.reason}") else null
+            is SafetyDecision.AllowSilent -> null
+        }
+
     fun executeVerified(cmd: ActionCommand, confirmed: Boolean = false): ActionExecutionResult {
         val actionName = cmd.action.wireName
-        when (val decision = SafetyGate.evaluate(cmd)) {
-            is SafetyDecision.Block -> return ActionExecutionResult.Blocked(decision.reason)
-            is SafetyDecision.RequireConfirm -> {
-                if (!confirmed) {
-                    return ActionExecutionResult.Blocked("Confirmation required: ${decision.reason}")
-                }
-            }
-            is SafetyDecision.AllowSilent -> Unit
-        }
+        verifiedPolicyFailure(cmd, confirmed)?.let { return it }
 
         return try {
             when (cmd.action) {
@@ -166,6 +167,30 @@ class AndroidActionExecutor(
             }
         } catch (e: Exception) {
             ActionExecutionResult.ExecutionFailed(e.message ?: "Unknown execution error in $actionName")
+        }
+    }
+
+    /**
+     * Only the explicitly armed deterministic search click uses this port.
+     * Keep the same execution policy, dispatch and change verification; the
+     * scoped condition wait replaces (never supplements) the legacy wait.
+     */
+    internal fun executeScopedSearchClickVerified(
+        cmd: ActionCommand,
+        confirmed: Boolean,
+        scoped: SearchWindowSettling,
+        isCancelled: () -> Boolean
+    ): ScopedSearchClickExecution {
+        verifiedPolicyFailure(cmd, confirmed)?.let { return ScopedSearchClickExecution(it) }
+        val target = cmd.target.orEmpty()
+        if (cmd.action != ActionType.UI_CLICK || cmd.platform != Platform.ANDROID ||
+            !target.matches(Regex("#[1-9][0-9]*")) || target.drop(1).toIntOrNull() == null) {
+            return ScopedSearchClickExecution(ActionExecutionResult.Blocked("Scoped search requires an indexed click"))
+        }
+        return try {
+            handleClickVerified(target, scoped, isCancelled)
+        } catch (e: Exception) {
+            ScopedSearchClickExecution(ActionExecutionResult.ExecutionFailed(e.message ?: "Scoped search click failed"))
         }
     }
 
@@ -835,22 +860,38 @@ class AndroidActionExecutor(
         }
     }
 
-    private fun handleUiClickVerified(target: String): ActionExecutionResult {
+    private fun handleUiClickVerified(target: String): ActionExecutionResult =
+        handleClickVerified(target, scoped = null, isCancelled = { false }).execution
+
+    private fun handleClickVerified(
+        target: String,
+        scoped: SearchWindowSettling?,
+        isCancelled: () -> Boolean
+    ): ScopedSearchClickExecution {
+        fun cancelled() = scoped != null && (isCancelled() || Thread.currentThread().isInterrupted)
+        fun cannotDispatch() = scoped != null && (cancelled() || !scoped.isArmed())
+        fun blocked() = ScopedSearchClickExecution(ActionExecutionResult.Blocked(
+            if (cancelled()) "Task cancelled" else "Scoped search window no longer armed; no further click dispatched"))
+        if (cannotDispatch()) return blocked()
         val driver = uiDriverProvider()
-            ?: return ActionExecutionResult.ExecutionFailed("Accessibility service not connected for ui_click('$target')")
+            ?: return ScopedSearchClickExecution(ActionExecutionResult.ExecutionFailed("Accessibility service not connected for ui_click('$target')"))
         val beforeHash = driver.computeScreenSignature()
         val beforePkg = driver.activePackageName()
         val clickStartMs = System.currentTimeMillis()
 
-        // Ordered click strategy: ACTION_CLICK on clickable node -> dispatchGesture coordinate tap -> Shizuku
+        // Preserve the ordered dispatch strategy. Abort a scoped fallback if
+        // Stop or loss of ownership occurs after an unsuccessful prior attempt.
+        if (cannotDispatch()) return blocked()
         val nodeOutcome = driver.performNodeClick(target)
         val outcome: UiClickOutcome = if (nodeOutcome is UiClickOutcome.Dispatched) {
             nodeOutcome
         } else {
+            if (cannotDispatch()) return blocked()
             val gestureOutcome = driver.performGestureTap(target)
             if (gestureOutcome is UiClickOutcome.Dispatched) {
                 gestureOutcome
             } else {
+                if (cannotDispatch()) return blocked()
                 val shizukuOutcome = driver.performShizukuTap(target)
                 if (shizukuOutcome is UiClickOutcome.Dispatched) {
                     shizukuOutcome
@@ -859,33 +900,53 @@ class AndroidActionExecutor(
                     if (nonNull.isNotEmpty()) {
                         nonNull.firstOrNull { it is UiClickOutcome.Failed } ?: nonNull.first()
                     } else {
+                        if (cannotDispatch()) return blocked()
                         driver.performUiClickVerified(target)
                     }
                 }
             }
         }
 
+        if (cancelled()) return blocked()
         return when (outcome) {
-            is UiClickOutcome.TargetNotFound -> ActionExecutionResult.TargetNotFound(outcome.target)
-            is UiClickOutcome.Failed -> ActionExecutionResult.ExecutionFailed(outcome.reason)
+            is UiClickOutcome.TargetNotFound -> ScopedSearchClickExecution(ActionExecutionResult.TargetNotFound(outcome.target))
+            is UiClickOutcome.Failed -> ScopedSearchClickExecution(ActionExecutionResult.ExecutionFailed(outcome.reason))
             is UiClickOutcome.Dispatched -> {
-                driver.awaitSettled(maxWaitMs = 1500L)
-                val elapsedMs = System.currentTimeMillis() - clickStartMs
-                if (elapsedMs < 300L) {
-                    runCatching { Thread.sleep(300L - elapsedMs) }
+                val settlement = if (scoped != null) {
+                    val result = scoped.await()
+                    if (cancelled() || result.state == SearchWindowSettling.State.INTERRUPTED) {
+                        return ScopedSearchClickExecution(ActionExecutionResult.Blocked("Task cancelled"), result)
+                    }
+                    if (result.state != SearchWindowSettling.State.SETTLED) {
+                        val reason = if (result.state == SearchWindowSettling.State.TIMED_OUT)
+                            "Search screen did not settle before the timeout."
+                        else "Search window changed or became unavailable during settling."
+                        return ScopedSearchClickExecution(ActionExecutionResult.VerificationFailed(reason), result)
+                    }
+                    // The scoped quiet/hard deadline and actual change check
+                    // replace the legacy wait + 300-ms wall-clock heuristic.
+                    result
+                } else {
+                    driver.awaitSettled(maxWaitMs = 1500L)
+                    val elapsedMs = System.currentTimeMillis() - clickStartMs
+                    if (elapsedMs < 300L) {
+                        runCatching { Thread.sleep(300L - elapsedMs) }
+                    }
+                    null
                 }
+                if (cancelled()) return ScopedSearchClickExecution(ActionExecutionResult.Blocked("Task cancelled"), settlement)
                 val afterHash = driver.computeScreenSignature()
                 val afterPkg = driver.activePackageName()
-                val changed = outcome.stateToggled ||
-                    afterHash != beforeHash ||
-                    afterPkg != beforePkg
-                if (changed) {
+                if (cancelled()) return ScopedSearchClickExecution(ActionExecutionResult.Blocked("Task cancelled"), settlement)
+                val changed = outcome.stateToggled || afterHash != beforeHash || afterPkg != beforePkg
+                val execution = if (changed) {
                     ActionExecutionResult.Success(outcome.detail, verified = true)
                 } else {
                     ActionExecutionResult.VerificationFailed(
                         "Click on '$target' dispatched but screen hash, package, and state remained unchanged"
                     )
                 }
+                ScopedSearchClickExecution(execution, settlement)
             }
         }
     }
