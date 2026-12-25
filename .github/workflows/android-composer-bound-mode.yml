@@ -2,7 +2,7 @@ name: Bounded composer and saved mode emulator
 
 on:
   push:
-    branches: [test/android-composer-bound-mode]
+    branches: [test/android-composer-navigation]
 
 permissions:
   contents: read
@@ -139,7 +139,7 @@ jobs:
           adb shell pm clear "$app" | grep -Fx Success
           adb logcat -c
           report="$RUNNER_TEMP/composer-bound-mode.txt"
-          if ! timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+          if ! timeout 300 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
             -e composerBoundedModeFixture true \
             -e class 'com.silentexec.android.ComposerBoundedModeFixtureTest#actualComposerRejectsOversizeAndRestoresExplicitRoutingMode' \
             "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"; then
@@ -159,7 +159,10 @@ jobs:
               "actual_agent_bundle_fresh_and_retained_mode_no_execution",
               "actual_chat_only_share_preserves_agent_draft_mode",
               "actual_chat_only_block_retains_agent_draft_and_mode",
+              "actual_settings_navigation_retains_distinct_agent_mode",
               "actual_chat_bundle_fresh_and_retained_mode_no_execution",
+              "actual_agent_navigation_retains_distinct_chat_mode",
+              "actual_legacy_oversize_checkpoint_exact_identity_no_dispatch",
               "legacy_review_saved_send_disabled_explicit_choice_no_execution",
           ]
           assert actual == expected, actual

@@ -1,6 +1,8 @@
 package com.silentexec.android.ui
 
 import com.silentexec.android.ui.screens.submitAgentComposerDraft
+import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.AgentWorkingMemory
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -45,5 +47,23 @@ class ComposerAdmissionTest {
         assertFalse(state.requiresComposerModeReview)
         assertFalse(state.isAgentMode)
         assertEquals("legacy agent or chat", state.composerText)
+    }
+    @Test fun restoredNavigationIsIndependentOfComposerRouting() {
+        assertEquals(AgentTab.SETTINGS, restoredNavigationTab("SETTINGS", true))
+        assertEquals(AgentTab.CHAT, restoredNavigationTab("CHAT", true))
+        assertEquals(AgentTab.AGENT, restoredNavigationTab("AGENT", false))
+        assertEquals(AgentTab.AGENT, restoredNavigationTab(null, true))
+        assertEquals(AgentTab.CHAT, restoredNavigationTab("unknown", false))
+        assertNull(restoredNavigationTab(null, null))
+    }
+
+    @Test fun legacyOversizedGoalMayOnlyResumeItsExactCurrentCheckpoint() {
+        val goal = "x".repeat(MAX_COMPOSER_CHARS + 1)
+        val checkpoint = PersistedTaskState(goal, AgentWorkingMemory(goal), checkpointId = "legacy-1")
+        assertTrue(isCurrentResumeGoal(goal, checkpoint, checkpoint.copy()))
+        assertFalse(isCurrentResumeGoal(goal.dropLast(1), checkpoint, checkpoint))
+        assertFalse(isCurrentResumeGoal(goal, checkpoint, checkpoint.copy(updatedAtMs = checkpoint.updatedAtMs + 1)))
+        assertFalse(isCurrentResumeGoal(goal, checkpoint, checkpoint.copy(checkpointId = "new-2")))
+        assertFalse(isCurrentResumeGoal(goal, checkpoint, null))
     }
 }

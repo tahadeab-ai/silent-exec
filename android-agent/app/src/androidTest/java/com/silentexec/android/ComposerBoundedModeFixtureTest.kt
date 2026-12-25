@@ -16,11 +16,15 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import com.silentexec.android.core.AgentWorkingMemory
+import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.MAX_COMPOSER_CHARS
+import com.silentexec.android.ui.isCurrentResumeGoal
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import org.junit.Assert.*
 import org.junit.Test
@@ -98,12 +102,14 @@ class ComposerBoundedModeFixtureTest {
             }
             return checkNotNull(saved.get())
         }
-        fun checkFresh(bundle: Bundle, draft: String, agent: Boolean, review: Boolean) {
+        fun checkFresh(bundle: Bundle, draft: String, agent: Boolean, review: Boolean,
+                       tab: AgentTab = if (agent) AgentTab.AGENT else AgentTab.CHAT) {
             inst.runOnMainSync {
                 assertTrue(bundle.containsKey("silentexec.composer_agent_mode"))
                 assertEquals(draft, bundle.getString("silentexec.composer_draft"))
                 assertEquals(agent, bundle.getBoolean("silentexec.composer_agent_mode"))
                 assertEquals(review, bundle.getBoolean("silentexec.composer_mode_review"))
+                assertEquals(tab.name, bundle.getString("silentexec.navigation_tab"))
                 val parcel = Parcel.obtain()
                 try {
                     parcel.writeBundle(bundle)
@@ -113,15 +119,17 @@ class ComposerBoundedModeFixtureTest {
                 try {
                     val fresh = ViewModelProvider(store, ViewModelProvider.NewInstanceFactory())[SilentExecSessionViewModel::class.java]
                     fresh.restoreComposerOnce(bundle.getString("silentexec.composer_draft"),
-                        bundle.getBoolean("silentexec.composer_agent_mode"), bundle.getBoolean("silentexec.composer_mode_review"))
+                        bundle.getBoolean("silentexec.composer_agent_mode"), bundle.getBoolean("silentexec.composer_mode_review"),
+                        bundle.getString("silentexec.navigation_tab"))
                     assertEquals(draft, fresh.chatState.composerText)
                     assertEquals(agent, fresh.chatState.isAgentMode)
                     assertEquals(review, fresh.chatState.requiresComposerModeReview)
-                    assertEquals(if (agent) AgentTab.AGENT else AgentTab.CHAT, fresh.uiState.activeTab)
+                    assertEquals(tab, fresh.uiState.activeTab)
                     assertFalse(fresh.uiState.isRunning)
                     assertFalse(fresh.chatState.isStreaming)
                     assertNull(fresh.activeEngine)
-                    fresh.restoreComposerOnce("stale", !agent, !review)
+                    fresh.restoreComposerOnce("stale", !agent, !review, AgentTab.MODELS.name)
+                    assertEquals(tab, fresh.uiState.activeTab)
                     assertEquals(draft, fresh.chatState.composerText)
                     assertEquals(agent, fresh.chatState.isAgentMode)
                     assertEquals(review, fresh.chatState.requiresComposerModeReview)
@@ -203,6 +211,15 @@ class ComposerBoundedModeFixtureTest {
                 }
             }
 
+            val agentDraftWithShare = "$draft\n\nfixture share with chat-only selected"
+            inst.runOnMainSync { vm.uiState.activeTab = AgentTab.SETTINGS }
+            inst.waitForIdleSync()
+            checkFresh(recreateAndCapture(), agentDraftWithShare, true, false, AgentTab.SETTINGS)
+            inst.waitForIdleSync()
+            assertTrue(onMain { vm.uiState.activeTab == AgentTab.SETTINGS &&
+                vm.chatState.isAgentMode && vm.chatState.composerText == agentDraftWithShare && quiet() })
+            mark("actual_settings_navigation_retains_distinct_agent_mode")
+
             val chatDraft = "fixture Chat draft"
             inst.runOnMainSync {
                 vm.chatState.chooseComposerMode(false)
@@ -213,6 +230,35 @@ class ComposerBoundedModeFixtureTest {
             checkFresh(recreateAndCapture(), chatDraft, false, false)
             assertTrue(onMain { !vm.chatState.isAgentMode && quiet() })
             mark("actual_chat_bundle_fresh_and_retained_mode_no_execution")
+
+            // Keeping an Agent navigation tab must not silently convert a Chat draft.
+            inst.runOnMainSync { vm.uiState.activeTab = AgentTab.AGENT }
+            inst.waitForIdleSync()
+            checkFresh(recreateAndCapture(), chatDraft, false, false, AgentTab.AGENT)
+            inst.waitForIdleSync()
+            assertTrue(onMain { vm.uiState.activeTab == AgentTab.AGENT && !vm.chatState.isAgentMode &&
+                vm.chatState.composerText == chatDraft && quiet() })
+            mark("actual_agent_navigation_retains_distinct_chat_mode")
+            inst.runOnMainSync { vm.uiState.activeTab = AgentTab.CHAT }
+
+            // This is a fresh isolated app with no user's task state. Exercise the
+            // actual persisted checkpoint identity, not a large prompt dispatch.
+            assertNull(TaskStateStore.load(context))
+            val oldGoal = "x".repeat(MAX_COMPOSER_CHARS + 1)
+            val oldCheckpoint = PersistedTaskState(oldGoal, AgentWorkingMemory(oldGoal), checkpointId = "fixture-legacy")
+            try {
+                TaskStateStore.save(context, oldCheckpoint)
+                val loaded = checkNotNull(TaskStateStore.load(context))
+                assertTrue(isCurrentResumeGoal(oldGoal, loaded, TaskStateStore.load(context)))
+                assertFalse(isCurrentResumeGoal(oldGoal.dropLast(1), loaded, TaskStateStore.load(context)))
+                assertFalse(isCurrentResumeGoal(oldGoal, loaded.copy(checkpointId = "wrong"), TaskStateStore.load(context)))
+                assertTrue(onMain { quiet() && vm.chatState.composerText == chatDraft })
+                assertEquals(oldCheckpoint, TaskStateStore.load(context))
+                mark("actual_legacy_oversize_checkpoint_exact_identity_no_dispatch")
+            } finally {
+                assertTrue(TaskStateStore.clearIfCurrent(context, oldCheckpoint))
+            }
+            assertNull(TaskStateStore.load(context))
 
             inst.runOnMainSync {
                 val legacyStore = ViewModelStore()

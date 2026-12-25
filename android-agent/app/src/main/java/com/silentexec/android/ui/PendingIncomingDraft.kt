@@ -1,5 +1,17 @@
 package com.silentexec.android.ui
 
+import com.silentexec.android.core.PersistedTaskState
+
+/** The saved navigation tab is independent from the editable composer's route. */
+internal fun restoredNavigationTab(savedTabName: String?, savedAgentMode: Boolean?): AgentTab? =
+    AgentTab.entries.firstOrNull { it.name == savedTabName }
+        ?: savedAgentMode?.let { if (it) AgentTab.AGENT else AgentTab.CHAT }
+
+/** Only the exact current persisted task and its original goal may resume. */
+internal fun isCurrentResumeGoal(goal: String, requested: PersistedTaskState,
+                                 current: PersistedTaskState?): Boolean =
+    current != null && requested == current && goal == current.goal && goal.isNotBlank()
+
 /** A transient launch payload; accepted text belongs to the editable composer. */
 internal data class IncomingDraft(val text: String, val command: Boolean)
 
