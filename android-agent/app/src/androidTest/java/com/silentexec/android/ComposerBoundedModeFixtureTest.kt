@@ -3,10 +3,13 @@ package com.silentexec.android
 import android.app.Activity
 import android.app.Application
 import android.content.Intent
+import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.os.Bundle
 import android.os.Parcel
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -238,8 +241,62 @@ class ComposerBoundedModeFixtureTest {
             val send = find { it.contentDescription?.toString() in setOf("Send", "إرسال") }
             assertNotNull(send)
             assertFalse(checkNotNull(send).isEnabled)
-            val choice = checkNotNull(find { it.contentDescription?.toString() in setOf("Choose Chat for restored draft", "اختيار المحادثة للمسودة المستعادة") })
-            assertTrue(choice.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            val choiceLabels = setOf("Choose Chat for restored draft", "اختيار المحادثة للمسودة المستعادة")
+            fun freshChoice(): AccessibilityNodeInfo? {
+                val labeled = find { it.contentDescription?.toString() in choiceLabels } ?: return null
+                if (!labeled.refresh() || !labeled.isEnabled || !labeled.isVisibleToUser ||
+                    labeled.contentDescription?.toString() !in choiceLabels) return null
+                // Compose can expose a description on a descendant rather than the clickable
+                // button. Resolve only its nearest actual clickable ancestor in this window.
+                val window = labeled.windowId
+                val labelBounds = Rect().also(labeled::getBoundsInScreen)
+                if (labelBounds.isEmpty) return null
+                var node: AccessibilityNodeInfo? = labeled
+                repeat(8) {
+                    val candidate = node ?: return null
+                    if (!candidate.refresh() || candidate.packageName?.toString() != context.packageName ||
+                        candidate.windowId != window || !candidate.isVisibleToUser || !candidate.isEnabled) return null
+                    if (candidate.isClickable && candidate.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) {
+                        val bounds = Rect().also(candidate::getBoundsInScreen)
+                        return candidate.takeIf { !bounds.isEmpty && bounds.contains(labelBounds) }
+                    }
+                    node = candidate.parent
+                }
+                return null
+            }
+            await("Restored Chat choice has no fresh enabled clickable control") { freshChoice() != null }
+            val choice = checkNotNull(freshChoice())
+            val actionAccepted = choice.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            inst.sendStatus(2, Bundle().apply { putBoolean("composer_mode_choice_accessibility_accepted", actionAccepted) })
+            if (!actionAccepted) {
+                // A refreshed Compose accessibility node can still reject ACTION_CLICK
+                // during recreation. Use a real touchscreen tap only if the same choice
+                // remains visible and review is still pending; never inject state.
+                inst.waitForIdleSync()
+                if (onMain { vm.chatState.requiresComposerModeReview }) {
+                    val tapTarget = checkNotNull(freshChoice())
+                    val controlBounds = Rect().also(tapTarget::getBoundsInScreen)
+                    val label = checkNotNull(find { it.contentDescription?.toString() in choiceLabels })
+                    assertTrue(label.refresh() && label.isEnabled && label.isVisibleToUser &&
+                        label.windowId == tapTarget.windowId)
+                    val bounds = Rect().also(label::getBoundsInScreen)
+                    assertTrue(!bounds.isEmpty && controlBounds.contains(bounds))
+                    val display = context.resources.displayMetrics
+                    val x = bounds.exactCenterX()
+                    val y = bounds.exactCenterY()
+                    assertTrue(x >= 0f && x < display.widthPixels && y >= 0f && y < display.heightPixels)
+                    val downTime = SystemClock.uptimeMillis()
+                    fun touch(action: Int) {
+                        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+                        event.source = InputDevice.SOURCE_TOUCHSCREEN
+                        try { assertTrue(inst.uiAutomation.injectInputEvent(event, true)) }
+                        finally { event.recycle() }
+                    }
+                    touch(MotionEvent.ACTION_DOWN)
+                    touch(MotionEvent.ACTION_UP)
+                    inst.sendStatus(2, Bundle().apply { putBoolean("composer_mode_choice_touch_injected", true) })
+                }
+            }
             await("Explicit user mode choice did not clear review") {
                 onMain { !vm.chatState.requiresComposerModeReview && !vm.chatState.isAgentMode &&
                     vm.chatState.composerText == chatDraft && quiet() }
