@@ -575,12 +575,41 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var postResumedForVoice = false
+    private var voiceForegroundEpoch: com.silentexec.android.voice.VoiceForegroundEpochGate.Epoch? = null
+
+    /** Only a live Activity can hand an epoch to a future explicit local voice action. */
+    @androidx.annotation.MainThread
+    internal fun currentVoiceForegroundEpoch(): com.silentexec.android.voice.VoiceForegroundEpochGate.Epoch? =
+        voiceForegroundEpoch?.takeIf { postResumedForVoice && ownedActivityInitialized &&
+            activeInstance === this && !isFinishing && !isDestroyed && sessionVm.ownsVoiceForegroundEpoch(it) }
+
+    private fun admitVoiceForeground() {
+        if (postResumedForVoice && ownedActivityInitialized && activeInstance === this &&
+            !isFinishing && !isDestroyed && currentVoiceForegroundEpoch() == null) {
+            voiceForegroundEpoch = sessionVm.beginVoiceForegroundEpoch()
+        }
+    }
+
+    private fun invalidateVoiceForeground() {
+        postResumedForVoice = false
+        voiceForegroundEpoch?.let(sessionVm::endVoiceForegroundEpoch)
+        voiceForegroundEpoch = null
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        postResumedForVoice = true
+        admitVoiceForeground()
+    }
+
     override fun onResume() {
         super.onResume()
         if (ownedActivityInitialized) refreshOwnedForeground()
     }
 
     private fun refreshOwnedForeground() {
+        admitVoiceForeground() // covers runtime admission arriving after onPostResume
         refreshPermissionStates()
         uiState.developerDebugOverlay = settings.developerDebugOverlay
         overlayController.setAppForeground(true)
@@ -608,6 +637,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        invalidateVoiceForeground()
         super.onPause()
         if (!ownedActivityInitialized) return
         voiceController?.let { controller ->
@@ -652,6 +682,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        invalidateVoiceForeground()
         cloudAttachmentConfirmation?.dismiss()
         if (ownedActivityInitialized && sessionVm.hasRuntimeAdmission() &&
             activeInstance === this && chatState.isStreaming

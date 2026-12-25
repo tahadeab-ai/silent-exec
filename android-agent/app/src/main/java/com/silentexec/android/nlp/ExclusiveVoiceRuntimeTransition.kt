@@ -18,14 +18,15 @@ internal enum class ExclusiveVoicePreparation { READY, CANCELLED, RELEASE_FAILED
 internal class ExclusiveVoiceRuntimeTransition(
     private val work: ProcessRuntimeOwnership.ExclusiveWork,
     private val releaseResidentRuntimes: () -> Result<Unit>,
-    private val onFinished: () -> Unit = {}
+    private val onFinished: () -> Unit = {},
+    private val ownerIsActive: () -> Boolean = { true }
 ) {
     private enum class State { RESERVED, PREPARING, READY, FINISHED }
     private val state = AtomicReference(State.RESERVED)
     private val cancelled = AtomicBoolean(false)
     @Volatile private var workerThread: Thread? = null
 
-    fun isCancelled(): Boolean = cancelled.get() || !work.isActive()
+    fun isCancelled(): Boolean = cancelled.get() || !work.isActive() || !ownerIsActive()
 
     /** Main/owner cancellation; never invokes native cleanup concurrently. */
     fun cancel() {

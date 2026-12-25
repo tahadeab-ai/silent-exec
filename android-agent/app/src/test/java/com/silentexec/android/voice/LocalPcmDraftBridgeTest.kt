@@ -291,4 +291,66 @@ class LocalPcmDraftBridgeTest {
         assertEquals(LocalDictationOutcome.Failed(DictationFailure.DECODE), bridge.takeOutcome(owner, ticket))
         assertTrue(checkNotNull(observed).all { it == 0.toShort() })
     }
+    @Test fun foregroundPauseSuppressesCompletedDraftAndStaleOwnerCannotReplaceNew() {
+        val gate = VoiceForegroundEpochGate()
+        val bridge = LocalPcmDraftBridge(
+            presence = { _, _ -> SpeechPresence.SPEECH },
+            reserveDecoder = { AutoCloseable {} },
+            decoder = LocalPcmDecoder { _, _, _ -> LocalDecodeOutcome.Text("fixture draft") }
+        )
+        val first = checkNotNull(gate.resume())
+        val owner = checkNotNull(bridge.activateForegroundOwner(first))
+        val ticket = bridge.ticket(owner)
+        assertTrue(bridge.runWorker(ticket))
+        gate.pause(first)
+        assertNull(bridge.takeOutcome(owner, ticket))
+        val second = checkNotNull(gate.resume())
+        val replacement = checkNotNull(bridge.activateForegroundOwner(second))
+        assertNull(bridge.activateForegroundOwner(first))
+        val newTicket = bridge.ticket(replacement)
+        assertTrue(bridge.runWorker(newTicket))
+        assertEquals(LocalDictationOutcome.Draft("fixture draft"), bridge.takeOutcome(replacement, newTicket))
+        assertNull(bridge.takeOutcome(replacement, newTicket))
+        gate.pause(second)
+    }
+
+    @Test fun foregroundPauseDuringDecodeRetainsReservationAndWipesLatePcm() {
+        val gate = VoiceForegroundEpochGate()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val worker = Executors.newSingleThreadExecutor()
+        var observed: ShortArray? = null
+        val bridge = LocalPcmDraftBridge(
+            presence = { _, _ -> SpeechPresence.SPEECH },
+            reserveDecoder = { AutoCloseable {} },
+            decoder = LocalPcmDecoder { pcm, _, cancellation ->
+                observed = pcm
+                entered.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+                assertTrue(cancellation.isCancelled())
+                LocalDecodeOutcome.Text("must not be delivered")
+            }
+        )
+        val first = checkNotNull(gate.resume())
+        val owner = checkNotNull(bridge.activateForegroundOwner(first))
+        val ticket = bridge.ticket(owner)
+        try {
+            val operation = worker.submit(Callable { bridge.runWorker(ticket) })
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            gate.pause(first)
+            val second = checkNotNull(gate.resume())
+            val replacement = checkNotNull(bridge.activateForegroundOwner(second))
+            assertEquals(LocalPcmDraftBridge.Admission.Busy, bridge.begin(replacement, capture(), LocalDictationLanguage.ENGLISH))
+            assertNull(bridge.takeOutcome(owner, ticket))
+            release.countDown()
+            assertTrue(operation.get(5, TimeUnit.SECONDS))
+            assertNull(bridge.takeOutcome(owner, ticket))
+            assertTrue(checkNotNull(observed).all { it == 0.toShort() })
+            gate.pause(second)
+        } finally {
+            release.countDown()
+            worker.shutdownNow()
+        }
+    }
+
 }

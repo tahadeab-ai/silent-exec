@@ -60,10 +60,13 @@ internal class LocalPcmDraftBridge(
     private val reserveDecoder: () -> AutoCloseable?,
     private val decoder: LocalPcmDecoder
 ) {
-    class Owner internal constructor() {
+    class Owner internal constructor(private val foreground: VoiceForegroundEpochGate.Epoch? = null) {
         private val active = AtomicBoolean(true)
-        internal fun isActive(): Boolean = active.get()
-        internal fun invalidate() { active.set(false) }
+        internal fun isActive(): Boolean = active.get() && (foreground?.isActive() != false)
+        internal fun invalidate() {
+            active.set(false)
+            foreground?.detachCancellation(this)
+        }
     }
     class Ticket internal constructor()
     sealed interface Admission {
@@ -94,9 +97,20 @@ internal class LocalPcmDraftBridge(
      * Replace the UI generation. Revocation is visible to the worker and any
      * cooperative decoder immediately; no new request can overtake its drain.
      */
-    fun activateOwner(): Owner {
-        val owner = Owner()
+    // Isolated orchestration fixtures only. A future actual Activity caller
+    // must use activateForegroundOwner, plus the VM exclusive transition.
+    internal fun activateOwner(): Owner = checkNotNull(activateOwnerInternal(null))
+
+    fun activateForegroundOwner(foreground: VoiceForegroundEpochGate.Epoch): Owner? =
+        activateOwnerInternal(foreground)
+
+    private fun activateOwnerInternal(foreground: VoiceForegroundEpochGate.Epoch?): Owner? {
+        val owner = Owner(foreground)
         val oldCapture = synchronized(lock) {
+            // Cancellation runs outside the foreground gate lock. Holding this
+            // lock through registration/currentOwner assignment makes a racing
+            // pause retire this exact request, never the replacement.
+            if (foreground != null && !foreground.bindCancellation(owner) { retireOwner(owner) }) return null
             val old = currentOwner
             old?.invalidate()
             live?.outcome = null
@@ -105,7 +119,7 @@ internal class LocalPcmDraftBridge(
             reserved?.takeIf { it.owner === old }?.capture
         }
         oldCapture?.cancel()
-        return owner
+        return owner.takeIf { it.isActive() }
     }
 
     fun retireOwner(owner: Owner) {

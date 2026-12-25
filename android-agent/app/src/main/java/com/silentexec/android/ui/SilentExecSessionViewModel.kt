@@ -106,19 +106,37 @@ class SilentExecSessionViewModel : ViewModel() {
     internal val chatModelWork = AgentModelWork(runtimeOwner::reserve)
     var activeChatJob: Job? = null
     private val voiceRuntimeTransition = AtomicReference<ExclusiveVoiceRuntimeTransition?>()
+    private val voiceForeground = com.silentexec.android.voice.VoiceForegroundEpochGate()
+
+    // Called only from the admitted MainActivity's actual post-resume path.
+    @androidx.annotation.MainThread
+    internal fun beginVoiceForegroundEpoch(): com.silentexec.android.voice.VoiceForegroundEpochGate.Epoch? =
+        if (Looper.myLooper() == Looper.getMainLooper() && hasRuntimeAdmission()) voiceForeground.resume() else null
+
+    @androidx.annotation.MainThread
+    internal fun endVoiceForegroundEpoch(epoch: com.silentexec.android.voice.VoiceForegroundEpochGate.Epoch) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        voiceForeground.pause(epoch)
+    }
+
+    internal fun ownsVoiceForegroundEpoch(epoch: com.silentexec.android.voice.VoiceForegroundEpochGate.Epoch): Boolean =
+        hasRuntimeAdmission() && voiceForeground.owns(epoch)
 
     /**
      * Future explicit offline voice admission, never called by the current UI.
      * Reserve on main before dispatch so existing Chat/Agent prechecks cannot
      * race a worker reservation. No ASR model, asset or native voice is loaded.
      * The eventual voice caller must separately verify both pinned assets,
-     * foreground permission and explicit user choice, cancel on Activity
-     * pause/recreation, then prepare on its
-     * owning worker and attest actual voice cleanup on that same worker.
+     * microphone permission and explicit user choice. The actual Activity
+     * epoch is required here; its invalidation signals cancellation, while
+     * the owning worker alone attests native cleanup.
      */
     @androidx.annotation.MainThread
-    internal fun reserveExclusiveVoiceRuntime(explicitOptIn: Boolean): ExclusiveVoiceRuntimeTransition? {
-        if (!explicitOptIn || Looper.myLooper() != Looper.getMainLooper() || !hasRuntimeAdmission()) return null
+    internal fun reserveExclusiveVoiceRuntime(
+        foreground: com.silentexec.android.voice.VoiceForegroundEpochGate.Epoch,
+        explicitOptIn: Boolean
+    ): ExclusiveVoiceRuntimeTransition? {
+        if (!explicitOptIn || Looper.myLooper() != Looper.getMainLooper() || !ownsVoiceForegroundEpoch(foreground)) return null
         // ea50 provider-stage owns no runtime lease until promotion. Do not
         // claim an exclusive voice slot that would discard an in-flight or
         // ready-to-install user import when its main-thread callback arrives.
@@ -148,7 +166,11 @@ class SilentExecSessionViewModel : ViewModel() {
                     )
                 }
             },
-            onFinished = { voiceRuntimeTransition.compareAndSet(transition, null) }
+            onFinished = {
+                foreground.detachCancellation(transition)
+                voiceRuntimeTransition.compareAndSet(transition, null)
+            },
+            ownerIsActive = { ownsVoiceForegroundEpoch(foreground) }
         )
         if (!voiceRuntimeTransition.compareAndSet(null, transition)) {
             transition.cancel()
@@ -156,7 +178,8 @@ class SilentExecSessionViewModel : ViewModel() {
         }
         // A concurrent final retirement may have occurred between reserve
         // and publication. Do not expose a stale preparation to the caller.
-        if (!hasRuntimeAdmission()) {
+        if (!foreground.bindCancellation(transition, transition::cancel) || !ownsVoiceForegroundEpoch(foreground)) {
+            foreground.detachCancellation(transition)
             transition.cancel()
             return null
         }
@@ -422,6 +445,7 @@ class SilentExecSessionViewModel : ViewModel() {
                 // drain before a successor acquires. Isolated provider stages
                 // are cancelled without holding native/runtime ownership.
                 val exclusiveWasHeld = runtimeOwner.isExclusiveBusy()
+                voiceForeground.retire()
                 voiceRuntimeTransition.get()?.cancel()
                 activeDownloads.forEach { retainedDownloader?.cancel(it) }
                 modelImport.retire()
