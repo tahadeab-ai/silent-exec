@@ -12,6 +12,7 @@ import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.nlp.LiteRtLmRuntime
 import com.silentexec.android.nlp.GgufFileStamp
+import com.silentexec.android.nlp.ExclusiveVoiceRuntimeTransition
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.runAllRuntimeCleanupSteps
 import com.silentexec.android.net.DownloadStatus
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 data class DrawerFilterState(
     val source: List<ChatSession> = emptyList(),
@@ -98,9 +100,63 @@ class SilentExecSessionViewModel : ViewModel() {
 
     var activeEngine: AgentOrchestrator? = null
     var activeAgentJob: Job? = null
-    internal val agentModelWork = AgentModelWork(runtimeOwner::reserve)
+    internal val agentModelWork = AgentModelWork(runtimeOwner::reserve, runtimeOwner::isExclusiveBusy)
     internal val chatModelWork = AgentModelWork(runtimeOwner::reserve)
     var activeChatJob: Job? = null
+    private val voiceRuntimeTransition = AtomicReference<ExclusiveVoiceRuntimeTransition?>()
+
+    /**
+     * Future explicit offline voice admission, never called by the current UI.
+     * Reserve on main before dispatch so existing Chat/Agent prechecks cannot
+     * race a worker reservation. No ASR model, asset or native voice is loaded.
+     * The eventual voice caller must separately verify both pinned assets,
+     * foreground permission and explicit user choice, cancel on Activity
+     * pause/recreation, then prepare on its
+     * owning worker and attest actual voice cleanup on that same worker.
+     */
+    @androidx.annotation.MainThread
+    internal fun reserveExclusiveVoiceRuntime(explicitOptIn: Boolean): ExclusiveVoiceRuntimeTransition? {
+        if (!explicitOptIn || Looper.myLooper() != Looper.getMainLooper() || !hasRuntimeAdmission()) return null
+        if (agentModelWork.blocksRuntimeMutation(
+                uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, chatModelWork
+            ) || activeAgentJob?.isActive == true || activeChatJob?.isActive == true) return null
+        val lease = runtimeOwner.reserveExclusive() ?: return null
+        lateinit var transition: ExclusiveVoiceRuntimeTransition
+        transition = ExclusiveVoiceRuntimeTransition(
+            work = lease,
+            releaseResidentRuntimes = {
+                runCatching {
+                    check(Looper.myLooper() != Looper.getMainLooper()) { "Voice runtime preparation requires a worker" }
+                    // Both cleanup operations attempted even if one fails.
+                    // Only the existing synchronous native/SDK release
+                    // contracts plus empty model/context state authorize a handoff.
+                    runAllRuntimeCleanupSteps(
+                        {
+                            llamaEngine.releaseForBackendSwitch().getOrThrow()
+                            check(llamaEngine.hasConfirmedExclusiveRelease()) { "GGUF release could not be confirmed" }
+                        },
+                        {
+                            liteRtLmRuntime.releaseForBackendSwitch().getOrThrow()
+                            check(liteRtLmRuntime.hasConfirmedExclusiveRelease()) { "LiteRT release could not be confirmed" }
+                        }
+                    )
+                }
+            },
+            onFinished = { voiceRuntimeTransition.compareAndSet(transition, null) }
+        )
+        if (!voiceRuntimeTransition.compareAndSet(null, transition)) {
+            transition.cancel()
+            return null
+        }
+        // A concurrent final retirement may have occurred between reserve
+        // and publication. Do not expose a stale preparation to the caller.
+        if (!hasRuntimeAdmission()) {
+            transition.cancel()
+            return null
+        }
+        return transition
+    }
+
     // Downloader controls and the actual blocking worker share this retained
     // owner. No network worker or callback retains an Activity or view.
     private var retainedDownloader: ModelDownloader? = null
@@ -298,6 +354,8 @@ class SilentExecSessionViewModel : ViewModel() {
                 // Admission is already closed; current worker leases remain
                 // held until their real return, not just UI cancellation.
                 // No new Activity can acquire while the real transfer drains.
+                val exclusiveWasHeld = runtimeOwner.isExclusiveBusy()
+                voiceRuntimeTransition.get()?.cancel()
                 activeDownloads.forEach { retainedDownloader?.cancel(it) }
                 modelImport.retire()
                 val engine = activeEngine
@@ -307,8 +365,12 @@ class SilentExecSessionViewModel : ViewModel() {
                 runCatching { activeChatJob?.cancel() }
                 activeChatJob = null
                 runCatching { engine?.cancel() }
-                runCatching { llamaEngine.cancel() }
-                runCatching { liteRtLmRuntime.cancel() }
+                // An exclusive worker already drained ordinary LLM work.
+                // Do not race its synchronous release with another native call.
+                if (!exclusiveWasHeld) {
+                    runCatching { llamaEngine.cancel() }
+                    runCatching { liteRtLmRuntime.cancel() }
+                }
             },
             closeOwnedRuntimes = {
                 runCatching {
@@ -338,7 +400,14 @@ class SilentExecSessionViewModel : ViewModel() {
 }
 
 /** Tracks execution and cleanup that can outlive a stopped task's UI. */
-internal class AgentModelWork(private val reserve: (() -> AutoCloseable?)? = null) {
+internal class AgentModelWork(
+    private val reserve: (() -> AutoCloseable?)?,
+    private val exclusiveRuntimeBusy: () -> Boolean
+) {
+    // Preserve all existing ordinary constructors, including trailing-lambda
+    // tests/callers where the single lambda is the worker reservation.
+    constructor(reserve: (() -> AutoCloseable?)? = null) : this(reserve, { false })
+
     private val lock = Any()
     private val outstanding = mutableSetOf<Job>()
 
@@ -364,11 +433,11 @@ internal class AgentModelWork(private val reserve: (() -> AutoCloseable?)? = nul
     // Diagnostic admission and Agent admission are called from the main
     // thread. The tracked work also survives UI Stop and Activity recreation.
     fun blocksDiagnostic(agentRunning: Boolean): Boolean =
-        agentRunning || hasOutstandingWork()
+        agentRunning || hasOutstandingWork() || exclusiveRuntimeBusy()
 
     fun blocksRuntimeMutation(agentRunning: Boolean, chatBusy: Boolean, chatWork: AgentModelWork): Boolean =
         blocksDiagnostic(agentRunning) || chatBusy || chatWork.hasOutstandingWork()
 
     fun blocksAraReasonSelection(filename: String, agentRunning: Boolean): Boolean =
-        ModelCatalog.isAraReasonGguf(filename) && (agentRunning || hasOutstandingWork())
+        ModelCatalog.isAraReasonGguf(filename) && (agentRunning || hasOutstandingWork() || exclusiveRuntimeBusy())
 }

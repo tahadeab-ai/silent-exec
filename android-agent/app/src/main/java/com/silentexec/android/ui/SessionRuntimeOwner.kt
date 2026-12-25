@@ -42,6 +42,15 @@ internal class SessionRuntimeOwner(
         if (retired) null else owner?.let(gate::tryStartWork)
     }
 
+    /** Reserve only while all ordinary native workers have actually drained. */
+    fun reserveExclusive(): ProcessRuntimeOwnership.ExclusiveWork? = synchronized(lock) {
+        if (retired) null else owner?.let(gate::tryStartExclusiveWork)
+    }
+
+    fun isExclusiveBusy(): Boolean = synchronized(lock) {
+        owner?.let(gate::isExclusiveBusy) == true
+    }
+
     /** Returns false on duplicate final retirement; no global call when unowned. */
     fun retire(
         cancelOwnedWork: () -> Unit,
@@ -53,7 +62,7 @@ internal class SessionRuntimeOwner(
         synchronized(lock) {
             if (retired) return false
             current = owner
-            sentinel = current?.let(gate::tryStartWork)
+            sentinel = current?.let(gate::tryStartRetirementHold)
             retired = true
         }
         if (current == null) {
