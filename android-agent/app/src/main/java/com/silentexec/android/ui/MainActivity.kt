@@ -135,6 +135,7 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_INITIAL_DRAFT_HANDLED = "silentexec.initial_draft_handled"
         // Same user-visible composer state previously held by ChatScreen rememberSaveable.
         private const val STATE_COMPOSER_DRAFT = "silentexec.composer_draft"
+        private const val STATE_INCOMING_REVIEW = "silentexec.incoming_review"
         private const val STATE_COMPOSER_AGENT_MODE = "silentexec.composer_agent_mode"
         private const val STATE_COMPOSER_MODE_REVIEW = "silentexec.composer_mode_review"
         private const val STATE_NAVIGATION_TAB = "silentexec.navigation_tab"
@@ -166,6 +167,8 @@ class MainActivity : AppCompatActivity() {
     private val modelLoadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var voiceController: VoiceController? = null
     private var cloudAttachmentConfirmation: AlertDialog? = null
+    private var incomingReviewDialog: AlertDialog? = null
+    private var incomingReviewForeground = false
 
     private fun activeRuntimeEngine(): ModelRuntimeEngine {
         return when {
@@ -334,6 +337,7 @@ class MainActivity : AppCompatActivity() {
             savedInstanceState?.getBoolean(STATE_COMPOSER_MODE_REVIEW) == true,
             savedInstanceState?.getString(STATE_NAVIGATION_TAB)
         )
+        sessionVm.pendingIncomingDraft.restoreReviewOnce(savedInstanceState?.getString(STATE_INCOMING_REVIEW))
         sessionVm.pendingIncomingDraft.offerInitial(
             restoredHandled = savedInstanceState?.getBoolean(STATE_INITIAL_DRAFT_HANDLED) == true
         ) { readIncomingDraft(intent) }
@@ -525,7 +529,7 @@ class MainActivity : AppCompatActivity() {
                             val message = when (result) {
                                 TaskCleanupResult.CLEARED -> if (uiState.isArabic) "تم حذف نقطة الاستئناف بأمان." else "Checkpoint cleanup confirmed."
                                 TaskCleanupResult.UNCERTAIN -> if (uiState.isArabic) "لا يزال حذف نقطة الاستئناف غير مؤكد؛ حاول مرة أخرى." else "Checkpoint cleanup remains uncertain; retry again."
-                                TaskCleanupResult.CHANGED -> if (uiState.isArabic) "تغيّرت نقطة الاستئناف؛ لم يُحذف أي شيء." else "Checkpoint changed; nothing was removed."
+                                TaskCleanupResult.CHANGED -> if (uiState.isArabic) "تغيّرت نقطة الاستئناف؛ لم يُحذف أي شيء. إذا لم تظهر نقطة استئناف، راجع آثار المهمة السابقة قبل بدء مهمة جديدة وحفظها بنجاح أو إعادة تشغيل التطبيق." else "Checkpoint changed; nothing was removed. If no checkpoint is shown, review prior effects before starting a new task with a successful save or restarting the app."
                             }
                             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                         }
@@ -604,6 +608,12 @@ class MainActivity : AppCompatActivity() {
         if (ownedActivityInitialized) refreshOwnedForeground()
     }
 
+    override fun onPostResume() {
+        super.onPostResume()
+        incomingReviewForeground = true
+        showIncomingReview()
+    }
+
     private fun refreshOwnedForeground() {
         refreshPermissionStates()
         uiState.developerDebugOverlay = settings.developerDebugOverlay
@@ -632,6 +642,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        incomingReviewForeground = false
+        incomingReviewDialog?.dismiss()
         super.onPause()
         if (!ownedActivityInitialized) return
         voiceController?.let { controller ->
@@ -650,13 +662,15 @@ class MainActivity : AppCompatActivity() {
         // Preserve the accepted share in the editable composer even while this
         // Activity is waiting for native resources. This never starts inference.
         applyIncomingDraft(readIncomingDraft(intent))
+        showIncomingReview()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_INITIAL_DRAFT_HANDLED, sessionVm.pendingIncomingDraft.initialHandled)
-        // The editable composer already contains accepted inbound text, even
-        // before admission. Never save a second raw payload or ignored command.
+        // Keep the single bounded, unaccepted share distinct from the editable
+        // composer. Its dialog is recreated, never automatically accepted.
+        outState.putString(STATE_INCOMING_REVIEW, sessionVm.pendingIncomingDraft.review?.text)
         val draft = chatState.composerText
         // Defensive saved-state guard in addition to central composer admission.
         // The per-composer budget reduces Binder risk; it cannot bound every Bundle contributor.
@@ -676,6 +690,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        incomingReviewForeground = false
+        incomingReviewDialog?.dismiss()
         cloudAttachmentConfirmation?.dismiss()
         if (ownedActivityInitialized && sessionVm.hasRuntimeAdmission() &&
             activeInstance === this && chatState.isStreaming
@@ -1665,31 +1681,79 @@ class MainActivity : AppCompatActivity() {
         return text?.takeIf { it.isNotBlank() }?.let { IncomingDraft(it, command = false) }
     }
 
+    private fun incomingRouteBusy(): Boolean =
+        chatState.requiresComposerModeReview || chatState.pendingAttachments.isNotEmpty() ||
+            chatState.isStreaming || chatState.isModelLoading || uiState.isRunning ||
+            sessionVm.agentModelWork.blocksDiagnostic(uiState.isRunning) ||
+            sessionVm.chatModelWork.hasOutstandingWork()
+
+    private fun warnIncomingDraftLimit() {
+        chatState.reportComposerLimitExceeded()
+        Toast.makeText(this,
+            if (settings.language != "en") "النص المشترك كبير جدًا. تم الاحتفاظ بمسودتك؛ شارك جزءًا أصغر."
+            else "Shared text is too large. Your draft is unchanged; share a smaller part.",
+            Toast.LENGTH_LONG).show()
+    }
+
     private fun applyIncomingDraft(draft: IncomingDraft?) {
+        if (draft == null || draft.text.isBlank()) return
         val before = chatState.composerText
+        val pending = sessionVm.pendingIncomingDraft
+        if (pending.review != null) {
+            Toast.makeText(this,
+                if (settings.language != "en") "راجع النص المشترك المعلّق أولاً؛ لم يُضف النص الجديد."
+                else "Review the pending shared text first; the new text was not added.",
+                Toast.LENGTH_LONG).show()
+            return
+        }
         if (incomingDraftWouldExceedLimit(before, draft)) {
-            chatState.reportComposerLimitExceeded()
-            Toast.makeText(
-                this,
-                if (settings.language != "en") "النص المشترك كبير جدًا. تم الاحتفاظ بمسودتك؛ شارك جزءًا أصغر."
-                else "Shared text is too large. Your draft is unchanged; share a smaller part.",
-                Toast.LENGTH_LONG
-            ).show()
+            warnIncomingDraftLimit()
+            return
+        }
+        if (requiresIncomingReview(before, draft, incomingRouteBusy())) {
+            pending.offerReview(draft)
+            showIncomingReview()
             return
         }
         val merged = mergeIncomingDraft(before, draft) ?: return
-        val preserveMode = chatState.requiresComposerModeReview || before.isNotBlank() || chatState.pendingAttachments.isNotEmpty() ||
-            chatState.isStreaming || chatState.isModelLoading || uiState.isRunning
+        val preserveMode = incomingRouteBusy() || before.isNotBlank()
         if (!chatState.acceptComposerText(merged)) return
-        // Only a fresh empty composer may switch to Agent. Sharing into an
-        // existing Chat draft or while a reply is streaming must not change
-        // how the user will submit it. Ara-Reason remains Chat-only.
-        // A later share must not repurpose an already chosen Agent draft into Chat,
-        // even when the currently selected model is Chat-only. The Send guard will
-        // reject Agent execution until the user explicitly changes mode/model.
+        // An empty composer is still editable, never dispatched on arrival.
         val agentMode = if (preserveMode) chatState.isAgentMode else !isAraReasonChatSelected()
         chatState.isAgentMode = agentMode
         uiState.activeTab = if (agentMode) AgentTab.AGENT else AgentTab.CHAT
+        if (!draft.command) Toast.makeText(this,
+            if (settings.language != "en") "نص من تطبيق آخر؛ راجعه قبل الإرسال."
+            else "Text from another app; review it before sending.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun showIncomingReview() {
+        if (!incomingReviewForeground || isFinishing || isDestroyed ||
+            incomingReviewDialog?.isShowing == true || cloudAttachmentConfirmation?.isShowing == true) return
+        val pending = sessionVm.pendingIncomingDraft
+        val review = pending.review ?: return
+        val ar = settings.language != "en"
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (ar) "نص مشترك من تطبيق آخر" else "Shared text from another app")
+            .setMessage((if (ar) "لم يُضف هذا النص إلى مسودتك. هل تريد إضافته للمراجعة قبل الإرسال؟"
+                else "This text has not been added to your draft. Add it for review before sending?") +
+                "\n\n" + review.text)
+            .setNegativeButton(if (ar) "تجاهل" else "Ignore") { _, _ -> pending.ignoreReview(review) }
+            .setPositiveButton(if (ar) "إضافة إلى المسودة" else "Add to draft", null)
+            .create()
+        dialog.setOnCancelListener { pending.ignoreReview(review) }
+        dialog.setOnDismissListener {
+            if (incomingReviewDialog === dialog) incomingReviewDialog = null
+        }
+        incomingReviewDialog = dialog
+        dialog.show()
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            if (!incomingReviewForeground || pending.review !== review) return@setOnClickListener
+            val accepted = pending.acceptReview(review, chatState.composerText) { merged ->
+                chatState.acceptComposerText(merged)
+            }
+            if (accepted) dialog.dismiss() else warnIncomingDraftLimit()
+        }
     }
 
     private fun startThinkingTicker(step: Int) {
@@ -2161,7 +2225,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 .create()
             cloudAttachmentConfirmation = dialog
-            dialog.setOnDismissListener { cloudAttachmentConfirmation = null }
+            dialog.setOnDismissListener {
+                cloudAttachmentConfirmation = null
+                showIncomingReview()
+            }
             dialog.show()
             return
         }

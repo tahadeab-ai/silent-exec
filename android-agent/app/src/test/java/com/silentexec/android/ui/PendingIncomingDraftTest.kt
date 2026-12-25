@@ -99,4 +99,50 @@ class PendingIncomingDraftTest {
         slot.offerInitial { IncomingDraft("old", command = true) }
         assertNull(slot.take())
     }
+
+    @Test fun genericShareRequiresReviewForExistingOrBusyComposer() {
+        val share = IncomingDraft("external", false)
+        assertTrue(requiresIncomingReview("original", share, false))
+        assertTrue(requiresIncomingReview("", share, true))
+        assertFalse(requiresIncomingReview("", share, false))
+        assertFalse(requiresIncomingReview("original", IncomingDraft("command", true), false))
+    }
+
+    @Test fun pendingReviewRetainsFirstTextUntilExplicitAcceptOrIgnore() {
+        val slot = PendingIncomingDraft()
+        val original = IncomingDraft("shared", false)
+        assertTrue(slot.offerReview(original))
+        assertFalse(slot.offerReview(IncomingDraft("second", false)))
+        assertSame(original, slot.review)
+        var composer = "original draft"
+        assertFalse(slot.acceptReview(original.copy(), composer) { error("stale authority") })
+        assertEquals("original draft", composer)
+        assertTrue(slot.acceptReview(original, composer) { composer = it; true })
+        assertEquals("original draft\n\nshared", composer)
+        assertNull(slot.review)
+        val ignored = IncomingDraft("ignored", false)
+        assertTrue(slot.offerReview(ignored))
+        assertTrue(slot.ignoreReview(ignored))
+        assertEquals("original draft\n\nshared", composer)
+        assertNull(slot.review)
+    }
+
+    @Test fun reviewRestoresOnceWithoutReplayAndRechecksCurrentBudget() {
+        val slot = PendingIncomingDraft()
+        slot.restoreReviewOnce("external")
+        val review = requireNotNull(slot.review)
+        slot.restoreReviewOnce("must not replace")
+        assertSame(review, slot.review)
+        assertFalse(slot.acceptReview(review, "x".repeat(MAX_COMPOSER_CHARS)) { error("oversized") })
+        assertFalse(slot.acceptReview(review, "draft") { false })
+        assertSame(review, slot.review)
+        val restored = PendingIncomingDraft()
+        restored.restoreReviewOnce(review.text)
+        restored.offerInitial(restoredHandled = true) { error("must not replay") }
+        assertEquals("external", restored.review?.text)
+        assertNull(restored.take())
+        assertTrue(restored.ignoreReview(requireNotNull(restored.review)))
+        restored.restoreReviewOnce("external")
+        assertNull(restored.review)
+    }
 }

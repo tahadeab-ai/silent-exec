@@ -11,10 +11,13 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
 import com.silentexec.android.ui.IncomingDraft
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.MAX_INCOMING_DRAFT_CHARS
 import com.silentexec.android.ui.SilentExecSessionViewModel
+import kotlinx.coroutines.Job
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.*
 import org.junit.Test
@@ -47,6 +50,23 @@ class IncomingDraftLifecycleFixtureTest {
                 // after super returns. Read only once recreation has completed.
                 if (activity === first) saved.set(outState)
             }
+        }
+        fun clickReview(accept: Boolean) {
+            val device = UiDevice.getInstance(inst)
+            val en = if (accept) "Add to draft" else "Ignore"
+            val ar = if (accept) "إضافة إلى المسودة" else "تجاهل"
+            val deadline = SystemClock.uptimeMillis() + 15_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                val button = device.findObject(By.res("android", if (accept) "button1" else "button2"))
+                    ?: device.findObject(By.text(en)) ?: device.findObject(By.text(ar))
+                val label = button?.text
+                if (button != null && (label.equals(en, ignoreCase = true) || label == ar) && button.isEnabled && button.isClickable) {
+                    button.click()
+                    return
+                }
+                SystemClock.sleep(100)
+            }
+            throw AssertionError("Shared text review action not visible")
         }
         fun evidence(stage: String) {
             inst.sendStatus(0, Bundle().apply { putString("incoming_draft_lifecycle", stage) })
@@ -89,10 +109,17 @@ class IncomingDraftLifecycleFixtureTest {
             }
             await("Same-task launch did not reuse the admitted owner") {
                 MainActivity.activeInstance === first && resumed(first) &&
-                    vm.chatState.composerText == "$initial\n\nfixture same task share" &&
+                    vm.chatState.composerText == initial &&
+                    vm.pendingIncomingDraft.review?.text == "fixture same task share" &&
                     first.taskId == originalTask && vm.hasRuntimeAdmission()
             }
+            clickReview(accept = true)
+            await("Explicit acceptance did not merge the original share") {
+                vm.chatState.composerText == "$initial\n\nfixture same task share" &&
+                    vm.pendingIncomingDraft.review == null && !vm.uiState.isRunning && !vm.chatState.isStreaming
+            }
             evidence("same_task_real_intent_reuses_owner")
+            inst.runOnMainSync { vm.chatState.composerText = edited }
 
             // Request a new document/task from a backgrounded Activity; the
             // single-task/document-never contract must return to the owner.
@@ -105,20 +132,20 @@ class IncomingDraftLifecycleFixtureTest {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
             await("Document/task launch lost the live owner or payload") {
                 MainActivity.activeInstance === first && resumed(first) &&
-                    vm.chatState.composerText == "$initial\n\nfixture same task share\n\nfixture document share" &&
+                    vm.chatState.composerText == edited &&
+                    vm.pendingIncomingDraft.review?.text == "fixture document share" &&
                     first.taskId == originalTask && vm.hasRuntimeAdmission()
             }
             evidence("document_real_intent_reuses_owner")
 
             inst.runOnMainSync {
-                vm.chatState.composerText = edited
                 first.recreate()
             }
             await("Activity recreation did not preserve edited composer") {
                 val active = MainActivity.activeInstance
                 if (active != null && active !== first && resumed(active) && first.isDestroyed &&
                     ViewModelProvider(active)[SilentExecSessionViewModel::class.java] === vm &&
-                    vm.chatState.composerText == edited && vm.hasRuntimeAdmission()) {
+                    vm.chatState.composerText == edited && vm.pendingIncomingDraft.review?.text == "fixture document share" && vm.hasRuntimeAdmission()) {
                     replacement = active
                     true
                 } else false
@@ -132,8 +159,11 @@ class IncomingDraftLifecycleFixtureTest {
                 val state = checkNotNull(saved.get())
                 assertTrue(state.getBoolean("silentexec.initial_draft_handled"))
                 assertEquals(edited, state.getString("silentexec.composer_draft"))
+                assertEquals("fixture document share", state.getString("silentexec.incoming_review"))
                 val fresh = ViewModelProvider(store, ViewModelProvider.NewInstanceFactory())[SilentExecSessionViewModel::class.java]
                 fresh.restoreComposerOnce(state.getString("silentexec.composer_draft"))
+                fresh.pendingIncomingDraft.restoreReviewOnce(state.getString("silentexec.incoming_review"))
+                assertEquals("fixture document share", fresh.pendingIncomingDraft.review?.text)
                 fresh.pendingIncomingDraft.offerInitial(state.getBoolean("silentexec.initial_draft_handled")) {
                     error("The original launch payload must not be replayed")
                 }
@@ -148,15 +178,26 @@ class IncomingDraftLifecycleFixtureTest {
             evidence("actual_saved_bundle_fresh_vm_rejects_replay")
 
             val next = checkNotNull(replacement)
+            clickReview(accept = false)
+            await("Ignore must discard only the pending share") {
+                vm.chatState.composerText == edited && vm.pendingIncomingDraft.review == null &&
+                    !vm.uiState.isRunning && !vm.chatState.isStreaming
+            }
             inst.runOnMainSync {
                 next.startActivity(Intent(next, MainActivity::class.java)
                     .setAction(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "fixture fresh post-restore share"))
             }
             await("Fresh share after recreation was not delivered") {
                 MainActivity.activeInstance === next && resumed(next) &&
-                    vm.chatState.composerText == "$edited\n\nfixture fresh post-restore share" &&
+                    vm.chatState.composerText == edited &&
+                    vm.pendingIncomingDraft.review?.text == "fixture fresh post-restore share" &&
                     vm.hasRuntimeAdmission() && !vm.uiState.isRunning &&
                     vm.activeEngine == null && !vm.chatState.isStreaming
+            }
+            clickReview(accept = true)
+            await("Fresh share must be accepted separately") {
+                vm.chatState.composerText == "$edited\n\nfixture fresh post-restore share" &&
+                    vm.pendingIncomingDraft.review == null && !vm.uiState.isRunning && !vm.chatState.isStreaming
             }
             // Exercise the actual Activity callback with a too-large share.
             // It must neither replace nor silently truncate the existing draft.
@@ -171,6 +212,33 @@ class IncomingDraftLifecycleFixtureTest {
                 assertEquals(beforeMode, vm.chatState.isAgentMode)
                 assertFalse(vm.uiState.isRunning)
                 assertNull(vm.activeEngine)
+            }
+            // An idle-looking UI may still have indexed native work draining.
+            // A fresh external share cannot switch the editable Chat route then.
+            val draining = Job()
+            try {
+                inst.runOnMainSync {
+                    vm.chatState.composerText = ""
+                    vm.chatState.isAgentMode = false
+                    assertFalse(vm.uiState.isRunning)
+                    assertFalse(vm.chatState.isStreaming)
+                    assertTrue(vm.agentModelWork.track(draining))
+                    assertTrue(vm.agentModelWork.blocksDiagnostic(false))
+                    val deliver = MainActivity::class.java.getDeclaredMethod("onNewIntent", Intent::class.java)
+                        .apply { isAccessible = true }
+                    deliver.invoke(next, Intent(Intent.ACTION_SEND)
+                        .putExtra(Intent.EXTRA_TEXT, "fixture waiting for drain"))
+                    assertEquals("", vm.chatState.composerText)
+                    assertFalse(vm.chatState.isAgentMode)
+                    assertEquals("fixture waiting for drain", vm.pendingIncomingDraft.review?.text)
+                }
+                clickReview(accept = false)
+                await("Ignore during tracked drain must preserve the blank Chat draft") {
+                    vm.pendingIncomingDraft.review == null && vm.chatState.composerText.isEmpty() &&
+                        !vm.chatState.isAgentMode && vm.agentModelWork.blocksDiagnostic(false)
+                }
+            } finally {
+                draining.cancel()
             }
             evidence("fresh_real_delivery_after_recreation_no_execution")
         } finally {

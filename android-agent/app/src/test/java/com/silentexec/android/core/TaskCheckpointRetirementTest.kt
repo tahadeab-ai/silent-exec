@@ -185,4 +185,106 @@ class TaskCheckpointRetirementTest {
             assertTrue(TaskStateStore.retireFromPreferences(prefs, owned))
         }
     }
+
+    @Test fun failedOrdinarySaveFencesResumeAndRequiresExplicitCleanup() {
+        val prefs = InMemorySharedPreferences()
+        val rejected = checkpoint("rejected-ordinary", false)
+        assertFalse(TaskStateStore.saveToPreferences(prefs, rejected) { editor ->
+            editor.commit()
+            false
+        })
+        assertNotNull(prefs.all.values.singleOrNull())
+        assertNull(TaskStateStore.loadFromPreferences(prefs))
+        val retry = checkNotNull(TaskStateStore.cleanupRetryFromPreferences(prefs))
+        assertEquals(TaskCleanupResult.UNCERTAIN,
+            TaskStateStore.retryCleanupFromPreferences(prefs, retry) { editor ->
+                editor.commit()
+                false
+            })
+        assertNull(TaskStateStore.loadFromPreferences(prefs))
+        assertEquals(TaskCleanupResult.CLEARED, TaskStateStore.retryCleanupFromPreferences(prefs, retry))
+        assertNull(TaskStateStore.loadFromPreferences(prefs))
+    }
+
+    @Test fun failedReplacementRotatesCleanupAuthorityForEitherSlot() {
+        for (local in listOf(false, true)) {
+            val prefs = InMemorySharedPreferences()
+            val original = checkpoint("terminal", local)
+            assertTrue(TaskStateStore.saveToPreferences(prefs, original))
+            assertFalse(TaskStateStore.retireFromPreferences(prefs, original) { false })
+            val stale = checkNotNull(TaskStateStore.cleanupRetryFromPreferences(prefs))
+            assertFalse(TaskStateStore.saveToPreferences(prefs, checkpoint("replacement", !local)) {
+                it.commit()
+                false
+            })
+            assertNull(TaskStateStore.loadFromPreferences(prefs))
+            val current = checkNotNull(TaskStateStore.cleanupRetryFromPreferences(prefs))
+            assertNotEquals(stale, current)
+            val snapshot = prefs.all
+            assertEquals(TaskCleanupResult.CHANGED, TaskStateStore.retryCleanupFromPreferences(prefs, stale))
+            assertEquals(snapshot, prefs.all)
+            assertEquals(TaskCleanupResult.CLEARED, TaskStateStore.retryCleanupFromPreferences(prefs, current))
+            assertNull(TaskStateStore.loadFromPreferences(prefs))
+        }
+    }
+
+    @Test fun unchangedAndEmptyFailedSaveSnapshotsRequireExplicitAcknowledgedDiscard() {
+        for (withOld in listOf(false, true)) {
+            val prefs = InMemorySharedPreferences()
+            val old = checkpoint("previous", false)
+            if (withOld) assertTrue(TaskStateStore.saveToPreferences(prefs, old))
+            assertFalse(TaskStateStore.saveToPreferences(prefs, checkpoint("attempted")) { false })
+            assertNull(TaskStateStore.loadFromPreferences(prefs))
+            val retry = checkNotNull(TaskStateStore.cleanupRetryFromPreferences(prefs))
+            assertEquals(TaskCleanupResult.UNCERTAIN, TaskStateStore.retryCleanupFromPreferences(prefs, retry) { true })
+            assertEquals(retry, TaskStateStore.cleanupRetryFromPreferences(prefs))
+            assertEquals(TaskCleanupResult.CLEARED, TaskStateStore.retryCleanupFromPreferences(prefs, retry))
+            assertNull(TaskStateStore.cleanupRetryFromPreferences(prefs))
+        }
+    }
+
+    @Test fun uncertainReplacementHandleCannotRemoveLaterAcknowledgedOrForeignValue() {
+        val prefs = InMemorySharedPreferences()
+        assertFalse(TaskStateStore.saveToPreferences(prefs, checkpoint("attempted", false)) {
+            it.commit()
+            false
+        })
+        val retry = checkNotNull(TaskStateStore.cleanupRetryFromPreferences(prefs))
+        val slot = prefs.all.keys.single()
+        assertTrue(prefs.edit().putString(slot, "foreign").commit())
+        val foreign = prefs.all
+        assertEquals(TaskCleanupResult.CHANGED, TaskStateStore.retryCleanupFromPreferences(prefs, retry))
+        assertFalse(TaskStateStore.saveToPreferences(prefs, checkpoint("another")) { false })
+        assertNull(TaskStateStore.cleanupRetryFromPreferences(prefs))
+        assertNull(TaskStateStore.loadFromPreferences(prefs))
+        assertEquals(foreign, prefs.all)
+        val newer = checkpoint("acknowledged", false)
+        assertTrue(TaskStateStore.saveToPreferences(prefs, newer))
+        assertEquals(TaskCleanupResult.CHANGED, TaskStateStore.retryCleanupFromPreferences(prefs, retry))
+        assertEquals(newer, TaskStateStore.loadFromPreferences(prefs))
+        assertTrue(TaskStateStore.retireFromPreferences(prefs, newer))
+    }
+
+    @Test fun mismatchedCurrentCleanupRevokesAuthorityEvenIfRawReturns() {
+        val prefs = InMemorySharedPreferences()
+        val old = checkpoint("old")
+        assertTrue(TaskStateStore.saveToPreferences(prefs, old))
+        assertFalse(TaskStateStore.retireFromPreferences(prefs, old) { false })
+        val handle = checkNotNull(TaskStateStore.cleanupRetryFromPreferences(prefs))
+        val slot = prefs.all.keys.single()
+        val raw = prefs.getString(slot, null)
+        assertTrue(prefs.edit().putString(slot, "foreign").commit())
+        assertEquals(TaskCleanupResult.CHANGED, TaskStateStore.retryCleanupFromPreferences(prefs, handle))
+        assertNull(TaskStateStore.cleanupRetryFromPreferences(prefs))
+        assertTrue(prefs.edit().putString(slot, raw).commit())
+        assertEquals(TaskCleanupResult.CHANGED, TaskStateStore.retryCleanupFromPreferences(prefs, handle))
+        assertEquals(raw, prefs.getString(slot, null))
+        assertNull(TaskStateStore.loadFromPreferences(prefs))
+        assertTrue(TaskStateStore.saveToPreferences(prefs, checkpoint("new")))
+        assertFalse(TaskStateStore.retireFromPreferences(prefs, checkpoint("new")) { false })
+        val newer = checkNotNull(TaskStateStore.cleanupRetryFromPreferences(prefs))
+        assertEquals(TaskCleanupResult.CHANGED, TaskStateStore.retryCleanupFromPreferences(prefs, handle))
+        assertEquals(newer, TaskStateStore.cleanupRetryFromPreferences(prefs))
+        assertEquals(TaskCleanupResult.CLEARED, TaskStateStore.retryCleanupFromPreferences(prefs, newer))
+    }
 }

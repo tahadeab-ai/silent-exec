@@ -36,6 +36,10 @@ internal fun voiceDraftWouldExceedLimit(current: String, transcript: String): Bo
     return retained + (last.toLong() - first + 1L) > MAX_COMPOSER_CHARS
 }
 
+/** A generic share must be accepted separately when it could change an existing request. */
+internal fun requiresIncomingReview(current: String, draft: IncomingDraft, routeBusy: Boolean): Boolean =
+    !draft.command && (current.isNotBlank() || routeBusy)
+
 /** The incoming text stays editable; a floating command never replaces a draft. */
 internal fun mergeIncomingDraft(current: String, draft: IncomingDraft?): String? {
     if (draft == null || draft.text.isBlank()) return null
@@ -49,6 +53,35 @@ internal class PendingIncomingDraft {
     var initialHandled = false
         private set
     private var pending: IncomingDraft? = null
+    var review: IncomingDraft? = null
+        private set
+    private var reviewRestoreAttempted = false
+
+    fun restoreReviewOnce(text: String?) {
+        if (reviewRestoreAttempted) return
+        reviewRestoreAttempted = true
+        if (review == null && !text.isNullOrBlank()) offerReview(IncomingDraft(text, command = false))
+    }
+
+    fun offerReview(draft: IncomingDraft): Boolean {
+        if (review != null || draft.command || draft.text.isBlank() || draft.text.length > MAX_INCOMING_DRAFT_CHARS) return false
+        review = draft
+        return true
+    }
+
+    fun ignoreReview(expected: IncomingDraft): Boolean {
+        if (review !== expected) return false
+        review = null
+        return true
+    }
+
+    fun acceptReview(expected: IncomingDraft, current: String, write: (String) -> Boolean): Boolean {
+        if (review !== expected) return false
+        val merged = mergeIncomingDraft(current, expected) ?: return false
+        if (!write(merged)) return false
+        review = null
+        return true
+    }
 
     fun offerInitial(restoredHandled: Boolean = false, read: () -> IncomingDraft?) {
         if (initialOffered) return
@@ -75,5 +108,5 @@ internal class PendingIncomingDraft {
     }
 
     fun take(): IncomingDraft? = pending.also { pending = null }
-    fun clear() { pending = null }
+    fun clear() { pending = null; review = null }
 }
