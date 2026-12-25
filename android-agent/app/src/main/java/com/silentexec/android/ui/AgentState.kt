@@ -211,5 +211,7 @@ class AgentUiState {
     var updateMessage by mutableStateOf<String?>(null)
     var availableRelease by mutableStateOf<OtaManifest?>(null)
     var updateReady by mutableStateOf(false)
+    var updateCleanupRequired by mutableStateOf(false)
+    var autoUpdateDiscovery by mutableStateOf(false)
     var updateDownloadProgress by mutableStateOf<Int?>(null)
 }

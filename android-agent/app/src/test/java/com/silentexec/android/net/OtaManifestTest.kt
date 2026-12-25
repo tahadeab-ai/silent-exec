@@ -59,6 +59,15 @@ class OtaManifestTest {
         assertFalse(verifiedBytes(99, digest, manifest))
         assertFalse(verifiedBytes(100, ByteArray(32), manifest))
     }
+    @Test fun autoDiscoveryRequiresOptInValidatedWifiAndDailyBudget() {
+        val day = 24 * 60 * 60_000L
+        assertTrue(automaticCheckDue(true, true, 1000, 0))
+        assertFalse(automaticCheckDue(false, true, 1000, 0))
+        assertFalse(automaticCheckDue(true, false, 1000, 0))
+        assertFalse(automaticCheckDue(true, true, 1000+day-1, 1000))
+        assertTrue(automaticCheckDue(true, true, 1000+day, 1000))
+        assertFalse(automaticCheckDue(true, true, 1000, 2000))
+    }
     @Test fun metadataBoundAndCancellation() {
         assertArrayEquals(byteArrayOf(1,2), readBounded(ByteArrayInputStream(byteArrayOf(1,2)),2) {})
         assertTrue(runCatching { readBounded(ByteArrayInputStream(ByteArray(3)),2) {} }.isFailure)

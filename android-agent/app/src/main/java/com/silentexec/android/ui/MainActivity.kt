@@ -149,6 +149,7 @@ class MainActivity : AppCompatActivity() {
     private val modelDownloader: ModelDownloader get() = sessionVm.modelDownloader(applicationContext)
     private lateinit var appUpdater: AppUpdater
     private var appUpdateJob: Job? = null
+    private var appUpdateAutomatic = false
     private var appUpdateConsent: AlertDialog? = null
     private lateinit var overlayController: LiveOverlayController
     private val releaseClient = GitHubReleaseClient()
@@ -381,7 +382,8 @@ class MainActivity : AppCompatActivity() {
 
         executor = AndroidActionExecutor(this)
         sessionVm.modelDownloader(applicationContext)
-        appUpdater = AppUpdater(this)
+        appUpdater = AppUpdater.obtain(this)
+        uiState.autoUpdateDiscovery = appUpdater.autoDiscoveryEnabled()
         observeAppUpdater()
         overlayController = LiveOverlayController(this)
         voiceController = VoiceController(this, onFinalTranscript = ::acceptVoiceTranscript)
@@ -570,6 +572,14 @@ class MainActivity : AppCompatActivity() {
                         if (appUpdateJob?.isCompleted == false) appUpdateJob?.cancel()
                         else if (appUpdater.status.value is AppUpdateStatus.Ready)
                             appUpdateJob = lifecycleScope.launch { appUpdater.discardReady() }
+                        else if (appUpdater.status.value is AppUpdateStatus.CleanupRequired)
+                            appUpdateJob = lifecycleScope.launch { appUpdater.retryCleanup() }
+                    },
+                    onToggleAutoUpdateDiscovery = { enabled ->
+                        appUpdater.setAutoDiscoveryEnabled(enabled)
+                        uiState.autoUpdateDiscovery = enabled
+                        if (enabled) maybeAutoUpdateCheck()
+                        else if (appUpdateAutomatic) appUpdateJob?.cancel()
                     },
                     voiceController = voiceController,
                     onReadAloud = { text -> voiceController?.speak(text) }
@@ -618,6 +628,7 @@ class MainActivity : AppCompatActivity() {
         uiState.developerDebugOverlay = settings.developerDebugOverlay
         overlayController.setAppForeground(true)
         FloatingBubbleService.setAppForeground(true)
+        maybeAutoUpdateCheck()
     }
 
     private fun refreshPermissionStates() {
@@ -680,6 +691,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        if (appUpdateAutomatic) appUpdateJob?.cancel()
         super.onStop()
         if (ownedActivityInitialized) sessionSaver.flushNow()
     }
@@ -1607,6 +1619,7 @@ class MainActivity : AppCompatActivity() {
             uiState.updateDownloadProgress = (status as? AppUpdateStatus.Downloading)?.percent
             uiState.availableRelease = (status as? AppUpdateStatus.Available)?.manifest
             uiState.updateReady = status is AppUpdateStatus.Ready
+            uiState.updateCleanupRequired = status is AppUpdateStatus.CleanupRequired
             uiState.updateMessage = when (status) {
                 AppUpdateStatus.Idle -> null
                 AppUpdateStatus.Checking -> if (ar) "جارٍ فحص التحديث..." else "Checking for an update..."
@@ -1615,12 +1628,16 @@ class MainActivity : AppCompatActivity() {
                 is AppUpdateStatus.Available -> (if (ar) "تحديث متوفر" else "Update available") +
                     ": v${status.manifest.versionName} (${status.manifest.sizeBytes} bytes)"
                 is AppUpdateStatus.Downloading -> if (ar) "جارٍ تنزيل التحديث..." else "Downloading update..."
-                is AppUpdateStatus.Ready -> if (ar) "تحققنا من التحديث؛ اضغط تثبيت لفتح مثبت Android." else "Update verified. Tap Install to open the Android installer."
+                is AppUpdateStatus.Ready -> if (status.installerFailed) {
+                    if (ar) "تعذّر فتح المثبت. أعد المحاولة للتحقق مجددًا من الملف." else "Installer not opened. Retry to reverify the staged file."
+                } else if (ar) "تحققنا من التحديث؛ اضغط تثبيت لفتح مثبت Android." else "Update verified. Tap Install to open the Android installer."
+                is AppUpdateStatus.CleanupRequired -> if (ar) "تعذر حذف ملف تحديث مؤقت. أعد محاولة تنظيفه قبل تنزيل جديد." else "Temporary update cleanup could not be confirmed. Retry cleanup before another download."
                 AppUpdateStatus.Verifying -> if (ar) "جارٍ التحقق من التحديث..." else "Verifying update..."
                 AppUpdateStatus.InstallerOpened -> if (ar) "فُتح مثبت Android؛ أكمل أو ألغِ التثبيت هناك." else "Android installer opened; confirm or cancel there."
                 AppUpdateStatus.Cancelled -> if (ar) "أُلغي التحديث." else "Update cancelled."
                 is AppUpdateStatus.Failed -> when (status.reason) {
                     UpdateFailure.NETWORK -> if (ar) "تغير اتصال الشبكة؛ استخدم اتصالًا غير محدود أو وافق على البيانات." else "Network changed; use unmetered Wi-Fi or approve mobile data."
+                    UpdateFailure.CACHE_LIMIT -> if (ar) "ذاكرة التحديث المؤقتة ممتلئة بملفات قد يستخدمها المثبت. أكمل التثبيت في Android ثم تحقق مجددًا. إذا استمر الامتلاء، تواصل للدعم؛ لا تُحذف الملفات المحمية دون إثبات." else "Update cache is full of protected or existing stages. Finish installation in Android and check again. If still full, contact support; protected files are retained without proof."
                     UpdateFailure.CHECK -> if (ar) "تعذر التحقق من بيانات التحديث المستقر." else "Could not verify the stable update metadata."
                     UpdateFailure.DOWNLOAD, UpdateFailure.VERIFY -> if (ar) "تعذر تنزيل التحديث أو التحقق منه. لم يُفتح المثبت." else "Update download or verification failed. Installer was not opened."
                     else -> if (ar) "تعذر فتح مثبت Android." else "Could not open Android installer."
@@ -1635,8 +1652,33 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun maybeAutoUpdateCheck() {
+        if (appUpdateJob?.isCompleted == false || !appUpdater.automaticDue() ||
+            !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
+        appUpdateAutomatic = true
+        appUpdateJob = lifecycleScope.launch {
+            try {
+                val before = appUpdater.status.value
+                appUpdater.check(automatic = true)
+                val latest = appUpdater.status.value
+                val available = when (latest) {
+                    is AppUpdateStatus.Available -> latest.manifest
+                    is AppUpdateStatus.Ready -> latest.manifest
+                    else -> null
+                }
+                if (available != null && latest != before && !isDestroyed && activeInstance === this@MainActivity &&
+                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                    Toast.makeText(this@MainActivity,
+                        if (uiState.isArabic) "تحديث متوفر في الإعدادات: v${available.versionName}"
+                        else "Update available in Settings: v${available.manifest.versionName}", Toast.LENGTH_LONG).show()
+                }
+            } finally { appUpdateAutomatic = false }
+        }
+    }
+
     private fun checkForAppUpdate() {
         if (appUpdateJob?.isCompleted == false) return
+        appUpdateAutomatic = false
         appUpdateJob = lifecycleScope.launch { appUpdater.check() }
     }
 
@@ -2620,6 +2662,7 @@ private fun SilentExecApp(
     onCheckForUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
     onCancelUpdate: () -> Unit,
+    onToggleAutoUpdateDiscovery: (Boolean) -> Unit,
     voiceController: VoiceController? = null,
     onReadAloud: (String) -> Unit = {}
 ) {
@@ -2770,6 +2813,7 @@ private fun SilentExecApp(
                 onCheckForUpdate = onCheckForUpdate,
                 onInstallUpdate = onInstallUpdate,
                  onCancelUpdate = onCancelUpdate,
+                onToggleAutoUpdateDiscovery = onToggleAutoUpdateDiscovery,
                 modifier = Modifier.padding(innerPadding)
             )
         }

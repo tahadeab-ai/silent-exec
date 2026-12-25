@@ -107,6 +107,7 @@ fun SettingsScreen(
     onCheckForUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
     onCancelUpdate: () -> Unit = {},
+    onToggleAutoUpdateDiscovery: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ar = state.isArabic
@@ -626,20 +627,25 @@ fun SettingsScreen(
                         Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         LtrTechnicalBanner(text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
                         Spacer(Modifier.weight(1f))
-                        OutlinedButton(onClick = onCheckForUpdate, enabled = !state.isCheckingUpdate && state.updateDownloadProgress == null && !state.updateReady) {
+                        OutlinedButton(onClick = onCheckForUpdate, enabled = !state.isCheckingUpdate && state.updateDownloadProgress == null && !state.updateReady && !state.updateCleanupRequired) {
                             Text(if (ar) "فحص التحديث" else "Check Update")
                         }
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (ar) "فحص تلقائي على Wi-Fi غير محدود (مرة يومياً عند فتح التطبيق)" else "Automatic check on unmetered Wi-Fi (daily when app opens)",
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Switch(checked = state.autoUpdateDiscovery, onCheckedChange = onToggleAutoUpdateDiscovery)
+                    }
                     state.updateMessage?.let { msg ->
                         Spacer(Modifier.height(8.dp))
-                        LtrCodeBlock(text = msg)
+                        Text(text = msg, style = MaterialTheme.typography.bodySmall)
                     }
                     state.updateDownloadProgress?.let { pct ->
                         Spacer(Modifier.height(8.dp))
                         LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth())
                     }
-                    if (state.isCheckingUpdate || state.updateDownloadProgress != null || state.updateReady) {
-                        OutlinedButton(onClick = onCancelUpdate) { Text(if (ar) "إلغاء التحديث" else "Cancel update") }
+                    if (state.isCheckingUpdate || state.updateDownloadProgress != null || state.updateReady || state.updateCleanupRequired) {
+                        OutlinedButton(onClick = onCancelUpdate) { Text(if (state.updateCleanupRequired) (if (ar) "إعادة محاولة التنظيف" else "Retry cleanup") else (if (ar) "إلغاء التحديث" else "Cancel update")) }
                     }
                     if ((state.availableRelease != null || state.updateReady) && !state.isCheckingUpdate && state.updateDownloadProgress == null) {
                         Spacer(Modifier.height(8.dp))

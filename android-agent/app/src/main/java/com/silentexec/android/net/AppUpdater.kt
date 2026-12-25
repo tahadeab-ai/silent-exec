@@ -6,10 +6,13 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,13 +109,15 @@ sealed interface AppUpdateStatus {
     data object Current : AppUpdateStatus
     data class Available(val manifest: OtaManifest) : AppUpdateStatus
     data class Downloading(val percent: Int) : AppUpdateStatus
-    data class Ready(val manifest: OtaManifest, val file: File) : AppUpdateStatus
+    data class Ready(val manifest: OtaManifest, val file: File, val protectedHandoff: Boolean = false,
+        val installerFailed: Boolean = false) : AppUpdateStatus
+    data class CleanupRequired(val files: List<File>) : AppUpdateStatus
     data object Verifying : AppUpdateStatus
     data object InstallerOpened : AppUpdateStatus
     data object Cancelled : AppUpdateStatus
     data class Failed(val reason: UpdateFailure) : AppUpdateStatus
 }
-enum class UpdateFailure { CHECK, DOWNLOAD, NETWORK, VERIFY, PERMISSION, INSTALLER }
+enum class UpdateFailure { CHECK, DOWNLOAD, NETWORK, VERIFY, PERMISSION, INSTALLER, CACHE_LIMIT }
 
 internal data class ApkIdentity(val packageName: String, val versionCode: Long, val versionName: String?,
     val signerHashes: Set<String>, val debuggable: Boolean)
@@ -125,11 +130,22 @@ internal fun validateApkIdentity(installed: ApkIdentity, candidate: ApkIdentity,
 }
 
 /** No stage opens the installer except the explicit UI handoff after a second validation. */
-class AppUpdater(context: Context) {
+class AppUpdater private constructor(context: Context) {
+    companion object {
+        @Volatile private var instance: AppUpdater? = null
+        @Synchronized fun obtain(context: Context): AppUpdater = instance ?: AppUpdater(context.applicationContext).also { instance = it }
+    }
     private val app = context.applicationContext
     private val updatesDir = File(app.cacheDir, "updates")
+    private val operation = AtomicBoolean(false)
+    private val cache = OtaCacheOwnership(updatesDir)
+    private var firstMaintenance = true
+    private var pendingInstaller: AppUpdateStatus.Ready? = null
     private val mutableStatus = MutableStateFlow<AppUpdateStatus>(AppUpdateStatus.Idle)
     val status = mutableStatus.asStateFlow()
+    private val autoPrefs = app.getSharedPreferences("ota_discovery", Context.MODE_PRIVATE)
+    fun autoDiscoveryEnabled(): Boolean = autoPrefs.getBoolean("enabled", false)
+    fun setAutoDiscoveryEnabled(enabled: Boolean) { autoPrefs.edit().putBoolean("enabled", enabled).apply() }
     private val connectivity get() = app.getSystemService(ConnectivityManager::class.java)
 
     fun isUnmetered(): Boolean = runCatching {
@@ -137,24 +153,97 @@ class AppUpdater(context: Context) {
         cm.activeNetwork != null && !cm.isActiveNetworkMetered
     }.getOrDefault(false)
 
+    /** Exact never-shared stages only; an installer handoff is conservatively protected. */
     suspend fun discardReady() {
         val ready = status.value as? AppUpdateStatus.Ready ?: return
-        withContext(Dispatchers.IO) { ready.file.delete() }
-        cancelStatus()
+        if (!operation.compareAndSet(false, true)) return
+        try {
+            if (ready.protectedHandoff) cancelStatus()
+            else cleanupOr(AppUpdateStatus.Cancelled, listOf(ready.file))
+        } finally { operation.set(false) }
     }
-    fun cancelStatus() { mutableStatus.value = AppUpdateStatus.Cancelled }
-    fun installerOpened() { mutableStatus.value = AppUpdateStatus.InstallerOpened }
-    fun installationFailed() { mutableStatus.value = AppUpdateStatus.Failed(UpdateFailure.INSTALLER) }
 
-    suspend fun check() {
+    suspend fun retryCleanup() {
+        val pending = status.value as? AppUpdateStatus.CleanupRequired ?: return
+        if (!operation.compareAndSet(false, true)) return
+        try { cleanupOr(AppUpdateStatus.Cancelled, pending.files) }
+        finally { operation.set(false) }
+    }
+
+    private suspend fun cleanupOr(next: AppUpdateStatus, files: List<File>) {
+        // Prompt cancellation of withContext can occur *after* an atomic move.
+        // Retire exact caller-owned files independently of the cancelled UI job.
+        withContext(NonCancellable + Dispatchers.IO) {
+            val unresolved = cache.deleteUnhanded(files)
+            mutableStatus.value = if (unresolved.isEmpty()) next else AppUpdateStatus.CleanupRequired(unresolved)
+        }
+    }
+
+    private fun cancelStatus() { mutableStatus.value = AppUpdateStatus.Cancelled }
+    fun installerOpened() {
+        pendingInstaller = null
+        mutableStatus.value = AppUpdateStatus.InstallerOpened
+    }
+    fun installationFailed() {
+        val ready = pendingInstaller
+        pendingInstaller = null
+        mutableStatus.value = ready?.copy(installerFailed = true) ?: AppUpdateStatus.Failed(UpdateFailure.INSTALLER)
+    }
+
+    fun automaticDue(): Boolean = automaticCheckDue(autoDiscoveryEnabled(), validatedUnmeteredWifi(),
+        System.currentTimeMillis(), autoPrefs.getLong("last_attempt", 0L))
+
+    private fun validatedUnmeteredWifi(): Boolean = runCatching {
+        val cm = connectivity ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) && !cm.isActiveNetworkMetered
+    }.getOrDefault(false)
+
+    suspend fun check(automatic: Boolean = false) {
+        if (automatic && (!automaticDue() || status.value is AppUpdateStatus.Available || status.value == AppUpdateStatus.InstallerOpened)) return
+        if (status.value is AppUpdateStatus.Ready || status.value is AppUpdateStatus.CleanupRequired ||
+            status.value == AppUpdateStatus.Verifying || !operation.compareAndSet(false, true)) return
+        val prior = status.value
         mutableStatus.value = AppUpdateStatus.Checking
         try {
             val result = withContext(Dispatchers.IO) {
                 val coroutine = currentCoroutineContext()
+                if (automatic && (!automaticDue() || !autoPrefs.edit().putLong("last_attempt", System.currentTimeMillis()).commit())) return@withContext prior
                 val deadline = android.os.SystemClock.elapsedRealtime() + 60_000L
                 fun checkpoint() {
                     coroutine.ensureActive()
+                    if (automatic && (!autoDiscoveryEnabled() || !validatedUnmeteredWifi())) throw MeteredNetwork()
                     require(android.os.SystemClock.elapsedRealtime() <= deadline)
+                }
+                // Unhanded stages from an earlier process never had a URI grant.
+                // Protected handoffs require proof of an obsolete installed version.
+                val installed = installedIdentity()
+                require(installed.packageName == OtaManifest.APP_ID && installed.signerHashes == setOf(OtaManifest.SIGNER))
+                if (firstMaintenance) {
+                    val failures = cache.deleteUnhanded(cache.unhandedFromPriorProcess())
+                    if (failures.isNotEmpty()) return@withContext AppUpdateStatus.CleanupRequired(failures)
+                    cache.obsoleteProtected(installed.versionCode).forEach { (file, code, hash) ->
+                        checkpoint()
+                        val correctArchive = runCatching { archiveIdentity(file) }.getOrNull()
+                        val matching = try {
+                            file.length() in 1..OtaManifest.MAX_APK &&
+                            correctArchive?.let { archive ->
+                                archive.packageName == OtaManifest.APP_ID && archive.versionCode == code &&
+                                    archive.signerHashes == setOf(OtaManifest.SIGNER) && !archive.debuggable
+                            } == true && fileHash(file, ::checkpoint) == hash
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (metered: MeteredNetwork) { throw metered }
+                        catch (_: Exception) { false }
+                        if (matching) {
+                            // Only on a new process after the exact signed code is installed.
+                            // Failed deletion stays protected and continues counting toward the cap.
+                            cache.deleteConfirmedObsolete(file)
+                        }
+                    }
+                    firstMaintenance = false
                 }
                 val response = open(URI(OtaManifest.LATEST), null, ::checkpoint)
                 if (response == null) return@withContext AppUpdateStatus.NoEligible
@@ -165,22 +254,29 @@ class AppUpdater(context: Context) {
                         .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
                     val manifest = OtaManifest.parse(text)
                     require(expectedTag == null || expectedTag == manifest.tag)
-                    val installed = installedIdentity()
-                    require(installed.packageName == OtaManifest.APP_ID && installed.signerHashes == setOf(OtaManifest.SIGNER))
                     when {
                         manifest.versionCode.toLong() == installed.versionCode -> AppUpdateStatus.Current
                         manifest.versionCode.toLong() < installed.versionCode -> AppUpdateStatus.NoEligible
-                        else -> AppUpdateStatus.Available(manifest)
+                        else -> {
+                            val protected = cache.handoff(manifest)
+                            if (protected.exists()) {
+                                verifyStaged(protected, manifest, ::checkpoint)
+                                AppUpdateStatus.Ready(manifest, protected, protectedHandoff = true)
+                            } else AppUpdateStatus.Available(manifest)
+                        }
                     }
                 } finally { connection.disconnect() }
             }
             mutableStatus.value = result
-        } catch (cancelled: CancellationException) { cancelStatus(); throw cancelled }
-        catch (_: Exception) { mutableStatus.value = AppUpdateStatus.Failed(UpdateFailure.CHECK) }
+        } catch (cancelled: CancellationException) { if (automatic) mutableStatus.value = prior else cancelStatus(); throw cancelled }
+        catch (_: MeteredNetwork) { mutableStatus.value = prior }
+        catch (_: Exception) { mutableStatus.value = if (automatic) prior else AppUpdateStatus.Failed(UpdateFailure.CHECK) }
+        finally { operation.set(false) }
     }
 
     suspend fun download(manifest: OtaManifest, meteredConsent: Boolean) {
-        if (status.value != AppUpdateStatus.Available(manifest)) return
+        if (status.value != AppUpdateStatus.Available(manifest) || !operation.compareAndSet(false, true)) return
+        val owned = mutableListOf<File>()
         mutableStatus.value = AppUpdateStatus.Downloading(0)
         try {
             val ready = withContext(Dispatchers.IO) {
@@ -193,15 +289,15 @@ class AppUpdater(context: Context) {
                 }
                 checkpoint()
                 require(updatesDir.isDirectory || updatesDir.mkdirs())
-                // Per-attempt unique temporary file. No resumable partial reuse or overwriting
-                // a differently identified download; expired staged files are private.
-                val now = System.currentTimeMillis()
-                updatesDir.listFiles()?.filter { it.isFile && it.name.matches(Regex("ota-[0-9a-f-]+\\.(part\\.apk|apk)")) &&
-                    now - it.lastModified() > 24 * 60 * 60_000L }?.forEach { it.delete() }
-                require(updatesDir.listFiles().orEmpty().count { it.name.startsWith("ota-") } < 3)
-                val part = File.createTempFile("ota-", ".part.apk", updatesDir)
-                var published: File? = null
-                try {
+                if (cache.countStages() >= 3) throw CacheLimit()
+                // Paths are recorded before creating/moving anything; cancellation
+                // between IO return and main delivery still knows both exact files.
+                val stage = cache.newStage(manifest)
+                owned.add(stage.part)
+                owned.add(stage.ready)
+                val part = stage.part
+                require(part.createNewFile())
+                run {
                     val (connection, _) = open(URI(manifest.apkUrl), manifest, ::checkpoint)
                         ?: error("Release asset missing")
                     try {
@@ -236,48 +332,48 @@ class AppUpdater(context: Context) {
                     checkpoint()
                     validateApkIdentity(installedIdentity(), archiveIdentity(part), manifest)
                     checkpoint()
-                    val target = File(updatesDir, "ota-${java.util.UUID.randomUUID()}.apk")
-                    Files.move(part.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
-                    published = target
+                    Files.move(part.toPath(), stage.ready.toPath(), StandardCopyOption.ATOMIC_MOVE)
                     checkpoint()
-                    AppUpdateStatus.Ready(manifest, target)
-                } catch (failure: Exception) {
-                    published?.delete()
-                    throw failure
-                } finally { part.delete() }
+                    AppUpdateStatus.Ready(manifest, stage.ready)
+                }
             }
+            // This non-suspending handover follows withContext, so prompt
+            // cancellation cannot silently orphan the staged file.
             mutableStatus.value = ready
-        } catch (cancelled: CancellationException) { cancelStatus(); throw cancelled }
-        catch (_: MeteredNetwork) { mutableStatus.value = AppUpdateStatus.Failed(UpdateFailure.NETWORK) }
-        catch (_: Exception) { mutableStatus.value = AppUpdateStatus.Failed(UpdateFailure.DOWNLOAD) }
+            owned.clear()
+        } catch (cancelled: CancellationException) {
+            cleanupOr(AppUpdateStatus.Cancelled, owned)
+            throw cancelled
+        } catch (_: MeteredNetwork) {
+            cleanupOr(AppUpdateStatus.Failed(UpdateFailure.NETWORK), owned)
+        } catch (_: CacheLimit) {
+            cleanupOr(AppUpdateStatus.Failed(UpdateFailure.CACHE_LIMIT), owned)
+        } catch (_: Exception) {
+            cleanupOr(AppUpdateStatus.Failed(UpdateFailure.DOWNLOAD), owned)
+        } finally { operation.set(false) }
     }
 
     suspend fun prepareInstaller(): Intent? {
         val ready = status.value as? AppUpdateStatus.Ready ?: return null
-        if (!app.packageManager.canRequestPackageInstalls()) {
-            // Keep the verified stage; user must manually enable the OS setting.
-            return null
-        }
+        if (!app.packageManager.canRequestPackageInstalls() || !operation.compareAndSet(false, true)) return null
+        var exact = ready
         mutableStatus.value = AppUpdateStatus.Verifying
         try {
-            return withContext(Dispatchers.IO) {
+            val intent = withContext(Dispatchers.IO) {
                 val coroutine = currentCoroutineContext()
-                require(ready.file.canonicalFile.parentFile == updatesDir.canonicalFile &&
-                    ready.file.isFile && ready.file.length() == ready.manifest.sizeBytes)
-                val digest = MessageDigest.getInstance("SHA-256")
-                ready.file.inputStream().use { input ->
-                    val buffer = ByteArray(65536)
-                    while (true) {
-                        coroutine.ensureActive()
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        digest.update(buffer, 0, count)
-                    }
-                }
-                require(verifiedBytes(ready.file.length(), digest.digest(), ready.manifest))
-                validateApkIdentity(installedIdentity(), archiveIdentity(ready.file), ready.manifest)
+                verifyStaged(ready.file, ready.manifest) { coroutine.ensureActive() }
                 require(app.packageManager.canRequestPackageInstalls())
-                val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", ready.file)
+                // Protect the exact path before creating any grantable URI. If
+                // prompt cancellation or an ambiguous launch happens afterward,
+                // the path remains reusable and must not be deleted as a partial.
+                if (!ready.protectedHandoff) {
+                    val target = cache.handoff(ready.manifest)
+                    require(!target.exists())
+                    Files.move(ready.file.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    exact = ready.copy(file = target, protectedHandoff = true)
+                }
+                coroutine.ensureActive()
+                val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", exact.file)
                 Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, "application/vnd.android.package-archive")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -285,15 +381,43 @@ class AppUpdater(context: Context) {
                         .mapNotNull { it.activityInfo }
                         .filter { (it.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 }
                         .map { android.content.ComponentName(it.packageName, it.name) }.distinct()
-                    // Never grant the update URI to a third-party APK viewer or chooser.
                     component = handlers.singleOrNull() ?: error("No unique system installer")
                 }
             }
-        } catch (cancelled: CancellationException) { cancelStatus(); throw cancelled }
-        catch (_: Exception) {
-            mutableStatus.value = AppUpdateStatus.Failed(UpdateFailure.VERIFY)
+            pendingInstaller = exact
+            return intent
+        } catch (cancelled: CancellationException) {
+            mutableStatus.value = exact
+            throw cancelled
+        } catch (_: Exception) {
+            // A protected file may have a prior installer consumer. Preserve
+            // exact identity and allow retry (which re-verifies every byte).
+            if (exact.protectedHandoff) mutableStatus.value = exact.copy(installerFailed = true)
+            else cleanupOr(AppUpdateStatus.Failed(UpdateFailure.VERIFY), listOf(exact.file))
             return null
+        } finally { operation.set(false) }
+    }
+
+    private fun fileHash(file: File, checkpoint: () -> Unit): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(65536)
+            while (true) {
+                checkpoint()
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
         }
+        return digest.digest().toHex()
+    }
+
+    private fun verifyStaged(file: File, manifest: OtaManifest, checkpoint: () -> Unit) {
+        require(file.canonicalFile.parentFile == updatesDir.canonicalFile &&
+            file.isFile && file.length() == manifest.sizeBytes)
+        require(fileHash(file, checkpoint) == manifest.sha256)
+        checkpoint()
+        validateApkIdentity(installedIdentity(), archiveIdentity(file), manifest)
     }
 
     fun canRequestInstall(): Boolean = app.packageManager.canRequestPackageInstalls()
@@ -362,6 +486,7 @@ class AppUpdater(context: Context) {
     }
 
     private class MeteredNetwork : Exception()
+    private class CacheLimit : Exception()
 }
 
 internal fun readBounded(input: InputStream, limit: Int, checkpoint: () -> Unit): ByteArray {
@@ -375,6 +500,9 @@ internal fun readBounded(input: InputStream, limit: Int, checkpoint: () -> Unit)
         output.write(buffer, 0, count)
     }
 }
+internal fun automaticCheckDue(enabled: Boolean, validatedUnmeteredWifi: Boolean, now: Long, last: Long): Boolean =
+    enabled && validatedUnmeteredWifi && now > 0 && (last == 0L || (last in 1..now && now - last >= 24 * 60 * 60_000L))
+
 internal fun verifiedBytes(length: Long, digest: ByteArray, manifest: OtaManifest): Boolean =
     length == manifest.sizeBytes && digest.toHex() == manifest.sha256
 

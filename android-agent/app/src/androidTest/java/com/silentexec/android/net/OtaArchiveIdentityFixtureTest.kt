@@ -21,11 +21,18 @@ class OtaArchiveIdentityFixtureTest {
         assertNotEquals(OtaManifest.SIGNER, hash)
         val candidate = ApkIdentity(archive.packageName,
             if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong(),
-            archive.versionName, setOf(hash), true)
+            archive.versionName, setOf(hash), (requireNotNull(archive.applicationInfo).flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
         val manifest = OtaManifest("6.9.0", 35, "v6.9.0-android",
             OtaManifest.REPO + "/releases/download/v6.9.0-android/" + OtaManifest.APK_NAME, 100,
             "a".repeat(64), "")
         val installed = ApkIdentity(OtaManifest.APP_ID, 34, "6.8.0", setOf(OtaManifest.SIGNER), false)
+        assertTrue(candidate.debuggable)
         assertTrue(runCatching { validateApkIdentity(installed, candidate, manifest) }.isFailure)
+        // Independent wrong-signer assertion using the actual parsed certificate.
+        val onlyWrongSigner = candidate.copy(packageName = OtaManifest.APP_ID,
+            versionCode = manifest.versionCode.toLong(), versionName = manifest.versionName, debuggable = false)
+        assertTrue(runCatching { validateApkIdentity(installed, onlyWrongSigner, manifest) }.isFailure)
+        val onlyWrongPackage = onlyWrongSigner.copy(packageName = archive.packageName, signerHashes = setOf(OtaManifest.SIGNER))
+        assertTrue(runCatching { validateApkIdentity(installed, onlyWrongPackage, manifest) }.isFailure)
     }
 }
