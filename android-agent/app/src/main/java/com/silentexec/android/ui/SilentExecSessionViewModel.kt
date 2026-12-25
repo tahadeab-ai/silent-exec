@@ -39,7 +39,8 @@ class SilentExecSessionViewModel : ViewModel() {
     // A retained VM is authoritative during Activity recreation. A fresh VM
     // restores the prior visible composer once before processing launch intents.
     internal fun restoreComposerOnce(savedDraft: String?, savedAgentMode: Boolean? = null,
-                                     savedModeReview: Boolean = false) {
+                                     savedModeReview: Boolean = false,
+                                     savedTabName: String? = null) {
         if (composerRestoreAttempted) return
         composerRestoreAttempted = true
         if (savedDraft != null && !chatState.acceptComposerText(savedDraft)) {
@@ -47,8 +48,8 @@ class SilentExecSessionViewModel : ViewModel() {
         }
         if (savedAgentMode != null) {
             chatState.isAgentMode = savedAgentMode
-            uiState.activeTab = if (savedAgentMode) AgentTab.AGENT else AgentTab.CHAT
         }
+        restoredNavigationTab(savedTabName, savedAgentMode)?.let { uiState.activeTab = it }
         // A legacy non-empty draft has no trustworthy routing mode. Never infer
         // Chat (possibly cloud) or Agent; require an explicit user selection.
         if (savedModeReview || (savedAgentMode == null && !savedDraft.isNullOrBlank())) {

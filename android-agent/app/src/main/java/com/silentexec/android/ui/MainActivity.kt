@@ -131,6 +131,7 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_COMPOSER_DRAFT = "silentexec.composer_draft"
         private const val STATE_COMPOSER_AGENT_MODE = "silentexec.composer_agent_mode"
         private const val STATE_COMPOSER_MODE_REVIEW = "silentexec.composer_mode_review"
+        private const val STATE_NAVIGATION_TAB = "silentexec.navigation_tab"
 
         @Volatile
         var activeInstance: MainActivity? = null
@@ -323,7 +324,8 @@ class MainActivity : AppCompatActivity() {
         sessionVm.restoreComposerOnce(
             savedInstanceState?.getString(STATE_COMPOSER_DRAFT),
             savedInstanceState?.get(STATE_COMPOSER_AGENT_MODE) as? Boolean,
-            savedInstanceState?.getBoolean(STATE_COMPOSER_MODE_REVIEW) == true
+            savedInstanceState?.getBoolean(STATE_COMPOSER_MODE_REVIEW) == true,
+            savedInstanceState?.getString(STATE_NAVIGATION_TAB)
         )
         sessionVm.pendingIncomingDraft.offerInitial(
             restoredHandled = savedInstanceState?.getBoolean(STATE_INITIAL_DRAFT_HANDLED) == true
@@ -636,6 +638,7 @@ class MainActivity : AppCompatActivity() {
         }
         outState.putBoolean(STATE_COMPOSER_AGENT_MODE, chatState.isAgentMode)
         outState.putBoolean(STATE_COMPOSER_MODE_REVIEW, chatState.requiresComposerModeReview)
+        outState.putString(STATE_NAVIGATION_TAB, uiState.activeTab.name)
     }
 
     override fun onStop() {
@@ -824,7 +827,13 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, composerModeReviewMessage(), Toast.LENGTH_LONG).show()
             return false
         }
-        if (goal.length > MAX_COMPOSER_CHARS) {
+        // The explicit Resume callback supplies a stored checkpoint, not a newly
+        // composed goal. Revalidate its full snapshot and exact goal before
+        // exempting legacy persisted tasks from the new composer budget.
+        if (resumedTask != null && !isCurrentResumeGoal(goal, resumedTask, TaskStateStore.load(this))) {
+            return false
+        }
+        if (resumedTask == null && goal.length > MAX_COMPOSER_CHARS) {
             chatState.reportComposerLimitExceeded()
             return false
         }
@@ -2509,15 +2518,7 @@ private fun SilentExecApp(
     val ar = state.isArabic
     var showSkillsSheet by remember { mutableStateOf(false) }
     var skillsList by remember { mutableStateOf(SkillRegistry.listSkills()) }
-    var savedTabName by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(state.activeTab.name) }
-    androidx.compose.runtime.LaunchedEffect(state.activeTab) {
-        savedTabName = state.activeTab.name
-    }
-    androidx.compose.runtime.LaunchedEffect(savedTabName) {
-        runCatching { AgentTab.valueOf(savedTabName) }.getOrNull()?.let { restored ->
-            if (state.activeTab != restored) state.activeTab = restored
-        }
-    }
+    // Navigation is restored once in the session VM from the Activity Bundle.
     androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
     val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Scaffold(
@@ -2571,9 +2572,6 @@ private fun SilentExecApp(
     ) { innerPadding ->
         when (state.activeTab) {
             AgentTab.CHAT, AgentTab.AGENT -> {
-                if (state.activeTab == AgentTab.AGENT && !chatState.isAgentMode) {
-                    chatState.isAgentMode = true
-                }
                 ChatScreen(
                     agentState = state,
                     chatState = chatState,
