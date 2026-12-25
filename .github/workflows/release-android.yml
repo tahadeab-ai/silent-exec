@@ -80,7 +80,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash android-agent/tools/check_android_release_gate.sh
 
-      - name: Run tests and build with the existing signing identity
+      - name: Run Android release-policy and debug tests without signing secrets
+        working-directory: android-agent
+        shell: bash
+        run: |
+          python3 -m unittest discover -s tools -p 'test_*.py' -v
+          ./gradlew testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Assemble release with the existing signing identity
         working-directory: android-agent
         shell: bash
         env:
@@ -100,8 +107,7 @@ jobs:
           trap 'rm -f -- "$ANDROID_KEYSTORE_PATH"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
           unset KEYSTORE_BASE64
-          python3 -m unittest discover -s tools -p 'test_*.py' -v
-          ./gradlew testDebugUnitTest assembleRelease --no-daemon --stacktrace
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Verify signed Android APK and generate its checksum
         shell: bash
