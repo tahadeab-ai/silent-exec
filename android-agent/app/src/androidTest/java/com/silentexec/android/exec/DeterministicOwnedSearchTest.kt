@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Dialog
 import android.app.UiAutomation
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
 import android.net.ConnectivityManager
@@ -23,11 +24,14 @@ import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.ui.MainActivity
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
+import java.io.File
 
 /**
  * The test adapter maps only application-owned synthetic resource identities
@@ -38,11 +42,18 @@ import java.util.concurrent.atomic.AtomicInteger
 class DeterministicOwnedSearchTest {
     private data class Bound(val physical: IndexedPlanningWindow, val logical: ScreenObservation)
 
-    @Test fun searchRouteDispatchesRealOwnedIndexedActionsWithoutModel() {
+    @Test fun searchRouteDispatchesRealOwnedIndexedActionsWithoutModel() =
+        runOwnedSearchCases(checkpointRecoveryOnly = false)
+
+    internal fun runOwnedSearchCases(checkpointRecoveryOnly: Boolean) {
         val inst = InstrumentationRegistry.getInstrumentation()
         val ctx = inst.targetContext
         check(ctx.packageName == "com.silentexec.android.debug")
         check(InstrumentationRegistry.getArguments().getString("ownedSearchFixture") == "true")
+        if (checkpointRecoveryOnly) {
+            check(InstrumentationRegistry.getArguments().getString("checkpointRecoveryFixture") == "true")
+            check(ctx.getSharedPreferences("silentexec_task_state", Context.MODE_PRIVATE).all.isEmpty())
+        }
         val connectivity = checkNotNull(ctx.getSystemService(ConnectivityManager::class.java))
         check(connectivity.activeNetwork == null)
         val auto = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
@@ -143,7 +154,8 @@ class DeterministicOwnedSearchTest {
                 val searchLabel = if (arabic) "بحث" else "Search"
                 val name = if (arabic) "أحمد اختبار" else "Ahmed fixture"
                 val goal = if (arabic) "افتح واتساب وابحث عن $name" else "Open WhatsApp and search for $name"
-                for (case in listOf("success", "stale", "cancel", "changed_input")) {
+                val cases = if (checkpointRecoveryOnly) listOf("checkpoint_recovery") else listOf("success", "stale", "cancel", "changed_input")
+                for (case in cases) {
                     val correctClicks = AtomicInteger()
                     val decoyClicks = AtomicInteger()
                     val modelCalls = AtomicInteger()
@@ -193,10 +205,12 @@ class DeterministicOwnedSearchTest {
                     var latest: Bound? = null
                     val actions = mutableListOf<ActionType>()
                     val events = mutableListOf<AgentTraceEvent>()
-                    lateinit var agent: AgentOrchestrator
-                    agent = AgentOrchestrator(
-                        settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE; inferenceSource = InferenceSource.OFFLINE },
+                    var observationReads = 0
+                    fun newAgent(resumed: PersistedTaskState? = null) = AgentOrchestrator(
+                        settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE; inferenceSource = InferenceSource.OFFLINE; if (checkpointRecoveryOnly) language = locale },
                         observer = ScreenObserver {
+                            observationReads++
+                            if (checkpointRecoveryOnly) check(observationReads <= 8) { "Bounded checkpoint recovery observation budget exceeded" }
                             latest = readBound()
                             latest?.logical ?: ScreenObservation("", emptyList())
                         },
@@ -249,11 +263,14 @@ class DeterministicOwnedSearchTest {
                         },
                         customDecider = { modelCalls.incrementAndGet(); error("Model must not run") },
                         settleDelayMs = 0L,
-                        deterministicSearchEnabled = true
+                        deterministicSearchEnabled = true,
+                        context = if (checkpointRecoveryOnly) ctx else null,
+                        resumedCheckpoint = resumed
                     )
+                    val agent = newAgent()
                     agent.run(goal) { event ->
                         events.add(event)
-                        if (event is AgentTraceEvent.ConfirmRequired) event.respond(true)
+                        if (event is AgentTraceEvent.ConfirmRequired) event.respond(!checkpointRecoveryOnly)
                         if (case == "stale" && event is AgentTraceEvent.Reasoned && event.command.action == ActionType.UI_CLICK) {
                             val original = checkNotNull(latest).physical.windowId
                             inst.runOnMainSync {
@@ -264,7 +281,7 @@ class DeterministicOwnedSearchTest {
                             }
                             await("Fixture window did not change") { readBound()?.physical?.windowId?.let { it != original } == true }
                         }
-                        if (case == "cancel" && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_CLICK) agent.cancel()
+                        if ((case == "cancel" || case == "checkpoint_recovery") && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_CLICK) agent.cancel()
                         if (case == "changed_input" && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_TYPE) {
                             inst.runOnMainSync { field.setText("$name extra") }
                             await("Fixture text did not change") {
@@ -290,12 +307,60 @@ class DeterministicOwnedSearchTest {
                             inst.runOnMainSync { check(field.text.isEmpty() && decoy.text.toString() == "untouched") }
                             mark("${locale}_stop_after_click_prevents_type")
                         }
+                        "checkpoint_recovery" -> {
+                            // Stop arrives immediately after the actual indexed click's verified effect.
+                            // The durable checkpoint was committed before dispatch, not synthesized by this test.
+                            check(actions == listOf(ActionType.UI_CLICK) && correctClicks.get() == 1)
+                            check(events.last() is AgentTraceEvent.Cancelled)
+                            check(events.none { it is AgentTraceEvent.Finished || it is AgentTraceEvent.ConfirmRequired })
+                            inst.runOnMainSync { check(field.text.isEmpty() && decoy.text.toString() == "untouched") }
+                            val saved = checkNotNull(TaskStateStore.load(ctx))
+                            check(saved.modelFree && saved.goal == goal && !saved.checkpointId.isNullOrBlank())
+                            check(TaskStateStore.cleanupRetry(ctx) == null)
+                            val prefs = ctx.getSharedPreferences("silentexec_task_state", Context.MODE_PRIVATE)
+                            check(prefs.all.keys == setOf("active_model_free_task_v1_json"))
+                            val disk = File(ctx.applicationInfo.dataDir, "shared_prefs/silentexec_task_state.xml")
+                            check(disk.readText().contains(checkNotNull(saved.checkpointId)))
+                            val firstReads = observationReads
+                            check(firstReads in 1..4)
+
+                            // Deliberate test-only equivalent of an explicitly requested Resume:
+                            // the displayed goal and exact still-current checkpoint must match.
+                            check(TaskStateStore.load(ctx) == saved)
+                            val resumed = newAgent(saved)
+                            val resumedEvents = mutableListOf<AgentTraceEvent>()
+                            resumed.run(saved.goal) { event ->
+                                resumedEvents += event
+                                if (event is AgentTraceEvent.ConfirmRequired) event.respond(false)
+                            }
+                            check(resumedEvents.none { it is AgentTraceEvent.ConfirmRequired })
+                            // Final goal is not inferred from action count: the same owned
+                            // search field must still contain the literal name and no decoy changed.
+                            check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE))
+                            check(resumedEvents.filterIsInstance<AgentTraceEvent.Acted>().map { it.command.action } == listOf(ActionType.UI_TYPE))
+                            check(resumedEvents.filterIsInstance<AgentTraceEvent.Finished>().size == 1)
+                            val finished = resumedEvents.last() as AgentTraceEvent.Finished
+                            check(finished.source == AgentCompletionSource.SEARCH_ENTERED && finished.summary == name)
+                            check(correctClicks.get() == 1 && decoyClicks.get() == 0 && modelCalls.get() == 0)
+                            inst.runOnMainSync { check(field.text.toString() == name && decoy.text.toString() == "untouched") }
+                            check(observationReads - firstReads in 1..4)
+                            check(TaskStateStore.load(ctx) == null && TaskStateStore.cleanupRetry(ctx) == null)
+                            check(!prefs.contains("active_model_free_task_v1_json") && !prefs.contains("active_task_json"))
+                            val retiredXml = disk.readText()
+                            check(!retiredXml.contains("active_model_free_task_v1_json") && !retiredXml.contains("active_task_json"))
+                            inst.sendStatus(2, android.os.Bundle().apply {
+                                putString("checkpoint_resume",
+                                    "${locale}_verified_stop_resume_click1_type1_model0_unauthorized0_reads${firstReads}+${observationReads - firstReads}")
+                            })
+                        }
                         "changed_input" -> {
                             check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE) && events.last() is AgentTraceEvent.Failed)
                             mark("${locale}_changed_query_prevents_success_claim")
                         }
                     }
                 }
+
+                if (checkpointRecoveryOnly) continue
 
                 // A real actionable parent without its own text must retain the
                 // child's planning label. A changed child must not replay the old index.
@@ -516,7 +581,7 @@ class DeterministicOwnedSearchTest {
                 }
             }
             check(connectivity.activeNetwork == null)
-            mark("owned_only_offline_no_model_callback")
+            if (!checkpointRecoveryOnly) mark("owned_only_offline_no_model_callback")
         } finally {
             inst.runOnMainSync { dialog?.dismiss(); activity?.finish() }
             if (changed) {
@@ -525,4 +590,10 @@ class DeterministicOwnedSearchTest {
             }
         }
     }
+}
+
+/** Separate runner class so existing whole-class fixture runs keep their original case count. */
+class DeterministicOwnedCheckpointRecoveryTest {
+    @Test fun bilingualStoppedSearchResumesFromDurableCheckpointWithoutRepeatedClick() =
+        DeterministicOwnedSearchTest().runOwnedSearchCases(checkpointRecoveryOnly = true)
 }
