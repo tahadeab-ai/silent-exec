@@ -235,7 +235,8 @@ class AgentOrchestrator(
         if (settingsResume && (resumedCheckpoint?.goal != cleanGoal ||
                 settings.executionMode == ExecutionMode.DRY_RUN ||
                 resumedCheckpoint?.isSameCheckpoint(TaskStateStore.load(context)) != true)) {
-            onEvent(AgentTraceEvent.Failed("Review the interrupted Settings launch in interactive Offline mode. No action dispatched."))
+            onEvent(AgentTraceEvent.Failed(if (settings.language == "en") "Review the interrupted Settings launch in interactive Offline mode. No action dispatched."
+                        else "راجع مهمة فتح الإعدادات المتوقفة في وضع التنفيذ التفاعلي دون اتصال. لم يُنفّذ أي إجراء."))
             return
         }
         if (direct != null && deterministicName != null) {
@@ -331,7 +332,8 @@ class AgentOrchestrator(
                 }
                 if (!recorded) {
                     onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
-                        "Settings is visible but the checkpoint could not be verified durably. No launch will be replayed."))
+                        if (settings.language == "en") "Settings is visible but the checkpoint could not be verified durably. No launch will be replayed."
+                        else "الإعدادات ظاهرة، لكن تعذّر تثبيت التحقق من نقطة الاستئناف في التخزين الدائم. لن يُعاد تنفيذ الفتح."))
                     return
                 }
             }
@@ -645,7 +647,8 @@ class AgentOrchestrator(
                 if (settingsDirect) {
                     if (awaitFastLaunchForeground(direct.packageName)) finishVisibleSettings(visible)
                     else onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
-                        "Settings foreground no longer independently verified. No launch dispatched."))
+                        if (settings.language == "en") "Settings foreground no longer independently verified. No launch dispatched."
+                        else "لم يعد من الممكن التحقق بشكل مستقل من ظهور الإعدادات في الواجهة الأمامية. لم يُنفّذ الفتح."))
                 } else finish(visible)
                 return
             }
@@ -654,7 +657,8 @@ class AgentOrchestrator(
             // A fresh explicit goal is necessary for a new launch.
             if (settingsResume) {
                 onEvent(AgentTraceEvent.Failed(
-                    "Interrupted Settings launch cannot be reconciled now. Review it or explicitly start a new task. No launch dispatched.",
+                    if (settings.language == "en") "Interrupted Settings launch cannot be reconciled now. Review it or explicitly start a new task. No launch dispatched."
+                        else "تعذّر التحقق من نتيجة فتح الإعدادات المتوقف الآن. راجع المهمة أو ابدأ مهمة جديدة صراحةً. لم يُنفّذ الفتح.",
                     step = step
                 ))
                 return
@@ -850,7 +854,8 @@ class AgentOrchestrator(
                 }
                 if (!admitted) {
                     onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
-                        "Unable to persist Settings launch before dispatch. No launch dispatched.", step = step))
+                        if (settings.language == "en") "Unable to persist Settings launch before dispatch. No launch dispatched."
+                        else "تعذّر حفظ حالة فتح الإعدادات بشكل دائم قبل التنفيذ. لم يُنفّذ الفتح.", step = step))
                     return
                 }
                 // Disk acknowledgment may take time. Revalidate the same
@@ -862,7 +867,8 @@ class AgentOrchestrator(
                     !current.hasSamePlanningTargets(beforeObs) ||
                     SensitiveScreenGuard.evaluate(step, cmd, null, uiStrings = current.elements) != null) {
                     onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
-                        "Foreground changed while persisting Settings launch. No launch dispatched.", step = step))
+                        if (settings.language == "en") "Foreground changed while persisting Settings launch. No launch dispatched."
+                        else "تغيّرت الواجهة الأمامية أثناء حفظ حالة فتح الإعدادات. لم يُنفّذ الفتح.", step = step))
                     return
                 }
             }
