@@ -43,22 +43,50 @@ class TaskCheckpointCleanupUiFixtureTest {
             "synthetic checkpoint " + id, AgentWorkingMemory("synthetic checkpoint " + id),
             checkpointId = id, modelFree = modelFree
         )
-        fun visibleText(text: String): Boolean = inst.uiAutomation.rootInActiveWindow
-            ?.takeIf { it.packageName?.toString() == context.packageName }
-            ?.findAccessibilityNodeInfosByText(text)
-            ?.any { it.isVisibleToUser && (it.text?.toString() == text || it.contentDescription?.toString() == text) } == true
-        fun clickExact(text: String): Boolean {
-            val root = inst.uiAutomation.rootInActiveWindow ?: return false
-            if (root.packageName?.toString() != context.packageName) return false
-            for (candidate in root.findAccessibilityNodeInfosByText(text)) {
-                if (!candidate.isVisibleToUser || (candidate.text?.toString() != text && candidate.contentDescription?.toString() != text)) continue
-                var node: AccessibilityNodeInfo? = candidate
-                repeat(6) {
-                    val current = node ?: return@repeat
-                    if (current.isClickable && current.isEnabled &&
-                        current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                    node = current.parent
+        // Compose may merge several text/description properties into one
+        // accessibility node; walk the actual active debug window instead of
+        // requiring query results with an exact standalone Text property.
+        fun activeNodes(): List<AccessibilityNodeInfo> {
+            val root = inst.uiAutomation.rootInActiveWindow ?: return emptyList()
+            if (root.packageName?.toString() != context.packageName) return emptyList()
+            val pending = java.util.ArrayDeque<AccessibilityNodeInfo>()
+            val found = mutableListOf<AccessibilityNodeInfo>()
+            pending.add(root)
+            while (!pending.isEmpty() && found.size < 512) {
+                val node = pending.removeFirst()
+                found += node
+                for (index in 0 until node.childCount.coerceAtMost(64)) {
+                    runCatching { node.getChild(index) }.getOrNull()?.let { pending.addLast(it) }
                 }
+            }
+            return found
+        }
+        fun labels(node: AccessibilityNodeInfo): List<String> =
+            listOfNotNull(node.text?.toString(), node.contentDescription?.toString())
+        fun visibleText(text: String): Boolean = activeNodes().any { node ->
+            node.isVisibleToUser && labels(node).any { it.contains(text) }
+        }
+        fun exactActionLabel(node: AccessibilityNodeInfo, text: String): Boolean =
+            labels(node).any { value ->
+                value.trim() == text || value.split('\n', ',').any { it.trim() == text }
+            }
+        fun clickableAncestor(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            var candidate: AccessibilityNodeInfo? = node
+            repeat(6) {
+                val current = candidate ?: return null
+                if (current.isVisibleToUser && current.isClickable && current.isEnabled) return current
+                candidate = runCatching { current.parent }.getOrNull()
+            }
+            return null
+        }
+        fun visibleActionLabel(text: String): Boolean = activeNodes().any { node ->
+            node.isVisibleToUser && exactActionLabel(node, text) && clickableAncestor(node) != null
+        }
+        fun clickExact(text: String): Boolean {
+            for (candidate in activeNodes()) {
+                if (!candidate.isVisibleToUser || !exactActionLabel(candidate, text)) continue
+                val action = clickableAncestor(candidate) ?: continue
+                if (action.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
             }
             return false
         }
@@ -92,16 +120,25 @@ class TaskCheckpointCleanupUiFixtureTest {
             val current = resumedActivity()
             val targetForeground = inst.uiAutomation.rootInActiveWindow?.packageName?.toString() == context.packageName
             val enHeading = visibleText("Checkpoint cleanup uncertain")
-            val enButton = visibleText("Retry cleanup")
+            val enButton = visibleActionLabel("Retry cleanup")
             val arHeading = visibleText("حذف نقطة الاستئناف غير مؤكد")
-            val arButton = visibleText("إعادة محاولة الحذف")
+            val arButton = visibleActionLabel("إعادة محاولة الحذف")
             val retained = TaskStateStore.cleanupRetry(context) == expected
+            val nodes = activeNodes()
+            fun rawContains(text: String) = nodes.any { node -> labels(node).any { it.contains(text) } }
             var stateProbe = "resumed=false"
             if (current != null) {
                 val vm = owner(current)
                 inst.runOnMainSync {
                     val samePreferences = current.getSharedPreferences("silentexec_task_state", Context.MODE_PRIVATE) === prefs
                     val locale = current.resources.configuration.locales[0].language
+                    // Read-only probe of this Activity's Compose state (debug
+                    // fixture only); report booleans, never token ID or raw data.
+                    val delegate = runCatching {
+                        val field = MainActivity::class.java.getDeclaredField("checkpointCleanupRetry\$delegate")
+                        field.isAccessible = true
+                        field.get(current) as? androidx.compose.runtime.State<*>
+                    }.getOrNull()
                     stateProbe = "resumed=true, localeEn=" + (locale == "en") +
                         ", localeAr=" + (locale == "ar") + ", settingsEn=" + (settings.language == "en") +
                         ", stateArabic=" + vm.uiState.isArabic + ", runtimeAdmitted=" + vm.hasRuntimeAdmission() +
@@ -109,12 +146,21 @@ class TaskCheckpointCleanupUiFixtureTest {
                         ", agentTab=" + (vm.uiState.activeTab.name == "AGENT") +
                         ", agentMode=" + vm.chatState.isAgentMode + ", readinessModal=" + vm.uiState.showPermissionsHub +
                         ", isRunning=" + vm.uiState.isRunning + ", activityPrefsSame=" + samePreferences +
-                        ", activityTokenMatches=" + (TaskStateStore.cleanupRetry(current) == expected)
+                        ", activityTokenMatches=" + (TaskStateStore.cleanupRetry(current) == expected) +
+                        ", activityComposeStateReadable=" + (delegate != null) +
+                        ", activityComposeTokenMatches=" + (delegate?.value == expected)
                 }
             }
             return "targetForeground=" + targetForeground + ", retainedTokenMatches=" + retained +
                 ", enHeading=" + enHeading + ", enButton=" + enButton +
-                ", arHeading=" + arHeading + ", arButton=" + arButton + ", " + stateProbe
+                ", arHeading=" + arHeading + ", arButton=" + arButton +
+                ", rawEnHeading=" + rawContains("Checkpoint cleanup uncertain") +
+                ", rawEnRetry=" + rawContains("Retry cleanup") +
+                ", rawArHeading=" + rawContains("حذف نقطة الاستئناف غير مؤكد") +
+                ", rawArRetry=" + rawContains("إعادة محاولة الحذف") +
+                ", chatHistoryVisible=" + (visibleText("Chat History") || visibleText("سجل المحادثات")) +
+                ", chatNavVisible=" + (visibleText("Chat") || visibleText("محادثة")) +
+                ", treeNonempty=" + nodes.isNotEmpty() + ", " + stateProbe
         }
         fun assertIdle(vm: SilentExecSessionViewModel) {
             inst.runOnMainSync {
@@ -150,8 +196,8 @@ class TaskCheckpointCleanupUiFixtureTest {
             val first = inst.startActivitySync(Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
             activity = first
-            await("English cleanup banner", { cleanupProbe(enHandle) }) { visibleText("Checkpoint cleanup uncertain") && visibleText("Retry cleanup") }
-            assertFalse(visibleText("Resume"))
+            await("English cleanup banner", { cleanupProbe(enHandle) }) { visibleText("Checkpoint cleanup uncertain") && visibleActionLabel("Retry cleanup") }
+            assertFalse(visibleActionLabel("Resume"))
             assertFalse(visibleText(english.goal))
             val vm = owner(first)
             inst.runOnMainSync { assertFalse(vm.uiState.isArabic) }
@@ -161,16 +207,16 @@ class TaskCheckpointCleanupUiFixtureTest {
             val next = recreate(first)
             activity = next
             assertSame(vm, owner(next))
-            await("retained English cleanup banner", { cleanupProbe(enHandle) }) { visibleText("Checkpoint cleanup uncertain") && visibleText("Retry cleanup") }
+            await("retained English cleanup banner", { cleanupProbe(enHandle) }) { visibleText("Checkpoint cleanup uncertain") && visibleActionLabel("Retry cleanup") }
             assertEquals(enHandle, TaskStateStore.cleanupRetry(context))
             assertEquals(enHandle, TaskStateStore.cleanupRetry(next))
-            assertFalse(visibleText("Resume"))
+            assertFalse(visibleActionLabel("Resume"))
             assertFalse(visibleText(english.goal))
             assertIdle(vm)
             mark("english_cleanup_only_survives_activity_recreation")
 
             assertTrue(clickExact("Retry cleanup"))
-            await("English durable retry") { TaskStateStore.cleanupRetry(context) == null && !visibleText("Retry cleanup") }
+            await("English durable retry") { TaskStateStore.cleanupRetry(context) == null && !visibleActionLabel("Retry cleanup") }
             assertNull(TaskStateStore.load(context))
             assertEquals(setOf("task_cleanup_ack_v1"), prefs.all.keys)
             val firstMarker = prefs.getString("task_cleanup_ack_v1", null)
@@ -187,7 +233,7 @@ class TaskCheckpointCleanupUiFixtureTest {
             settings.language = "ar"
             activity = recreate(next)
             await("Arabic cleanup banner", { cleanupProbe(arHandle) }) {
-                visibleText("حذف نقطة الاستئناف غير مؤكد") && visibleText("إعادة محاولة الحذف")
+                visibleText("حذف نقطة الاستئناف غير مؤكد") && visibleActionLabel("إعادة محاولة الحذف")
             }
             val arActivity = checkNotNull(resumedActivity())
             activity = arActivity
@@ -195,12 +241,12 @@ class TaskCheckpointCleanupUiFixtureTest {
             inst.runOnMainSync { assertTrue(vm.uiState.isArabic) }
             assertEquals(arHandle, TaskStateStore.cleanupRetry(context))
             assertEquals(arHandle, TaskStateStore.cleanupRetry(arActivity))
-            assertFalse(visibleText("استئناف"))
+            assertFalse(visibleActionLabel("استئناف"))
             assertFalse(visibleText(arabic.goal))
             assertIdle(vm)
             assertTrue(clickExact("إعادة محاولة الحذف"))
             await("Arabic durable retry") {
-                TaskStateStore.cleanupRetry(context) == null && !visibleText("إعادة محاولة الحذف")
+                TaskStateStore.cleanupRetry(context) == null && !visibleActionLabel("إعادة محاولة الحذف")
             }
             assertNull(TaskStateStore.load(context))
             assertEquals(setOf("task_cleanup_ack_v1"), prefs.all.keys)
@@ -226,8 +272,8 @@ class TaskCheckpointCleanupUiFixtureTest {
             val finalActivity = recreate(arActivity)
             activity = finalActivity
             assertSame(vm, owner(finalActivity))
-            await("newer normal checkpoint card") { visibleText(newer.goal) && visibleText("استئناف") }
-            assertFalse(visibleText("إعادة محاولة الحذف"))
+            await("newer normal checkpoint card") { visibleText(newer.goal) && visibleActionLabel("استئناف") }
+            assertFalse(visibleActionLabel("إعادة محاولة الحذف"))
             assertIdle(vm)
             assertEquals(newer, TaskStateStore.load(context))
             assertTrue(TaskStateStore.clearIfCurrent(context, newer))
