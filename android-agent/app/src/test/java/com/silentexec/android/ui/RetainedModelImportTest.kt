@@ -4,6 +4,16 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.InMemorySharedPreferences
 import com.silentexec.android.net.installNewModelFile
+import com.silentexec.android.net.ModelImportTransferGate
+import com.silentexec.android.net.ModelDownloader
+import com.silentexec.android.net.stageModelImport
+import com.silentexec.android.net.publishStagedModelImport
+import com.silentexec.android.net.localImportedModelReleases
+import com.silentexec.android.nlp.ProcessRuntimeOwnership
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import com.silentexec.android.nlp.GgufFileStamp
 import org.junit.Assert.*
 import org.junit.Test
@@ -116,5 +126,83 @@ class RetainedModelImportTest {
             }.isFailure)
             assertTrue(directory.list()!!.isEmpty())
         } finally { directory.deleteRecursively() }
+    }
+    @Test fun blockedProviderStageDoesNotRetainRuntimeOwnerOrPublishAfterCancellation() {
+        val root = Files.createTempDirectory("isolated-model-stage").toFile()
+        val gate = ProcessRuntimeOwnership()
+        val direct = java.util.concurrent.Executor { it.run() }
+        val oldOwner = SessionRuntimeOwner(gate, direct)
+        val successor = SessionRuntimeOwner(gate, direct)
+        val requestOwner = RetainedModelImport()
+        val request = checkNotNull(requestOwner.begin(AppSettings().modelSelectionStamp()))
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val outcome = AtomicReference<Result<*>>()
+        assertTrue(oldOwner.tryAcquire())
+        assertTrue(ModelImportTransferGate.tryEnter())
+        val worker = thread {
+            try {
+                outcome.set(runCatching {
+                    stageModelImport(root, "blocked.gguf", request::isCancelled) {
+                        object : InputStream() {
+                            override fun read(): Int {
+                                entered.countDown()
+                                check(release.await(5, TimeUnit.SECONDS))
+                                return 1
+                            }
+                        }
+                    }
+                })
+            } finally { ModelImportTransferGate.leave() }
+        }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertFalse(ModelImportTransferGate.tryEnter())
+            assertTrue(oldOwner.retire({ requestOwner.retire() }, { Result.success(Unit) }))
+            assertTrue(successor.tryAcquire())
+            assertTrue(request.isCancelled())
+            assertFalse(requestOwner.isCurrent(request))
+            assertTrue(ModelImportTransferGate.isOccupied())
+            assertFalse(File(root, "blocked.gguf").exists())
+        } finally {
+            release.countDown()
+            worker.join(6_000)
+        }
+        try {
+            assertFalse(worker.isAlive)
+            assertTrue(checkNotNull(outcome.get()).isFailure)
+            assertFalse(ModelImportTransferGate.isOccupied())
+            assertFalse(File(root, "blocked.gguf").exists())
+            assertTrue(File(root, ".model-import-staging").list()!!.isEmpty())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun stagingAndShortPublicationPreserveCollisionAndListLocalOnlyCards() {
+        val root = Files.createTempDirectory("staged-model-inventory").toFile()
+        try {
+            val bytes = "GGUF synthetic".toByteArray()
+            val staged = stageModelImport(root, "z.gguf", { false }) { bytes.inputStream() }
+            val downloader = ModelDownloader(root)
+            assertTrue(downloader.listDownloadedModels().isEmpty())
+            assertFalse(File(root, "z.gguf").exists())
+            val installed = publishStagedModelImport(root, staged, { false })
+            assertArrayEquals(bytes, installed.readBytes())
+            staged.discard()
+            val collision = stageModelImport(root, "z.gguf", { false }) { "other".byteInputStream() }
+            try {
+                assertTrue(runCatching { publishStagedModelImport(root, collision, { false }) }.isFailure)
+                assertArrayEquals(bytes, installed.readBytes())
+            } finally { collision.discard() }
+            File(root, "a.task").writeText("fixture")
+            File(root, "b.litertlm").writeText("fixture")
+            File(root, "empty.gguf").createNewFile()
+            File(root, "hidden.part").writeText("fixture")
+            Files.createSymbolicLink(File(root, "link.gguf").toPath(), installed.toPath())
+            val files = downloader.listDownloadedModels()
+            assertEquals(listOf("a.task", "b.litertlm", "z.gguf"), files.map { it.name })
+            val local = localImportedModelReleases(files, setOf("b.litertlm"))
+            assertEquals(listOf("a.task", "z.gguf"), local.map { it.filename })
+            assertTrue(local.all { it.downloadUrl.isBlank() && it.checksumsUrl == null && it.sizeBytes > 0 })
+        } finally { root.deleteRecursively() }
     }
 }
