@@ -13,6 +13,7 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import android.view.accessibility.AccessibilityNodeInfo
 import com.silentexec.android.ui.IncomingDraft
+import com.silentexec.android.core.AppSettings
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.MAX_INCOMING_DRAFT_CHARS
 import com.silentexec.android.ui.SilentExecSessionViewModel
@@ -28,6 +29,11 @@ class IncomingDraftLifecycleFixtureTest {
         val inst = InstrumentationRegistry.getInstrumentation()
         assertEquals("true", InstrumentationRegistry.getArguments().getString("incomingDraftLifecycleFixture"))
         val context = inst.targetContext
+        // On this disposable fixture, acknowledge the unrelated first-launch
+        // readiness sheet so it cannot obscure the consent dialog on recreation.
+        // This writes only the existing preference, grants no permission.
+        AppSettings(context).onboardingReadinessShown = true
+        assertTrue(AppSettings(context).onboardingReadinessShown)
         val application = context.applicationContext as Application
         val initial = "fixture initial shared A"
         val edited = "fixture edited composer B"
@@ -58,11 +64,19 @@ class IncomingDraftLifecycleFixtureTest {
             var appWindow = false
             var titleVisible = false
             var actionCount = 0
+            var rawTitle = false
+            var rawButton = false
+            var visibleButton = false
+            var nodeCount = 0
             while (SystemClock.uptimeMillis() < deadline) {
                 val root = inst.uiAutomation.rootInActiveWindow
                 appWindow = root?.packageName?.toString() == context.packageName
                 titleVisible = false
                 actionCount = 0
+                rawTitle = false
+                rawButton = false
+                visibleButton = false
+                nodeCount = 0
                 if (root != null && appWindow) {
                     val queue = java.util.ArrayDeque<AccessibilityNodeInfo>()
                     val nodes = mutableListOf<AccessibilityNodeInfo>()
@@ -76,11 +90,18 @@ class IncomingDraftLifecycleFixtureTest {
                     }
                     fun labels(node: AccessibilityNodeInfo) =
                         listOfNotNull(node.text?.toString()?.trim(), node.contentDescription?.toString()?.trim())
-                    titleVisible = nodes.any { node ->
-                        node.packageName?.toString() == context.packageName && node.isVisibleToUser &&
+                    nodeCount = nodes.size
+                    fun titleMatch(node: AccessibilityNodeInfo) =
+                        node.packageName?.toString() == context.packageName &&
                             labels(node).any { it.equals("Shared text from another app", ignoreCase = true) ||
                                 it == "نص مشترك من تطبيق آخر" }
-                    }
+                    fun buttonLabel(node: AccessibilityNodeInfo) =
+                        node.packageName?.toString() == context.packageName &&
+                            labels(node).any { it.equals(en, ignoreCase = true) || it == ar }
+                    rawTitle = nodes.any(::titleMatch)
+                    titleVisible = nodes.any { it.isVisibleToUser && titleMatch(it) }
+                    rawButton = nodes.any(::buttonLabel)
+                    visibleButton = nodes.any { it.isVisibleToUser && buttonLabel(it) }
                     if (titleVisible) {
                         val actions = nodes.filter { node ->
                             node.packageName?.toString() == context.packageName &&
@@ -100,8 +121,44 @@ class IncomingDraftLifecycleFixtureTest {
                 }
                 SystemClock.sleep(100)
             }
+            // Read-only redacted probe of the retained owner and actual native
+            // dialog. Distinguish a lost pending value, an undisplayed dialog
+            // and an unrelated top window without printing draft/UI text.
+            var lifecycleProbe = "resumed=false"
+            inst.runOnMainSync {
+                val current = ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(Stage.RESUMED).filterIsInstance<MainActivity>().singleOrNull()
+                if (current != null) {
+                    val owner = ViewModelProvider(current)[SilentExecSessionViewModel::class.java]
+                    val dialog = runCatching {
+                        MainActivity::class.java.getDeclaredField("incomingReviewDialog").apply { isAccessible = true }
+                            .get(current) as? androidx.appcompat.app.AlertDialog
+                    }.getOrNull()
+                    val foreground = runCatching {
+                        MainActivity::class.java.getDeclaredField("incomingReviewForeground").apply { isAccessible = true }
+                            .getBoolean(current)
+                    }.getOrNull()
+                    val cloudDialog = runCatching {
+                        MainActivity::class.java.getDeclaredField("cloudAttachmentConfirmation").apply { isAccessible = true }
+                            .get(current) as? androidx.appcompat.app.AlertDialog
+                    }.getOrNull()
+                    val decor = dialog?.window?.decorView
+                    lifecycleProbe = "resumed=true currentOwner=" + (MainActivity.activeInstance === current) +
+                        " admitted=" + owner.hasRuntimeAdmission() +
+                        " pending=" + (owner.pendingIncomingDraft.review != null) +
+                        " foreground=" + foreground +
+                        " dialogPresent=" + (dialog != null) +
+                        " dialogShowing=" + (dialog?.isShowing == true) +
+                        " dialogAttached=" + (decor?.isAttachedToWindow == true) +
+                        " dialogFocus=" + (decor?.hasWindowFocus() == true) +
+                        " cloudDialogShowing=" + (cloudDialog?.isShowing == true) +
+                        " readiness=" + owner.uiState.showPermissionsHub +
+                        " engineSheet=" + owner.uiState.showEngineSwitcherSheet
+                }
+            }
             throw AssertionError("Shared text review action not uniquely visible; " +
-                "appWindow=$appWindow titleVisible=$titleVisible actionCount=$actionCount")
+                "appWindow=$appWindow nodes=$nodeCount rawTitle=$rawTitle titleVisible=$titleVisible " +
+                "rawButton=$rawButton visibleButton=$visibleButton actionCount=$actionCount; $lifecycleProbe")
         }
         fun evidence(stage: String) {
             inst.sendStatus(0, Bundle().apply { putString("incoming_draft_lifecycle", stage) })
