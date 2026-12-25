@@ -2,7 +2,7 @@ name: Android Native Capability Boundary Fixture
 
 on:
   push:
-    branches: [test/android-native-capability-real]
+    branches: [test/android-native-exact-package]
   workflow_dispatch:
 
 permissions:
