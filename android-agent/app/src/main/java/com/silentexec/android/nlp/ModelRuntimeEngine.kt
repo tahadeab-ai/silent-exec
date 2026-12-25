@@ -238,8 +238,7 @@ class LiteRtLmRuntime(
     @Volatile
     private var loadedContextSize: Int = 4096
 
-    @Volatile
-    private var cancelRequested: Boolean = false
+    private val generationCancellation = RuntimeCancellationEpoch()
 
     private val lock = Any()
     private val isClosing = AtomicBoolean(false)
@@ -311,10 +310,12 @@ class LiteRtLmRuntime(
         isCancelled: () -> Boolean
     ): Result<String> = runCatching {
         check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
+        val request = generationCancellation.begin(isCancelled)
+        request.requireActive()
         val activeEngine = engine ?: throw IllegalStateException("LiteRT-LM model is not loaded")
-        cancelRequested = false
 
         runBlocking(dispatcher) {
+            request.requireActive()
             val convConfig = ConversationConfig(
                 systemInstruction = if (systemPrompt.isNotBlank()) Contents.of(systemPrompt) else null,
                 samplerConfig = SamplerConfig(
@@ -324,7 +325,9 @@ class LiteRtLmRuntime(
                 )
             )
             // Recreate conversation cleanly with latest systemPrompt + turn context
+            request.requireActive()
             closeConversationSafely()
+            request.requireActive()
             val conv = activeEngine.createConversation(convConfig)
             conversation = conv
 
@@ -347,8 +350,11 @@ class LiteRtLmRuntime(
             val contents = Contents.of(*parts.toTypedArray())
 
             val sb = StringBuilder()
+            request.requireActive()
             conv.sendMessageAsync(contents).collect { chunk ->
-                if (cancelRequested || isCancelled()) {
+                // Suppress stale output but do not abort the owning native
+                // stream waiter: the actual worker lease stays held until drain.
+                if (request.isCancelled()) {
                     return@collect
                 }
                 val textChunk = chunk.toString()
@@ -357,6 +363,7 @@ class LiteRtLmRuntime(
                     onToken(textChunk)
                 }
             }
+            request.requireActive()
             sb.toString()
         }
     }
@@ -366,6 +373,13 @@ class LiteRtLmRuntime(
         userPrompt: String,
         grammarText: String,
         maxTokens: Int
+    ): Result<String> = generateActionJsonCancellable(systemPrompt, userPrompt, maxTokens) { false }
+
+    internal fun generateActionJsonCancellable(
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int,
+        isCancelled: () -> Boolean
     ): Result<String> {
         val result = generateStream(
             messages = listOf(RuntimeMessage(role = "user", text = userPrompt)),
@@ -373,13 +387,14 @@ class LiteRtLmRuntime(
             temperature = 0.1f,
             maxTokens = maxTokens,
             enableThinking = false,
-            onToken = {}
+            onToken = {},
+            isCancelled = isCancelled
         )
         return result.map { PromptFormatter.extractActionJson(it) }
     }
 
     override fun cancel() {
-        cancelRequested = true
+        generationCancellation.cancel()
     }
 
     private fun initializeEngine(config: EngineConfig): Engine {
@@ -435,7 +450,7 @@ class LiteRtLmRuntime(
         synchronized(lock) {
             check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
             isClosing.set(true)
-            cancelRequested = true
+            generationCancellation.cancel()
             if (engine != null || conversation != null) {
                 releaseEngineResources()
             }
@@ -451,7 +466,7 @@ class LiteRtLmRuntime(
     internal fun closeAfterOwnerDrain(): Result<Unit> = terminalClosure.close(
         {
             isClosing.set(true)
-            cancelRequested = true
+            generationCancellation.cancel()
             // The owner has drained every worker. If no resource was ever
             // created (or reusable unload already released it), there is no
             // backend call to dispatch. Still close the owning executor and

@@ -7,16 +7,22 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
+enum class SettingsLaunchPhase { PREPARED, UNCERTAIN, VERIFIED }
+
+@Serializable
 data class PersistedTaskState(
     val goal: String,
     val workingMemory: AgentWorkingMemory,
     val stepHistory: List<String> = emptyList(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     val checkpointId: String? = null,
-    val modelFree: Boolean = false
+    val modelFree: Boolean = false,
+    val settingsLaunchPhase: SettingsLaunchPhase? = null
 ) {
     fun isSameCheckpoint(other: PersistedTaskState?): Boolean =
-        if (checkpointId != null) other != null && checkpointId == other.checkpointId && modelFree == other.modelFree else this == other
+        if (checkpointId != null) other != null && checkpointId == other.checkpointId &&
+            modelFree == other.modelFree && settingsLaunchPhase == other.settingsLaunchPhase &&
+            (settingsLaunchPhase == null || goal == other.goal) else this == other
 }
 
 /**
@@ -68,6 +74,47 @@ object TaskStateStore {
     ): Boolean {
         val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return false
         return saveEncoded(prefs, state.modelFree, encoded, commitSave)
+    }
+
+    /**
+     * Phase-bound Settings launch transaction in the existing Resume slot.
+     * Unlike terminal retirement, a transition requires an admitted Resume
+     * read and the exact current phase; a fenced or intervening slot cannot
+     * authorize dispatch. Every phase uses the ordinary acknowledged save.
+     */
+    @Synchronized
+    internal fun saveSettingsLaunch(
+        context: Context?,
+        state: PersistedTaskState,
+        expected: PersistedTaskState? = null
+    ): Boolean {
+        if (context == null) {
+            if (!settingsLaunchTransitionAllowed(expected, state)) return false
+            if (expected != null && !expected.isSameCheckpoint(load(null))) return false
+            return save(null, state)
+        }
+        return runCatching {
+            saveSettingsLaunchToPreferences(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), state, expected)
+        }.getOrDefault(false)
+    }
+
+    @Synchronized
+    internal fun saveSettingsLaunchToPreferences(
+        prefs: SharedPreferences,
+        state: PersistedTaskState,
+        expected: PersistedTaskState?,
+        commitSave: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): Boolean {
+        if (!settingsLaunchTransitionAllowed(expected, state)) return false
+        if (expected != null) {
+            if (failedLocalPersistence) return false
+            val entries = runCatching { prefs.all }.getOrNull() ?: return false
+            if (entries.containsKey(KEY_ACTIVE_TASK)) return false
+            val current = decode(entries[KEY_LOCAL_TASK_V1] as? String) ?: return false
+            if (!expected.isSameCheckpoint(current) || expected.goal != current.goal || !current.modelFree) return false
+        }
+        val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return false
+        return saveEncoded(prefs, true, encoded, commitSave)
     }
 
     // Caller owns this object's monitor. One transaction switches slots.
@@ -205,5 +252,20 @@ object TaskStateStore {
                 .remove(KEY_LOCAL_TASK_V1)
                 .commit().also { if (it) failedLocalPersistence = false }
         }.getOrDefault(false)
+    }
+}
+
+/** Caller still must authenticate the Settings route and foreground proof. */
+internal fun settingsLaunchTransitionAllowed(expected: PersistedTaskState?, next: PersistedTaskState): Boolean {
+    if (!next.modelFree || next.checkpointId.isNullOrBlank() || next.settingsLaunchPhase == null) return false
+    if (expected == null) return next.settingsLaunchPhase == SettingsLaunchPhase.PREPARED
+    if (!expected.modelFree || expected.goal != next.goal ||
+        (expected.checkpointId != null && expected.checkpointId != next.checkpointId)) return false
+    return when (next.settingsLaunchPhase) {
+        SettingsLaunchPhase.PREPARED -> false
+        SettingsLaunchPhase.UNCERTAIN -> expected.settingsLaunchPhase == SettingsLaunchPhase.PREPARED
+        // PREPARED/legacy unknown may already be visible without a dispatch.
+        // The orchestrator must independently observe the exact active package.
+        SettingsLaunchPhase.VERIFIED -> expected.settingsLaunchPhase != SettingsLaunchPhase.VERIFIED
     }
 }
