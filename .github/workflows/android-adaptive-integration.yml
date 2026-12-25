@@ -219,6 +219,10 @@ jobs:
               print("ADAPTIVE_INTEGRATION " + sys.argv[2] + " " + event)
           PYTHON
           }
+          run_admission_fixture incoming-draft-lifecycle incomingDraftLifecycleFixture com.silentexec.android.IncomingDraftLifecycleFixtureTest incoming_draft_lifecycle \
+            same_task_real_intent_reuses_owner document_real_intent_reuses_owner real_recreation_preserves_edited_composer \
+            actual_saved_bundle_fresh_vm_rejects_replay fresh_real_delivery_after_recreation_no_execution
+
           run_admission_fixture search-admission searchAdmissionFixture com.silentexec.android.SearchAdmissionFixtureTest search_admission \
             service_enabled_after_instrumentation_start service_bound_in_target_process \
             english_compound_preview_without_model english_compound_missing_exact_package_without_model \

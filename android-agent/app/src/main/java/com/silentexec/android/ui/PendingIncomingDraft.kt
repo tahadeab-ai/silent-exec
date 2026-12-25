@@ -5,12 +5,25 @@ internal data class IncomingDraft(val text: String, val command: Boolean)
 
 internal class PendingIncomingDraft {
     private var initialOffered = false
+    var initialHandled = false
+        private set
     private var pending: IncomingDraft? = null
 
-    fun offerInitial(draft: IncomingDraft?) {
+    fun offerInitial(restoredHandled: Boolean = false, read: () -> IncomingDraft?) {
         if (initialOffered) return
         initialOffered = true
-        offer(draft)
+        if (restoredHandled) {
+            initialHandled = true
+            return
+        }
+        offer(read())
+    }
+
+    // Called only after admission and the chosen draft has been applied (or
+    // deliberately ignored by the existing command/composer rule).
+    fun markInitialHandled() {
+        check(initialOffered)
+        initialHandled = true
     }
 
     fun offer(draft: IncomingDraft?) {

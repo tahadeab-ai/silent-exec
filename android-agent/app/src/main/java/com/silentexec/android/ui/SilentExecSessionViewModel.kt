@@ -34,6 +34,15 @@ class SilentExecSessionViewModel : ViewModel() {
     val uiState = AgentUiState()
     val chatState = ChatUiState()
     internal val pendingIncomingDraft = PendingIncomingDraft()
+    private var composerRestoreAttempted = false
+
+    // A retained VM is authoritative during Activity recreation. A fresh VM
+    // restores the prior visible composer once before processing launch intents.
+    internal fun restoreComposerOnce(savedDraft: String?) {
+        if (composerRestoreAttempted) return
+        composerRestoreAttempted = true
+        if (savedDraft != null) chatState.composerText = savedDraft
+    }
     val llamaEngine = OnDeviceLlamaEngine()
     val liteRtLmRuntime = LiteRtLmRuntime()
     private val runtimeOwner = SessionRuntimeOwner(SessionProcessRuntime.gate, SessionProcessRuntime.cleanupExecutor)

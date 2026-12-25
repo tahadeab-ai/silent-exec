@@ -204,15 +204,7 @@ fun ChatScreen(
     val drawerSnapshot = chatState.sessions.toList()
     val drawerResult by drawerFilterState.collectAsState()
     SideEffect { onUpdateDrawerSessions(drawerSnapshot, drawerSearch) }
-    var savedDraft by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(chatState.composerText) }
-    LaunchedEffect(chatState.composerText) {
-        if (savedDraft != chatState.composerText) savedDraft = chatState.composerText
-    }
-    LaunchedEffect(savedDraft) {
-        if (chatState.composerText.isEmpty() && savedDraft.isNotEmpty()) {
-            chatState.composerText = savedDraft
-        }
-    }
+    // MainActivity owns the composer saved state, restoring it before incoming intents.
     var composerFocused by remember { mutableStateOf(false) }
 
     val docPickerLauncher = rememberLauncherForActivityResult(

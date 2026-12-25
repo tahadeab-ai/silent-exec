@@ -126,6 +126,9 @@ class MainActivity : AppCompatActivity() {
         const val ACTION_TRIGGER_MIC = "com.silentexec.android.ACTION_TRIGGER_MIC"
         const val ACTION_EXECUTE_COMMAND = "com.silentexec.android.ACTION_EXECUTE_COMMAND"
         const val EXTRA_COMMAND = "extra_command"
+        private const val STATE_INITIAL_DRAFT_HANDLED = "silentexec.initial_draft_handled"
+        // Same user-visible composer state previously held by ChatScreen rememberSaveable.
+        private const val STATE_COMPOSER_DRAFT = "silentexec.composer_draft"
 
         @Volatile
         var activeInstance: MainActivity? = null
@@ -308,7 +311,13 @@ class MainActivity : AppCompatActivity() {
         settings = AppSettings(this)
         settings.applyLocale()
         settings.applyTheme()
-        sessionVm.pendingIncomingDraft.offerInitial(readIncomingDraft(intent))
+        // Restore the existing editable composer before considering any incoming command.
+        // Only a handled initial delivery is skipped on process restoration; an ownership
+        // wait must not mark an unapplied launch payload as consumed.
+        sessionVm.restoreComposerOnce(savedInstanceState?.getString(STATE_COMPOSER_DRAFT))
+        sessionVm.pendingIncomingDraft.offerInitial(
+            restoredHandled = savedInstanceState?.getBoolean(STATE_INITIAL_DRAFT_HANDLED) == true
+        ) { readIncomingDraft(intent) }
         if (sessionVm.tryAcquireRuntimeOwner()) {
             initializeOwnedActivity()
         } else {
@@ -517,6 +526,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         applyIncomingDraft(sessionVm.pendingIncomingDraft.take())
+        sessionVm.pendingIncomingDraft.markInitialHandled()
 
         // Defer disk/asset initialization off the pre-first-frame path onto Dispatchers.IO
         val startupInventoryRevision = sessionVm.modelInventoryRevision
@@ -600,6 +610,14 @@ class MainActivity : AppCompatActivity() {
         val draft = readIncomingDraft(intent)
         if (ownedActivityInitialized) applyIncomingDraft(draft)
         else sessionVm.pendingIncomingDraft.offer(draft)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_INITIAL_DRAFT_HANDLED, sessionVm.pendingIncomingDraft.initialHandled)
+        // Persist the visible editable draft, not a queued or ignored incoming payload.
+        // This replaces the former Compose saveable mirror rather than duplicating it.
+        outState.putString(STATE_COMPOSER_DRAFT, chatState.composerText)
     }
 
     override fun onStop() {
