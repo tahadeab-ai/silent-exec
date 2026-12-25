@@ -17,11 +17,13 @@ import com.silentexec.android.nlp.runAllRuntimeCleanupSteps
 import com.silentexec.android.net.DownloadStatus
 import com.silentexec.android.net.ModelDownloader
 import com.silentexec.android.net.ModelImportCleanupException
-import com.silentexec.android.net.installNewModelFile
+import com.silentexec.android.net.ModelImportTransferGate
+import com.silentexec.android.net.StagedModelImport
+import com.silentexec.android.net.stageModelImport
+import com.silentexec.android.net.supportedLocalModelFilename
 import com.silentexec.android.net.requireModelImportActive
 import java.io.File
 import java.io.InputStream
-import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlin.concurrent.thread
@@ -217,13 +219,17 @@ class SilentExecSessionViewModel : ViewModel() {
     internal val modelImportOutcome = modelImport.outcome
     internal fun isModelImportCleanupBlocked(): Boolean = modelImport.isCleanupBlocked()
 
-    // Main-thread owner admission. Only the actual worker retains the URI,
-    // using the application resolver and the existing temporary picker grant.
-    // The optional stream seam is for deterministic synthetic-copy tests.
+    internal fun isModelImportTransferBusy(): Boolean = ModelImportTransferGate.isOccupied()
+
+    // Provider access is deliberately NOT admitted as native/runtime work.
+    // It can hang in query/open/read indefinitely, but it owns only a unique
+    // private .part file. Promotion to the models directory is a separate,
+    // current-owner main-thread decision followed by a real install lease.
     internal fun startModelImport(
         context: Context,
         uri: Uri,
         selection: ModelSelectionStamp,
+        displayNameForTest: (() -> String)? = null,
         openInputForTest: (() -> InputStream)? = null
     ): Boolean {
         if (!hasRuntimeAdmission() || agentModelWork.blocksRuntimeMutation(
@@ -231,53 +237,110 @@ class SilentExecSessionViewModel : ViewModel() {
             )) return false
         val appContext = context.applicationContext ?: return false
         val request = modelImport.begin(selection) ?: return false
-        val lease = CompletableDeferred<Unit>()
-        if (!agentModelWork.track(lease)) {
+        if (!ModelImportTransferGate.tryEnter()) {
             modelImport.discardUnstarted(request)
             return false
         }
+
         fun finish(outcome: RetainedModelImport.Outcome) {
-            // Main handoff happens after the blocking copy truly returns.
-            lease.complete(Unit)
             if (hasRuntimeAdmission() && outcome is RetainedModelImport.Outcome.Installed) modelInventoryRevision++
             modelImport.complete(request, outcome)
         }
+
+        fun discardPrepared(staged: StagedModelImport): RetainedModelImport.Outcome.Failed {
+            val cleanupFailed = runCatching { staged.discard() }.isFailure
+            return RetainedModelImport.Outcome.Failed(request, cleanupFailed)
+        }
+
+        fun admitInstall(downloader: ModelDownloader, staged: StagedModelImport) {
+            // Serialized with retirement and normal runtime admission on main.
+            // A retired stage callback never gets a lease or touches a target.
+            if (!hasRuntimeAdmission() || !modelImport.isCurrent(request) ||
+                agentModelWork.blocksRuntimeMutation(
+                    uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, chatModelWork
+                )) {
+                finish(discardPrepared(staged))
+                return
+            }
+            val lease = CompletableDeferred<Unit>()
+            if (!agentModelWork.track(lease)) {
+                finish(discardPrepared(staged))
+                return
+            }
+            fun installed(outcome: RetainedModelImport.Outcome) {
+                // Preserve ownership until the actual model-directory worker returns.
+                lease.complete(Unit)
+                finish(outcome)
+            }
+            try {
+                thread(name = "model-import-install") {
+                    val outcome = runCatching<RetainedModelImport.Outcome> {
+                        try {
+                            val dest = downloader.publishPreparedImport(staged, request::isCancelled)
+                            val stamp = checkNotNull(GgufFileStamp.read(dest)) { "Installed model is unavailable" }
+                            RetainedModelImport.Outcome.Installed(request, dest, stamp)
+                        } finally {
+                            staged.discard()
+                        }
+                    }.getOrElse { RetainedModelImport.Outcome.Failed(request, it is ModelImportCleanupException) }
+                    if (!downloadHandler.post { installed(outcome) }) lease.complete(Unit)
+                }
+            } catch (_: Throwable) {
+                installed(discardPrepared(staged))
+            }
+        }
+
         try {
             val downloader = modelDownloader(appContext)
-            thread(name = "model-import") {
-                val outcome = runCatching<RetainedModelImport.Outcome> {
-                    requireModelImportActive(request::isCancelled)
-                    val resolver = appContext.contentResolver
-                    var displayName = "imported_model.gguf"
-                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (idx >= 0) displayName = cursor.getString(idx) ?: displayName
+            thread(name = "model-import-transfer") {
+                val prepared = try {
+                    runCatching {
+                        requireModelImportActive(request::isCancelled)
+                        val resolver = appContext.contentResolver
+                        val displayName = displayNameForTest?.invoke() ?: run {
+                            var name = "imported_model.gguf"
+                            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                                if (cursor.moveToFirst()) {
+                                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                    if (idx >= 0) name = cursor.getString(idx) ?: name
+                                }
+                            }
+                            name
+                        }
+                        requireModelImportActive(request::isCancelled)
+                        val filename = File(displayName).name
+                        require(supportedLocalModelFilename(filename)) { "Unsupported model file" }
+                        val open = openInputForTest ?: {
+                            checkNotNull(resolver.openInputStream(uri)) { "Unable to read selected file" }
+                        }
+                        val staged = stageModelImport(downloader.modelsDir, filename, request::isCancelled, open)
+                        try {
+                            staged.requireUnchanged()
+                            if (ModelCatalog.isAraReasonGguf(filename)) {
+                                downloader.validateAraReasonStagedImport(staged.file, filename, request::isCancelled)
+                            }
+                            staged.requireUnchanged()
+                            requireModelImportActive(request::isCancelled)
+                            staged
+                        } catch (failure: Throwable) {
+                            staged.discard()
+                            throw failure
                         }
                     }
-                    val filename = File(displayName).name
-                    val lower = filename.lowercase(Locale.ROOT)
-                    require(lower.endsWith(".gguf") || lower.endsWith(".litertlm") || lower.endsWith(".task")) {
-                        "Unsupported model file"
-                    }
-                    val open = openInputForTest ?: {
-                        checkNotNull(resolver.openInputStream(uri)) { "Unable to read selected file" }
-                    }
-                    val dest = if (ModelCatalog.isAraReasonGguf(filename)) {
-                        downloader.importAraReasonModel(filename.trim(), request::isCancelled, open)
-                    } else {
-                        installNewModelFile(downloader.modelsDir, filename, request::isCancelled, open)
-                    }
-                    val stamp = checkNotNull(GgufFileStamp.read(dest)) { "Installed model is unavailable" }
-                    RetainedModelImport.Outcome.Installed(request, dest, stamp)
-                }.getOrElse { failure ->
-                    RetainedModelImport.Outcome.Failed(request, failure is ModelImportCleanupException)
+                } finally {
+                    // Even if the original Activity retired, don't free the
+                    // single provider slot before actual transfer return.
+                    ModelImportTransferGate.leave()
                 }
-                // No Activity callback. If the main looper is shutting down,
-                // release the already-returned worker lease without UI work.
-                if (!downloadHandler.post { finish(outcome) }) lease.complete(Unit)
+                if (!downloadHandler.post {
+                    prepared.fold(
+                        onSuccess = { admitInstall(downloader, it) },
+                        onFailure = { finish(RetainedModelImport.Outcome.Failed(request, it is ModelImportCleanupException)) }
+                    )
+                }) prepared.getOrNull()?.let { runCatching { it.discard() } }
             }
         } catch (_: Throwable) {
+            ModelImportTransferGate.leave()
             finish(RetainedModelImport.Outcome.Failed(request, cleanupUncertain = false))
         }
         return true
@@ -295,9 +358,9 @@ class SilentExecSessionViewModel : ViewModel() {
         if (isChangingConfigurations) return
         runtimeOwner.retire(
             cancelOwnedWork = {
-                // Admission is already closed; current worker leases remain
-                // held until their real return, not just UI cancellation.
-                // No new Activity can acquire while the real transfer drains.
+                // Admission is already closed; real mutation/runtime leases
+                // drain before a successor acquires. Isolated provider stages
+                // are cancelled without holding native/runtime ownership.
                 activeDownloads.forEach { retainedDownloader?.cancel(it) }
                 modelImport.retire()
                 val engine = activeEngine

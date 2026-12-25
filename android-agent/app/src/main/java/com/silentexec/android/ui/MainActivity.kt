@@ -91,6 +91,7 @@ import com.silentexec.android.net.DownloadStatus
 import com.silentexec.android.net.GitHubReleaseClient
 import com.silentexec.android.net.ModelDownloader
 import com.silentexec.android.net.ModelReleaseItem
+import com.silentexec.android.net.localImportedModelReleases
 import com.silentexec.android.net.UpdateCheckResult
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.KvCacheQuant
@@ -555,7 +556,7 @@ class MainActivity : AppCompatActivity() {
                 activeModel = settings.activeModelFile,
                 inferenceSource = settings.inferenceSource.name
             )
-            val localFiles = modelDownloader.listDownloadedModels().map { it.name }.toSet()
+            val localFiles = modelDownloader.listDownloadedModels()
             postOwned {
                 if (activeInstance !== this@MainActivity || isDestroyed) return@postOwned
                 if (chatState.sessions.isEmpty() && loaded.isNotEmpty()) {
@@ -1310,20 +1311,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshModelsList() {
         sessionVm.modelInventoryRevision++
-        val localFiles = modelDownloader.listDownloadedModels().map { it.name }.toSet()
+        val localFiles = modelDownloader.listDownloadedModels()
         applyModelsList(localFiles)
     }
 
-    private fun applyModelsList(localFiles: Set<String>) {
+    private fun applyModelsList(localFiles: List<File>) {
+        val installedNames = localFiles.map { it.name }.toSet()
         val curated = GitHubReleaseClient.CURATED_EDGE_MODELS
         val previous = uiState.models.associateBy { it.release.filename }
         // Preserve any custom/in-flight card and its controls on recreation,
         // refresh, and completion of the independent migration worker.
-        val releases = curated + previous.values.map { it.release }
-            .filter { old -> curated.none { it.filename == old.filename } }
+        val remoteReleases = curated + previous.values.map { it.release }
+            .filter { old -> old.downloadUrl.isNotBlank() && curated.none { it.filename == old.filename } }
+        val releases = remoteReleases + localImportedModelReleases(localFiles, remoteReleases.map { it.filename }.toSet())
         val refreshed = releases.map { item ->
             val filename = item.filename
-            val downloaded = localFiles.contains(filename)
+            val downloaded = installedNames.contains(filename)
             val active = settings.inferenceSource == InferenceSource.OFFLINE && settings.activeModelFile == filename
             val old = previous[filename]
             if (old != null && (sessionVm.isDownloadActive(filename) ||
@@ -1336,7 +1339,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startModelDownload(model: ModelCardState) {
-        if (warnIfRuntimeBusy()) return
+        if (model.release.downloadUrl.isBlank() || warnIfRuntimeBusy()) return
         val original = java.lang.ref.WeakReference(this)
         sessionVm.startModelDownload(applicationContext, model) {
             // Legacy non-pinned behavior: only the original live Activity
@@ -1352,7 +1355,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun activateLocalModel(model: ModelCardState) {
         if (warnIfRuntimeBusy()) return
-        val file = modelDownloader.getModelFile(model.release.filename)
+        val file = modelDownloader.listDownloadedModels().firstOrNull { it.name == model.release.filename }
+        if (file == null) {
+            refreshModelsList()
+            return
+        }
         settings.providerPreset = "LOCAL_GGUF"
         settings.inferenceSource = InferenceSource.OFFLINE
         settings.activeModelFile = model.release.filename
@@ -1481,6 +1488,9 @@ class MainActivity : AppCompatActivity() {
             val notice = if (sessionVm.isModelImportCleanupBlocked()) {
                 if (uiState.isArabic) "تعذّر حذف ملف استيراد مؤقت. أعد تشغيل التطبيق قبل المحاولة."
                 else "Temporary import cleanup is uncertain. Restart the app before retrying."
+            } else if (sessionVm.isModelImportTransferBusy()) {
+                if (uiState.isArabic) "لا يزال موفّر الملف يستجيب. يمكنك استخدام النماذج الأخرى؛ انتظر أو أعد تشغيل التطبيق قبل استيراد جديد."
+                else "The file provider is still responding. You can use other models; wait or restart before importing again."
             } else if (uiState.isArabic) "هناك استيراد قيد التنفيذ أو نتيجة تنتظر المراجعة."
             else "A model import is still running or awaiting review."
             Toast.makeText(this, notice, Toast.LENGTH_SHORT).show()

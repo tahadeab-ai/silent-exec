@@ -155,12 +155,12 @@ class ModelDownloader(
     }
 
     fun listDownloadedModels(): List<File> {
-        return modelsDir.listFiles { file ->
-            file.isFile &&
-                (file.extension.equals("gguf", ignoreCase = true) ||
-                    file.extension.equals("litertlm", ignoreCase = true)) &&
-                file.length() > 0
-        }?.toList() ?: emptyList()
+        val root = runCatching { modelsDir.canonicalFile }.getOrNull() ?: return emptyList()
+        return root.listFiles()?.filter { file ->
+            supportedLocalModelFilename(file.name) && !Files.isSymbolicLink(file.toPath()) &&
+                file.isFile && file.length() > 0L &&
+                runCatching { file.canonicalFile.parentFile == root }.getOrDefault(false)
+        }?.sortedBy { it.name } ?: emptyList()
     }
 
     fun deleteModel(filename: String): Boolean {
@@ -361,16 +361,7 @@ class ModelDownloader(
                     staged.outputStream().use { output -> input.copyTo(output); output.fd.sync() }
                 }
                 requireModelImportActive(isCancelled)
-                val isGguf = staged.inputStream().buffered().use { input ->
-                    input.read() == 0x47 && input.read() == 0x47 && input.read() == 0x55 && input.read() == 0x46
-                }
-                require(isGguf) { "Invalid GGUF file: $filename" }
-                if (filename.equals(ModelCatalog.ARA_REASON_FILENAME, ignoreCase = true)) {
-                    val catalog = ModelCatalog.ENTRIES.single { it.filename == ModelCatalog.ARA_REASON_FILENAME }
-                    require(staged.length() == catalog.sizeBytes &&
-                        computeSha256(staged).equals(catalog.expectedSha256, ignoreCase = true)
-                    ) { "Imported file does not match the catalog size and SHA-256: $filename" }
-                }
+                validateAraReasonStagedImport(staged, filename, isCancelled)
                 requireModelImportActive(isCancelled)
                 check(!target.exists()) { "Model already installed: $filename" }
                 Files.move(staged.toPath(), target.toPath()) // Same directory, no replacement.
@@ -378,6 +369,34 @@ class ModelDownloader(
             } finally {
                 if (staged.exists() && !staged.delete()) throw ModelImportCleanupException()
             }
+        } finally {
+            pinnedDownloads.remove(key)
+        }
+    }
+
+    /** Provider transfer already returned; checks occur before acquiring the install lease. */
+    internal fun validateAraReasonStagedImport(staged: File, filename: String, isCancelled: () -> Boolean) {
+        requireModelImportActive(isCancelled)
+        require(ModelCatalog.isAraReasonGguf(filename))
+        val isGguf = staged.inputStream().buffered().use { input ->
+            input.read() == 0x47 && input.read() == 0x47 && input.read() == 0x55 && input.read() == 0x46
+        }
+        require(isGguf) { "Invalid GGUF file: $filename" }
+        if (filename.equals(ModelCatalog.ARA_REASON_FILENAME, ignoreCase = true)) {
+            val catalog = ModelCatalog.ENTRIES.single { it.filename == ModelCatalog.ARA_REASON_FILENAME }
+            require(staged.length() == catalog.sizeBytes &&
+                computeSha256(staged).equals(catalog.expectedSha256, ignoreCase = true)
+            ) { "Imported file does not match the catalog size and SHA-256: $filename" }
+        }
+        requireModelImportActive(isCancelled)
+    }
+
+    /** Short install only; the caller owns the real worker lease. */
+    internal fun publishPreparedImport(staged: StagedModelImport, isCancelled: () -> Boolean): File {
+        val key = getModelFile(staged.filename).absolutePath
+        check(pinnedDownloads.add(key)) { "Model write already in progress" }
+        try {
+            return publishStagedModelImport(modelsDir, staged, isCancelled)
         } finally {
             pinnedDownloads.remove(key)
         }

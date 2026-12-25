@@ -33,6 +33,9 @@ internal class RetainedModelImport {
         return Request(selection).also { active = it }
     }
 
+    fun isCurrent(request: Request): Boolean =
+        !retired && active === request && !request.isCancelled()
+
     fun discardUnstarted(request: Request) {
         if (active === request) {
             request.cancel()
