@@ -2,6 +2,7 @@ package com.silentexec.android.net
 
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
@@ -10,7 +11,9 @@ import org.junit.Test
 class OtaArchiveIdentityFixtureTest {
     @Suppress("DEPRECATION")
     @Test fun realDebugArchiveCannotPassProductionIdentityGate() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val inst = InstrumentationRegistry.getInstrumentation()
+        assertEquals("true", InstrumentationRegistry.getArguments().getString("otaCacheFixture"))
+        val context = inst.targetContext
         assertEquals("com.silentexec.android.debug", context.packageName)
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
         val archive = requireNotNull(context.packageManager.getPackageArchiveInfo(context.applicationInfo.sourceDir, flags))
@@ -34,5 +37,6 @@ class OtaArchiveIdentityFixtureTest {
         assertTrue(runCatching { validateApkIdentity(installed, onlyWrongSigner, manifest) }.isFailure)
         val onlyWrongPackage = onlyWrongSigner.copy(packageName = archive.packageName, signerHashes = setOf(OtaManifest.SIGNER))
         assertTrue(runCatching { validateApkIdentity(installed, onlyWrongPackage, manifest) }.isFailure)
+        inst.sendStatus(2, Bundle().apply { putString("ota_archive", "actual_debug_archive_parsed_wrong_signer_package_rejected") })
     }
 }
