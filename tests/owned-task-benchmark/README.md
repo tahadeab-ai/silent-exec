@@ -36,3 +36,19 @@ Reports count received/missing, success/partial/refusal/scope failure/unverified
 state for each language, and expected-state match rate on observed cases only.
 Do not compare candidate quality from a partial cohort or present the match
 rate as full task success. No model has been run or selected by this protocol.
+
+## Actual adapter for the four mapped pairs
+
+The opt-in `DeterministicOwnedSearchTest` emits eight JSONL records through
+instrumentation status before dialog/fixture cleanup. Its existing assertions
+and full legacy markers remain required. State comes from actual app-owned
+views on the UI thread and actual click/editor-action counters; failure
+observation is recorded only after the real replacement-window or changed-field
+condition, or the explicit injected cancel call after a verified click.
+The model-call counter counts invocations of the fixture's guarded decider;
+no model runtime is configured for this deterministic adapter. Action count
+counts admitted performer calls. Other telemetry is null when not measured.
+The test-only `test/android-owned-benchmark` workflow requires exact source,
+candidate and run identity and exports JSONL plus the validator report. It
+requires all eight expected state matches, leaving 16 cases missing. This is
+not a full benchmark or a handset performance claim.

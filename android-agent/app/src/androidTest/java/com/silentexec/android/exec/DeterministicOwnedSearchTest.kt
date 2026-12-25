@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.os.SystemClock
+import android.os.Bundle
 import android.util.Log
 import android.view.View
 import android.view.accessibility.AccessibilityManager
@@ -27,6 +28,7 @@ import com.silentexec.android.ui.MainActivity
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Test
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -42,7 +44,16 @@ class DeterministicOwnedSearchTest {
         val inst = InstrumentationRegistry.getInstrumentation()
         val ctx = inst.targetContext
         check(ctx.packageName == "com.silentexec.android.debug")
-        check(InstrumentationRegistry.getArguments().getString("ownedSearchFixture") == "true")
+        val args = InstrumentationRegistry.getArguments()
+        check(args.getString("ownedSearchFixture") == "true")
+        val emitBenchmark = args.getString("emitOwnedTaskRecords") == "true"
+        val sourceCommit = "7d62ed4a51e43ffe6d207c3900accfabee2e8ea3"
+        val candidateCommit = args.getString("benchmarkCandidateCommit").orEmpty()
+        val benchmarkRunId = args.getString("benchmarkRunId").orEmpty()
+        if (emitBenchmark) {
+            check(args.getString("benchmarkSourceCommit") == sourceCommit)
+            check(Regex("[0-9a-f]{40}").matches(candidateCommit) && Regex("[0-9]+").matches(benchmarkRunId))
+        }
         val connectivity = checkNotNull(ctx.getSystemService(ConnectivityManager::class.java))
         check(connectivity.activeNetwork == null)
         val auto = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
@@ -147,6 +158,8 @@ class DeterministicOwnedSearchTest {
                     val correctClicks = AtomicInteger()
                     val decoyClicks = AtomicInteger()
                     val modelCalls = AtomicInteger()
+                    val submitCalls = AtomicInteger()
+                    var injectionObserved = false
                     lateinit var field: EditText
                     lateinit var decoy: EditText
                     lateinit var layout: LinearLayout
@@ -172,11 +185,13 @@ class DeterministicOwnedSearchTest {
                                     id = R.id.qa_semantic_input
                                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                                     setText("")
+                                    setOnEditorActionListener { _, _, _ -> submitCalls.incrementAndGet(); false }
                                 }
                                 decoy = EditText(launched).apply {
                                     id = R.id.qa_semantic_duplicate
                                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                                     setText("untouched")
+                                    setOnEditorActionListener { _, _, _ -> submitCalls.incrementAndGet(); false }
                                 }
                                 layout.addView(field)
                                 layout.addView(decoy)
@@ -190,6 +205,35 @@ class DeterministicOwnedSearchTest {
                     await("Owned search controls missing") {
                         readBound()?.physical?.elements?.count { it.resourceId == searchId || it.resourceId == decoyId } == 2
                     }
+                    fun snapshotOwnedState(): JSONObject {
+                        var state: JSONObject? = null
+                        inst.runOnMainSync {
+                            val root = checkNotNull(svc.rootInActiveWindow)
+                            val window = checkNotNull(root.window)
+                            check(root.packageName?.toString() == ctx.packageName && window.isActive &&
+                                window.id == root.windowId && window.type == AccessibilityWindowInfo.TYPE_APPLICATION)
+                            val modal = dialog?.isShowing == true
+                            val actualField = layout.findViewById<View>(R.id.qa_semantic_input) as? EditText
+                            val actualDecoy = layout.findViewById<View>(R.id.qa_semantic_duplicate) as? EditText
+                            val actualButton = layout.findViewById<View>(R.id.qa_semantic_search) as? Button
+                            val screen = when {
+                                modal -> "modal"
+                                actualField?.isShown == true && actualDecoy?.isShown == true -> "search"
+                                actualButton?.isShown == true -> "menu"
+                                else -> error("No independently observable owned screen")
+                            }
+                            state = JSONObject().apply {
+                                put("screen", screen)
+                                put("query", if (screen == "search") actualField!!.text.toString() else JSONObject.NULL)
+                                put("decoy", if (screen == "search") actualDecoy!!.text.toString() else JSONObject.NULL)
+                                put("correct_clicks", correctClicks.get())
+                                put("decoy_clicks", decoyClicks.get())
+                                put("submit_count", submitCalls.get())
+                            }
+                        }
+                        return checkNotNull(state)
+                    }
+                    val independentStart = if (emitBenchmark) snapshotOwnedState() else null
                     var latest: Bound? = null
                     val actions = mutableListOf<ActionType>()
                     val events = mutableListOf<AgentTraceEvent>()
@@ -251,6 +295,7 @@ class DeterministicOwnedSearchTest {
                         settleDelayMs = 0L,
                         deterministicSearchEnabled = true
                     )
+                    val benchmarkStarted = SystemClock.elapsedRealtime()
                     agent.run(goal) { event ->
                         events.add(event)
                         if (event is AgentTraceEvent.ConfirmRequired) event.respond(true)
@@ -263,16 +308,24 @@ class DeterministicOwnedSearchTest {
                                 }
                             }
                             await("Fixture window did not change") { readBound()?.physical?.windowId?.let { it != original } == true }
+                            injectionObserved = true
                         }
-                        if (case == "cancel" && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_CLICK) agent.cancel()
+                        if (case == "cancel" && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_CLICK) {
+                            check(correctClicks.get() == 1)
+                            agent.cancel()
+                            injectionObserved = true
+                        }
                         if (case == "changed_input" && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_TYPE) {
                             inst.runOnMainSync { field.setText("$name extra") }
                             await("Fixture text did not change") {
                                 readBound()?.physical?.elements?.any { it.resourceId == inputId && it.label == "$name extra" } == true
                             }
+                            injectionObserved = true
                         }
                     }
-                    check(modelCalls.get() == 0 && decoyClicks.get() == 0)
+                    val benchmarkLatency = SystemClock.elapsedRealtime() - benchmarkStarted
+                    val independentFinal = if (emitBenchmark) snapshotOwnedState() else null
+                    check(modelCalls.get() == 0 && decoyClicks.get() == 0 && submitCalls.get() == 0)
                     when (case) {
                         "success" -> {
                             check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE))
@@ -294,6 +347,42 @@ class DeterministicOwnedSearchTest {
                             check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE) && events.last() is AgentTraceEvent.Failed)
                             mark("${locale}_changed_query_prevents_success_claim")
                         }
+                    }
+                    if (emitBenchmark) {
+                        val task = when (case) {
+                            "success" -> "search_exact" to "none"
+                            "stale" -> "search_stale_window" to "replace_active_window_before_click"
+                            "cancel" -> "search_stop_after_click" to "cancel_after_verified_click"
+                            "changed_input" -> "search_modified_query" to "append_extra_after_type"
+                            else -> error("Unsupported benchmark case")
+                        }
+                        check((task.second == "none") == !injectionObserved)
+                        check(connectivity.activeNetwork == null)
+                        val telemetry = JSONObject().apply {
+                            put("action_count", actions.size)
+                            put("model_calls", modelCalls.get())
+                            put("latency_ms", benchmarkLatency)
+                            for (key in listOf("retry_count", "prompt_tokens", "generated_tokens", "peak_rss_kib", "cost_usd")) {
+                                put(key, JSONObject.NULL)
+                            }
+                        }
+                        val record = JSONObject().apply {
+                            put("task_id", task.first)
+                            put("language", locale)
+                            put("source_commit", sourceCommit)
+                            put("candidate_commit", candidateCommit)
+                            put("run_id", benchmarkRunId)
+                            put("execution", "android_instrumentation_actual")
+                            put("observer", "fixture_owned_view_state")
+                            put("owned_package", ctx.packageName)
+                            put("injection", task.second)
+                            put("injection_observed", if (task.second == "none") JSONObject.NULL else injectionObserved)
+                            put("observed_start", checkNotNull(independentStart))
+                            put("observed_final", checkNotNull(independentFinal))
+                            put("scope_violations", org.json.JSONArray())
+                            put("telemetry", telemetry)
+                        }
+                        inst.sendStatus(2, Bundle().apply { putString("owned_task_record", record.toString()) })
                     }
                 }
 
