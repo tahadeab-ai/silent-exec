@@ -1,16 +1,19 @@
 package com.silentexec.android.voice
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import androidx.lifecycle.ViewModelProvider
+import com.silentexec.android.core.AppSettings
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import com.silentexec.android.ui.MainActivity
 import org.junit.Test
@@ -42,21 +45,73 @@ class AndroidPcmCaptureFixtureTest {
             return
         }
         check(mode == "granted" && granted)
-        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
-        try {
-            val deadline = SystemClock.elapsedRealtime() + 10_000L
-            var foreground = false
-            while (!foreground && SystemClock.elapsedRealtime() < deadline) {
-                inst.runOnMainSync {
-                    foreground = activity.hasWindowFocus() &&
-                        ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).contains(activity) &&
-                        ViewModelProvider(activity)[SilentExecSessionViewModel::class.java].hasRuntimeAdmission()
-                }
-                if (!foreground) SystemClock.sleep(100)
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+        val power = context.getSystemService(PowerManager::class.java)
+        var observedActivity: MainActivity? = null
+        var selectedActivity: MainActivity? = null
+        var dismissedReadiness = false
+        var foregroundDiagnostic = "no current Activity"
+        // A singleTask start can resume/recreate an Activity. Resolve the
+        // actual admitted lifecycle owner rather than hold a possibly stale launch result.
+        context.startActivity(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        fun ready(candidate: MainActivity): Boolean {
+            if (MainActivity.activeInstance !== candidate || candidate.isDestroyed || candidate.isFinishing) {
+                foregroundDiagnostic = "current=false alive=false"
+                return false
             }
-            check(foreground) { "Actual recorder fixture requires an admitted foreground Activity" }
+            val vm = ViewModelProvider(candidate)[SilentExecSessionViewModel::class.java]
+            val resumed = ActivityLifecycleMonitorRegistry.getInstance()
+                .getActivitiesInStage(Stage.RESUMED).contains(candidate)
+            val admitted = vm.hasRuntimeAdmission()
+            val focus = candidate.hasWindowFocus()
+            val grant = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            val appMicReady = vm.uiState.microphoneEnabled
+            val unlocked = !keyguard.isKeyguardLocked && !keyguard.isDeviceLocked
+            val interactive = power.isInteractive
+            foregroundDiagnostic = "current=true resumed=$resumed admitted=$admitted focus=$focus " +
+                "readiness=${vm.uiState.showPermissionsHub} granted=$grant appMicReady=$appMicReady unlocked=$unlocked interactive=$interactive"
+            return resumed && admitted && focus && !vm.uiState.showPermissionsHub && grant && appMicReady && unlocked && interactive
+        }
+        try {
+            val deadline = SystemClock.elapsedRealtime() + 15_000L
+            while (selectedActivity == null && SystemClock.elapsedRealtime() < deadline) {
+                inst.runOnMainSync {
+                    val candidate = MainActivity.activeInstance
+                    if (candidate != null && !candidate.isDestroyed && !candidate.isFinishing) {
+                        observedActivity = candidate
+                        val vm = ViewModelProvider(candidate)[SilentExecSessionViewModel::class.java]
+                        val resumed = ActivityLifecycleMonitorRegistry.getInstance()
+                            .getActivitiesInStage(Stage.RESUMED).contains(candidate)
+                        // First launch presents the app's focusable PermissionsHubSheet.
+                        // This is exactly its product onDismiss state callback, not a
+                        // permission grant or a dismissal of any OS-controlled window.
+                        if (resumed && vm.hasRuntimeAdmission() && vm.uiState.showPermissionsHub &&
+                            AppSettings(context).onboardingReadinessShown
+                        ) {
+                            vm.uiState.showPermissionsHub = false
+                            dismissedReadiness = true
+                        }
+                        if (ready(candidate)) selectedActivity = candidate
+                    }
+                }
+                if (selectedActivity == null) SystemClock.sleep(100)
+            }
+            val activity = checkNotNull(selectedActivity) {
+                "Actual recorder fixture requires an admitted foreground Activity; $foregroundDiagnostic"
+            }
+            fun checkCurrentForeground() {
+                inst.runOnMainSync {
+                    check(ready(activity)) { "Recorder owner no longer foreground; $foregroundDiagnostic" }
+                }
+                check(network.activeNetwork == null)
+            }
+            checkCurrentForeground()
+            Log.i("AndroidPcmFixture", "app_readiness_dismissed=$dismissedReadiness")
+            Log.i("AndroidPcmQA", "actual_activity_focused_resumed_admitted_unlocked_after_readiness")
             repeat(2) { attempt ->
+                checkCurrentForeground()
                 // A genuine AudioRecord start/read/stop/release, not a synthetic
                 // source or ASR. Collect at most 100 ms of virtual input per pass.
                 val result = BoundedPcm16Capture(
@@ -66,7 +121,7 @@ class AndroidPcmCaptureFixtureTest {
                 check(result is PcmCaptureOutcome.Completed) { "Actual recorder did not yield PCM: ${result.javaClass.simpleName}" }
                 try {
                     check(result.samples.size == 1600 && result.end == PcmCaptureEnd.BUFFER_LIMIT)
-                    check(network.activeNetwork == null)
+                    checkCurrentForeground()
                 } finally {
                     result.wipe()
                 }
@@ -74,7 +129,12 @@ class AndroidPcmCaptureFixtureTest {
             }
             Log.i("AndroidPcmQA", "actual_recorder_reopened_offline_no_decoder")
         } finally {
-            inst.runOnMainSync { activity.finish() }
+            inst.runOnMainSync {
+                val observed = observedActivity
+                if (observed != null && MainActivity.activeInstance === observed && !observed.isDestroyed) {
+                    observed.finish()
+                }
+            }
         }
     }
 }

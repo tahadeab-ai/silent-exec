@@ -141,6 +141,9 @@ jobs:
             local mode="$1"
             local report="$RUNNER_TEMP/pcm-$mode.log"
             adb shell am force-stop "$app"
+            # Disposable emulator only: wake and dismiss its unsecured keyguard.
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
             adb logcat -c
             timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
               -e pcmMode "$mode" \
@@ -150,6 +153,7 @@ jobs:
             grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
             if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then return 1; fi
             adb logcat -d -v brief -s AndroidPcmQA:I > "$RUNNER_TEMP/pcm-$mode-proof.log"
+            adb logcat -d -v brief -s AndroidPcmFixture:I | grep -E 'app_readiness_dismissed=(true|false)' || [[ "$mode" = denied ]]
           }
           adb shell pm revoke "$app" android.permission.RECORD_AUDIO
           run_fixture denied
@@ -161,7 +165,8 @@ jobs:
           folder=pathlib.Path(sys.argv[1])
           expected={
               "denied":["permission_denied_before_recorder_creation"],
-              "granted":["actual_pcm16_16khz_mono_bounded_and_released_1",
+              "granted":["actual_activity_focused_resumed_admitted_unlocked_after_readiness",
+                         "actual_pcm16_16khz_mono_bounded_and_released_1",
                          "actual_pcm16_16khz_mono_bounded_and_released_2",
                          "actual_recorder_reopened_offline_no_decoder"]
           }
