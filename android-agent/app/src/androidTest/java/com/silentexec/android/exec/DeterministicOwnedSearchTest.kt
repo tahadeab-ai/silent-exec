@@ -209,10 +209,53 @@ class DeterministicOwnedSearchTest {
                         layout.addView(button)
                         launched.setContentView(layout)
                     }
-                    await("Owned search controls missing") {
-                        readBound()?.physical?.elements?.count { it.resourceId == searchId || it.resourceId == decoyId } == 2
+                    // The task starts only after the actual synthetic UI is
+                    // laid out and the exact accessibility snapshots are stable.
+                    // The previous count-only condition could admit its first
+                    // partially settling frame. Never reuse these snapshots
+                    // inside the agent; each planning/dispatch read is fresh.
+                    inst.waitForIdleSync()
+                    var previousSetup: Bound? = null
+                    var stableSamples = 0
+                    var stableSince = 0L
+                    var setupSamples = 0
+                    var setupEligible = false
+                    try {
+                        await("Owned search controls did not reach stable preconditions", 6000) {
+                            var layoutReady = false
+                            inst.runOnMainSync {
+                                layoutReady = layout.isAttachedToWindow && layout.isLaidOut &&
+                                    layout.isShown && layout.width > 0 && layout.height > 0 && launched.hasWindowFocus()
+                            }
+                            val snapshot = readBound()
+                            val owned = snapshot?.physical?.elements.orEmpty()
+                            setupSamples++
+                            setupEligible = layoutReady && snapshot != null && owned.size == 2 &&
+                                owned.count { it.resourceId == searchId && it.isClickable && !it.isEditable } == 1 &&
+                                owned.count { it.resourceId == decoyId && it.isClickable && !it.isEditable } == 1
+                            if (!setupEligible || snapshot == null) {
+                                stableSamples = 0
+                                previousSetup = null
+                                false
+                            } else {
+                                if (snapshot != previousSetup) {
+                                    stableSamples = 1
+                                    stableSince = SystemClock.uptimeMillis()
+                                } else {
+                                    stableSamples++
+                                }
+                                previousSetup = snapshot
+                                stableSamples >= 3 && SystemClock.uptimeMillis() - stableSince >= 200L
+                            }
+                        }
+                    } catch (failure: IllegalStateException) {
+                        Log.w("OwnedSearchDiag", "locale=$locale scoped=$scoped case=$case setup_unstable " +
+                            "samples=$setupSamples eligible=$setupEligible equal_samples=$stableSamples")
+                        throw failure
                     }
                     var latest: Bound? = null
+                    var previousObservation: ScreenObservation? = null
+                    var lastObservation: ScreenObservation? = null
                     val actions = mutableListOf<ActionType>()
                     val events = mutableListOf<AgentTraceEvent>()
                     lateinit var agent: AgentOrchestrator
@@ -332,7 +375,10 @@ class DeterministicOwnedSearchTest {
                                 }
                             }
                             latest = readBound()
-                            latest?.logical ?: ScreenObservation("", emptyList())
+                            val observed = latest?.logical ?: ScreenObservation("", emptyList())
+                            previousObservation = lastObservation
+                            lastObservation = observed
+                            observed
                         },
                         verifiedPerformer = { command, _ ->
                             val bound = checkNotNull(latest)
@@ -504,6 +550,36 @@ class DeterministicOwnedSearchTest {
                             }
                         } ?: false
                         val settled = scopedOutcomes.joinToString(",") { "${it.state.name}:${it.acceptedEvents}" }
+                        val prior = previousObservation
+                        val current = lastObservation
+                        val priorPlan = prior?.planningWindow
+                        val currentPlan = current?.planningWindow
+                        val both = prior != null && current != null && priorPlan != null && currentPlan != null
+                        val priorElements = priorPlan?.elements.orEmpty()
+                        val currentElements = currentPlan?.elements.orEmpty()
+                        val pairIdentity = both && priorPlan?.packageName == currentPlan?.packageName &&
+                            priorPlan?.windowId == currentPlan?.windowId && priorPlan?.orientation == currentPlan?.orientation
+                        val pairGeometry = both && priorElements.map { it.centerX to it.centerY } ==
+                            currentElements.map { it.centerX to it.centerY }
+                        val pairRoles = both && priorElements.map {
+                            listOf(it.isClickable, it.isEditable, it.isScrollable, it.isCheckable,
+                                it.canScrollForward, it.canScrollBackward)
+                        } == currentElements.map {
+                            listOf(it.isClickable, it.isEditable, it.isScrollable, it.isCheckable,
+                                it.canScrollForward, it.canScrollBackward)
+                        }
+                        val pairIds = both && priorElements.map { it.index to it.resourceId } ==
+                            currentElements.map { it.index to it.resourceId }
+                        val pairLabels = both && priorElements.map { it.className to it.label } ==
+                            currentElements.map { it.className to it.label }
+                        val pairSets = both && prior?.indexedTargets == current?.indexedTargets &&
+                            prior?.clickableTargets == current?.clickableTargets &&
+                            prior?.editableTargets == current?.editableTargets
+                        Log.w("OwnedSearchDiag", "pair_present=$both pair_identity=$pairIdentity " +
+                            "pair_geometry=$pairGeometry pair_roles=$pairRoles pair_ids=$pairIds pair_labels=$pairLabels " +
+                            "pair_sets=$pairSets pair_field_equal=${both && prior?.exactSearchFieldText == current?.exactSearchFieldText} " +
+                            "pair_elements_equal=${both && prior?.elements == current?.elements} pair_plan_equal=${both && priorPlan == currentPlan} " +
+                            "pair_counts=${priorElements.size}:${currentElements.size} setup_samples=$setupSamples setup_equal=$stableSamples")
                         Log.w("OwnedSearchDiag", "locale=$locale scoped=$scoped case=$case terminal=$reason acted=$acted " +
                             "click=$clickOutcomeCategory type=$typeOutcomeCategory typed_exact=$typeOutcomeExact " +
                             "observed_fields=${fieldCount(observed)} observed_exact=${hasExactField(observed)} " +

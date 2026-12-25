@@ -26,13 +26,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA 19645a913d1d63565b8e3c9a33e5017a1a35202d"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA 142044dfd0348287acbc7c89529fc330b8a06e41"
           test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/TaskWindowSettler.kt)" = d2ed7975ce7fec71631af727e9ce41a89f347597
           test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/ScopedSearchWindowEvents.kt)" = 7c1c4e946a41c2199e6276ff49b72415651378e4
           test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/AgentOrchestrator.kt)" = 78a731b2a84c7fedad6ab58eaa21616709d7105c
           test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/AndroidActionExecutor.kt)" = a95935a2fbb3362180545c56d429c96ee961dae7
           test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt)" = f0aa73de180c424bff0b9670db22cad221b816e3
-          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt)" = f3da11db021cde9dc23d96344177ab648ef3b53e
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt)" = 79a4c37d86090ca514779480c6832f7e01389ed1
           test "$(git rev-parse HEAD:android-agent/app/src/test/java/com/silentexec/android/exec/TaskWindowSettlerTest.kt)" = 169c5de1501e5e263c3422b77fc0dec8f1f6f5cc
           test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/SilentExecAccessibilityService.kt)" = 7f790de6ddab28cfa8939485900658703bd92347
           expected_paths="$(printf '%s\n' .github/workflows/android-single-wait-search.yml android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt | sort)"
