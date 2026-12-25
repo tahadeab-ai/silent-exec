@@ -10,8 +10,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
-import androidx.test.uiautomator.By
-import androidx.test.uiautomator.UiDevice
+import android.view.accessibility.AccessibilityNodeInfo
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SessionProcessRuntime
 import com.silentexec.android.ui.SilentExecSessionViewModel
@@ -59,21 +58,57 @@ class IncomingDraftWaitingFixtureTest {
             throw AssertionError(label)
         }
         fun clickReview(accept: Boolean) {
-            val device = UiDevice.getInstance(inst)
             val en = if (accept) "Add to draft" else "Ignore"
             val ar = if (accept) "إضافة إلى المسودة" else "تجاهل"
+            val expectedId = if (accept) "android:id/button1" else "android:id/button2"
             val deadline = SystemClock.uptimeMillis() + 15_000
+            var appWindow = false
+            var titleVisible = false
+            var actionCount = 0
             while (SystemClock.uptimeMillis() < deadline) {
-                val button = device.findObject(By.res("android", if (accept) "button1" else "button2"))
-                    ?: device.findObject(By.text(en)) ?: device.findObject(By.text(ar))
-                val label = button?.text
-                if (button != null && (label.equals(en, ignoreCase = true) || label == ar) && button.isEnabled && button.isClickable) {
-                    button.click()
-                    return
+                val root = inst.uiAutomation.rootInActiveWindow
+                appWindow = root?.packageName?.toString() == context.packageName
+                titleVisible = false
+                actionCount = 0
+                if (root != null && appWindow) {
+                    val queue = java.util.ArrayDeque<AccessibilityNodeInfo>()
+                    val nodes = mutableListOf<AccessibilityNodeInfo>()
+                    queue.add(root)
+                    while (queue.isNotEmpty() && nodes.size < 512) {
+                        val node = queue.removeFirst()
+                        nodes += node
+                        for (index in 0 until node.childCount.coerceAtMost(64)) {
+                            runCatching { node.getChild(index) }.getOrNull()?.let { queue.addLast(it) }
+                        }
+                    }
+                    fun labels(node: AccessibilityNodeInfo) =
+                        listOfNotNull(node.text?.toString()?.trim(), node.contentDescription?.toString()?.trim())
+                    titleVisible = nodes.any { node ->
+                        node.packageName?.toString() == context.packageName && node.isVisibleToUser &&
+                            labels(node).any { it.equals("Shared text from another app", ignoreCase = true) ||
+                                it == "نص مشترك من تطبيق آخر" }
+                    }
+                    if (titleVisible) {
+                        val actions = nodes.filter { node ->
+                            node.packageName?.toString() == context.packageName &&
+                                node.isVisibleToUser && node.isEnabled && node.isClickable && !node.isEditable &&
+                                (node.className?.toString() == "android.widget.Button" ||
+                                    node.viewIdResourceName == expectedId) &&
+                                node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } &&
+                                labels(node).any { it.equals(en, ignoreCase = true) || it == ar }
+                        }
+                        actionCount = actions.size
+                        if (actionCount == 1) {
+                            assertTrue("Shared review button rejected ACTION_CLICK",
+                                actions.single().performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                            return
+                        }
+                    }
                 }
                 SystemClock.sleep(100)
             }
-            throw AssertionError("Shared text review action not visible")
+            throw AssertionError("Shared text review action not uniquely visible; " +
+                "appWindow=$appWindow titleVisible=$titleVisible actionCount=$actionCount")
         }
         fun evidence(stage: String) {
             inst.sendStatus(0, Bundle().apply { putString("incoming_draft_waiting", stage) })
