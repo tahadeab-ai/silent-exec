@@ -120,19 +120,27 @@ class NativeCapabilityRealEmulatorTest {
             assertEquals(context.packageName, foreground())
             mark("invalid_and_unconfirmed_settings_no_dispatch")
 
-            val nonexistent = "$systemPackage.fixture_missing"
+            val nonexistent = context.packageName + ".fixture_missing"
             val launchProbe = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            // The missing explicit package is a real fuzzy-label bait: Settings
-            // is installed and its launcher label is contained in this target.
-            assertTrue(pm.queryIntentActivities(launchProbe, 0).any {
-                it.activityInfo.packageName == systemPackage &&
-                    it.loadLabel(pm).toString().lowercase(Locale.ROOT).let { label ->
-                        label.isNotBlank() && nonexistent.contains(label)
-                    }
-            })
+            // Use our own launchable package as real fuzzy bait, independent of
+            // stock Settings launcher visibility/label on the system image.
+            // Both app locales define the launcher label as "SilentExec".
+            val launchCandidates = pm.queryIntentActivities(launchProbe, 0)
+            val ownedCandidates = launchCandidates.filter { it.activityInfo.packageName == context.packageName }
+            val ownedBait = ownedCandidates.any {
+                it.loadLabel(pm).toString().lowercase(Locale.ROOT).let { label ->
+                    label.isNotBlank() && nonexistent.contains(label)
+                }
+            }
+            val ownedLaunch = pm.getLaunchIntentForPackage(context.packageName)
+            val ownedLaunchable = ownedLaunch?.component?.packageName == context.packageName
+            // Counts/predicates only; never list other installed apps or labels.
+            assertTrue("Real owned fuzzy bait missing: launchers=${launchCandidates.size}, " +
+                "owned=${ownedCandidates.size}, bait=$ownedBait, launchable=$ownedLaunchable",
+                ownedBait && ownedLaunchable)
             assertNull(pm.getLaunchIntentForPackage(nonexistent))
             val missing = command(ActionType.OPEN_ANDROID_APP, nonexistent, "open_app",
-                "app_label" to JsonPrimitive("Settings"))
+                "app_label" to JsonPrimitive("SilentExec"))
             assertTrue(executor.executeVerified(missing) is ActionExecutionResult.ExecutionFailed)
             assertTrue(executor.execute(missing) is AndroidExecutionResult.Error)
             assertTrue(executor.executeVerified(ActionCommand(ActionType.OPEN_ANDROID_APP,
