@@ -134,7 +134,12 @@ class DeterministicOwnedSearchTest {
                         indexedTargets = logical.map { it.index }.toSet(),
                         clickableTargets = logical.filter { it.isClickable }.map { it.index }.toSet(),
                         planningWindow = IndexedPlanningWindow(logicalPackage, window.id, orientation, logical, foldChildLabels = false),
-                        editableTargets = logical.filter { it.isEditable }.map { it.index }.toSet())
+                        editableTargets = logical.filter { it.isEditable }.map { it.index }.toSet(),
+                        // Match the production strict observer: corroborate the
+                        // unique raw search field, not its compressed UI label.
+                        exactSearchFieldText = nodes.singleOrNull {
+                            it.resourceId == inputId && it.isEditable
+                        }?.text)
                     result = Bound(physical, observation)
                 }
                 return result
@@ -157,6 +162,9 @@ class DeterministicOwnedSearchTest {
                     val scopedAwaitCalls = AtomicInteger()
                     val legacyWaitCalls = AtomicInteger()
                     val stopObservedInWait = AtomicBoolean()
+                    var clickOutcomeCategory = "not_attempted"
+                    var typeOutcomeCategory = "not_attempted"
+                    var typeOutcomeExact = false
                     var postSettleReads = 0
                     lateinit var field: EditText
                     lateinit var decoy: EditText
@@ -230,6 +238,12 @@ class DeterministicOwnedSearchTest {
                                 outcome = IndexedClickTarget.click(actual, bound.physical, id,
                                     { svc.rootInActiveWindow }, { launched.resources.configuration.orientation })
                             }
+                            clickOutcomeCategory = when (outcome) {
+                                is UiClickOutcome.Dispatched -> "dispatched"
+                                is UiClickOutcome.TargetNotFound -> "target_not_found"
+                                is UiClickOutcome.Failed -> "failed"
+                                null -> "missing"
+                            }
                             if (case == "post_click_stale" && outcome is UiClickOutcome.Dispatched) {
                                 val original = bound.physical.windowId
                                 inst.runOnMainSync {
@@ -260,6 +274,13 @@ class DeterministicOwnedSearchTest {
                                     { svc.rootInActiveWindow }, { launched.resources.configuration.orientation })
                                 check(field.text.toString() == name && decoy.text.toString() == "untouched")
                             }
+                            typeOutcomeCategory = when (outcome) {
+                                is UiTypeOutcome.Typed -> "typed"
+                                is UiTypeOutcome.TargetNotFound -> "target_not_found"
+                                is UiTypeOutcome.Failed -> "failed"
+                                null -> "missing"
+                            }
+                            typeOutcomeExact = (outcome as? UiTypeOutcome.Typed)?.actualText == name
                             return checkNotNull(outcome)
                         }
                         override fun performUiScroll(direction: String): Boolean = error("No scroll permitted")
@@ -443,85 +464,138 @@ class DeterministicOwnedSearchTest {
                             }
                         }
                     }
-                    check(modelCalls.get() == 0 && decoyClicks.get() == 0)
-                    when (case) {
-                        "success" -> {
-                            check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE))
-                            val finished = events.last() as AgentTraceEvent.Finished
-                            check(finished.source == AgentCompletionSource.SEARCH_ENTERED && finished.summary == name)
-                            if (scoped) {
-                                val outcome = scopedOutcomes.single()
-                                check(scopedArms.get() == 1 &&
-                                    outcome.state == SearchWindowSettling.State.SETTLED &&
-                                    outcome.acceptedEvents > 0)
-                                mark("scoped_${locale}_real_service_event_two_steps")
-                            } else mark("${locale}_two_real_indexed_steps_zero_model_calls")
-                        }
-                        "stale" -> {
-                            check(actions.isEmpty() && correctClicks.get() == 0 && events.last() is AgentTraceEvent.Failed)
-                            inst.runOnMainSync { dialog?.dismiss(); dialog = null }
-                            if (scoped) {
-                                check(scopedArms.get() == 0 && scopedOutcomes.isEmpty())
-                                mark("scoped_${locale}_stale_window_blocks_dispatch")
-                            } else mark("${locale}_stale_window_blocks_dispatch")
-                        }
-                        "cancel" -> {
-                            check(actions == listOf(ActionType.UI_CLICK) && events.last() is AgentTraceEvent.Cancelled)
-                            inst.runOnMainSync { check(field.text.isEmpty() && decoy.text.toString() == "untouched") }
-                            if (scoped) {
-                                check(scopedArms.get() == 1 &&
-                                    scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED)
-                                mark("scoped_${locale}_stop_releases_before_type")
-                            } else mark("${locale}_stop_after_click_prevents_type")
-                        }
-                        "changed_input" -> {
-                            check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE) && events.last() is AgentTraceEvent.Failed)
-                            if (scoped) {
-                                check(scopedArms.get() == 1 &&
-                                    scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED)
-                                mark("scoped_${locale}_changed_query_prevents_success_claim")
-                            } else mark("${locale}_changed_query_prevents_success_claim")
-                        }
-                        "post_click_stale", "post_settle_stale" -> {
-                            check(actions == listOf(ActionType.UI_CLICK) && correctClicks.get() == 1 &&
-                                events.last() is AgentTraceEvent.Failed && scopedArms.get() == 1)
-                            if (case == "post_click_stale") {
-                                check(scopedOutcomes.single().state != SearchWindowSettling.State.SETTLED)
-                            } else {
-                                check(scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED &&
-                                    postSettleReads == 2)
+                    fun redactedFailure() {
+                        val terminal = events.lastOrNull()
+                        val reason = when (terminal) {
+                            is AgentTraceEvent.Finished -> "finished"
+                            is AgentTraceEvent.Cancelled -> "cancelled"
+                            is AgentTraceEvent.Failed -> when {
+                                terminal.message == "Search input or window could not be verified." -> "post_type_observer"
+                                terminal.message.startsWith("WhatsApp search action could not be verified") -> "executor_verification"
+                                terminal.message.startsWith("Search target changed before dispatch") -> "stale_dispatch"
+                                terminal.message.startsWith("Search window changed before the next step") -> "next_step_identity"
+                                terminal.message.startsWith("Search field or window could not be verified after settling") -> "post_settle_observer"
+                                terminal.message.startsWith("Search window could not be armed") -> "arm_failure"
+                                terminal.message.startsWith("WhatsApp search stopped") -> "search_planner"
+                                else -> "other_failure"
                             }
-                            inst.runOnMainSync { dialog?.dismiss(); dialog = null }
-                            mark("scoped_${locale}_${case}_replacement_blocks_type")
+                            else -> "other_terminal"
                         }
-                        "unchanged_click" -> {
-                            check(actions == listOf(ActionType.UI_CLICK) && correctClicks.get() == 1 &&
-                                events.last() is AgentTraceEvent.Failed && scopedArms.get() == 1 &&
-                                scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED)
-                            check(events.filterIsInstance<AgentTraceEvent.Acted>().single().result.success.not())
-                            mark("scoped_${locale}_unchanged_signature_rejected")
+                        val acted = events.filterIsInstance<AgentTraceEvent.Acted>().joinToString(",") {
+                            val category = when {
+                                it.result.success -> "verified"
+                                it.result.message.startsWith("VerificationFailed:") -> "verification_failed"
+                                it.result.message.startsWith("TargetNotFound:") -> "target_not_found"
+                                it.result.message.startsWith("Blocked:") -> "blocked"
+                                else -> "execution_failed"
+                            }
+                            "${it.command.action.wireName}:$category"
                         }
-                        "stop_wait" -> {
-                            check(stopObservedInWait.get() && actions == listOf(ActionType.UI_CLICK) &&
-                                events.last() is AgentTraceEvent.Cancelled && scopedArms.get() == 1 &&
-                                scopedOutcomes.single().state != SearchWindowSettling.State.SETTLED)
-                            inst.runOnMainSync { check(field.text.isEmpty() && decoy.text.toString() == "untouched") }
-                            mark("scoped_${locale}_stop_during_executor_wait_blocks_type")
-                        }
+                        val observed = latest?.logical
+                        val reread = runCatching { readBound()?.logical }.getOrNull()
+                        fun hasExactField(value: ScreenObservation?) = value?.exactSearchFieldText == name
+                        fun fieldCount(value: ScreenObservation?) = value?.planningWindow?.elements?.count {
+                            it.isEditable && WhatsAppSearchPlanner.isSearchFieldId(it.resourceId)
+                        } ?: 0
+                        val sameObservedWindow = observed?.planningWindow?.let { old ->
+                            reread?.planningWindow?.let { fresh ->
+                                old.packageName == fresh.packageName && old.windowId == fresh.windowId &&
+                                    old.orientation == fresh.orientation
+                            }
+                        } ?: false
+                        val settled = scopedOutcomes.joinToString(",") { "${it.state.name}:${it.acceptedEvents}" }
+                        Log.w("OwnedSearchDiag", "locale=$locale scoped=$scoped case=$case terminal=$reason acted=$acted " +
+                            "click=$clickOutcomeCategory type=$typeOutcomeCategory typed_exact=$typeOutcomeExact " +
+                            "observed_fields=${fieldCount(observed)} observed_exact=${hasExactField(observed)} " +
+                            "reread_fields=${fieldCount(reread)} reread_exact=${hasExactField(reread)} same_window=$sameObservedWindow " +
+                            "correct_clicks=${correctClicks.get()} decoy_clicks=${decoyClicks.get()} model_calls=${modelCalls.get()} " +
+                            "legacy_waits=${legacyWaitCalls.get()} scope_arms=${scopedArms.get()} scope_waits=${scopedAwaitCalls.get()} settled=$settled")
                     }
-                    if (exerciseScoped) {
+                    try {
+                        check(modelCalls.get() == 0 && decoyClicks.get() == 0)
+                        when (case) {
+                            "success" -> {
+                                check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE))
+                                val finished = events.lastOrNull() as? AgentTraceEvent.Finished
+                                    ?: error("Expected verified completion; redacted fixture diagnostics follow")
+                                check(finished.source == AgentCompletionSource.SEARCH_ENTERED && finished.summary == name)
+                                if (scoped) {
+                                    val outcome = scopedOutcomes.single()
+                                    check(scopedArms.get() == 1 &&
+                                        outcome.state == SearchWindowSettling.State.SETTLED &&
+                                        outcome.acceptedEvents > 0)
+                                    mark("scoped_${locale}_real_service_event_two_steps")
+                                } else mark("${locale}_two_real_indexed_steps_zero_model_calls")
+                            }
+                            "stale" -> {
+                                check(actions.isEmpty() && correctClicks.get() == 0 && events.last() is AgentTraceEvent.Failed)
+                                inst.runOnMainSync { dialog?.dismiss(); dialog = null }
+                                if (scoped) {
+                                    check(scopedArms.get() == 0 && scopedOutcomes.isEmpty())
+                                    mark("scoped_${locale}_stale_window_blocks_dispatch")
+                                } else mark("${locale}_stale_window_blocks_dispatch")
+                            }
+                            "cancel" -> {
+                                check(actions == listOf(ActionType.UI_CLICK) && events.last() is AgentTraceEvent.Cancelled)
+                                inst.runOnMainSync { check(field.text.isEmpty() && decoy.text.toString() == "untouched") }
+                                if (scoped) {
+                                    check(scopedArms.get() == 1 &&
+                                        scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED)
+                                    mark("scoped_${locale}_stop_releases_before_type")
+                                } else mark("${locale}_stop_after_click_prevents_type")
+                            }
+                            "changed_input" -> {
+                                check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE) && events.last() is AgentTraceEvent.Failed)
+                                if (scoped) {
+                                    check(scopedArms.get() == 1 &&
+                                        scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED)
+                                    mark("scoped_${locale}_changed_query_prevents_success_claim")
+                                } else mark("${locale}_changed_query_prevents_success_claim")
+                            }
+                            "post_click_stale", "post_settle_stale" -> {
+                                check(actions == listOf(ActionType.UI_CLICK) && correctClicks.get() == 1 &&
+                                    events.last() is AgentTraceEvent.Failed && scopedArms.get() == 1)
+                                if (case == "post_click_stale") {
+                                    check(scopedOutcomes.single().state != SearchWindowSettling.State.SETTLED)
+                                } else {
+                                    check(scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED &&
+                                        postSettleReads == 2)
+                                }
+                                inst.runOnMainSync { dialog?.dismiss(); dialog = null }
+                                mark("scoped_${locale}_${case}_replacement_blocks_type")
+                            }
+                            "unchanged_click" -> {
+                                check(actions == listOf(ActionType.UI_CLICK) && correctClicks.get() == 1 &&
+                                    events.last() is AgentTraceEvent.Failed && scopedArms.get() == 1 &&
+                                    scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED)
+                                check(events.filterIsInstance<AgentTraceEvent.Acted>().single().result.success.not())
+                                mark("scoped_${locale}_unchanged_signature_rejected")
+                            }
+                            "stop_wait" -> {
+                                check(stopObservedInWait.get() && actions == listOf(ActionType.UI_CLICK) &&
+                                    events.last() is AgentTraceEvent.Cancelled && scopedArms.get() == 1 &&
+                                    scopedOutcomes.single().state != SearchWindowSettling.State.SETTLED)
+                                inst.runOnMainSync { check(field.text.isEmpty() && decoy.text.toString() == "untouched") }
+                                mark("scoped_${locale}_stop_during_executor_wait_blocks_type")
+                            }
+                        }
+                        if (exerciseScoped) {
+                            if (scoped) {
+                                check(legacyWaitCalls.get() == 0)
+                                check(scopedAwaitCalls.get() == (if (case == "stale") 0 else 1))
+                            } else {
+                                check(legacyWaitCalls.get() == (if (case == "stale") 0 else 1))
+                                check(scopedAwaitCalls.get() == 0)
+                            }
+                        }
                         if (scoped) {
-                            check(legacyWaitCalls.get() == 0)
-                            check(scopedAwaitCalls.get() == (if (case == "stale") 0 else 1))
-                        } else {
-                            check(legacyWaitCalls.get() == (if (case == "stale") 0 else 1))
-                            check(scopedAwaitCalls.get() == 0)
+                            // The actual service must be available for another
+                            // explicitly started owner after every terminal path.
+                            checkNotNull(svc.beginScopedSearchSettling()).close()
                         }
-                    }
-                    if (scoped) {
-                        // The actual service must be available for another
-                        // explicitly started owner after every terminal path.
-                        checkNotNull(svc.beginScopedSearchSettling()).close()
+                    } catch (failure: IllegalStateException) {
+                        redactedFailure()
+                        throw failure
                     }
                 }
                 }
