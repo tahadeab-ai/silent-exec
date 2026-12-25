@@ -145,7 +145,7 @@ class TaskCheckpointFaultFixtureTest {
                 return acknowledged to events
             }
 
-            val failingClear = FaultPrefs(failAt = 2)
+            val failingClear = FaultPrefs(prefs, failAt = 2)
             val (verifiedOwner, _) = runFinal(failingClear)
             assertEquals(2, failingClear.commits)
             assertNull(TaskStateStore.loadFromPreferences(prefs))
