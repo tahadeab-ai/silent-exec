@@ -284,19 +284,27 @@ class WarmGgufSwitchFixtureTest {
                 nextVm = ViewModelProvider(next)[SilentExecSessionViewModel::class.java]
                 assertTrue(nextVm !== oldVm)
                 assertFalse(nextVm.hasRuntimeAdmission())
+                assertEquals("fixture waiting first draft", nextVm.chatState.composerText)
                 nextVm.chatState.composerText = "fixture replacement draft"
                 assertFalse(next.tryStartFloatingAgentGoal("Open Settings"))
                 assertFalse(nextVm.agentModelWork.track(nextLease))
                 assertEquals("fixture replacement draft", nextVm.chatState.composerText)
                 assertFalse(nextVm.uiState.isRunning)
                 // Existing unsent draft remains untouched during ownership wait.
+                val ignored = Intent(MainActivity.ACTION_EXECUTE_COMMAND)
+                    .putExtra(MainActivity.EXTRA_COMMAND, "fixture must not replace before admission")
+                deliverIntent.invoke(next, ignored)
+                assertFalse(ignored.hasExtra(MainActivity.EXTRA_COMMAND))
+                assertEquals("fixture replacement draft", nextVm.chatState.composerText)
+                // Deliberately clear the initial draft; a new command may fill
+                // the empty composer immediately but cannot start the runtime.
                 nextVm.chatState.composerText = ""
                 deliverIntent.invoke(next, Intent())
                 val later = Intent(MainActivity.ACTION_EXECUTE_COMMAND)
                     .putExtra(MainActivity.EXTRA_COMMAND, "fixture waiting later command")
                 deliverIntent.invoke(next, later)
                 assertFalse(later.hasExtra(MainActivity.EXTRA_COMMAND))
-                assertTrue(nextVm.chatState.composerText.isEmpty())
+                assertEquals("fixture waiting later command", nextVm.chatState.composerText)
                 assertFalse(nextVm.uiState.isRunning)
             }
             assertFalse("Cleanup overtook the held worker", cleanedOld.await(300, TimeUnit.MILLISECONDS))
@@ -312,7 +320,7 @@ class WarmGgufSwitchFixtureTest {
             assertEquals(0L, nextVm.llamaEngine.nativeGetLoadedModelGeneration(a.absolutePath))
             assertFalse(oldVm.hasRuntimeAdmission())
             inst.runOnMainSync {
-                assertEquals("fixture waiting first draft", nextVm.chatState.composerText)
+                assertEquals("fixture waiting later command", nextVm.chatState.composerText)
                 assertFalse(nextVm.uiState.isRunning)
                 assertNull(nextVm.activeEngine)
                 assertFalse(next.intent.hasExtra(MainActivity.EXTRA_COMMAND))
@@ -320,9 +328,9 @@ class WarmGgufSwitchFixtureTest {
                     .putExtra(MainActivity.EXTRA_COMMAND, "fixture must not replace")
                 deliverIntent.invoke(next, later)
                 assertFalse(later.hasExtra(MainActivity.EXTRA_COMMAND))
-                assertEquals("fixture waiting first draft", nextVm.chatState.composerText)
+                assertEquals("fixture waiting later command", nextVm.chatState.composerText)
                 deliverIntent.invoke(next, Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "fixture shared text"))
-                assertEquals("fixture shared text", nextVm.chatState.composerText)
+                assertEquals("fixture waiting later command\n\nfixture shared text", nextVm.chatState.composerText)
                 assertFalse(nextVm.uiState.isRunning)
                 assertFalse(oldVm.agentModelWork.track(CompletableDeferred<Unit>()))
                 assertFalse(old.tryStartFloatingAgentGoal("Open Settings"))

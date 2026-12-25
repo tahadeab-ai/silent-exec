@@ -13,6 +13,7 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import com.silentexec.android.ui.IncomingDraft
 import com.silentexec.android.ui.MainActivity
+import com.silentexec.android.ui.MAX_INCOMING_DRAFT_CHARS
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.*
@@ -156,6 +157,20 @@ class IncomingDraftLifecycleFixtureTest {
                     vm.chatState.composerText == "$edited\n\nfixture fresh post-restore share" &&
                     vm.hasRuntimeAdmission() && !vm.uiState.isRunning &&
                     vm.activeEngine == null && !vm.chatState.isStreaming
+            }
+            // Exercise the actual Activity callback with a too-large share.
+            // It must neither replace nor silently truncate the existing draft.
+            inst.runOnMainSync {
+                val beforeLargeShare = vm.chatState.composerText
+                val beforeMode = vm.chatState.isAgentMode
+                val deliver = MainActivity::class.java.getDeclaredMethod("onNewIntent", Intent::class.java)
+                    .apply { isAccessible = true }
+                deliver.invoke(next, Intent(Intent.ACTION_SEND)
+                    .putExtra(Intent.EXTRA_TEXT, "x".repeat(MAX_INCOMING_DRAFT_CHARS + 1)))
+                assertEquals(beforeLargeShare, vm.chatState.composerText)
+                assertEquals(beforeMode, vm.chatState.isAgentMode)
+                assertFalse(vm.uiState.isRunning)
+                assertNull(vm.activeEngine)
             }
             evidence("fresh_real_delivery_after_recreation_no_execution")
         } finally {
