@@ -1,5 +1,7 @@
 package com.silentexec.android.voice
 
+import android.app.Activity
+import android.app.Application
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.os.Bundle
@@ -23,6 +25,7 @@ import java.security.MessageDigest
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Disposable offline API 34/x86 fixture, actual packaged private JNI and VM
@@ -128,6 +131,26 @@ class WhisperShortDraftTransactionFixtureTest {
         }
         val worker = Executors.newSingleThreadExecutor()
         val initialLease = CompletableDeferred<Unit>()
+        val application = context.applicationContext as Application
+        val resumes = AtomicInteger()
+        val pauses = AtomicInteger()
+        val destroys = AtomicInteger()
+        val observer = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(a: Activity, state: Bundle?) = Unit
+            override fun onActivityStarted(a: Activity) = Unit
+            override fun onActivityResumed(a: Activity) { if (a is MainActivity) resumes.incrementAndGet() }
+            override fun onActivityPaused(a: Activity) { if (a is MainActivity) pauses.incrementAndGet() }
+            override fun onActivityStopped(a: Activity) = Unit
+            override fun onActivitySaveInstanceState(a: Activity, out: Bundle) = Unit
+            override fun onActivityDestroyed(a: Activity) { if (a is MainActivity) destroys.incrementAndGet() }
+        }
+        fun lifecycleEvidence(phase: String, tokenChanged: Boolean? = null) {
+            inst.sendStatus(2, Bundle().apply {
+                putString("whisper_short_lifecycle", "$phase resumes=${resumes.get()} pauses=${pauses.get()} " +
+                    "destroys=${destroys.get()} tokenChanged=${tokenChanged ?: "unknown"}")
+            })
+        }
+        application.registerActivityLifecycleCallbacks(observer)
         try {
             context.startActivity(Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
@@ -162,31 +185,48 @@ class WhisperShortDraftTransactionFixtureTest {
             }
             check(!vm.llamaEngine.nativeIsLoaded() && !vm.liteRtLmRuntime.isLoaded())
             loadGgufUnderOwner(initialLease)
-            inst.runOnMainSync {
-                check(vm.hasRuntimeAdmission()) { "After initial GGUF load: session runtime admission lost" }
-                check(vm.ownsVoiceForegroundEpoch(epoch)) { "After initial GGUF load: original foreground epoch revoked" }
-            }
-            evidence("actual_current_epoch_resident_gguf_loaded")
+            // Ordinary GGUF loading is not a voice action. Its worker may
+            // finish across a real pause/resume. No voice transaction exists.
+            check(vm.hasRuntimeAdmission()) { "After initial GGUF load: retained runtime owner lost" }
+            ggufLoaded()
+            val initialEpoch = epoch
+            lifecycleEvidence("after_ordinary_load", !initialEpoch.isActive())
             val tooLong = ShortArray(40961) { 7 }
             val notOptedIn = ShortArray(1600) { 7 }
-            inst.runOnMainSync {
-                check(vm.createExperimentalShortVoiceDraft(context, epoch, true, LocalDictationLanguage.ENGLISH, tooLong) == null)
-                check(vm.createExperimentalShortVoiceDraft(context, epoch, false, LocalDictationLanguage.ENGLISH, notOptedIn) == null)
-                check(!vm.agentModelWork.blocksDiagnostic(false))
-            }
-            check(tooLong.all { it == 0.toShort() } && notOptedIn.all { it == 0.toShort() })
-            ggufLoaded()
-            check(!WhisperSmallNative.debugLibraryLoaded())
-            evidence("actual_oversize_optout_refused_pcm_wiped_gguf_preserved")
             val speech = publicShortFixture(wav)
             try {
-                inst.runOnMainSync {
-                    check(vm.hasRuntimeAdmission()) { "Transaction: session runtime admission lost" }
-                    check(vm.ownsVoiceForegroundEpoch(epoch)) { "Transaction: original foreground epoch revoked" }
-                    transaction = checkNotNull(vm.createExperimentalShortVoiceDraft(context, epoch, true,
-                        LocalDictationLanguage.ENGLISH, speech)) { "Transaction: guarded factory refused admission" }
-                    ordinaryBlocked()
+                awaitState(20_000, "No actual resumed same-VM foreground epoch before voice transaction") {
+                    var accepted = false
+                    inst.runOnMainSync {
+                        val candidate = MainActivity.activeInstance
+                        val current = candidate?.currentVoiceForegroundEpoch()
+                        if (candidate != null && current != null && !candidate.isDestroyed && !candidate.isFinishing &&
+                            ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).contains(candidate) &&
+                            ViewModelProvider(candidate)[SilentExecSessionViewModel::class.java] === vm &&
+                            vm.hasRuntimeAdmission() && vm.ownsVoiceForegroundEpoch(current)) {
+                            // One main callback: current Activity token, same
+                            // retained VM, actually resident GGUF and voice
+                            // claim. Never reissue/retry once voice starts.
+                            activity = candidate
+                            epoch = current
+                            ggufLoaded()
+                            check(!WhisperSmallNative.debugLibraryLoaded())
+                            evidence("actual_current_epoch_resident_gguf_loaded")
+                            check(vm.createExperimentalShortVoiceDraft(context, epoch, true, LocalDictationLanguage.ENGLISH, tooLong) == null)
+                            check(vm.createExperimentalShortVoiceDraft(context, epoch, false, LocalDictationLanguage.ENGLISH, notOptedIn) == null)
+                            check(tooLong.all { it == 0.toShort() } && notOptedIn.all { it == 0.toShort() })
+                            check(!vm.agentModelWork.blocksDiagnostic(false))
+                            ggufLoaded()
+                            evidence("actual_oversize_optout_refused_pcm_wiped_gguf_preserved")
+                            transaction = checkNotNull(vm.createExperimentalShortVoiceDraft(context, epoch, true,
+                                LocalDictationLanguage.ENGLISH, speech)) { "Transaction: guarded factory refused current live epoch" }
+                            ordinaryBlocked()
+                            accepted = true
+                        }
+                    }
+                    accepted
                 }
+                lifecycleEvidence("voice_claimed", epoch !== initialEpoch)
                 check(speech.all { it == 0.toShort() })
                 ggufLoaded()
                 evidence("actual_vm_transaction_reserved_before_native_release")
@@ -231,7 +271,7 @@ class WhisperShortDraftTransactionFixtureTest {
                     ?: error("Verified private asset lease did not reopen")
                 check(asset.lease.finish(true))
                 evidence("actual_packaged_vad_decode_one_shot_draft_both_leases_released")
-            } finally { speech.fill(0) }
+            } finally { speech.fill(0); tooLong.fill(0); notOptedIn.fill(0) }
             loadGgufUnderOwner()
             check(WhisperSmallNative.debugProbeIdle(explicitOptIn = true))
             evidence("same_current_owner_actual_gguf_reloaded_whisper_idle")
@@ -250,6 +290,8 @@ class WhisperShortDraftTransactionFixtureTest {
             worker.shutdown() // never interrupt a worker-owned native cleanup
             worker.awaitTermination(5, TimeUnit.SECONDS)
             inst.runOnMainSync { activity?.finish() }
+            lifecycleEvidence("final_observation")
+            application.unregisterActivityLifecycleCallbacks(observer)
         }
     }
 }
