@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import android.view.accessibility.AccessibilityNodeInfo
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SessionProcessRuntime
 import com.silentexec.android.ui.SilentExecSessionViewModel
@@ -56,6 +57,59 @@ class IncomingDraftWaitingFixtureTest {
             }
             throw AssertionError(label)
         }
+        fun clickReview(accept: Boolean) {
+            val en = if (accept) "Add to draft" else "Ignore"
+            val ar = if (accept) "إضافة إلى المسودة" else "تجاهل"
+            val expectedId = if (accept) "android:id/button1" else "android:id/button2"
+            val deadline = SystemClock.uptimeMillis() + 15_000
+            var appWindow = false
+            var titleVisible = false
+            var actionCount = 0
+            while (SystemClock.uptimeMillis() < deadline) {
+                val root = inst.uiAutomation.rootInActiveWindow
+                appWindow = root?.packageName?.toString() == context.packageName
+                titleVisible = false
+                actionCount = 0
+                if (root != null && appWindow) {
+                    val queue = java.util.ArrayDeque<AccessibilityNodeInfo>()
+                    val nodes = mutableListOf<AccessibilityNodeInfo>()
+                    queue.add(root)
+                    while (queue.isNotEmpty() && nodes.size < 512) {
+                        val node = queue.removeFirst()
+                        nodes += node
+                        for (index in 0 until node.childCount.coerceAtMost(64)) {
+                            runCatching { node.getChild(index) }.getOrNull()?.let { queue.addLast(it) }
+                        }
+                    }
+                    fun labels(node: AccessibilityNodeInfo) =
+                        listOfNotNull(node.text?.toString()?.trim(), node.contentDescription?.toString()?.trim())
+                    titleVisible = nodes.any { node ->
+                        node.packageName?.toString() == context.packageName && node.isVisibleToUser &&
+                            labels(node).any { it.equals("Shared text from another app", ignoreCase = true) ||
+                                it == "نص مشترك من تطبيق آخر" }
+                    }
+                    if (titleVisible) {
+                        val actions = nodes.filter { node ->
+                            node.packageName?.toString() == context.packageName &&
+                                node.isVisibleToUser && node.isEnabled && node.isClickable && !node.isEditable &&
+                                (node.className?.toString() == "android.widget.Button" ||
+                                    node.viewIdResourceName == expectedId) &&
+                                node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } &&
+                                labels(node).any { it.equals(en, ignoreCase = true) || it == ar }
+                        }
+                        actionCount = actions.size
+                        if (actionCount == 1) {
+                            assertTrue("Shared review button rejected ACTION_CLICK",
+                                actions.single().performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                            return
+                        }
+                    }
+                }
+                SystemClock.sleep(100)
+            }
+            throw AssertionError("Shared text review action not uniquely visible; " +
+                "appWindow=$appWindow titleVisible=$titleVisible actionCount=$actionCount")
+        }
         fun evidence(stage: String) {
             inst.sendStatus(0, Bundle().apply { putString("incoming_draft_waiting", stage) })
         }
@@ -89,7 +143,8 @@ class IncomingDraftWaitingFixtureTest {
                     .setAction(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, freshShare))
             }
             await("Share must reach the editable composer before runtime admission") {
-                !vm.hasRuntimeAdmission() && vm.chatState.composerText == expected &&
+                !vm.hasRuntimeAdmission() && vm.chatState.composerText == initial &&
+                    vm.pendingIncomingDraft.review?.text == freshShare &&
                     !vm.uiState.isRunning && !vm.chatState.isStreaming && vm.activeEngine == null
             }
             evidence("fresh_real_share_preserved_before_admission")
@@ -99,7 +154,8 @@ class IncomingDraftWaitingFixtureTest {
                     .getActivitiesInStage(Stage.RESUMED).filterIsInstance<MainActivity>().singleOrNull()
                 if (active != null && active !== launched && launched.isDestroyed &&
                     ViewModelProvider(active)[SilentExecSessionViewModel::class.java] === vm &&
-                    !vm.hasRuntimeAdmission() && vm.chatState.composerText == expected) {
+                    !vm.hasRuntimeAdmission() && vm.chatState.composerText == initial &&
+                    vm.pendingIncomingDraft.review?.text == freshShare) {
                     replacement = active
                     true
                 } else false
@@ -107,17 +163,25 @@ class IncomingDraftWaitingFixtureTest {
             inst.runOnMainSync {
                 val state = checkNotNull(saved.get())
                 assertTrue(state.getBoolean("silentexec.initial_draft_handled"))
-                assertEquals(expected, state.getString("silentexec.composer_draft"))
+                assertEquals(initial, state.getString("silentexec.composer_draft"))
+                assertEquals(freshShare, state.getString("silentexec.incoming_review"))
                 val restored = ViewModelProvider(store, ViewModelProvider.NewInstanceFactory())[SilentExecSessionViewModel::class.java]
                 restored.restoreComposerOnce(state.getString("silentexec.composer_draft"))
+                restored.pendingIncomingDraft.restoreReviewOnce(state.getString("silentexec.incoming_review"))
+                assertEquals(freshShare, restored.pendingIncomingDraft.review?.text)
                 restored.pendingIncomingDraft.offerInitial(state.getBoolean("silentexec.initial_draft_handled")) {
                     error("Initial launch payload must not replay after accepted share was saved")
                 }
-                assertEquals(expected, restored.chatState.composerText)
+                assertEquals(initial, restored.chatState.composerText)
                 assertNull(restored.pendingIncomingDraft.take())
                 store.clear()
             }
             evidence("actual_waiting_bundle_restores_both_shares_without_replay")
+            clickReview(accept = true)
+            await("User can accept before native admission without running") {
+                !vm.hasRuntimeAdmission() && vm.pendingIncomingDraft.review == null &&
+                    vm.chatState.composerText == expected && !vm.uiState.isRunning && !vm.chatState.isStreaming
+            }
             release()
             await("Admission must not append either share again or run the Agent") {
                 val active = replacement
