@@ -43,6 +43,7 @@ class DeterministicOwnedSearchTest {
         val ctx = inst.targetContext
         check(ctx.packageName == "com.silentexec.android.debug")
         check(InstrumentationRegistry.getArguments().getString("ownedSearchFixture") == "true")
+        val exerciseScoped = InstrumentationRegistry.getArguments().getString("scopedSearchFixture") == "true"
         val connectivity = checkNotNull(ctx.getSystemService(ConnectivityManager::class.java))
         check(connectivity.activeNetwork == null)
         val auto = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
@@ -143,10 +144,16 @@ class DeterministicOwnedSearchTest {
                 val searchLabel = if (arabic) "بحث" else "Search"
                 val name = if (arabic) "أحمد اختبار" else "Ahmed fixture"
                 val goal = if (arabic) "افتح واتساب وابحث عن $name" else "Open WhatsApp and search for $name"
-                for (case in listOf("success", "stale", "cancel", "changed_input")) {
+                for (scoped in if (exerciseScoped) listOf(false, true) else listOf(false)) {
+                val cases = listOf("success", "stale", "cancel", "changed_input") +
+                    (if (scoped) listOf("post_click_stale", "post_settle_stale") else emptyList())
+                for (case in cases) {
                     val correctClicks = AtomicInteger()
                     val decoyClicks = AtomicInteger()
                     val modelCalls = AtomicInteger()
+                    val scopedOutcomes = mutableListOf<SearchWindowSettling.Outcome>()
+                    val scopedArms = AtomicInteger()
+                    var postSettleReads = 0
                     lateinit var field: EditText
                     lateinit var decoy: EditText
                     lateinit var layout: LinearLayout
@@ -181,6 +188,8 @@ class DeterministicOwnedSearchTest {
                                 layout.addView(field)
                                 layout.addView(decoy)
                                 decoy.requestFocus()
+                                if (scoped) field.sendAccessibilityEvent(
+                                    android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
                             }
                         }
                         layout.addView(other)
@@ -197,6 +206,22 @@ class DeterministicOwnedSearchTest {
                     agent = AgentOrchestrator(
                         settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE; inferenceSource = InferenceSource.OFFLINE },
                         observer = ScreenObserver {
+                            if (case == "post_settle_stale" &&
+                                scopedOutcomes.lastOrNull()?.state == SearchWindowSettling.State.SETTLED &&
+                                ++postSettleReads == 2) {
+                                // First fresh observation after settle was valid;
+                                // replace the actual window before the next plan.
+                                val original = checkNotNull(latest).physical.windowId
+                                inst.runOnMainSync {
+                                    dialog = Dialog(launched).apply {
+                                        setContentView(TextView(launched).apply { text = "Owned replacement before next plan" })
+                                        show()
+                                    }
+                                }
+                                await("Post-settle window replacement not active") {
+                                    readBound()?.physical?.windowId?.let { it != original } == true
+                                }
+                            }
                             latest = readBound()
                             latest?.logical ?: ScreenObservation("", emptyList())
                         },
@@ -248,8 +273,29 @@ class DeterministicOwnedSearchTest {
                             }
                         },
                         customDecider = { modelCalls.incrementAndGet(); error("Model must not run") },
-                        settleDelayMs = 0L,
-                        deterministicSearchEnabled = true
+                        settleDelayMs = if (scoped) 1500L else 0L,
+                        deterministicSearchEnabled = true,
+                        scopedSearchSettlingFactory = if (scoped) {
+                            {
+                                svc.beginScopedSearchSettling()?.let { actual ->
+                                    // Only the test maps its logical WhatsApp planning
+                                    // identity to the independently verified owned UI.
+                                    object : SearchWindowSettling {
+                                        override fun arm(window: IndexedPlanningWindow, maxWaitMs: Long): Boolean {
+                                            val bound = checkNotNull(latest)
+                                            check(window.packageName == logicalPackage &&
+                                                window.windowId == bound.physical.windowId &&
+                                                window.orientation == bound.physical.orientation)
+                                            scopedArms.incrementAndGet()
+                                            return actual.arm(bound.physical, maxWaitMs)
+                                        }
+                                        override fun await(): SearchWindowSettling.Outcome =
+                                            actual.await().also { scopedOutcomes.add(it) }
+                                        override fun close() = actual.close()
+                                    }
+                                }
+                            }
+                        } else null
                     )
                     agent.run(goal) { event ->
                         events.add(event)
@@ -265,6 +311,19 @@ class DeterministicOwnedSearchTest {
                             await("Fixture window did not change") { readBound()?.physical?.windowId?.let { it != original } == true }
                         }
                         if (case == "cancel" && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_CLICK) agent.cancel()
+                        if (case == "post_click_stale" && event is AgentTraceEvent.Acted &&
+                            event.command.action == ActionType.UI_CLICK) {
+                            val original = checkNotNull(latest).physical.windowId
+                            inst.runOnMainSync {
+                                dialog = Dialog(launched).apply {
+                                    setContentView(TextView(launched).apply { text = "Owned replacement after click" })
+                                    show()
+                                }
+                            }
+                            await("Post-click owned replacement not active") {
+                                readBound()?.physical?.windowId?.let { it != original } == true
+                            }
+                        }
                         if (case == "changed_input" && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_TYPE) {
                             inst.runOnMainSync { field.setText("$name extra") }
                             await("Fixture text did not change") {
@@ -278,23 +337,57 @@ class DeterministicOwnedSearchTest {
                             check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE))
                             val finished = events.last() as AgentTraceEvent.Finished
                             check(finished.source == AgentCompletionSource.SEARCH_ENTERED && finished.summary == name)
-                            mark("${locale}_two_real_indexed_steps_zero_model_calls")
+                            if (scoped) {
+                                val outcome = scopedOutcomes.single()
+                                check(scopedArms.get() == 1 &&
+                                    outcome.state == SearchWindowSettling.State.SETTLED &&
+                                    outcome.acceptedEvents > 0)
+                                mark("scoped_${locale}_real_service_event_two_steps")
+                            } else mark("${locale}_two_real_indexed_steps_zero_model_calls")
                         }
                         "stale" -> {
                             check(actions.isEmpty() && correctClicks.get() == 0 && events.last() is AgentTraceEvent.Failed)
                             inst.runOnMainSync { dialog?.dismiss(); dialog = null }
-                            mark("${locale}_stale_window_blocks_dispatch")
+                            if (scoped) {
+                                check(scopedArms.get() == 0 && scopedOutcomes.isEmpty())
+                                mark("scoped_${locale}_stale_window_blocks_dispatch")
+                            } else mark("${locale}_stale_window_blocks_dispatch")
                         }
                         "cancel" -> {
                             check(actions == listOf(ActionType.UI_CLICK) && events.last() is AgentTraceEvent.Cancelled)
                             inst.runOnMainSync { check(field.text.isEmpty() && decoy.text.toString() == "untouched") }
-                            mark("${locale}_stop_after_click_prevents_type")
+                            if (scoped) {
+                                check(scopedArms.get() == 1 && scopedOutcomes.isEmpty())
+                                mark("scoped_${locale}_stop_releases_before_type")
+                            } else mark("${locale}_stop_after_click_prevents_type")
                         }
                         "changed_input" -> {
                             check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE) && events.last() is AgentTraceEvent.Failed)
-                            mark("${locale}_changed_query_prevents_success_claim")
+                            if (scoped) {
+                                check(scopedArms.get() == 1 &&
+                                    scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED)
+                                mark("scoped_${locale}_changed_query_prevents_success_claim")
+                            } else mark("${locale}_changed_query_prevents_success_claim")
+                        }
+                        "post_click_stale", "post_settle_stale" -> {
+                            check(actions == listOf(ActionType.UI_CLICK) && correctClicks.get() == 1 &&
+                                events.last() is AgentTraceEvent.Failed && scopedArms.get() == 1)
+                            if (case == "post_click_stale") {
+                                check(scopedOutcomes.single().state != SearchWindowSettling.State.SETTLED)
+                            } else {
+                                check(scopedOutcomes.single().state == SearchWindowSettling.State.SETTLED &&
+                                    postSettleReads == 2)
+                            }
+                            inst.runOnMainSync { dialog?.dismiss(); dialog = null }
+                            mark("scoped_${locale}_${case}_replacement_blocks_type")
                         }
                     }
+                    if (scoped) {
+                        // The actual service must be available for another
+                        // explicitly started owner after every terminal path.
+                        checkNotNull(svc.beginScopedSearchSettling()).close()
+                    }
+                }
                 }
 
                 // A real actionable parent without its own text must retain the
