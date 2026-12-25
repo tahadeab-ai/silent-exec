@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "SilentExecAndroid"
-include(":app")
+include(":app", ":whisper-native")

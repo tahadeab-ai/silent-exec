@@ -117,6 +117,7 @@ jobs:
                   "README.txt", "SilentExec-LICENSE.txt", "llama.cpp-LICENSE.txt",
                   "PDFBox-Android-LICENSE.txt", "PDFBox-Android-NOTICE.txt",
                   "LiteRT-LM-LICENSE.txt", "Shizuku-API-LICENSE.txt", "OpenPhoneUse-LICENSE.txt",
+                  "Whisper.cpp-LICENSE.txt", "OpenAI-Whisper-LICENSE.txt", "Silero-VAD-LICENSE.txt",
               }
               missing = sorted(n for n in required_notices if f"assets/third-party-notices/{n}" not in names)
               if missing:
@@ -138,6 +139,8 @@ jobs:
                               digest.update(chunk)
                       print(f"{entry.filename!r}: {entry.file_size} bytes sha256={digest.hexdigest()}")
           PY
+          python3 tools/verify_whisper_native_packaging.py "$apk" arm64-v8a \
+            "$ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
       - name: Verify Built APK and Native Shared Library
         working-directory: android-agent
@@ -159,3 +162,12 @@ jobs:
             exit 1
           fi
           echo "SUCCESS: Verified real offline llama.cpp native library (libllama_jni.so) in arm64-v8a APK!"
+
+      - name: Verify experimental Whisper native library packaging (ARM64)
+        working-directory: android-agent
+        shell: bash
+        run: |
+          apk="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
+          test -s "$apk"
+          python3 tools/verify_whisper_native_packaging.py "$apk" arm64-v8a \
+            "$ANDROID_HOME/ndk/27.3.13750724/toolchains/llvm/prebuilt/linux-x86_64/bin"

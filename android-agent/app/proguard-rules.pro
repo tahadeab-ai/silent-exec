@@ -13,6 +13,11 @@
     native <methods>;
 }
 -keep class com.silentexec.android.nlp.OnDeviceLlamaEngine$TokenCallback { *; }
+# Experimental Whisper native symbols and exact JNI cancellation callback.
+-keep class com.silentexec.android.voice.WhisperSmallNative { *; }
+-keep class com.silentexec.android.voice.DictationCancellation {
+    boolean isCancelled();
+}
 
 # Shizuku, LiteRT-LM, ML Kit, PdfBox
 -dontwarn dev.rikka.shizuku.**
