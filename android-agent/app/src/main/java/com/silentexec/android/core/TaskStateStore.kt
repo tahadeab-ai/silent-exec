@@ -7,16 +7,22 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
+enum class SettingsLaunchPhase { PREPARED, UNCERTAIN, VERIFIED }
+
+@Serializable
 data class PersistedTaskState(
     val goal: String,
     val workingMemory: AgentWorkingMemory,
     val stepHistory: List<String> = emptyList(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     val checkpointId: String? = null,
-    val modelFree: Boolean = false
+    val modelFree: Boolean = false,
+    val settingsLaunchPhase: SettingsLaunchPhase? = null
 ) {
     fun isSameCheckpoint(other: PersistedTaskState?): Boolean =
-        if (checkpointId != null) other != null && checkpointId == other.checkpointId && modelFree == other.modelFree else this == other
+        if (checkpointId != null) other != null && checkpointId == other.checkpointId &&
+            modelFree == other.modelFree && settingsLaunchPhase == other.settingsLaunchPhase &&
+            (settingsLaunchPhase == null || goal == other.goal) else this == other
 }
 
 /**
@@ -55,7 +61,7 @@ object TaskStateStore {
             return
         }
         runCatching {
-            saveEncoded(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), state.modelFree, encoded) { it.commit() }
+            saveEncoded(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), state.modelFree, encoded, { it.commit() })
         }
     }
 
@@ -69,23 +75,60 @@ object TaskStateStore {
         saveEncoded(prefs, state.modelFree, encoded, commitSave)
     }
 
+    /**
+     * Only the narrow Settings launch path uses this acknowledged, phase-bound
+     * transaction. The existing model-free slot remains the single Resume/
+     * Dismiss source of truth; no second file can diverge from that checkpoint.
+     * A fresh explicit goal may replace a prior checkpoint as before.
+     */
+    @Synchronized
+    internal fun saveSettingsLaunch(
+        context: Context,
+        state: PersistedTaskState,
+        expected: PersistedTaskState? = null
+    ): Boolean = runCatching {
+        saveSettingsLaunchToPreferences(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), state, expected)
+    }.getOrDefault(false)
+
+    @Synchronized
+    internal fun saveSettingsLaunchToPreferences(
+        prefs: SharedPreferences,
+        state: PersistedTaskState,
+        expected: PersistedTaskState?,
+        commitSave: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): Boolean {
+        if (!settingsLaunchTransitionAllowed(expected, state)) return false
+        if (expected != null) {
+            val current = loadFromPreferences(prefs) ?: return false
+            if (!expected.isSameCheckpoint(current) || expected.goal != current.goal) return false
+        }
+        val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return false
+        return saveEncoded(prefs, true, encoded, commitSave, verifyReadback = true)
+    }
+
     // Caller owns this object's monitor. One transaction switches slots.
     private fun saveEncoded(
         prefs: SharedPreferences, modelFree: Boolean, encoded: String,
-        commitSave: (SharedPreferences.Editor) -> Boolean
-    ) {
+        commitSave: (SharedPreferences.Editor) -> Boolean,
+        verifyReadback: Boolean = false
+    ): Boolean {
         // A failed save may update the process map even if disk I/O fails or
         // throws. Fence the local slot before the transaction.
         if (modelFree) failedLocalPersistence = true
-        runCatching {
+        return runCatching {
             val editor = prefs.edit()
             if (modelFree) {
                 editor.remove(KEY_ACTIVE_TASK).putString(KEY_LOCAL_TASK_V1, encoded)
             } else {
                 editor.remove(KEY_LOCAL_TASK_V1).putString(KEY_ACTIVE_TASK, encoded)
             }
-            if (commitSave(editor)) failedLocalPersistence = false
-        }
+            val acknowledged = commitSave(editor) && (!verifyReadback ||
+                prefs.all.let { entries ->
+                    entries[KEY_LOCAL_TASK_V1] == encoded && !entries.containsKey(KEY_ACTIVE_TASK)
+                })
+            if (acknowledged) failedLocalPersistence = false
+            acknowledged
+        }.getOrDefault(false)
     }
 
     private fun decode(raw: String?): PersistedTaskState? =
@@ -165,5 +208,20 @@ object TaskStateStore {
                 .remove(KEY_LOCAL_TASK_V1)
                 .commit().also { if (it) failedLocalPersistence = false }
         }.getOrDefault(false)
+    }
+}
+
+/** Caller still must authenticate the Settings route and foreground proof. */
+internal fun settingsLaunchTransitionAllowed(expected: PersistedTaskState?, next: PersistedTaskState): Boolean {
+    if (!next.modelFree || next.checkpointId.isNullOrBlank() || next.settingsLaunchPhase == null) return false
+    if (expected == null) return next.settingsLaunchPhase == SettingsLaunchPhase.PREPARED
+    if (!expected.modelFree || expected.goal != next.goal ||
+        (expected.checkpointId != null && expected.checkpointId != next.checkpointId)) return false
+    return when (next.settingsLaunchPhase) {
+        SettingsLaunchPhase.PREPARED -> false
+        SettingsLaunchPhase.UNCERTAIN -> expected.settingsLaunchPhase == SettingsLaunchPhase.PREPARED
+        // PREPARED/legacy unknown may already be visible without a dispatch.
+        // The orchestrator must independently observe the exact active package.
+        SettingsLaunchPhase.VERIFIED -> expected.settingsLaunchPhase != SettingsLaunchPhase.VERIFIED
     }
 }
