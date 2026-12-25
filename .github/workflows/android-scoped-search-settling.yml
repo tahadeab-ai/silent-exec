@@ -26,15 +26,14 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA b5ba58f5d93405286529f42d4b50fa09df695f02"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA 9a569a838d65a917c1005076fb1548bf913bb1d5"
           test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/TaskWindowSettler.kt)" = 0de0a4379350e53a2837e6b202a7018987a4a0b5
           test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt)" = 269960ab327584f41c86c2c76b15e3db94dd03ac
           test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/ScopedSearchWindowEvents.kt)" = 4e779892f883174fafaebd4fb707119242a1152a
           test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/SilentExecAccessibilityService.kt)" = 7f790de6ddab28cfa8939485900658703bd92347
           test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/AgentOrchestrator.kt)" = 7445d6180c836de234bb94da6a2918ac14350c22
           test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt)" = 88dc5559b80b770e41e97e7a79f0ae7acb4acb6b
-          expected_paths="$(printf '%s\n' .github/workflows/android-scoped-search-settling.yml android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt | sort)"
-          test "$(git diff-tree --no-commit-id --name-only -r HEAD | sort)" = "$expected_paths"
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = .github/workflows/android-scoped-search-settling.yml
           echo "Exact isolated fixture source verified at $GITHUB_SHA"
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
@@ -139,13 +138,16 @@ jobs:
           adb shell input keyevent 82
           radios_disabled=false
           for attempt in $(seq 1 12); do
-            if adb shell svc wifi disable && adb shell svc data disable; then
+            if adb shell cmd connectivity airplane-mode enable &&
+               adb shell svc wifi disable && adb shell svc data disable &&
+               [[ "$(adb shell settings get global airplane_mode_on | tr -d '\r')" == 1 ]]; then
               radios_disabled=true
               break
             fi
             sleep 2
           done
           test "$radios_disabled" = true
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
           # No fixture APK or user data is installed until the radios are disabled.
           timeout 60 "$adb_bin" -s emulator-5554 install --no-streaming "$SMOKE_APK"
           # Follow the existing successful emulator workflow: first prove the
@@ -241,4 +243,5 @@ jobs:
           PY
           restored="$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')"
           [[ -z "$restored" || "$restored" == null ]]
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
           echo 'Owned baseline and scoped deterministic search comparison passed on offline API 34 x86_64.'
