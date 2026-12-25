@@ -15,6 +15,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.MemoryStore
+import com.silentexec.android.core.NativeCapabilityAdmission
+import com.silentexec.android.core.NativeCapabilityAdmission.Kind
 import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
 import kotlinx.serialization.json.JsonElement
@@ -112,6 +114,9 @@ sealed class AndroidExecutionResult {
 internal fun foregroundMatchesResolvedPackage(activePackage: String, resolvedPackage: String): Boolean =
     resolvedPackage.isNotBlank() && activePackage == resolvedPackage
 
+internal fun allowFuzzyAppLabel(target: String, exactPackageOnly: Boolean): Boolean =
+    !exactPackageOnly && !FastIntentRouter.requiresExactPackage(target)
+
 class AndroidActionExecutor(
     private val context: Context? = null,
     private val uiDriverProvider: () -> UiActionDriver? = {
@@ -147,17 +152,28 @@ class AndroidActionExecutor(
             is SafetyDecision.AllowSilent -> Unit
         }
 
+        val native = (NativeCapabilityAdmission.evaluate(cmd) as? NativeCapabilityAdmission.Decision.Accepted)?.kind
+        // These preparation intents did not have a verified execution route:
+        // never interpret the dial number, alarm time or shared text as an app label.
+        if (native == Kind.DIAL || native == Kind.ALARM || native == Kind.SHARE) {
+            return ActionExecutionResult.NotImplemented("This native preparation has no verified Android execution route")
+        }
+
         return try {
             when (cmd.action) {
                 ActionType.UI_CLICK -> handleUiClickVerified(cmd.target ?: "")
                 ActionType.UI_TYPE -> handleUiTypeVerified(cmd)
                 ActionType.UI_SCROLL -> handleUiScrollVerified(cmd.target ?: "down")
                 ActionType.UI_BACK -> handleUiBackVerified()
-                ActionType.OPEN_ANDROID_APP, ActionType.LAUNCH_APP ->
-                    handleOpenAppVerified(cmd.target ?: "", cmd.args)
+                ActionType.OPEN_ANDROID_APP, ActionType.LAUNCH_APP -> {
+                    val result = handleOpenAppVerified(cmd.target ?: "", cmd.args, exactPackageOnly = native == Kind.OPEN_APP)
+                    if (native == Kind.YOUTUBE_SEARCH && result is ActionExecutionResult.Success) {
+                        result.copy(detail = "YouTube launch dispatched; search results not independently verified", verified = false)
+                    } else result
+                }
                 ActionType.BATCH_ACTIONS -> handleBatchActionsVerified(cmd.effectiveBatchActions().orEmpty(), confirmed)
                 else -> when (val res = execute(cmd, confirmed)) {
-                    is AndroidExecutionResult.Success -> ActionExecutionResult.Success(res.details, verified = true)
+                    is AndroidExecutionResult.Success -> ActionExecutionResult.Success(res.details, verified = native == null)
                     is AndroidExecutionResult.Blocked -> ActionExecutionResult.Blocked(res.reason)
                     is AndroidExecutionResult.ConfirmationRequired -> ActionExecutionResult.Blocked(res.reason)
                     is AndroidExecutionResult.Error -> ActionExecutionResult.ExecutionFailed(res.message)
@@ -304,6 +320,11 @@ class AndroidActionExecutor(
         for ((idx, sub) in subActions.withIndex()) {
             when (val res = executeVerified(sub, confirmed = confirmed)) {
                 is ActionExecutionResult.Success -> {
+                    if (!res.verified) {
+                        return ActionExecutionResult.VerificationFailed(
+                            "Batch step ${idx + 1} (${sub.action.wireName}) dispatched without verified completion"
+                        )
+                    }
                     executed++
                     if (idx < subActions.lastIndex) {
                         IdleWaiter.awaitSettled(maxWaitMs = 250L)
@@ -372,7 +393,7 @@ class AndroidActionExecutor(
         }
     }
 
-    private fun handleOpenApp(target: String, args: JsonElement? = null): AndroidExecutionResult {
+    private fun handleOpenApp(target: String, args: JsonElement? = null, exactPackageOnly: Boolean = false): AndroidExecutionResult {
         if (target.isBlank()) {
             return AndroidExecutionResult.Error("open_android_app", "Target application name is empty")
         }
@@ -417,7 +438,7 @@ class AndroidActionExecutor(
             }?.let { intent.setClassName(it.packageName, it.name) }
         } else pm.getLaunchIntentForPackage(target.trim())
         // 2. Fuzzy match application label
-        if (launchIntent == null && !FastIntentRouter.requiresExactPackage(targetNorm)) {
+        if (launchIntent == null && allowFuzzyAppLabel(targetNorm, exactPackageOnly)) {
             val match = resolveInfos.firstOrNull { ri ->
                 val label = ri.loadLabel(pm).toString().lowercase()
                 label == targetNorm || label.contains(targetNorm) || targetNorm.contains(label)
@@ -434,7 +455,8 @@ class AndroidActionExecutor(
             if (expectedPackage.isNullOrBlank()) {
                 return AndroidExecutionResult.Error("open_android_app", "Launch intent did not resolve to an explicit package")
             }
-            if (FastIntentRouter.requiresExactPackage(targetNorm) && expectedPackage != targetNorm) {
+            if ((exactPackageOnly || FastIntentRouter.requiresExactPackage(targetNorm)) &&
+                expectedPackage != (if (exactPackageOnly) target.trim() else targetNorm)) {
                 return AndroidExecutionResult.Error("open_android_app", "Application resolved to a different package")
             }
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -763,8 +785,8 @@ class AndroidActionExecutor(
         }
     }
 
-    private fun handleOpenAppVerified(target: String, args: JsonElement? = null): ActionExecutionResult {
-        val launchRes = handleOpenApp(target, args)
+    private fun handleOpenAppVerified(target: String, args: JsonElement? = null, exactPackageOnly: Boolean = false): ActionExecutionResult {
+        val launchRes = handleOpenApp(target, args, exactPackageOnly)
         if (launchRes !is AndroidExecutionResult.Success) {
             return when (launchRes) {
                 is AndroidExecutionResult.Error -> ActionExecutionResult.ExecutionFailed(launchRes.message)
