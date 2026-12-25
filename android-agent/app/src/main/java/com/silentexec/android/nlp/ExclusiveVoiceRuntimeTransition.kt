@@ -19,14 +19,25 @@ internal class ExclusiveVoiceRuntimeTransition(
     private val work: ProcessRuntimeOwnership.ExclusiveWork,
     private val releaseResidentRuntimes: () -> Result<Unit>,
     private val onFinished: () -> Unit = {},
-    private val ownerIsActive: () -> Boolean = { true }
+    private val ownerIsActive: () -> Boolean = { true },
+    private val foregroundIdentity: Any? = null
 ) {
     private enum class State { RESERVED, PREPARING, READY, FINISHED }
     private val state = AtomicReference(State.RESERVED)
     private val cancelled = AtomicBoolean(false)
+    private val shortTransactionClaimed = AtomicBoolean(false)
     @Volatile private var workerThread: Thread? = null
 
     fun isCancelled(): Boolean = cancelled.get() || !work.isActive() || !ownerIsActive()
+
+    /** Only the exact live foreground reservation may create one short transaction. */
+    internal fun claimShortVoiceTransaction(foreground: Any): Boolean =
+        foregroundIdentity === foreground && state.get() == State.RESERVED && !isCancelled() &&
+            shortTransactionClaimed.compareAndSet(false, true)
+
+    /** Cleanup probes remain worker-owned after pause or cancellation. */
+    internal fun ownsCleanupOnCurrentWorker(): Boolean =
+        workerThread === Thread.currentThread() && state.get() == State.READY
 
     /** Main/owner cancellation; never invokes native cleanup concurrently. */
     fun cancel() {

@@ -170,7 +170,8 @@ class SilentExecSessionViewModel : ViewModel() {
                 foreground.detachCancellation(transition)
                 voiceRuntimeTransition.compareAndSet(transition, null)
             },
-            ownerIsActive = { ownsVoiceForegroundEpoch(foreground) }
+            ownerIsActive = { ownsVoiceForegroundEpoch(foreground) },
+            foregroundIdentity = foreground
         )
         if (!voiceRuntimeTransition.compareAndSet(null, transition)) {
             transition.cancel()
@@ -184,6 +185,41 @@ class SilentExecSessionViewModel : ViewModel() {
             return null
         }
         return transition
+    }
+
+    /** Explicit short PCM only; no current UI calls this experimental factory. */
+    @androidx.annotation.MainThread
+    internal fun createExperimentalShortVoiceDraft(
+        context: Context,
+        foreground: com.silentexec.android.voice.VoiceForegroundEpochGate.Epoch,
+        explicitOptIn: Boolean,
+        language: com.silentexec.android.voice.LocalDictationLanguage,
+        pcm: ShortArray
+    ): com.silentexec.android.voice.WhisperShortDraftTransaction? {
+        if (!explicitOptIn || Looper.myLooper() != Looper.getMainLooper() ||
+            !ownsVoiceForegroundEpoch(foreground) ||
+            !com.silentexec.android.voice.WhisperShortDraftTransaction.validInput(pcm)) {
+            pcm.fill(0)
+            return null
+        }
+        val application = runCatching { context.applicationContext }.getOrNull() ?: run {
+            pcm.fill(0)
+            return null
+        }
+        val transition = reserveExclusiveVoiceRuntime(foreground, explicitOptIn) ?: run {
+            pcm.fill(0)
+            return null
+        }
+        return try {
+            com.silentexec.android.voice.WhisperSmallNative.createShortDraftTransaction(
+                application, foreground, transition, explicitOptIn, language, pcm
+            ) { Looper.myLooper() == Looper.getMainLooper() && ownsVoiceForegroundEpoch(foreground) }
+                .also { if (it == null) transition.cancel() }
+        } catch (failure: Throwable) {
+            pcm.fill(0)
+            transition.cancel()
+            throw failure
+        }
     }
 
     // Downloader controls and the actual blocking worker share this retained
