@@ -12,7 +12,9 @@ import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.LinearLayout
 import android.widget.TextView
+import com.silentexec.android.R
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.ui.MainActivity
 import java.util.concurrent.CountDownLatch
@@ -92,14 +94,6 @@ class TaskWindowEventFixtureTest {
             val launched = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
             activity = launched
-            lateinit var baseView: TextView
-            inst.runOnMainSync {
-                baseView = TextView(launched).apply {
-                    text = "Owned synthetic fixture"
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-                }
-                launched.setContentView(baseView)
-            }
             changed = true
             shell("settings put secure enabled_accessibility_services ${component.flattenToString()}")
             shell("settings put secure accessibility_enabled 1")
@@ -112,23 +106,75 @@ class TaskWindowEventFixtureTest {
             val svc = checkNotNull(SilentExecAccessibilityService.get())
             mark("actual_app_service_bound_offline")
 
+            // Match the already-passing app-owned indexed fixture: bind the
+            // accessibility service first, then install a focusable, identified
+            // synthetic child in an application-owned layout.
+            lateinit var baseView: TextView
+            inst.runOnMainSync {
+                baseView = TextView(launched).apply {
+                    id = R.id.qa_semantic_search
+                    text = "Owned synthetic fixture"
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    isClickable = true
+                }
+                val layout = LinearLayout(launched).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(baseView)
+                }
+                launched.setContentView(layout)
+                baseView.requestFocus()
+            }
+            inst.waitForIdleSync()
+            val lastWindowDiagnostic = AtomicReference("not_observed")
+
             // Independently verify the active application window; no text/node
             // traversal and no fallback to a previously active window.
-            fun currentWindow(): TaskWindowSettler.WindowKey? {
+            val syntheticId = ctx.resources.getResourceName(R.id.qa_semantic_search)
+            fun currentWindow(requireBase: Boolean = false): TaskWindowSettler.WindowKey? {
                 var result: TaskWindowSettler.WindowKey? = null
                 inst.runOnMainSync {
-                    val root = svc.rootInActiveWindow ?: return@runOnMainSync
-                    val window = root.window ?: return@runOnMainSync
-                    if (root.packageName?.toString() != ctx.packageName || !window.isActive ||
-                        window.type != AccessibilityWindowInfo.TYPE_APPLICATION || window.id != root.windowId ||
-                        window.id < 0) return@runOnMainSync
+                    val focus = launched.hasWindowFocus()
+                    val attached = baseView.isAttachedToWindow
+                    val root = svc.rootInActiveWindow
+                    if (root == null) {
+                        lastWindowDiagnostic.set("root_null focus=$focus attached=$attached")
+                        return@runOnMainSync
+                    }
+                    val owned = root.packageName?.toString() == ctx.packageName
+                    val window = root.window
+                    if (window == null) {
+                        lastWindowDiagnostic.set("window_null owned=$owned focus=$focus attached=$attached root_id_valid=${root.windowId >= 0}")
+                        return@runOnMainSync
+                    }
+                    val matchingId = window.id == root.windowId
+                    lastWindowDiagnostic.set("root_present owned=$owned active=${window.isActive} application=${window.type == AccessibilityWindowInfo.TYPE_APPLICATION} id_match=$matchingId id_valid=${window.id >= 0} focus=$focus attached=$attached")
+                    if (!owned || !window.isActive || window.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+                        !matchingId || window.id < 0) return@runOnMainSync
+                    if (requireBase) {
+                        val visible = focus && attached && root.findAccessibilityNodeInfosByViewId(syntheticId).orEmpty().any {
+                            it.isVisibleToUser && it.packageName?.toString() == ctx.packageName &&
+                                it.windowId == root.windowId
+                        }
+                        lastWindowDiagnostic.set("${lastWindowDiagnostic.get()} synthetic_visible=$visible")
+                        if (!visible) return@runOnMainSync
+                    }
                     result = TaskWindowSettler.WindowKey(ctx.packageName, window.id,
                         launched.resources.configuration.orientation)
                 }
                 return result
             }
-            await("Owned active base window unavailable") { currentWindow() != null }
-            val base = checkNotNull(currentWindow())
+            // Require actual service-visible synthetic resource identity and
+            // active owned window in the same main-thread observation.
+            try {
+                await("Owned active base window unavailable") { currentWindow(requireBase = true) != null }
+            } catch (failure: IllegalStateException) {
+                // No package names, UI content, node details or window IDs in logs.
+                Log.w("TaskWindowEventDiag", "base_identity_unavailable ${lastWindowDiagnostic.get()}")
+                throw failure
+            }
+            val base = checkNotNull(currentWindow(requireBase = true))
 
             auto.setOnAccessibilityEventListener { event ->
                 // Filter package before capturing anything beyond the event kind.
@@ -189,7 +235,7 @@ class TaskWindowEventFixtureTest {
             val captured = checkNotNull(lastAccepted.get())
             check(captured.originalUptimeMs <= captured.receiptUptimeMs)
             check(router.await(first) == TaskWindowSettler.Result.SETTLED)
-            check(currentWindow() == base)
+            check(currentWindow(requireBase = true) == base)
             await("App service's existing event timestamp did not advance") {
                 SilentExecAccessibilityService.lastAccessibilityEventAtMs.get() > priorWall
             }
@@ -207,7 +253,7 @@ class TaskWindowEventFixtureTest {
 
             // Arm only after the original active window was verified. A real
             // app-owned replacement dialog then generates a different window ID.
-            check(currentWindow() == base)
+            check(currentWindow(requireBase = true) == base)
             val offTarget = checkNotNull(router.arm(owner, base, quietMs = 1400, maxWaitMs = 1500))
             lastOffTarget.set(null)
             rejectedWindowState.set(null)
@@ -244,7 +290,7 @@ class TaskWindowEventFixtureTest {
             check(badAccepted.get() == 0L)
             mark("real_owned_window_state_and_off_target_content_rejected")
             inst.runOnMainSync { dialog?.dismiss(); dialog = null }
-            await("Original owned window did not return") { currentWindow() == base }
+            await("Original owned window did not return") { currentWindow(requireBase = true) == base }
 
             // Stop invalidates the task and wakes the blocked worker. A real
             // later framework event must not enter a task that no longer exists.

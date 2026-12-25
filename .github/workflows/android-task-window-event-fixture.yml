@@ -26,10 +26,11 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA 0189d9183013b750f2d4a4d30f327479d2cad741"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$GITHUB_SHA 029f6409ce5fb79df01d7c32fe2218c523f106c5"
           test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/TaskWindowSettler.kt)" = 0de0a4379350e53a2837e6b202a7018987a4a0b5
-          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/exec/TaskWindowEventFixtureTest.kt)" = 1271bada296c0b177b0330b5cf595802610eb3be
-          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = .github/workflows/android-task-window-event-fixture.yml
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/exec/TaskWindowEventFixtureTest.kt)" = 2ad6c5f16195acef740ea0ab7a99d1b5865c2f0a
+          expected_paths="$(printf '%s\n' .github/workflows/android-task-window-event-fixture.yml android-agent/app/src/androidTest/java/com/silentexec/android/exec/TaskWindowEventFixtureTest.kt | sort)"
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD | sort)" = "$expected_paths"
           echo "Exact isolated fixture source verified at $GITHUB_SHA"
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
@@ -110,7 +111,7 @@ jobs:
             status=$?
             if (( status != 0 )); then
               "$adb_bin" devices -l || true
-              timeout 10 "$adb_bin" -s emulator-5554 logcat -d -v brief -s TaskWindowEventQA:I '*:S' || true
+              timeout 10 "$adb_bin" -s emulator-5554 logcat -d -v brief -s TaskWindowEventQA:I TaskWindowEventDiag:W '*:S' || true
               tail -n 40 "$RUNNER_TEMP/window-emulator.log" || true
             fi
             kill "$emulator_pid" 2>/dev/null || true
@@ -143,6 +144,51 @@ jobs:
           test "$radios_disabled" = true
           # No fixture APK or user data is installed until the radios are disabled.
           timeout 60 "$adb_bin" -s emulator-5554 install --no-streaming "$SMOKE_APK"
+          # Follow the existing successful emulator workflow: first prove the
+          # fresh app has actually rendered an owned labelled control. Do not
+          # grant permissions, submit a task, or log the UI hierarchy.
+          timeout 45 "$adb_bin" -s emulator-5554 shell am start -W -n com.silentexec.android.debug/com.silentexec.android.ui.MainActivity
+          resumed=false
+          for attempt in $(seq 1 20); do
+            if adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F 'com.silentexec.android.debug' >/dev/null; then
+              resumed=true
+              break
+            fi
+            sleep 2
+          done
+          test "$resumed" = true
+          ready=false
+          for attempt in $(seq 1 12); do
+            remote=/sdcard/silentexec-window-startup.xml
+            local_xml="$RUNNER_TEMP/window-startup.xml"
+            if timeout 15 "$adb_bin" -s emulator-5554 shell uiautomator dump "$remote" >/dev/null &&
+               timeout 5 "$adb_bin" -s emulator-5554 exec-out cat "$remote" > "$local_xml" &&
+               python3 - "$local_xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          try:
+              root = ET.parse(sys.argv[1])
+          except (ET.ParseError, OSError):
+              sys.exit(1)
+          owned_labelled = sum(
+              n.get("package") == "com.silentexec.android.debug"
+              and bool(n.get("text") or n.get("content-desc"))
+              for n in root.iter("node")
+          )
+          sys.exit(0 if owned_labelled else 1)
+          PY
+            then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          test "$ready" = true
+          # A fresh process avoids deferred runtime-owner initialization from a
+          # previous MainActivity replacing the test view. No user data is present.
+          adb shell am force-stop com.silentexec.android.debug
+          adb shell rm -f /sdcard/silentexec-window-startup.xml
+          rm -f "$RUNNER_TEMP/window-startup.xml"
           timeout 60 "$adb_bin" -s emulator-5554 install --no-streaming "$SMOKE_TEST_APK"
           enabled="$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')"
           [[ -z "$enabled" || "$enabled" == null ]]
