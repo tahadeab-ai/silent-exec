@@ -1,0 +1,1 @@
+{ global: Java_com_silentexec_android_voice_WhisperSmallBridgeProbe_nativeIsIdle; Java_com_silentexec_android_voice_WhisperSmallBridgeProbe_nativeVAD; Java_com_silentexec_android_voice_WhisperSmallBridgeProbe_nativeDecode; local: *; };

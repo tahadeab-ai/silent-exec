@@ -1,0 +1,256 @@
+name: Whisper Small local PCM bridge evidence
+
+on:
+  push:
+    branches: [test/android-whisper-small-bridge]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: whisper-small-bridge-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: 2eeeba56e9edd762b4b38467bab96c2517163158
+          path: whisper-src
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: true
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-34;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Cross-build isolated arm64-v8a and x86_64 Whisper test libraries
+        shell: bash
+        run: |
+          test "$(git -C whisper-src rev-parse HEAD)" = 2eeeba56e9edd762b4b38467bab96c2517163158
+          grep -Fxq "MIT License" whisper-src/LICENSE
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          ndk="$sdk/ndk/27.3.13750724"
+          if [[ ! -f "$ndk/build/cmake/android.toolchain.cmake" ]]; then
+            manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "$manager" ]]; then
+              manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+            fi
+            test -x "$manager"
+            "$manager" --sdk_root="$sdk" --install 'ndk;27.3.13750724'
+          fi
+          grep -Eq 'Pkg.Revision\s*=\s*27\.3\.13750724' "$ndk/source.properties"
+          cmake -S tests/whisper-small-android-bridge -B "$RUNNER_TEMP/android-whisper" -G Ninja \
+            -DWHISPER_SOURCE_DIR="$PWD/whisper-src" \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_F16C=ON -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_BMI2=OFF
+          cmake --build "$RUNNER_TEMP/android-whisper" --target silentexec_whisper_small_bridge --parallel 4
+          cache="$RUNNER_TEMP/android-whisper/CMakeCache.txt"
+          for feature in GGML_SSE42 GGML_AVX GGML_F16C; do grep -Fx "$feature:BOOL=ON" "$cache"; done
+          for feature in GGML_NATIVE GGML_AVX2 GGML_FMA GGML_BMI2 GGML_CPU_ALL_VARIANTS; do grep -Fx "$feature:BOOL=OFF" "$cache"; done
+          lib="$RUNNER_TEMP/android-whisper/libsilentexec_whisper_small_bridge.so"
+          test -s "$lib"
+          llvm="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$llvm/llvm-readelf" -d "$lib" > "$RUNNER_TEMP/whisper-elf.txt"
+          if grep -E 'NEEDED.*(ggml|whisper|llama)' "$RUNNER_TEMP/whisper-elf.txt"; then exit 1; fi
+          "$llvm/llvm-nm" --dynamic --defined-only "$lib" | awk '{print $NF}' | sort > "$RUNNER_TEMP/whisper-exports.txt"
+          printf '%s\n' Java_com_silentexec_android_voice_WhisperSmallBridgeProbe_nativeIsIdle Java_com_silentexec_android_voice_WhisperSmallBridgeProbe_nativeVAD Java_com_silentexec_android_voice_WhisperSmallBridgeProbe_nativeDecode | sort | diff - "$RUNNER_TEMP/whisper-exports.txt"
+          # Compile arm64 against the same pinned engine and bridge. This is
+          # an ABI/symbol check, not an ARM runtime execution test.
+          cmake -S tests/whisper-small-android-bridge -B "$RUNNER_TEMP/android-whisper-arm64" -G Ninja \
+            -DWHISPER_SOURCE_DIR="$PWD/whisper-src" \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/android-whisper-arm64" --target silentexec_whisper_small_bridge --parallel 4
+          arm="$RUNNER_TEMP/android-whisper-arm64/libsilentexec_whisper_small_bridge.so"
+          test -s "$arm"
+          "$llvm/llvm-readelf" -h "$arm" | grep -F 'AArch64'
+          "$llvm/llvm-readelf" -d "$arm" > "$RUNNER_TEMP/whisper-arm-elf.txt"
+          if grep -E 'NEEDED.*(ggml|whisper|llama)' "$RUNNER_TEMP/whisper-arm-elf.txt"; then exit 1; fi
+          "$llvm/llvm-nm" --dynamic --defined-only "$arm" | awk '{print $NF}' | sort | diff "$RUNNER_TEMP/whisper-exports.txt" -
+          sha256sum "$arm"
+          # Add only to the disposable debug build, never to repository/product assets.
+          mkdir -p android-agent/app/src/debug/jniLibs/x86_64
+          cp "$lib" android-agent/app/src/debug/jniLibs/x86_64/
+      - name: Fetch exact public model and speech fixtures
+        shell: bash
+        run: |
+          folder="$RUNNER_TEMP/whisper-fixtures"
+          python3 scripts/prepare_whisper_small_abort_fixture.py "$folder"
+          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize 191000000 --retry 1 \
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-small-q5_1.bin" -o "$folder/ggml-small-q5_1.bin"
+          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 1000000 --retry 1 \
+            "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin" -o "$folder/ggml-silero-v5.1.2.bin"
+          cd "$folder"
+          test "$(stat -c %s ggml-small-q5_1.bin)" = 190085487
+          printf '%s  %s\n' ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb ggml-small-q5_1.bin 29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf ggml-silero-v5.1.2.bin 2534b7925ac5791bdac1687c3ccdde99ca390773db3f4eb8023119fd5d94e4a9 en_us-1904.wav | sha256sum -c -
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libsilentexec_whisper_small_bridge.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/silentexec-apk-files.txt"; then
+            echo 'Unexpected release ABI in isolated emulator fixture'
+            exit 1
+          fi
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+      - name: Verify actual VAD cancellation and bounded speech draft without logging transcript
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$RUNNER_TEMP/voice-emulator.log" 2>&1 &
+          pid=$!
+          trap 'status=$?; if (( status != 0 )); then tail -n 60 "$RUNNER_TEMP/voice-emulator.log"; fi; kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 90); do
+            kill -0 "$pid"
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
+          # Never load an ISA-specific test library on an unverified guest.
+          adb shell cat /proc/cpuinfo | tr -d '\r' > "$RUNNER_TEMP/whisper-guest-cpuinfo.txt"
+          python3 - "$RUNNER_TEMP/whisper-guest-cpuinfo.txt" <<'PYTHON'
+          import sys
+          rows=[line.split(":",1)[1].split() for line in open(sys.argv[1]) if line.startswith("flags")]
+          assert rows and all({"sse4_2","avx","f16c","xsave"} <= set(flags) for flags in rows), "Guest lacks pinned x86 instruction support"
+          print("WHISPER_GUEST_ISA_VERIFIED SSE4.2 AVX F16C",len(rows),"vCPUs")
+          PYTHON
+          adb shell getconf _NPROCESSORS_ONLN
+          for attempt in $(seq 1 12); do
+            if timeout 5 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable && timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable && timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then offline=1; break; fi
+            sleep 2
+          done
+          test "${offline:-0}" = 1
+          adb shell wm size 480x800
+          adb shell wm density 160
+          adb shell input keyevent 82
+          adb install --no-streaming "$SMOKE_APK"
+          adb install --no-streaming "$SMOKE_TEST_APK"
+          app=com.silentexec.android.debug
+          fixture="$RUNNER_TEMP/whisper-fixtures"
+          adb shell "run-as $app sh -c 'mkdir -p files/whisper-jni-fixture'"
+          for f in ggml-small-q5_1.bin ggml-silero-v5.1.2.bin en_us-1904.wav; do
+            test -s "$fixture/$f"
+            timeout 120 "$adb_bin" -s emulator-5554 shell -T "run-as $app sh -c 'cat > files/whisper-jni-fixture/$f'" < "$fixture/$f"
+            expected="$(sha256sum "$fixture/$f" | cut -d ' ' -f 1)"
+            observed="$(adb shell run-as "$app" sha256sum "files/whisper-jni-fixture/$f" | tr -d '\r' | cut -d ' ' -f 1)"
+            test "$expected" = "$observed"
+          done
+          adb shell am force-stop "$app"
+          adb logcat -c
+          report="$RUNNER_TEMP/whisper-jni-test.log"
+          # Synthetic/public PCM bridge integration, not a full-context or accuracy benchmark.
+          # Bound all native calls at the disposable process/workflow boundary.
+          if timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+            -e class 'com.silentexec.android.voice.WhisperSmallBridgeFixtureTest#realVADExternalCancellationAndReducedContextDraft' \
+            "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"; then
+            :
+          else
+            status=$?
+            timeout 15 "$adb_bin" -s emulator-5554 logcat -d -v brief -s WhisperBridgeQA:I AndroidRuntime:E | tail -n 80 || true
+            timeout 15 "$adb_bin" -s emulator-5554 shell dumpsys meminfo "$app" | grep -E 'TOTAL PSS|TOTAL RSS|TOTAL SWAP PSS|No process found' || true
+            exit "$status"
+          fi
+          adb logcat -d -v brief -s WhisperBridgeQA:I > "$RUNNER_TEMP/whisper-jni-proof.log"
+          grep -Fx 'OK (1 test)' "$report"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+          grep -Fx 'INSTRUMENTATION_STATUS: test=realVADExternalCancellationAndReducedContextDraft' "$report"
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then exit 1; fi
+          python3 - "$RUNNER_TEMP/whisper-jni-proof.log" <<'PYTHON'
+          import re,sys
+          logs=open(sys.argv[1]).read().splitlines()
+          rows=[re.fullmatch(r"I/WhisperBridgeQA\(\s*(\d+)\): (.*)", line) for line in logs if line.startswith("I/WhisperBridgeQA")]
+          assert rows and all(rows), logs
+          assert len({row.group(1) for row in rows})==1, "Expected one actual process"
+          expected=["actual_vad_silence_no_decoder_pcm_wiped","actual_external_cancel_post_encoder_no_draft_permit_drained_pcm_wiped","actual_reduced_context_editable_draft_consumed_once_pcm_wiped"]
+          actual=[row.group(2) for row in rows]
+          assert actual==expected, actual
+          print("WHISPER_SMALL_PCM_BRIDGE reduced_audio_ctx_128 public_pcm actual_external_cancel bounded_draft no_transcript_logged arm64_cross_build_only")
+          PYTHON
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          adb shell am force-stop "$app"
