@@ -54,27 +54,47 @@ jobs:
           import json
           import sys
           import time
+          import socket
+          import ssl
+          import urllib.error
           import urllib.request
           from pathlib import Path
           from whisper_short_command_evidence import AR_ROOT, AR_REV, AR_CSV, EN_BYTES, EN_SHA, ar_selection, git_blob_sha
 
           class RestrictedRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, req, fp, code, msg, headers, newurl):
-                  # The only permitted alternate authority is the official Google
-                  # Storage object corresponding exactly to the official EN URL.
-                  if req.full_url != EN_URL or newurl != EN_STORAGE:
-                      raise RuntimeError("Unexpected acquisition redirect")
-                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+                  raise RuntimeError("Unexpected acquisition redirect")
 
-          EN_URL = "https://download.tensorflow.org/data/speech_commands_test_set_v0.02.tar.gz"
+          # The first run attempted the legacy front domain only after proving
+          # Arabic intake; its request failed. Bounded HEAD of the exact existing
+          # official Storage object returned 200 and the pinned 112563277 bytes.
+          # Fetch that object directly, with no redirects or alternate mirrors.
           EN_STORAGE = "https://storage.googleapis.com/download.tensorflow.org/data/speech_commands_test_set_v0.02.tar.gz"
           opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RestrictedRedirect())
           root = Path(sys.argv[1])
           ar = root / "ar-source"
           ar.mkdir(mode=0o700)
 
-          def download(url, target, cap, expected_size=None):
-              if url not in (EN_URL, EN_STORAGE) and not url.startswith(AR_ROOT):
+          def failure_category(exc):
+              if isinstance(exc, urllib.error.HTTPError):
+                  return "http_" + str(exc.code)
+              reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+              if isinstance(reason, socket.gaierror):
+                  return "dns"
+              if isinstance(reason, ssl.SSLError):
+                  return "tls"
+              if isinstance(reason, TimeoutError):
+                  return "timeout"
+              if isinstance(reason, ConnectionError):
+                  return "connection"
+              if isinstance(exc, urllib.error.URLError):
+                  return "other_transport"
+              return "local_or_validation"
+
+          def download(phase, url, target, cap, expected_size=None):
+              if phase not in ("arabic_metadata", "arabic_wav", "english_archive"):
+                  raise RuntimeError("Unknown acquisition phase")
+              if url != EN_STORAGE and not url.startswith(AR_ROOT):
                   raise RuntimeError("Unapproved data URL")
               start = time.monotonic()
               count = 0
@@ -93,11 +113,11 @@ jobs:
                   return count, digest.hexdigest()
               except Exception as exc:
                   # No payload, private path, speaker identifier, URL, or headers in logs.
-                  raise RuntimeError("Bounded acquisition failed: " + type(exc).__name__) from None
+                  raise RuntimeError("Bounded acquisition failed: " + phase + "/" + failure_category(exc)) from None
 
           for split, (expected_blob, _, _) in AR_CSV.items():
               path = ar / (split + ".csv")
-              download(AR_ROOT + path.name, path, 400_000)
+              download("arabic_metadata", AR_ROOT + path.name, path, 400_000)
               if git_blob_sha(path.read_bytes()) != expected_blob:
                   raise RuntimeError("Pinned source metadata mismatch")
           picked = ar_selection(ar)
@@ -109,7 +129,7 @@ jobs:
               target = ar / path
               target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
               url = AR_ROOT + path
-              size, digest = download(url, target, expected["bytes"], expected["bytes"])
+              size, digest = download("arabic_wav", url, target, expected["bytes"], expected["bytes"])
               raw = target.read_bytes()
               if not (raw.startswith(b"RIFF") and raw[8:12] == b"WAVE"
                       and git_blob_sha(raw) == expected["git_blob_sha1"]):
@@ -118,7 +138,8 @@ jobs:
           with (root / "ar-intake.private.json").open("x", encoding="utf-8") as f:
               json.dump({"source_revision": AR_REV, "files": intake}, f, sort_keys=True)
 
-          size, digest = download(EN_URL, root / "en-test.tar.gz", EN_BYTES, EN_BYTES)
+          print("SHORT_COMMAND_INTAKE_PHASE: Arabic metadata and 21 pinned WAVs verified", flush=True)
+          size, digest = download("english_archive", EN_STORAGE, root / "en-test.tar.gz", EN_BYTES, EN_BYTES)
           if size != EN_BYTES or digest != EN_SHA:
               raise RuntimeError("Wrong official English test archive")
           print("SHORT_COMMAND_INTAKE_VERIFIED: Arabic 21 pinned WAVs and official English test archive only")
