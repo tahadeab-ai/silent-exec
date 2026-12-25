@@ -10,7 +10,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 
-/** Disposable instrumentation: observes actual VAD and native abort, not ASR quality. */
+/** Disposable instrumentation: observes actual VAD and reduced-context post-encoder abort, not ASR quality. */
 object WhisperSmallProbe {
     @JvmStatic external fun nativeVADAndAbort(vad: String, model: String, pcm: ShortArray): Int
 }
@@ -71,10 +71,10 @@ class WhisperSmallAbortFixtureTest {
             check(WhisperSmallProbe.nativeVADAndAbort(vad.path, missing.path, silence) == 1)
             Log.i("WhisperSmallQA", "silence_rejected_without_model")
             // Actual public PCM enters whisper_full. The bridge aborts when
-            // ggml invokes the real callback; no transcript is emitted.
+            // the reduced-context encoder invokes the real callback after its graph; no transcript is emitted.
             val result = WhisperSmallProbe.nativeVADAndAbort(vad.path, model.path, speech)
             check(result == 2) { "Native compute abort path status: " + result }
-            Log.i("WhisperSmallQA", "small_actual_compute_abort_returned")
+            Log.i("WhisperSmallQA", "small_reduced_context_post_encoder_abort_returned")
             check(WhisperSmallProbe.nativeVADAndAbort(vad.path, missing.path, silence) == 1)
             unloaded()
             check(net.activeNetwork == null)

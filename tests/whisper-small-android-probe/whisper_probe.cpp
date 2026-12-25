@@ -32,8 +32,9 @@ void quiet(enum ggml_log_level, const char *, void *) {}
 struct AbortEvidence {
     std::atomic<unsigned> calls{0};
 };
-// CI injects Stop at the first genuine ggml abort callback, not before
-// entering whisper_full. This proves the callback path and cleanup only.
+// CI injects Stop at the first genuine Whisper encoder abort callback, not before
+// entering whisper_full. The pinned engine invokes this after its encoder graph.
+// This proves reduced-context callback wiring and cleanup, not preemption.
 // Product Stop must be an external, generation-owned atomic signal.
 bool stop_at_compute(void *opaque) {
     auto *state = static_cast<AbortEvidence *>(opaque);
@@ -47,7 +48,7 @@ Java_com_silentexec_android_voice_WhisperSmallProbe_nativeVADAndAbort(
     if (busy.test_and_set()) return -1;
     BusyGuard guard;
     // Status only: 1 means no speech before model load; 2 means actual
-    // whisper_full reached a ggml abort callback and returned nonzero.
+    // whisper_full reached a Whisper post-encoder abort callback and returned nonzero.
     // Everything else is failure. No text retrieval, no output logs.
     try {
         if (!audio) return -2;
@@ -81,7 +82,12 @@ Java_com_silentexec_android_voice_WhisperSmallProbe_nativeVADAndAbort(
         std::unique_ptr<whisper_context, decltype(&whisper_free)> context(
             whisper_init_from_file_with_params(model.c_str(), cp), &whisper_free);
         if (!context) return -4;
+        constexpr int test_audio_ctx = 128;
+        if (whisper_n_audio_ctx(context.get()) < test_audio_ctx) return -4;
         auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+        // Deliberately reduced context: do not repeat the prohibitively slow
+        // default 30-second x86 encoder. Not an accuracy or latency benchmark.
+        params.audio_ctx = test_audio_ctx;
         params.n_threads = 2;
         params.language = "en";
         params.detect_language = false;
@@ -99,7 +105,8 @@ Java_com_silentexec_android_voice_WhisperSmallProbe_nativeVADAndAbort(
         params.abort_callback_user_data = &abort;
         const int status = whisper_full(context.get(), params, pcm.data.data(), count);
         context.reset();
-        return status != 0 && abort.calls.load() > 0 ? 2 : -5;
+        // Pinned whisper_full propagates post-encoder abort as -6.
+        return status == -6 && abort.calls.load() > 0 ? 2 : -5;
     } catch (...) {
         return -6;
     }

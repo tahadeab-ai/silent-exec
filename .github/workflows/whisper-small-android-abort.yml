@@ -1,4 +1,4 @@
-name: Whisper Small native abort evidence
+name: Whisper Small reduced-context post-encoder abort evidence
 
 on:
   push:
@@ -173,7 +173,7 @@ jobs:
           test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
           test -n "$test_apk"
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
-      - name: Verify actual Small VAD and compute abort without transcript
+      - name: Verify actual Small VAD and reduced-context post-encoder abort without transcript
         shell: bash
         run: |
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -224,7 +224,7 @@ jobs:
           adb shell am force-stop "$app"
           adb logcat -c
           report="$RUNNER_TEMP/whisper-jni-test.log"
-          # This is actual native abort evidence, never a full decode benchmark.
+          # This is actual reduced-context post-encoder abort evidence, never a full decode benchmark.
           # Bound all native calls at the disposable process/workflow boundary.
           if timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
             -e class 'com.silentexec.android.voice.WhisperSmallAbortFixtureTest#smallVADRejectsSilenceAndActualComputeAborts' \
@@ -247,10 +247,10 @@ jobs:
           rows=[re.fullmatch(r"I/WhisperSmallQA\(\s*(\d+)\): (.*)", line) for line in logs if line.startswith("I/WhisperSmallQA")]
           assert rows and all(rows), logs
           assert len({row.group(1) for row in rows})==1, "Expected one actual process"
-          expected=["silence_rejected_without_model","small_actual_compute_abort_returned","vad_reusable_after_abort_offline"]
+          expected=["silence_rejected_without_model","small_reduced_context_post_encoder_abort_returned","vad_reusable_after_abort_offline"]
           actual=[row.group(2) for row in rows]
           assert actual==expected, actual
-          print("WHISPER_SMALL_ANDROID_ABORT fixture_only no_transcript arm64_cross_build_only")
+          print("WHISPER_SMALL_ANDROID_ABORT reduced_audio_ctx_128 post_encoder fixture_only no_transcript arm64_cross_build_only")
           PYTHON
           test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
           adb shell am force-stop "$app"
