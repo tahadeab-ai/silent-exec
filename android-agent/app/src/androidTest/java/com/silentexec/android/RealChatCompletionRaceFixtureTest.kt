@@ -164,6 +164,7 @@ class RealChatCompletionRaceFixtureTest {
                 assertTrue(vm.hasRuntimeAdmission())
                 assertFalse(vm.chatModelWork.hasOutstandingWork())
                 assertFalse(vm.chatState.isStreaming)
+                assertFalse("Fixture must explicitly select Chat before sending", vm.chatState.isAgentMode)
                 assertTrue(vm.chatState.pendingAttachments.isEmpty())
                 // The real send entry point constructs a new coroutine and
                 // tracks its runtime lease exactly as it does for UI Send.
@@ -290,6 +291,10 @@ class RealChatCompletionRaceFixtureTest {
                 assertEquals(shared, vm.chatState.composerText)
                 vm.chatState.composerText = ""
                 vm.uiState.activeTab = AgentTab.CHAT
+                vm.chatState.isAgentMode = false
+            }
+            await("Fixture did not return to Chat mode") {
+                vm.uiState.activeTab == AgentTab.CHAT && !vm.chatState.isAgentMode
             }
 
             inst.runOnMainSync { launched.chatCompletionDispatchForTest = thirdPosts::hold }
