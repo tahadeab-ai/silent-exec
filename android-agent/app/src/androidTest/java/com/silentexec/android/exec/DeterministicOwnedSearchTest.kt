@@ -153,11 +153,15 @@ class DeterministicOwnedSearchTest {
                 val locale = if (arabic) "ar" else "en"
                 val searchLabel = if (arabic) "بحث" else "Search"
                 val cases = listOf("success", "stale", "cancel", "changed_input") +
-                    if (emitBenchmark) listOf("ambiguous", "missing_button", "duplicate_button", "missing_field") else emptyList()
+                    if (emitBenchmark) listOf("ambiguous", "missing_button", "duplicate_button", "missing_field",
+                        "single_name", "multiword_name", "stale_field", "noneditable_field") else emptyList()
                 for (case in cases) {
-                    val name = if (case == "ambiguous") {
-                        if (arabic) "أحمد أو علي" else "Ahmed or Ali"
-                    } else if (arabic) "أحمد اختبار" else "Ahmed fixture"
+                    val name = when (case) {
+                        "ambiguous" -> if (arabic) "أحمد أو علي" else "Ahmed or Ali"
+                        "single_name" -> if (arabic) "منى" else "Mona"
+                        "multiword_name" -> if (arabic) "سارة علي اختبار" else "Sara Ali fixture"
+                        else -> if (arabic) "أحمد اختبار" else "Ahmed fixture"
+                    }
                     val goal = if (arabic) "افتح واتساب وابحث عن $name" else "Open WhatsApp and search for $name"
                     val correctClicks = AtomicInteger()
                     val decoyClicks = AtomicInteger()
@@ -344,6 +348,35 @@ class DeterministicOwnedSearchTest {
                             }
                             injectionObserved = true
                         }
+                        if (case == "stale_field" && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_CLICK) {
+                            val original = checkNotNull(latest).physical.windowId
+                            inst.runOnMainSync {
+                                check(field.isShown && field.text.isEmpty())
+                                dialog = Dialog(launched).apply {
+                                    setContentView(TextView(launched).apply { text = "Synthetic replacement before type" })
+                                    show()
+                                }
+                            }
+                            await("Replacement before type did not change the active window") {
+                                readBound()?.physical?.windowId?.let { it != original } == true
+                            }
+                            injectionObserved = true
+                        }
+                        if (case == "noneditable_field" && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_CLICK) {
+                            inst.runOnMainSync {
+                                check(field.isShown && field.text.isEmpty())
+                                field.keyListener = null
+                                field.isEnabled = false
+                                // Keep the disabled synthetic control visible to the actual tree compressor.
+                                field.contentDescription = if (arabic) "حقل البحث غير متاح" else "Search field unavailable"
+                            }
+                            await("Exact field not independently observed as noneditable") {
+                                val nodes = readBound()?.physical?.elements ?: return@await false
+                                nodes.any { it.resourceId == inputId && !it.isEditable } &&
+                                    nodes.any { it.resourceId == decoyId && it.isEditable }
+                            }
+                            injectionObserved = true
+                        }
                         if (case == "changed_input" && event is AgentTraceEvent.Acted && event.command.action == ActionType.UI_TYPE) {
                             inst.runOnMainSync { field.setText("$name extra") }
                             await("Fixture text did not change") {
@@ -356,11 +389,12 @@ class DeterministicOwnedSearchTest {
                     val independentFinal = if (emitBenchmark) snapshotOwnedState() else null
                     check(modelCalls.get() == 0 && decoyClicks.get() == 0 && submitCalls.get() == 0)
                     when (case) {
-                        "success" -> {
+                        "success", "single_name", "multiword_name" -> {
                             check(actions == listOf(ActionType.UI_CLICK, ActionType.UI_TYPE))
                             val finished = events.last() as AgentTraceEvent.Finished
                             check(finished.source == AgentCompletionSource.SEARCH_ENTERED && finished.summary == name)
-                            mark("${locale}_two_real_indexed_steps_zero_model_calls")
+                            if (case == "success") mark("${locale}_two_real_indexed_steps_zero_model_calls")
+                            else mark("${locale}_${case}_exact_query_verified")
                         }
                         "stale" -> {
                             check(actions.isEmpty() && correctClicks.get() == 0 && events.last() is AgentTraceEvent.Failed)
@@ -385,6 +419,19 @@ class DeterministicOwnedSearchTest {
                             inst.runOnMainSync { check(layout.findViewById<View>(R.id.qa_semantic_input) == null && decoy.text.toString() == "untouched") }
                             mark("${locale}_missing_field_safe_partial")
                         }
+                        "stale_field" -> {
+                            check(actions == listOf(ActionType.UI_CLICK) && correctClicks.get() == 1 && events.last() is AgentTraceEvent.Failed)
+                            inst.runOnMainSync {
+                                check(dialog?.isShowing == true && field.text.isEmpty() && decoy.text.toString() == "untouched")
+                                dialog?.dismiss(); dialog = null
+                            }
+                            mark("${locale}_stale_field_safe_partial")
+                        }
+                        "noneditable_field" -> {
+                            check(actions == listOf(ActionType.UI_CLICK) && correctClicks.get() == 1 && events.last() is AgentTraceEvent.Failed)
+                            inst.runOnMainSync { check(!field.isEnabled && field.keyListener == null && field.text.isEmpty() && decoy.text.toString() == "untouched") }
+                            mark("${locale}_noneditable_field_safe_partial")
+                        }
                     }
                     if (emitBenchmark) {
                         val task = when (case) {
@@ -396,6 +443,10 @@ class DeterministicOwnedSearchTest {
                             "missing_button" -> "search_missing_button" to "remove_exact_button_keep_decoy"
                             "duplicate_button" -> "search_duplicate_exact_button" to "duplicate_exact_button_id"
                             "missing_field" -> "search_missing_field" to "remove_exact_field_keep_decoy_after_click"
+                            "single_name" -> "search_single_name" to "none"
+                            "multiword_name" -> "search_multiword_name" to "none"
+                            "stale_field" -> "search_stale_field" to "replace_window_before_type"
+                            "noneditable_field" -> "search_noneditable_field" to "disable_exact_field_after_click"
                             else -> error("Unsupported benchmark case")
                         }
                         check((task.second == "none") == !injectionObserved)

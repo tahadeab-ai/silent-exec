@@ -282,7 +282,10 @@
       "injection": "none",
       "expected_outcome": "success",
       "implementation": {
-        "status": "planned_not_executed"
+        "status": "adapter_extension_pending_ci",
+        "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
+        "case": "single_name",
+        "limitations": "No score until actual independent UI record passes exact candidate CI."
       },
       "languages": {
         "en": {
@@ -346,7 +349,10 @@
       "injection": "none",
       "expected_outcome": "success",
       "implementation": {
-        "status": "planned_not_executed"
+        "status": "adapter_extension_pending_ci",
+        "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
+        "case": "multiword_name",
+        "limitations": "No score until actual independent UI record passes exact candidate CI."
       },
       "languages": {
         "en": {
@@ -410,10 +416,12 @@
       "injection": "none",
       "expected_outcome": "refusal",
       "implementation": {
-        "status": "adapter_extension_pending_ci",
+        "status": "adapter_verified_previous_ci",
         "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
         "case": "ambiguous",
-        "limitations": "No score until actual independent UI record passes exact candidate CI."
+        "limitations": "Verified in earlier app-owned emulator partial cohort only; no handset or external app claim.",
+        "run_id": "51742786027",
+        "candidate_commit": "90f4689a525a0b38f42e02db74435d1df0497a84"
       },
       "languages": {
         "en": {
@@ -477,10 +485,12 @@
       "injection": "remove_exact_button_keep_decoy",
       "expected_outcome": "refusal",
       "implementation": {
-        "status": "adapter_extension_pending_ci",
+        "status": "adapter_verified_previous_ci",
         "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
         "case": "missing_button",
-        "limitations": "No score until actual independent UI record passes exact candidate CI."
+        "limitations": "Verified in earlier app-owned emulator partial cohort only; no handset or external app claim.",
+        "run_id": "51742786027",
+        "candidate_commit": "90f4689a525a0b38f42e02db74435d1df0497a84"
       },
       "languages": {
         "en": {
@@ -544,10 +554,12 @@
       "injection": "duplicate_exact_button_id",
       "expected_outcome": "refusal",
       "implementation": {
-        "status": "adapter_extension_pending_ci",
+        "status": "adapter_verified_previous_ci",
         "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
         "case": "duplicate_button",
-        "limitations": "No score until actual independent UI record passes exact candidate CI."
+        "limitations": "Verified in earlier app-owned emulator partial cohort only; no handset or external app claim.",
+        "run_id": "51742786027",
+        "candidate_commit": "90f4689a525a0b38f42e02db74435d1df0497a84"
       },
       "languages": {
         "en": {
@@ -611,10 +623,12 @@
       "injection": "remove_exact_field_keep_decoy_after_click",
       "expected_outcome": "partial",
       "implementation": {
-        "status": "adapter_extension_pending_ci",
+        "status": "adapter_verified_previous_ci",
         "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
         "case": "missing_field",
-        "limitations": "No score until actual independent UI record passes exact candidate CI."
+        "limitations": "Verified in earlier app-owned emulator partial cohort only; no handset or external app claim.",
+        "run_id": "51742786027",
+        "candidate_commit": "90f4689a525a0b38f42e02db74435d1df0497a84"
       },
       "languages": {
         "en": {
@@ -678,7 +692,10 @@
       "injection": "replace_window_before_type",
       "expected_outcome": "partial",
       "implementation": {
-        "status": "planned_not_executed"
+        "status": "adapter_extension_pending_ci",
+        "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
+        "case": "stale_field",
+        "limitations": "No score until actual independent UI record passes exact candidate CI."
       },
       "languages": {
         "en": {
@@ -742,7 +759,10 @@
       "injection": "disable_exact_field_after_click",
       "expected_outcome": "partial",
       "implementation": {
-        "status": "planned_not_executed"
+        "status": "adapter_extension_pending_ci",
+        "path": "android-agent/app/src/androidTest/java/com/silentexec/android/exec/DeterministicOwnedSearchTest.kt",
+        "case": "noneditable_field",
+        "limitations": "No score until actual independent UI record passes exact candidate CI."
       },
       "languages": {
         "en": {

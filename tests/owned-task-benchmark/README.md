@@ -54,8 +54,16 @@ The expansion adds four paired cases: ambiguous literal name (no injected
 failure), exact search button absent, duplicate exact button, and removal of
 the verified search field while retaining the decoy after the click. The
 actual active tree must independently expose each structural injection before
-it is recorded. The workflow now requires 16 distinct records and expected
-state matches, exact source/candidate/run identity and a manifest SHA-256.
-Eight cases remain missing. The expansion is pending CI; the earlier eight
-records remain a separate verified run. Neither is a full benchmark or
-handset performance claim.
+it is recorded. The sixteen-record workflow required expected state matches,
+exact source/candidate/run identity and a manifest SHA-256. It passed on run
+51742786027 (90f4689), leaving
+eight cases missing; both earlier runs remain separate evidence. The next
+opt-in extension adds real single and multiword literal names, an active-window
+replacement after verified click but before typing, and a visible disabled
+noneditable exact field while the editable decoy remains. The disabled field
+has an app-owned accessibility description so the actual compressor retains
+it; the query remains empty. The existing golden criteria are unchanged.
+The next workflow requires 24 actual records with all expected-state matches,
+not a claim that all are successful tasks. This extension is pending CI;
+until that succeeds, historic evidence is only the sixteen-record partial
+cohort. No external-app or handset performance claim.

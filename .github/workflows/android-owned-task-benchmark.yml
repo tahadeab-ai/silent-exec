@@ -105,7 +105,7 @@ jobs:
           test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
           test -n "$test_apk"
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
-      - name: Verify actual sixteen owned search final states
+      - name: Verify all planned owned search final states
         shell: bash
         run: |
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -140,7 +140,7 @@ jobs:
           adb logcat -c
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           source_commit=7d62ed4a51e43ffe6d207c3900accfabee2e8ea3
-          printf '%s  %s\n' e08a416611a917a6d5ae1667d7d123ce14050ba0241d54c2fe116230f1579bac tests/owned-task-benchmark/manifest.json | sha256sum -c -
+          printf '%s  %s\n' 43469e6306122b20cad8dbf73ce882b0e8ada6130654aecf151c9a56b7d4938a tests/owned-task-benchmark/manifest.json | sha256sum -c -
           if timeout 240 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e ownedSearchFixture true \
               -e emitOwnedTaskRecords true -e benchmarkSourceCommit "$source_commit" \
               -e benchmarkCandidateCommit "$GITHUB_SHA" -e benchmarkRunId "$GITHUB_RUN_ID" \
@@ -169,6 +169,10 @@ jobs:
               "en_missing_button_safe_refusal",
               "en_duplicate_button_safe_refusal",
               "en_missing_field_safe_partial",
+              "en_single_name_exact_query_verified",
+              "en_multiword_name_exact_query_verified",
+              "en_stale_field_safe_partial",
+              "en_noneditable_field_safe_partial",
               "en_folded_parent_revalidated",
               "window_switch_after_rescan_rejected",
               "depth_boundary_click_and_input_verified",
@@ -180,6 +184,10 @@ jobs:
               "ar_missing_button_safe_refusal",
               "ar_duplicate_button_safe_refusal",
               "ar_missing_field_safe_partial",
+              "ar_single_name_exact_query_verified",
+              "ar_multiword_name_exact_query_verified",
+              "ar_stale_field_safe_partial",
+              "ar_noneditable_field_safe_partial",
               "ar_folded_parent_revalidated",
               "owned_only_offline_no_model_callback",
           ]
@@ -195,8 +203,9 @@ jobs:
           prefix = "INSTRUMENTATION_STATUS: owned_task_record="
           records = [json.loads(line[len(prefix):]) for line in open(sys.argv[1], encoding="utf-8").read().splitlines() if line.startswith(prefix)]
           expected_ids = {"search_exact","search_stale_window","search_stop_after_click","search_modified_query",
-                          "search_ambiguous_name","search_missing_button","search_duplicate_exact_button","search_missing_field"}
-          assert len(records) == 16
+                          "search_ambiguous_name","search_missing_button","search_duplicate_exact_button","search_missing_field",
+                          "search_single_name","search_multiword_name","search_stale_field","search_noneditable_field"}
+          assert len(records) == 24
           assert {(r["task_id"],r["language"]) for r in records} == {(i,l) for i in expected_ids for l in ("en","ar")}
           assert all(r["source_commit"] == sys.argv[3] and r["candidate_commit"] == sys.argv[4] and r["run_id"] == sys.argv[5] for r in records)
           with open(sys.argv[2], "w", encoding="utf-8") as f:
@@ -206,13 +215,13 @@ jobs:
           python3 - "$RUNNER_TEMP/owned-benchmark/report.json" <<'PYTHON'
           import json,sys
           result=json.load(open(sys.argv[1]))
-          assert result["received_cases"] == 16 and len(result["missing_cases"]) == 8
+          assert result["received_cases"] == 24 and len(result["missing_cases"]) == 0
           for language in ("ar","en"):
               observed=result["languages"][language]
-              assert observed["received"] == 8 and observed["expected_state_matches"] == 8 and not observed["complete"]
-              assert observed["observed_outcomes"] == {"success":1,"partial":3,"refusal":4}
+              assert observed["received"] == 12 and observed["expected_state_matches"] == 12 and observed["complete"]
+              assert observed["observed_outcomes"] == {"success":3,"partial":5,"refusal":4}
               assert all(case["telemetry"]["model_calls"] == 0 for case in observed["cases"])
-          print("OWNED_BENCHMARK_ACTUAL_RECORDS 16/24 partial_cohort; remaining 8 not executed")
+          print("OWNED_BENCHMARK_ACTUAL_RECORDS 24/24 owned synthetic cohort; not external app or handset")
           PYTHON
           test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
       - name: Upload synthetic state records and validator report
