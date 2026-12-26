@@ -2,6 +2,9 @@ package com.silentexec.android.ui
 
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
@@ -172,5 +175,107 @@ class UnreadableHistoryRecoveryTest {
         assertEquals("draft", state.composerText)
         assertFalse(state.historyRecoveryAvailable)
         assertFalse(state.historyRecoveredFresh)
+    }
+
+    @Test fun readBudgetIsSeparateFromStreamingRecoveryOfPreviouslyValidHistory() {
+        // Inject a small read budget to exercise the same branch without a
+        // 64 MiB allocation. The payload crosses multiple 64 KiB copy buffers.
+        val saved = ChatSession(id = "large", updatedAtMs = 1L, messages = listOf(
+            ChatMessage(id = "synthetic", role = ChatRole.USER, timestampMs = 2L, content = "valid text ".repeat(15_000))))
+        val encoded = Json.encodeToString(listOf(saved))
+        val bytes = encoded.toByteArray(Charsets.UTF_8)
+        assertTrue(bytes.size > 2 * 64 * 1024)
+        val source = file().apply { writeBytes(bytes) }
+        assertEquals(listOf(saved), Json.decodeFromString<List<ChatSession>>(
+            requireNotNull(HistoryPreservation.readCommitted(source))))
+        try {
+            HistoryPreservation.readCommitted(source, maxReadBytes = 1024)
+            fail("History beyond the read budget was accepted")
+        } catch (_: IllegalStateException) { }
+        assertArrayEquals(bytes, source.readBytes())
+        val required = HistoryPreservation.requiredRecoverySpace(listOf(bytes.size.toLong()))
+        val destinations = mutableListOf<File>()
+        var reset = false
+        val preserved = HistoryPreservation.preserveThenReset(source, recovery(), {},
+            usableBytes = { checked -> destinations.add(checked); required + 4096 }) {
+            assertArrayEquals(bytes, source.readBytes())
+            assertArrayEquals(bytes, File(recovery().listFiles()!!.single(), source.name).readBytes())
+            source.writeText("[]")
+            reset = true
+        }
+        assertTrue(reset)
+        assertEquals(listOf(temporary.root, recovery(), preserved), destinations)
+        assertArrayEquals(bytes, File(preserved, source.name).readBytes())
+        assertEquals("[]", HistoryPreservation.readCommitted(source))
+    }
+
+    @Test fun aggregateSpaceUsesActualSizesPlusReserveWithoutReadCapOrOverflow() {
+        val reserve = HistoryPreservation.RECOVERY_RESERVE_BYTES
+        val large = 64L * 1024 * 1024 + 1
+        assertEquals(large * 2 + reserve, HistoryPreservation.requiredRecoverySpace(listOf(large, large)))
+        assertEquals(Long.MAX_VALUE, HistoryPreservation.requiredRecoverySpace(listOf(Long.MAX_VALUE - reserve)))
+        try {
+            HistoryPreservation.requiredRecoverySpace(listOf(Long.MAX_VALUE - reserve, 1L))
+            fail("Overflowing aggregate was accepted")
+        } catch (_: IllegalStateException) { }
+        try {
+            HistoryPreservation.requiredRecoverySpace(listOf(-1L))
+            fail("Negative size was accepted")
+        } catch (_: IllegalStateException) { }
+        try {
+            HistoryPreservation.requiredRecoverySpace(listOf(1L, 1L, 1L, 1L))
+            fail("Unexpected fourth active component was accepted")
+        } catch (_: IllegalArgumentException) { }
+    }
+
+    @Test fun insufficientOrUncertainPrivateStorageNeverResetsAndNeverCopies() {
+        val original = components()
+        val required = HistoryPreservation.requiredRecoverySpace(original.values.map { it.size.toLong() })
+        var reset = false
+        for (available in listOf(0L, required - 1)) {
+            try {
+                HistoryPreservation.preserveThenReset(file(), recovery(), {}, usableBytes = { available }) { reset = true }
+                fail("Short or unavailable storage was accepted")
+            } catch (_: IllegalStateException) { }
+            assertFalse(reset)
+            assertFalse(recovery().exists())
+            original.forEach { (path, bytes) -> assertArrayEquals(bytes, path.readBytes()) }
+        }
+        // Even when the parent had room, the actual private root is checked
+        // again after directory creation with no source changes on failure.
+        try {
+            HistoryPreservation.preserveThenReset(file(), recovery(), {},
+                usableBytes = { if (it == temporary.root) required + 4096 else 0L }) { reset = true }
+            fail("Unavailable destination space was accepted")
+        } catch (_: IllegalStateException) { }
+        assertFalse(reset)
+        assertTrue(recovery().isDirectory && recovery().listFiles()!!.isEmpty())
+        original.forEach { (path, bytes) -> assertArrayEquals(bytes, path.readBytes()) }
+    }
+
+    @Test fun symlinkDestinationAndFifthPreservationAreRejectedWithoutDeletion() {
+        val original = components()
+        val other = temporary.newFolder("other")
+        Files.createSymbolicLink(recovery().toPath(), other.toPath())
+        var reset = false
+        try {
+            HistoryPreservation.preserveThenReset(file(), recovery(), {}, usableBytes = { Long.MAX_VALUE }) { reset = true }
+            fail("Symlink recovery root was accepted")
+        } catch (_: IllegalStateException) { }
+        assertFalse(reset)
+        assertTrue(other.listFiles()!!.isEmpty())
+        assertTrue(Files.isSymbolicLink(recovery().toPath()))
+        Files.delete(recovery().toPath()) // synthetic link owned by this test, not production cleanup
+        val preserved = List(4) { HistoryPreservation.preserve(file(), recovery(), {}, usableBytes = { Long.MAX_VALUE }) }
+        try {
+            HistoryPreservation.preserveThenReset(file(), recovery(), {}, usableBytes = { Long.MAX_VALUE }) { reset = true }
+            fail("Fifth recovery directory was accepted")
+        } catch (_: IllegalStateException) { }
+        assertFalse(reset)
+        assertEquals(preserved.toSet(), recovery().listFiles()!!.toSet())
+        for (directory in preserved) original.forEach { (path, bytes) ->
+            assertArrayEquals(bytes, File(directory, path.name).readBytes())
+        }
+        original.forEach { (path, bytes) -> assertArrayEquals(bytes, path.readBytes()) }
     }
 }

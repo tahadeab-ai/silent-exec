@@ -43,6 +43,10 @@ object TaskStateStore {
     private const val KEY_QUARANTINE_SLOT = "unreadable_task_quarantine_slot_v1"
     private const val KEY_QUARANTINE_HASH = "unreadable_task_quarantine_sha256_v1"
     private const val MAX_QUARANTINE_CHARS = 65_536
+    // A separate encoded UTF-16 code-unit budget for decoding and saving.
+    // Keep the smaller quarantine-copy limit unchanged. A maximum-length
+    // goal can appear twice in JSON and escaped code units take six chars.
+    internal const val MAX_CHECKPOINT_ENCODED_CHARS = 2 * 1024 * 1024
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -238,7 +242,7 @@ object TaskStateStore {
     /** Only an acknowledged save is allowed to authorize the next step. */
     @Synchronized
     fun save(context: Context?, state: PersistedTaskState): Boolean {
-        val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return false
+        val encoded = encode(state) ?: return false
         if (context == null) {
             inMemoryFallback = encoded
             return true
@@ -272,7 +276,7 @@ object TaskStateStore {
         if (unreadableSlots(entries).isNotEmpty()) return EmptyTaskSaveResult.UNREADABLE
         if (entries.containsKey(KEY_ACTIVE_TASK) || entries.containsKey(KEY_LOCAL_TASK_V1))
             return EmptyTaskSaveResult.OCCUPIED
-        val encoded = json.encodeToString(state)
+        val encoded = encode(state) ?: return EmptyTaskSaveResult.UNCERTAIN
         if (saveEncoded(prefs, state.modelFree, encoded, commitSave)) EmptyTaskSaveResult.SAVED
         else EmptyTaskSaveResult.UNCERTAIN
     }.getOrDefault(EmptyTaskSaveResult.UNCERTAIN)
@@ -300,7 +304,7 @@ object TaskStateStore {
         state: PersistedTaskState,
         commitSave: (SharedPreferences.Editor) -> Boolean = { it.commit() }
     ): Boolean {
-        val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return false
+        val encoded = encode(state) ?: return false
         return saveEncoded(prefs, state.modelFree, encoded, commitSave)
     }
 
@@ -309,6 +313,9 @@ object TaskStateStore {
         prefs: SharedPreferences, modelFree: Boolean, encoded: String,
         commitSave: (SharedPreferences.Editor) -> Boolean
     ): Boolean {
+        // Reject before reading old slots, issuing an editor, or changing any
+        // cleanup/persistence fence. The earlier acknowledged raw stays intact.
+        if (encoded.length > MAX_CHECKPOINT_ENCODED_CHARS) return false
         val slot = if (modelFree) KEY_LOCAL_TASK_V1 else KEY_ACTIVE_TASK
         val other = if (modelFree) KEY_ACTIVE_TASK else KEY_LOCAL_TASK_V1
         val rawEntries = runCatching { prefs.all }.getOrNull() ?: return false
@@ -357,8 +364,13 @@ object TaskStateStore {
         return false
     }
 
+    private fun encode(state: PersistedTaskState): String? =
+        runCatching { json.encodeToString(state) }.getOrNull()
+            ?.takeIf { it.length <= MAX_CHECKPOINT_ENCODED_CHARS }
+
     private fun decode(raw: String?): PersistedTaskState? =
-        raw?.let { runCatching { json.decodeFromString<PersistedTaskState>(it) }.getOrNull() }
+        raw?.takeIf { it.length <= MAX_CHECKPOINT_ENCODED_CHARS }
+            ?.let { runCatching { json.decodeFromString<PersistedTaskState>(it) }.getOrNull() }
 
     @Synchronized
     fun load(context: Context?): PersistedTaskState? {

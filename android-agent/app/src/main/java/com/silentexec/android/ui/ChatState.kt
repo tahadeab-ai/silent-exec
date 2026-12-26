@@ -343,8 +343,8 @@ class ChatUiState {
         historyClearFailed -> if (isArabic) "تعذّر تأكيد مسح السجل. احتُفظ بالمحادثات المعروضة. اضغط مسح الكل لإعادة المحاولة." else "History deletion could not be verified. Displayed conversations were retained. Use Clear all to retry."
         historyRecoveryPending -> if (isArabic) "جارٍ حفظ نسخة خاصة من السجل والتحقق منها…" else "Preserving and verifying private history…"
         historyLoadPending -> chatHistoryLoadingLabel(isArabic)
-        historyRecoveryFailed -> if (isArabic) "تعذّر تأكيد الاسترداد الآمن. لا يمكن الكتابة بعد. أعد محاولة التحميل أو الحفظ الخاص." else "Safe history recovery could not be confirmed. Writing is still blocked. Retry loading or preserving the history."
-        historyLoadFailed -> if (isArabic) "تعذّر تحميل سجل المحادثات. أعد المحاولة أو احفظ السجل غير المقروء قبل بدء محادثة جديدة." else "Chat history could not be loaded. Retry or preserve the unreadable history before starting fresh."
+        historyRecoveryFailed -> if (isArabic) "تعذّر تأكيد الاسترداد الآمن. السجل الأصلي باقٍ أو محفوظ في نسخة خاصة متحققة. الكتابة متوقفة. تحقّق من مساحة التطبيق وأعد المحاولة." else "Safe history recovery could not be confirmed. Original history remains in place or in a verified private copy. Writing is blocked. Check available app storage and retry."
+        historyLoadFailed -> if (isArabic) "تعذّر تحميل سجل المحادثات؛ قد يكون أكبر من حدّ القراءة الآمن. أعد المحاولة أو احفظه في مساحة خاصة كافية قبل بدء سجل جديد." else "Chat history could not be loaded; it may exceed the safe read limit. Retry or preserve it in sufficient private storage before starting fresh."
         else -> chatHistoryLoadingLabel(isArabic)
     }
     private var historyRestorePrepared = false

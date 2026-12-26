@@ -2088,8 +2088,8 @@ class MainActivity : AppCompatActivity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle(if (ar) "بدء سجل جديد مع حفظ السجل السابق؟" else "Start fresh and preserve unreadable history?")
             .setMessage(if (ar)
-                "سنحاول القراءة أولاً. إن تعذرت، سنحفظ الملفات الأصلية في مساحة خاصة بالتطبيق ونتحقق منها قبل بدء سجل جديد. لن يُحذف السجل غير المقروء دون نسخة محفوظة. لا تُصدَّر النسخة تلقائياً، ويؤدي حذف التطبيق إلى فقدها. تبقى مسودتك."
-                else "We will retry reading first. If it is still unreadable, we will preserve and verify the original files in private app storage before starting fresh. The copy is not automatically exported and uninstalling removes it. Your draft stays.")
+                "سنحاول القراءة أولاً. إن تعذرت أو كان السجل كبيراً جداً، يلزم وجود مساحة كافية بالتطبيق لحفظ الملفات الأصلية والتحقق منها قبل بدء سجل جديد. لن يُتلف السجل دون نسخة محفوظة متحققة. لا تُصدَّر تلقائياً، ويؤدي حذف التطبيق إلى فقدها. تبقى مسودتك."
+                else "We will retry reading first. If history is still unreadable or too large to load, enough private app storage is required to copy and verify the original files before starting fresh. No original bytes are discarded without a verified copy. The copy is not automatically exported and uninstalling removes it. Your draft stays.")
             .setNegativeButton(if (ar) "إلغاء" else "Cancel", null)
             .setPositiveButton(if (ar) "حفظ السجل وبدء جديد" else "Preserve and start fresh") { _, _ ->
                 if (ownsHistoryRecovery() && !uiState.isRunning && !chatState.isStreaming && !chatState.isModelLoading) {

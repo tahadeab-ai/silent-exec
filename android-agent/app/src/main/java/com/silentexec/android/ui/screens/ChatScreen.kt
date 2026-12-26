@@ -1343,8 +1343,8 @@ internal fun UnreadableCheckpointControls(
                         if (ar) "لم تُستبدل النقطة. راجع آثار المهمة السابقة، ثم اختر استردادها أو ابحث يدويًا في يوتيوب."
                         else "It has not been replaced. Review prior effects, then choose recovery or search manually in YouTube."
                     UnreadableTaskKind.PRESERVE_ONLY ->
-                        if (ar) "لا يمكن عزل البيانات هنا بأمان؛ ستبقى محفوظة. ابحث يدويًا في يوتيوب ولا تمسح بيانات التطبيق."
-                        else "This data cannot safely be isolated here; it remains preserved. Search manually in YouTube; do not clear app data."
+                        if (ar) "قد تكون نقطة المهمة كبيرة جدًا أو غير مدعومة للعزل الآمن هنا؛ ستبقى محفوظة. ابحث يدويًا في يوتيوب ولا تمسح بيانات التطبيق."
+                        else "This saved checkpoint may be too large or unsupported for safe isolation here; it remains preserved. Search manually in YouTube; do not clear app data."
                     UnreadableTaskKind.UNCERTAIN ->
                         if (ar) "لم تُؤكّد حالة التخزين. أعد فتح التطبيق للتحقق؛ لا استئناف تلقائي. يمكنك البحث يدويًا في يوتيوب."
                         else "Storage state is unconfirmed. Restart the app to recheck; no automatic replay. Search manually in YouTube."
