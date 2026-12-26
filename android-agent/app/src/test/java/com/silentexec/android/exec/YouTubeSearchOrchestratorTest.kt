@@ -28,7 +28,8 @@ class YouTubeSearchOrchestratorTest {
             customDecider = { error("The model must not be called") },
             fastLaunchForeground = { YouTubeSearchHarness.PACKAGE },
             phaseObserver = { phases.add(it) },
-            youtubeSearchIntent = { cmd, _ ->
+            youtubeSearchIntent = { cmd, _, admit ->
+                assertTrue(admit())
                 calls++
                 assertEquals(ActionType.OPEN_ANDROID_APP, cmd.action)
                 assertEquals(YouTubeSearchHarness.PACKAGE, cmd.target)
@@ -54,7 +55,7 @@ class YouTubeSearchOrchestratorTest {
             observer = ScreenObserver { ScreenObservation("fixture.host", emptyList(), "window-${++observations}") },
             customDecider = { error("The model must not be called") },
             phaseObserver = { phases.add(it) },
-            youtubeSearchIntent = { _, _ -> error("Stale window dispatched") })
+            youtubeSearchIntent = { _, _, _ -> error("Stale window dispatched") })
         agent.run(goal) { event ->
             events.add(event)
             if (event is AgentTraceEvent.ConfirmRequired) event.respond(true)
@@ -71,7 +72,7 @@ class YouTubeSearchOrchestratorTest {
         val agent = AgentOrchestrator(settings = settings(),
             observer = ScreenObserver { ScreenObservation("fixture.host", emptyList()) },
             customDecider = { error("The model must not be called") },
-            youtubeSearchIntent = { _, _ -> calls++; false })
+            youtubeSearchIntent = { _, _, _ -> calls++; false })
         agent.run(goal) { event ->
             events.add(event)
             if (event is AgentTraceEvent.ConfirmRequired) event.respond(true)
@@ -92,7 +93,7 @@ class YouTubeSearchOrchestratorTest {
             },
             customDecider = { error("The model must not be called") },
             phaseObserver = { phases.add(it) },
-            youtubeSearchIntent = { _, _ -> error("Cancelled search dispatched") })
+            youtubeSearchIntent = { _, _, _ -> error("Cancelled search dispatched") })
         agent.run(goal) { event ->
             events.add(event)
             if (event is AgentTraceEvent.ConfirmRequired) event.respond(true)
@@ -101,4 +102,90 @@ class YouTubeSearchOrchestratorTest {
         assertEquals(listOf(AgentPhase.OBSERVING, AgentPhase.APPROVAL, AgentPhase.OBSERVING), phases)
     }
 
+    @Test fun stopDuringDispatchPhaseNeverInvokesAdapter() {
+        var calls = 0
+        val events = mutableListOf<AgentTraceEvent>()
+        val phases = mutableListOf<AgentPhase>()
+        lateinit var agent: AgentOrchestrator
+        agent = AgentOrchestrator(settings = settings(),
+            observer = ScreenObserver { ScreenObservation("fixture.host", emptyList()) },
+            customDecider = { error("The model must not be called") },
+            phaseObserver = { phase -> phases.add(phase); if (phase == AgentPhase.DISPATCH) agent.cancel() },
+            youtubeSearchIntent = { _, _, _ -> calls++; true })
+        agent.run(goal) { event ->
+            events.add(event)
+            if (event is AgentTraceEvent.ConfirmRequired) event.respond(true)
+        }
+        assertEquals(0, calls)
+        assertEquals(AgentTraceEvent.Cancelled, events.last())
+        assertTrue(AgentPhase.DISPATCH in phases)
+        assertFalse(AgentPhase.VERIFYING in phases)
+        assertFalse(agent.mayHaveDispatchedYouTubeSearch())
+    }
+
+    @Test fun stopDuringAdapterResolutionRejectsHandoffAndNeverRetries() {
+        var calls = 0
+        val events = mutableListOf<AgentTraceEvent>()
+        lateinit var agent: AgentOrchestrator
+        agent = AgentOrchestrator(settings = settings(),
+            observer = ScreenObserver { ScreenObservation("fixture.host", emptyList()) },
+            customDecider = { error("The model must not be called") },
+            youtubeSearchIntent = { _, _, admit ->
+                calls++
+                agent.cancel()
+                assertFalse(admit())
+                false
+            })
+        agent.run(goal) { events.add(it) }
+        assertEquals(1, calls)
+        assertEquals(AgentTraceEvent.Cancelled, events.last())
+        assertFalse(agent.mayHaveDispatchedYouTubeSearch())
+    }
+
+    @Test fun stopAfterHandoffReportsUnverifiedRatherThanNoDispatch() {
+        val events = mutableListOf<AgentTraceEvent>()
+        lateinit var agent: AgentOrchestrator
+        agent = AgentOrchestrator(settings = settings(),
+            observer = ScreenObserver { ScreenObservation("fixture.host", emptyList()) },
+            customDecider = { error("The model must not be called") },
+            youtubeSearchIntent = { _, _, admit ->
+                assertFalse(agent.mayHaveDispatchedYouTubeSearch())
+                assertTrue(admit())
+                agent.cancel()
+                assertTrue(agent.mayHaveDispatchedYouTubeSearch())
+                true
+            })
+        agent.run(goal) { events.add(it) }
+        assertTrue((events.last() as AgentTraceEvent.Failed).message.contains("Search dispatched"))
+        assertTrue(events.none { it is AgentTraceEvent.Finished })
+    }
+    @Test fun stopAfterHandoffWithoutAcknowledgementIsUncertain() {
+        val events = mutableListOf<AgentTraceEvent>()
+        lateinit var agent: AgentOrchestrator
+        agent = AgentOrchestrator(settings = settings(),
+            observer = ScreenObserver { ScreenObservation("fixture.host", emptyList()) },
+            customDecider = { error("The model must not be called") },
+            youtubeSearchIntent = { _, _, admit ->
+                assertFalse(agent.mayHaveDispatchedYouTubeSearch())
+                assertTrue(admit())
+                agent.cancel()
+                assertTrue(agent.mayHaveDispatchedYouTubeSearch())
+                false
+            })
+        agent.run(goal) { events.add(it) }
+        assertTrue((events.last() as AgentTraceEvent.Failed).message.contains("dispatch is uncertain"))
+        assertTrue(events.none { it == AgentTraceEvent.Cancelled })
+    }
+    @Test fun driftDuringResolutionRejectsFinalHandoff() {
+        var observations = 0
+        val events = mutableListOf<AgentTraceEvent>()
+        val agent = AgentOrchestrator(settings = settings(),
+            observer = ScreenObserver { ScreenObservation("fixture.host", emptyList(),
+                if (++observations >= 3) "new-window" else "old-window") },
+            customDecider = { error("The model must not be called") },
+            youtubeSearchIntent = { _, _, admit -> assertFalse(admit()); false })
+        agent.run(goal) { events.add(it) }
+        assertEquals(3, observations)
+        assertTrue((events.last() as AgentTraceEvent.Failed).message.contains("no search was dispatched"))
+    }
 }

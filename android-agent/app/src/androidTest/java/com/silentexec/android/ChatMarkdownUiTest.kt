@@ -537,6 +537,52 @@ class ChatMarkdownUiTest {
     }
 
     @Test
+    fun oneShotRecoveryOnlyOffersDismissInBothLanguages() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val arabic = mutableStateOf(false)
+        val dismissals = java.util.concurrent.atomic.AtomicInteger(0)
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                        androidx.compose.foundation.layout.Row {
+                            com.silentexec.android.ui.screens.InterruptedTaskControls(
+                                arabic.value, { error("One-shot task must never resume") },
+                                { dismissals.incrementAndGet() }, reviewOnly = true
+                            )
+                        }
+                    }
+                }
+            }
+            listOf("Dismiss checkpoint", "حذف النقطة").forEachIndexed { index, label ->
+                inst.runOnMainSync { arabic.value = index == 1 }
+                val action = awaitTextButton(inst, context.packageName, label)
+                val root = inst.uiAutomation.rootInActiveWindow
+                    ?: throw AssertionError("No active recovery controls")
+                assertEquals(context.packageName, root.packageName?.toString())
+                val nodes = ArrayDeque<AccessibilityNodeInfo>()
+                nodes.add(root)
+                while (nodes.isNotEmpty()) {
+                    val node = nodes.removeFirst()
+                    if (node.isVisibleToUser && node.packageName?.toString() == context.packageName) {
+                        val forbidden = setOf("Resume", "استئناف")
+                        assertTrue("Unexpected Resume semantics", node.text?.toString() !in forbidden &&
+                            node.contentDescription?.toString() !in forbidden)
+                    }
+                    for (i in 0 until node.childCount) node.getChild(i)?.let(nodes::add)
+                }
+                tap(inst, action)
+                assertEquals(index + 1, dismissals.get())
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
     fun imageStarterOffersTextExtractionInBothLanguages() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext

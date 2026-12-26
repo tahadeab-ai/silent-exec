@@ -146,12 +146,16 @@ class AgentOrchestrator(
     private val deterministicSearchEnabled: Boolean = false,
     private val phaseObserver: (AgentPhase) -> Unit = {},
     // Fresh-only one-shot route. It never claims search results or allows replay.
-    private val youtubeSearchIntent: ((ActionCommand, Boolean) -> Boolean)? = null
+    private val youtubeSearchIntent: ((ActionCommand, Boolean, () -> Boolean) -> Boolean)? = null
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
     @Volatile
     private var isCancelled: Boolean = false
+
+    @Volatile private var youtubeHandoffAdmitted = false
+
+    internal fun mayHaveDispatchedYouTubeSearch(): Boolean = youtubeHandoffAdmitted
 
     private val checkpointLock = Any()
 
@@ -235,7 +239,7 @@ class AgentOrchestrator(
     /** One explicit app search dispatch, distinct from completion of the requested search. */
     private fun runYouTubeSearch(
         goal: String,
-        dispatch: (ActionCommand, Boolean) -> Boolean,
+        dispatch: (ActionCommand, Boolean, () -> Boolean) -> Boolean,
         onEvent: (AgentTraceEvent) -> Unit
     ) {
         fun enabled() = settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE &&
@@ -285,17 +289,50 @@ class AgentOrchestrator(
             SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = fresh.elements) == null &&
             decision !is SafetyDecision.Block &&
             (decision !is SafetyDecision.RequireConfirm || approval == StepApproval.APPROVED)
-        val outcome = if (!permitted) YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE else
+        var handoffClaimed = false
+        var handoffRejected = false
+        val attempt = if (!permitted) YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE else
             YouTubeSearchDispatch.run(goal, enabled(), false, object : YouTubeSearchDispatch.Driver {
-                override fun dispatchExactYouTube(query: String): Boolean {
-                    phaseObserver(AgentPhase.DISPATCH)
-                    return dispatch(cmd, approval == StepApproval.APPROVED)
-                }
+                override fun dispatchExactYouTube(query: String): Boolean =
+                    dispatch(cmd, approval == StepApproval.APPROVED) {
+                        // Last admission point, called by the adapter after resolution
+                        // immediately before startActivity. Stop and handoff compete
+                        // under the same lock; never hold it during the Android call.
+                        val dispatchWindow = if (!isCancelled && !Thread.currentThread().isInterrupted)
+                            observer.observe() else null
+                        val safeWindow = dispatchWindow != null &&
+                            dispatchWindow.packageName == fresh.packageName &&
+                            dispatchWindow.signatureHash == fresh.signatureHash &&
+                            dispatchWindow.hasSamePlanningTargets(fresh) &&
+                            SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = dispatchWindow.elements) == null
+                        synchronized(checkpointLock) {
+                            val current = safeWindow && !isCancelled && !Thread.currentThread().isInterrupted &&
+                                enabled() && !handoffClaimed &&
+                                (context?.let { pending.isSameCheckpoint(TaskStateStore.load(it)) } ?: true)
+                            if (current) {
+                                handoffClaimed = true
+                                youtubeHandoffAdmitted = true
+                            } else handoffRejected = true
+                            current
+                        }
+                    }
                 override fun observeForeground(): String? {
                     phaseObserver(AgentPhase.VERIFYING)
                     return YouTubeSearchHarness.PACKAGE.takeIf { awaitFastLaunchForeground(it) }
                 }
-            }) { isCancelled || Thread.currentThread().isInterrupted }
+            }, beforeDispatch = { phaseObserver(AgentPhase.DISPATCH) }) {
+                isCancelled || Thread.currentThread().isInterrupted
+            }
+        val outcome = when {
+            // Once logical admission wins, even a false adapter acknowledgement
+            // cannot prove that the external activity did not start.
+            handoffClaimed && (attempt == YouTubeSearchDispatch.Outcome.CANCELLED_BEFORE_DISPATCH ||
+                attempt == YouTubeSearchDispatch.Outcome.UNAVAILABLE) ->
+                YouTubeSearchDispatch.Outcome.DISPATCH_ATTEMPT_UNCERTAIN
+            handoffRejected && !handoffClaimed && attempt == YouTubeSearchDispatch.Outcome.UNAVAILABLE ->
+                YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE
+            else -> attempt
+        }
         // On process death this checkpoint remains model-free and is intentionally
         // rejected by fresh-only admission. Normal return retires only our exact record.
         val retired = context?.let { TaskStateStore.retireIfCurrent(it, pending) } ?: true
@@ -306,8 +343,8 @@ class AgentOrchestrator(
         }
         when (outcome) {
             YouTubeSearchDispatch.Outcome.CANCELLED_BEFORE_DISPATCH -> onEvent(AgentTraceEvent.Cancelled)
-            YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE -> fail("Screen or settings changed; no search was dispatched.",
-                "تغيّرت الشاشة أو الإعدادات؛ لم يُرسل البحث.")
+            YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE -> fail("Screen, settings or task checkpoint changed; no search was dispatched.",
+                "تغيّرت الشاشة أو الإعدادات أو نقطة المهمة؛ لم يُرسل البحث.")
             YouTubeSearchDispatch.Outcome.UNAVAILABLE -> fail("YouTube search intent unavailable. Search manually; no browser was opened.",
                 "أمر بحث يوتيوب غير متاح. ابحث يدوياً؛ لم يُفتح المتصفح.")
             YouTubeSearchDispatch.Outcome.DISPATCH_ATTEMPT_UNCERTAIN -> fail("Search dispatch is uncertain. Check YouTube before trying again.",

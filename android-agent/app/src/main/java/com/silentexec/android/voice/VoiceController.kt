@@ -25,6 +25,8 @@ enum class VoicePhase {
     SPEAKING
 }
 
+private data class VoiceError(val message: String, val recognitionLanguageSpecific: Boolean)
+
 class VoiceUiState {
     var isOverlayOpen by mutableStateOf(false)
     var phase by mutableStateOf(VoicePhase.IDLE)
@@ -33,10 +35,29 @@ class VoiceUiState {
     var autoSpeakEnabled by mutableStateOf(true)
     var speechRate by mutableStateOf(1.0f)
     var selectedVoiceName by mutableStateOf("")
-    var errorMessage by mutableStateOf<String?>(null)
+    private var voiceError by mutableStateOf<VoiceError?>(null)
+    var errorMessage: String?
+        get() = voiceError?.message
+        set(value) { voiceError = value?.let { VoiceError(it, false) } }
     internal var recognitionAvailability by mutableStateOf<LocalRecognitionAvailability?>(null)
     var requestedArabic by mutableStateOf<Boolean?>(null)
-    var languageUnavailable by mutableStateOf(false)
+        private set
+    val languageUnavailable: Boolean
+        get() = voiceError?.recognitionLanguageSpecific == true
+
+    internal fun recordRecognitionLanguageUnavailable(message: String) {
+        voiceError = VoiceError(message, true)
+    }
+
+    internal fun clearRecognitionLanguageError() {
+        if (languageUnavailable) voiceError = null
+    }
+
+    internal fun selectRecognitionLanguage(arabic: Boolean, preferArabic: Boolean) {
+        if (arabic == (requestedArabic ?: preferArabic)) return
+        requestedArabic = arabic
+        clearRecognitionLanguageError()
+    }
 }
 
 /**
@@ -78,10 +99,17 @@ class VoiceController(
         }
     }
 
+    /** Explicit language selection; discard any unfinished prior-language capture without starting another. */
+    fun selectRecognitionLanguage(arabic: Boolean, preferArabic: Boolean) {
+        if (arabic == (state.requestedArabic ?: preferArabic)) return
+        if (speechRecognizer != null) cancelListening()
+        state.selectRecognitionLanguage(arabic, preferArabic)
+    }
+
     fun startListening(preferArabic: Boolean) {
         stopSpeaking()
         cancelListening()
-        state.languageUnavailable = false
+        state.clearRecognitionLanguageError()
         if (!refreshRecognitionAvailability(preferArabic)) return
         state.errorMessage = null
         state.liveTranscript = ""
@@ -150,9 +178,9 @@ class VoiceController(
                 if (state.phase == VoicePhase.LISTENING) {
                     state.phase = VoicePhase.IDLE
                 }
-                state.languageUnavailable = error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                val languageUnavailable = error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
                     error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
-                state.errorMessage = when (error) {
+                val message = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH -> if (preferArabic) "لم يتم التعرف على كلام" else "No speech match"
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> if (preferArabic) "انتهى وقت الاستماع" else "Speech timeout"
                     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
@@ -160,6 +188,8 @@ class VoiceController(
                         else "This language is unavailable offline. Install its language pack or type."
                     else -> if (preferArabic) "خطأ في التعرف الصوتي المحلي ($error)" else "Local speech error ($error)"
                 }
+                if (languageUnavailable) state.recordRecognitionLanguageUnavailable(message)
+                else state.errorMessage = message
             }
 
             override fun onResults(results: Bundle?) {

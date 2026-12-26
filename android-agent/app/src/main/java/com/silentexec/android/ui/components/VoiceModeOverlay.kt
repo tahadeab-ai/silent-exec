@@ -290,10 +290,10 @@ fun VoiceModeOverlay(
 
                 if (state.phase == VoicePhase.IDLE) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TextButton(onClick = { state.requestedArabic = true }, enabled = !requestedArabic) {
+                        TextButton(onClick = { voiceController.selectRecognitionLanguage(true, isArabic) }, enabled = !requestedArabic) {
                             Text("العربية")
                         }
-                        TextButton(onClick = { state.requestedArabic = false }, enabled = requestedArabic) {
+                        TextButton(onClick = { voiceController.selectRecognitionLanguage(false, isArabic) }, enabled = requestedArabic) {
                             Text("English")
                         }
                     }

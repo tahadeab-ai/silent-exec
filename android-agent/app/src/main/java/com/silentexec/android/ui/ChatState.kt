@@ -188,7 +188,7 @@ class ChatUiState {
     val messages = mutableStateListOf<ChatMessage>()
     // History belongs to the retained VM. A new launcher starts a blank chat;
     // Android saved-instance restoration may reopen the exact prior selection.
-    internal var historyLoaded = false
+    internal var historyLoaded by mutableStateOf(false)
         private set
     private var historyRestorePrepared = false
     private var restoredHistoryId: String? = null
@@ -309,3 +309,6 @@ class ChatUiState {
         return sysTok + msgTok + attachTok
     }
 }
+
+internal fun chatHistoryLoadingLabel(isArabic: Boolean): String =
+    if (isArabic) "جارٍ تحميل سجل المحادثات. يمكنك كتابة مسودة الآن." else "Loading chat history. You can write a draft now."
