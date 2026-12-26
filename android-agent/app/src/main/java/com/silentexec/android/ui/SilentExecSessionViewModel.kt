@@ -56,6 +56,46 @@ class SilentExecSessionViewModel : ViewModel() {
     val chatState = ChatUiState()
     internal val pendingIncomingDraft = PendingIncomingDraft()
 
+    /** Retained load ownership prevents an old Activity callback from racing an explicit retry/reset. */
+    internal fun loadChatHistory(context: Context, retry: Boolean = false) {
+        if (!chatState.beginHistoryLoad(retry)) return
+        val app = context.applicationContext
+        val future = try { ChatHistoryStore.queueLoad(app) }
+            catch (_: Exception) { chatState.markHistoryLoadFailed(); return }
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { runCatching { future.get() } }
+            loaded.fold(
+                onSuccess = { publishLoadedHistory(app, it) },
+                onFailure = { chatState.markHistoryLoadFailed() }
+            )
+        }
+    }
+
+    internal fun preserveUnreadableHistoryAndStartFresh(context: Context) {
+        if (!chatState.beginHistoryRecovery()) return
+        val app = context.applicationContext
+        val future = try { ChatHistoryStore.queueRecovery(app) }
+            catch (_: Exception) { chatState.markHistoryRecoveryFailed(); return }
+        viewModelScope.launch {
+            val recovered = withContext(Dispatchers.IO) { runCatching { future.get() } }
+            recovered.fold(
+                onSuccess = {
+                    publishLoadedHistory(app, it.sessions)
+                    if (it.startedFresh) chatState.markHistoryRecoveredFresh()
+                },
+                onFailure = { chatState.markHistoryRecoveryFailed() }
+            )
+        }
+    }
+
+    private fun publishLoadedHistory(app: Context, history: List<ChatSession>) {
+        val previousChatId = chatState.activeSessionId
+        val pendingHistoryWrites = chatState.hydrateHistory(history,
+            allowRestore = !uiState.isRunning && uiState.traceItems.isEmpty())
+        if (previousChatId != chatState.activeSessionId) uiState.switchSession(chatState.activeSessionId)
+        if (pendingHistoryWrites) ChatHistoryStore.saver(app).schedule(chatState.sessions.toList())
+    }
+
     /** Retained across Activity recreation; the path-owned writer also survives VM retirement. */
     internal fun clearChatHistory(context: Context) {
         if (!chatState.beginHistoryClear()) return

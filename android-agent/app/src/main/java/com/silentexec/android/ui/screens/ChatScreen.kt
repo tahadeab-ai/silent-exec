@@ -91,6 +91,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -164,6 +165,18 @@ internal fun submitAgentComposerDraft(state: ChatUiState, submit: (String) -> Bo
     }
 }
 
+@Composable
+private fun HistoryRecoveryActions(ar: Boolean, onRetry: () -> Unit, onPreserve: () -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        TextButton(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
+            Text(if (ar) "إعادة محاولة تحميل السجل" else "Retry history load")
+        }
+        TextButton(onClick = onPreserve, modifier = Modifier.fillMaxWidth()) {
+            Text(if (ar) "حفظ السجل وبدء جديد" else "Start fresh, preserve history")
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -179,6 +192,8 @@ fun ChatScreen(
     onSelectSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit = {},
     onClearSessions: () -> Unit,
+    onRetryHistory: () -> Unit = {},
+    onPreserveUnreadableHistory: () -> Unit = {},
     onCopyText: (String) -> Unit,
     onVoiceClick: () -> Unit = {},
     onAttachDocument: (Uri) -> Unit = {},
@@ -386,6 +401,9 @@ fun ChatScreen(
                     if (!chatState.historyLoaded) {
                         Text(chatState.historyStatusLabel(ar), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (chatState.historyRecoveryAvailable) {
+                            HistoryRecoveryActions(ar, onRetryHistory, onPreserveUnreadableHistory)
+                        }
                     }
                     if (!chatState.historyLoaded && !chatState.historyClearBlocked) {
                         // Hydration is still pending; no loaded sessions to display.
@@ -718,10 +736,26 @@ fun ChatScreen(
             )
         }
 
-        if (!chatState.historyLoaded && (!chatState.isAgentMode || chatState.historyClearBlocked)) {
+        if (!chatState.historyLoaded && (!chatState.isAgentMode || chatState.historyInteractionBlocked)) {
             Text(chatState.historyStatusLabel(ar), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
+            if (chatState.historyRecoveryAvailable) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    HistoryRecoveryActions(ar, onRetryHistory, onPreserveUnreadableHistory)
+                }
+            }
+        }
+        if (chatState.historyRecoveredFresh) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Text(if (ar) "حُفظ السجل غير المقروء في مساحة خاصة. يمكنك بدء محادثة جديدة."
+                    else "Unreadable history was preserved privately. You can start a new chat.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = chatState::dismissHistoryRecoveredNotice) {
+                    Text(if (ar) "تم" else "Dismiss")
+                }
+            }
         }
 
         // Message Stream or 4-Card Empty Starter Grid
@@ -735,7 +769,7 @@ fun ChatScreen(
                     modifier = Modifier.align(Alignment.TopCenter),
                     onPickStarter = { prompt ->
                         if (!chatState.isStreaming && !agentState.isRunning &&
-                            (!chatState.historyClearBlocked && (chatState.isAgentMode || chatState.historyLoaded))) {
+                            (!chatState.historyInteractionBlocked && (chatState.isAgentMode || chatState.historyLoaded))) {
                             if (chatState.isAgentMode) onSendAgentGoal(prompt) else onSendMessage(prompt)
                         }
                     }
@@ -996,7 +1030,7 @@ fun ChatScreen(
                                     val busy = chatState.isStreaming || agentState.isRunning
                                     if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) &&
                                         !busy && !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
-                                        (!chatState.historyClearBlocked && (chatState.isAgentMode || chatState.historyLoaded))
+                                        (!chatState.historyInteractionBlocked && (chatState.isAgentMode || chatState.historyLoaded))
                                     ) {
                                         if (chatState.isAgentMode) {
                                             submitAgentComposerDraft(chatState, onSendAgentGoal)
@@ -1148,7 +1182,7 @@ fun ChatScreen(
                             }
 
                             val canSend = !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
-                                (!chatState.historyClearBlocked && (chatState.isAgentMode || chatState.historyLoaded)) &&
+                                (!chatState.historyInteractionBlocked && (chatState.isAgentMode || chatState.historyLoaded)) &&
                                 (chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty())
                             val isBusy = chatState.isStreaming || agentState.isRunning
                             if (isBusy) {
