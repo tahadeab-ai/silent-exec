@@ -12,6 +12,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
+      - name: Admit only first push attempt on the dedicated one-shot ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/test/cloud-nano-gated-pipeline-v1
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          echo ONE_SHOT_FIRST_PUSH_ATTEMPT_ADMITTED
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false

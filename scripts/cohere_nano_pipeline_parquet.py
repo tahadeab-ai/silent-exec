@@ -204,7 +204,14 @@ def prepare(folder):
     require(len(lock["negatives"])==6,"Negative count")
     print("NANO_PIPELINE_INTAKE "+json.dumps({"lock_sha256":sha(output),"rows":48,"selected_source_bytes":raw_total,
           "source_container_bytes":containers,"source_counts":totals,"negative_pcm_fixtures":6,"all_archives_deleted":True},sort_keys=True),flush=True)
-    print("NANO_PIPELINE_LOCK "+output.decode("ascii").strip(),flush=True)
+    # The private lock keeps source_filename/source_family; only the
+    # allowlisted public projection goes to logs. Its SHA identifies the full lock.
+    public_keys=("config","row","id","num_samples","bytes","raw_sha256","pcm_sha256","format","bits",
+                 "transcription_sha256","normalized_reference_sha256","selection_sha256")
+    projection={k:v for k,v in lock.items() if k!="rows"}
+    projection["rows"]=[{key:row[key] for key in public_keys} for row in lock["rows"]]
+    projection["private_lock_sha256"]=sha(output)
+    print("NANO_PIPELINE_LOCK "+json.dumps(projection,ensure_ascii=True,sort_keys=True,separators=(",",":")),flush=True)
     print("NANO_PIPELINE_LOCK_MATERIALIZED_NO_INFERENCE",flush=True)
 
 if __name__=="__main__":
