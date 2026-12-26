@@ -8,7 +8,7 @@ import re
 
 APK = "silent-exec-android-arm64.apk"
 FILES = {APK, "SHA256SUMS.txt", "android-verification.json", "release.json"}
-MIN_NEW_CODE = 35  # Highest source versionCode found in existing APK releases/tags: 34.
+MIN_NEW_CODE = 35  # Conservative floor; additionally inspect the distributed APKs.
 SHA = re.compile(r"[0-9a-f]{40}")
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 
@@ -40,6 +40,57 @@ def validate_dispatch(*, channel, ref_type, tag, commit, reviewed_commit,
     else:
         raise ValueError("Unknown release channel")
     return version_name, version_code
+
+
+def assert_latest_reservation(text):
+    """Require the known legacy publisher's single release action to opt out of latest."""
+    blocks = re.split(r"(?m)^      - name: ", text)
+    release = [block for block in blocks if re.search(r"(?m)^        uses: softprops/action-gh-release@", block)]
+    if len(release) != 1 or not re.search(r"(?m)^          make_latest: (?:false|[\"']false[\"'])\s*$", release[0]):
+        raise ValueError("Legacy publisher must explicitly opt out of repository latest")
+
+
+def historical_assets(releases, repo):
+    """Return a bounded, exact public APK census, never deriving a code from the source tag."""
+    if not isinstance(releases, list):
+        raise ValueError("Invalid release census")
+    records = []
+    seen = set()
+    total = 0
+    for release in releases:
+        if release.get("draft") is not False:
+            continue
+        tag = release.get("tag_name", "")
+        for asset in release.get("assets", []):
+            name = asset.get("name", "")
+            if not isinstance(name, str) or not name.lower().endswith(".apk"):
+                continue
+            if (not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-android(?:-rc[1-9][0-9]*)?)?", tag)
+                    or not re.fullmatch(r"[A-Za-z0-9._-]+\.apk", name, re.I)):
+                raise ValueError("Unrecognized public APK asset identity")
+            asset_id, size, digest = asset.get("id"), asset.get("size"), asset.get("digest")
+            url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+            if (type(asset_id) is not int or asset_id <= 0 or asset_id in seen
+                    or type(size) is not int or not 0 < size <= 512 * 1024 * 1024
+                    or asset.get("state") != "uploaded"
+                    or asset.get("browser_download_url") != url
+                    or not isinstance(asset.get("updated_at"), str)
+                    or (digest is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", digest))):
+                raise ValueError("Invalid public APK asset descriptor")
+            seen.add(asset_id)
+            total += size
+            records.append({"id": asset_id, "size": size, "digest": digest,
+                            "updated_at": asset["updated_at"], "url": url})
+    if not records or len(records) > 32 or total > 2 * 1024 * 1024 * 1024:
+        raise ValueError("Historical APK census empty or exceeds bounded budget")
+    return sorted(records, key=lambda row: row["id"])
+
+
+def assert_historical_code(package, published_code, new_code):
+    if (package != "com.silentexec.android"
+            or not re.fullmatch(r"[1-9][0-9]{0,9}", published_code)
+            or not 0 < int(published_code) < new_code <= 2147483647):
+        raise ValueError("VersionCode must exceed every distributed Android APK version")
 
 
 def sha256(path):
@@ -99,14 +150,23 @@ def main():
     dispatch = sub.add_parser("dispatch")
     dispatch.add_argument("gradle", type=Path)
     dispatch.add_argument("commit")
-    version = sub.add_parser("published-code")
-    version.add_argument("gradle", type=Path)
+    legacy = sub.add_parser("latest-reservation")
+    legacy.add_argument("publisher", type=Path)
+    census = sub.add_parser("historical-assets")
+    census.add_argument("releases", type=Path)
+    compare = sub.add_parser("historical-code")
+    compare.add_argument("package")
+    compare.add_argument("code")
     verify = sub.add_parser("verify-assets")
     verify.add_argument("directory", type=Path)
     verify.add_argument("assets", type=Path)
     args = parser.parse_args()
-    if args.operation == "published-code":
-        print(gradle_version(args.gradle.read_text())[1])
+    if args.operation == "latest-reservation":
+        assert_latest_reservation(args.publisher.read_text())
+    elif args.operation == "historical-assets":
+        print(json.dumps(historical_assets(json.loads(args.releases.read_text()), os.environ["GITHUB_REPOSITORY"]), sort_keys=True))
+    elif args.operation == "historical-code":
+        assert_historical_code(args.package, args.code, int(os.environ["EXPECTED_VERSION_CODE"]))
     elif args.operation == "dispatch":
         version_name, code = gradle_version(args.gradle.read_text())
         validate_dispatch(channel=os.environ["RELEASE_CHANNEL"], ref_type=os.environ["GITHUB_REF_TYPE"],

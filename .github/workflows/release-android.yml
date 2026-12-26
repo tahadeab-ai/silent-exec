@@ -74,7 +74,7 @@ jobs:
             android-agent/app/build.gradle.kts "$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "RELEASE_CHANNEL=$RELEASE_CHANNEL" >> "$GITHUB_ENV"
 
-      - name: Require exact current main/tag, CI and newer APK versionCode
+      - name: Require exact current main/tag, CI and newer distributed APK versionCode
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -199,6 +199,8 @@ jobs:
           else
             exit 1
           fi
+          # Last ref check reduces the publication race; GitHub does not provide an atomic ref/release transaction.
+          bash android-agent/tools/check_android_release_gate.sh refs-only
           published="$(gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$DRAFT_RELEASE_ID" \
             -F draft=false -F prerelease="$pre" -f make_latest="$latest")"
           jq -e --arg tag "$GITHUB_REF_NAME" --argjson id "$DRAFT_RELEASE_ID" --argjson pre "$pre" \
@@ -209,4 +211,6 @@ jobs:
           else
             [[ "$actual_latest" != "$DRAFT_RELEASE_ID" ]]
           fi
+          # A post-publication race must fail visibly; the release may already be public.
+          bash android-agent/tools/check_android_release_gate.sh refs-only
           echo "Verified release and latest-channel state. If a post-publication check fails, inspect the existing release; do not rerun automatically."

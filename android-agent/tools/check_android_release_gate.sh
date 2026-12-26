@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read-only gate. Called before signing and again immediately before publication.
+# Read-only gate. Called before signing and again before publication.
 set -euo pipefail
 repo="${GITHUB_REPOSITORY:?}"
 tag="${GITHUB_REF_NAME:?}"
@@ -29,6 +29,13 @@ check_refs() {
   exit 1
 }
 check_refs
+if [[ "${1:-}" == refs-only ]]; then exit 0; fi
+[[ "$#" == 0 ]]
+if [[ "${RELEASE_CHANNEL:?}" == stable ]]; then
+  for publisher in .github/workflows/release-pc.yml .github/workflows/release.yml; do
+    python3 android-agent/tools/android_release_policy.py latest-reservation "$publisher"
+  done
+fi
 
 for workflow in ci.yml android-ci.yml android-emulator-smoke.yml; do
   eligible='[.workflow_runs[] | select(.head_sha == $commit and .head_branch == "main" and (.event == "push" or .event == "workflow_dispatch"))]'
@@ -63,34 +70,50 @@ for workflow in ci.yml android-ci.yml android-emulator-smoke.yml; do
   fi
 done
 
-# Do not reuse a published APK versionCode, including any Android asset under an old
-# shared desktop tag. Fail closed on unknown/unavailable published source versions.
-version_file="$(mktemp "$RUNNER_TEMP/silentexec-prior-version.XXXXXX")"
-trap 'rm -f -- "$version_file"' EXIT
+# Inspect actual historical APK bytes, not the Gradle version at their tags.
+# The first gate records a canonical census after inspecting every listed APK.
+# Later gates fail closed on any changed census rather than trusting stale data.
+work="$(mktemp -d "$RUNNER_TEMP/silentexec-prior-versions.XXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+echo '[]' > "$work/releases.json"
 complete=false
 for page in $(seq 1 10); do
-  releases="$(gh api --method GET "repos/$repo/releases" -F per_page=100 -F page="$page")"
-  count="$(jq -er 'if type=="array" then length else error("invalid release page") end' <<< "$releases")"
-  jq -e 'type=="array" and all(.[]; (.draft | type=="boolean") and (.assets | type=="array") and (.tag_name | type=="string") and all(.assets[]; (.name | type=="string")))' <<< "$releases" >/dev/null
-  # A release/draft already using this tag blocks creation. After staging,
-  # the only allowed matching entry is our exact unpublished draft ID.
+  gh api --method GET "repos/$repo/releases" -F per_page=100 -F page="$page" > "$work/page.json"
+  count="$(jq -er 'if type=="array" then length else error("invalid release page") end' "$work/page.json")"
+  jq -e 'type=="array" and all(.[]; (.draft | type=="boolean") and (.assets | type=="array") and (.tag_name | type=="string") and all(.assets[]; (.name | type=="string")))' "$work/page.json" >/dev/null
   jq -e --arg tag "$tag" --arg draft "${DRAFT_RELEASE_ID:-}" \
-    'all(.[]; if .tag_name==$tag then ($draft != "" and (.id|tostring)==$draft and .draft==true) else true end)' <<< "$releases" >/dev/null ||
+    'all(.[]; if .tag_name==$tag then ($draft != "" and (.id|tostring)==$draft and .draft==true) else true end)' "$work/page.json" >/dev/null ||
     { echo "Existing release/draft for this tag; owner review required." >&2; exit 1; }
-  released_tags="$(jq -r '.[] | select(.draft == false and any(.assets[]; (.name | ascii_downcase | endswith(".apk")))) | .tag_name' <<< "$releases")"
-  if [[ -n "$released_tags" ]]; then
-    while IFS= read -r prior_tag; do
-      [[ "$prior_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-android(-rc[1-9][0-9]*)?)?$ ]] ||
-        { echo "Unrecognized APK-bearing release tag; review required." >&2; exit 1; }
-      gh api --method GET "repos/$repo/contents/android-agent/app/build.gradle.kts" -f ref="$prior_tag" \
-        --jq '.content' | base64 --decode > "$version_file"
-      prior_code="$(python3 android-agent/tools/android_release_policy.py published-code "$version_file")"
-      [[ "$prior_code" =~ ^[1-9][0-9]{0,9}$ ]] && (( code > prior_code )) ||
-        { echo "VersionCode must exceed every already published Android APK source version." >&2; exit 1; }
-    done <<< "$released_tags"
-  fi
+  jq -s 'add' "$work/releases.json" "$work/page.json" > "$work/union.json"
+  mv "$work/union.json" "$work/releases.json"
   if (( count < 100 )); then complete=true; break; fi
 done
 [[ "$complete" == true ]] || { echo "Release census exceeded its bounded pagination." >&2; exit 1; }
+python3 android-agent/tools/android_release_policy.py historical-assets "$work/releases.json" > "$work/census.json"
+receipt="$RUNNER_TEMP/silentexec-historical-apk-census.json"
+if [[ -v DRAFT_RELEASE_ID ]]; then
+  cmp -s "$work/census.json" "$receipt" ||
+    { echo "Historical APK census changed after verification; owner review required." >&2; exit 1; }
+else
+  # Public downloads only; no GitHub credential is passed to curl.
+  sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK not configured}}"
+  apkanalyzer="$(find "$sdk/cmdline-tools" -type f -name apkanalyzer | sort -V | tail -n 1)"
+  test -x "$apkanalyzer"
+  while IFS= read -r row; do
+    url="$(jq -er '.url' <<< "$row")"
+    size="$(jq -er '.size' <<< "$row")"
+    digest="$(jq -r '.digest // ""' <<< "$row")"
+    apk="$work/prior.apk"
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+      --max-redirs 5 --max-time 180 --max-filesize "$size" --output "$apk" "$url"
+    [[ "$(stat -c %s "$apk")" == "$size" ]]
+    [[ -z "$digest" || "$(sha256sum "$apk" | cut -d' ' -f1)" == "${digest#sha256:}" ]]
+    package="$("$apkanalyzer" manifest application-id "$apk")"
+    prior_code="$("$apkanalyzer" manifest version-code "$apk")"
+    python3 android-agent/tools/android_release_policy.py historical-code "$package" "$prior_code"
+    rm -f -- "$apk"
+  done < <(jq -c '.[]' "$work/census.json")
+  cp "$work/census.json" "$receipt"
+fi
 check_refs
-echo "Exact main/tag, CI and published version gates passed for $commit"
+echo "Exact main/tag, CI and distributed APK version gates passed for $commit"
