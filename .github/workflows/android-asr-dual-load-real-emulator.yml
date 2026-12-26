@@ -131,8 +131,14 @@ jobs:
               default: return 0;
             }
           }
+          // Escape each exact address through volatile storage to prevent LTO/section GC
+          // from proving a nonnull function address and removing the entrypoint.
+          static volatile uintptr_t observed_entrypoints[9];
           extern "C" JNIEXPORT jboolean JNICALL Java_com_silentexec_android_AsrDualLoadFixtureTest_nativeIsolation(JNIEnv *, jobject) {
-            for (unsigned i = 0; i < 9; ++i) if (!probe_symbol(i)) return JNI_FALSE;
+            for (unsigned i = 0; i < 9; ++i) {
+              observed_entrypoints[i] = probe_symbol(i);
+              if (!observed_entrypoints[i]) return JNI_FALSE;
+            }
             const char *version = transcribe_version();
             if (!version || !*version) return JNI_FALSE;
             Dl_info info{};
