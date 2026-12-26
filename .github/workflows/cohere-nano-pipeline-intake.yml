@@ -1,0 +1,25 @@
+name: Fresh Nano bilingual cohort intake (metadata only lock)
+on:
+  push:
+    branches: [test/cloud-nano-pipeline-cohort-intake]
+permissions:
+  contents: read
+jobs:
+  intake:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify source license and materialize fresh lock only
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/nano-intake.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          curl --silent --show-error --fail --proto '=https' --max-time 30 --max-filesize 200000             'https://huggingface.co/datasets/google/fleurs/raw/70bb2e84b976b7e960aa89f1c648e09c59f894dd/README.md' -o "$work/dataset-card"
+          grep -Eqi '^license:[[:space:]]*cc-by-4\.0' "$work/dataset-card"
+          timeout 600 python3 scripts/cohere_nano_pipeline_intake.py "$work/fixtures"
+          echo NANO_PIPELINE_LOCK_MATERIALIZED_NO_INFERENCE
