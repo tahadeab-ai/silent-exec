@@ -15,7 +15,7 @@ class OtaRetainedLocaleFixtureTest {
     @Suppress("UNCHECKED_CAST")
     @Test fun retainedStatusFollowsReopenedAndChangedLanguage() {
         val inst = InstrumentationRegistry.getInstrumentation()
-        assertEquals("true", inst.getArguments().getString("otaCacheFixture"))
+        assertEquals("true", InstrumentationRegistry.getArguments().getString("otaCacheFixture"))
         val context = inst.targetContext
         assertEquals("com.silentexec.android.debug", context.packageName)
         val settings = AppSettings(context)

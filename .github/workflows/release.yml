@@ -163,6 +163,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
+          make_latest: false
           name: "SilentExec ${{ env.RELEASE_TAG }}"
           body: |
             Automated production release for **SilentExec ${{ env.RELEASE_TAG }}** (Android APK + Windows Desktop).

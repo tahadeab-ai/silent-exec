@@ -75,6 +75,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
+          make_latest: false
           name: "SilentExec PC Agent ${{ env.RELEASE_TAG }}"
           body: |
             Automated production build for SilentExec PC Agent and Desktop GUI (`${{ env.RELEASE_TAG }}`).
