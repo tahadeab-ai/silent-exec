@@ -62,6 +62,33 @@ class AndroidReleasePolicyTest(unittest.TestCase):
             with self.subTest(package=package, code=code), self.assertRaises(ValueError):
                 assert_historical_code(package, code, 35)
 
+    def test_historical_count_and_byte_budget_boundaries(self):
+        repo = "tahadeab-ai/silent-exec"
+
+        def releases(sizes):
+            tag = "v6.7.0-android"
+            assets = []
+            for i, size in enumerate(sizes, 1):
+                name = f"fixture-{i}.apk"
+                assets.append({"id": i, "name": name, "size": size,
+                               "state": "uploaded", "digest": None,
+                               "updated_at": "2026-12-26T00:00:00Z",
+                               "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{name}"})
+            return [{"draft": False, "tag_name": tag, "assets": assets}]
+
+        # Synthetic descriptors matching the measured count and aggregate byte size,
+        # without depending on live release metadata or downloading the APKs.
+        current = [34_000_000] * 32 + [1_148_323_007 - 34_000_000 * 32]
+        records = historical_assets(releases(current), repo)
+        self.assertEqual(33, len(records))
+        self.assertEqual(1_148_323_007, sum(record["size"] for record in records))
+        self.assertEqual(64, len(historical_assets(releases([1024] * 64), repo)))
+        mib = 1024 * 1024
+        self.assertEqual(4, len(historical_assets(releases([512 * mib] * 4), repo)))
+        for sizes in ([1024] * 65, [512 * mib + 1], [512 * mib] * 4 + [1]):
+            with self.subTest(sizes=sizes), self.assertRaises(ValueError):
+                historical_assets(releases(sizes), repo)
+
     def test_exact_uploaded_assets_and_manifest_gate(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

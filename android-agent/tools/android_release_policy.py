@@ -81,7 +81,8 @@ def historical_assets(releases, repo):
             total += size
             records.append({"id": asset_id, "size": size, "digest": digest,
                             "updated_at": asset["updated_at"], "url": url})
-    if not records or len(records) > 32 or total > 2 * 1024 * 1024 * 1024:
+    # Allow the current 33-APK history and bounded growth without relaxing byte budgets.
+    if not records or len(records) > 64 or total > 2 * 1024 * 1024 * 1024:
         raise ValueError("Historical APK census empty or exceeds bounded budget")
     return sorted(records, key=lambda row: row["id"])
 
