@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.silentexec.android.core.ActionCommand
+import com.silentexec.android.core.AgentPhase
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.PersistedTaskState
@@ -163,6 +164,7 @@ class AgentUiState {
 
     var composerText by mutableStateOf("")
     var isRunning by mutableStateOf(false)
+    var currentPhase by mutableStateOf<AgentPhase?>(null)
     var runningSessionId by mutableStateOf<String?>(null)
     var isListening by mutableStateOf(false)
     var activeTakeOverPrompt by mutableStateOf<TakeOverPromptState?>(null)
