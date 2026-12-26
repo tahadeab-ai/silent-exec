@@ -85,6 +85,8 @@ jobs:
           endforeach()
           set(GGML_CPU_ARM_ARCH "armv8-a" CACHE STRING "" FORCE)
           add_subdirectory("${ASR_SOURCE}" upstream EXCLUDE_FROM_ALL)
+          # Upstream src uses CMAKE_SOURCE_DIR/include; match the verified Android embedding sample.
+          target_include_directories(transcribe PUBLIC "${ASR_SOURCE}/include")
           add_library(silentexec_asr_probe SHARED probe.cpp)
           target_compile_features(silentexec_asr_probe PRIVATE cxx_std_17)
           target_link_libraries(silentexec_asr_probe PRIVATE transcribe log dl)
