@@ -62,6 +62,9 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.AttachmentExtractor
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.CrashDiagnosticStore
+import com.silentexec.android.core.AgentPhase
+import com.silentexec.android.core.AgentPhaseJournal
+import com.silentexec.android.core.AgentRuntimeKind
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.exec.ActionExecutionResult
@@ -82,6 +85,7 @@ import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.FastIntentRouter
 import com.silentexec.android.exec.WhatsAppSearchPlanner
+import com.silentexec.android.exec.YouTubeSearchHarness
 import com.silentexec.android.exec.ScreenObserver
 import com.silentexec.android.exec.ScreenObservation
 import com.silentexec.android.exec.AgentTraceEvent
@@ -959,7 +963,11 @@ class MainActivity : AppCompatActivity() {
         val ordinaryResume = resumedTask != null && !modelFreeResume
         val fastIntent = FastIntentRouter.select(clean, localFastEnabled, ordinaryResume)
         val deterministicSearch = WhatsAppSearchPlanner.parse(clean, localFastEnabled, ordinaryResume) != null
-        val usesDeterministic = fastIntent != null || deterministicSearch
+        val youtubeSearch = YouTubeSearchHarness.parse(
+            clean, localFastEnabled && settings.executionMode == ExecutionMode.INTERACTIVE,
+            resumedTask != null
+        ) != null
+        val usesDeterministic = fastIntent != null || deterministicSearch || youtubeSearch
         if (modelFreeResume && !usesDeterministic) {
             val notice = if (uiState.isArabic) {
                 "هذه المهمة محلية دون نموذج. فعّل المسار السريع ووضع عدم الاتصال لاستئنافها."
@@ -975,6 +983,13 @@ class MainActivity : AppCompatActivity() {
         uiState.traceItems.add(TraceItem.UserGoal(text = clean))
 
         val currentRuntime = if (usesDeterministic) null else activeRuntimeEngine()
+        var phaseRecorder: AgentPhaseJournal.Recorder? = null
+        val phaseRuntime = when {
+            usesDeterministic -> AgentRuntimeKind.DETERMINISTIC
+            settings.inferenceSource != InferenceSource.OFFLINE -> AgentRuntimeKind.REMOTE
+            currentRuntime?.runtimeType == ModelRuntimeType.LITERT_LM -> AgentRuntimeKind.LITERT
+            else -> AgentRuntimeKind.GGUF
+        }
         val engine = AgentOrchestrator(
             settings = settings,
             observer = when {
@@ -982,7 +997,7 @@ class MainActivity : AppCompatActivity() {
                     SilentExecAccessibilityService.get()?.observeDeterministicSearch()
                         ?: ScreenObservation("", emptyList())
                 }
-                fastIntent != null -> ScreenObserver {
+                fastIntent != null || youtubeSearch -> ScreenObserver {
                     SilentExecAccessibilityService.get()?.observeFastLaunchForeground()
                         ?: ScreenObservation("", emptyList())
                 }
@@ -1006,7 +1021,9 @@ class MainActivity : AppCompatActivity() {
             fastLaunchForeground = {
                 SilentExecAccessibilityService.get()?.verifyFastLaunchActivePackage().orEmpty()
             },
-            deterministicSearchEnabled = deterministicSearch
+            deterministicSearchEnabled = deterministicSearch,
+            phaseObserver = { phaseRecorder?.mark(it) },
+            youtubeSearchIntent = if (youtubeSearch) executor::dispatchExactYouTubeSearch else null
         )
         activeEngine = engine
         overlayController.show(
@@ -1031,6 +1048,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             try {
+                phaseRecorder = AgentPhaseJournal.begin(applicationContext, phaseRuntime)
                 val ran = runAgentWhenModelIsReady(
                     prepare = {
                         if (usesLocalModel) {
@@ -1061,23 +1079,28 @@ class MainActivity : AppCompatActivity() {
                     ))
                 }
             } finally {
-                if (usesLocalModel && agentStarted && currentRuntime?.runtimeType == ModelRuntimeType.LLAMA_CPP) {
-                    val restoredChatContext = try {
-                        llamaEngine.restoreChatContextAfterAgent()
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        CrashDiagnosticStore.recordEvent("AGENT_RESTORE", failure.javaClass.simpleName)
-                        false
-                    }
-                    postOwned {
-                        if (activeEngine == null || activeEngine === engine) {
-                            chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
-                            if (!restoredChatContext) chatState.contextWarning = if (uiState.isArabic) {
-                                "تعذر استعادة سياق المحادثة؛ ستتم إعادة المحاولة عند إرسال رسالة."
-                            } else "Chat context could not be restored; it will be retried on the next message."
+                try {
+                    if (usesLocalModel && agentStarted && currentRuntime?.runtimeType == ModelRuntimeType.LLAMA_CPP) {
+                        phaseRecorder?.mark(AgentPhase.RESTORING)
+                        val restoredChatContext = try {
+                            llamaEngine.restoreChatContextAfterAgent()
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            CrashDiagnosticStore.recordEvent("AGENT_RESTORE", failure.javaClass.simpleName)
+                            false
+                        }
+                        postOwned {
+                            if (activeEngine == null || activeEngine === engine) {
+                                chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
+                                if (!restoredChatContext) chatState.contextWarning = if (uiState.isArabic) {
+                                    "تعذر استعادة سياق المحادثة؛ ستتم إعادة المحاولة عند إرسال رسالة."
+                                } else "Chat context could not be restored; it will be retried on the next message."
+                            }
                         }
                     }
+                } finally {
+                    phaseRecorder?.retire()
                 }
             }
         }

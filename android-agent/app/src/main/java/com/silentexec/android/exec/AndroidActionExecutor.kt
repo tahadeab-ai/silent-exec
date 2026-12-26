@@ -337,6 +337,34 @@ class AndroidActionExecutor(
         }
     }
 
+    /** Explicit native-only search adapter. False means no intent was dispatched.
+     * A thrown startActivity error is uncertain and must never trigger fallback/retry. */
+    internal fun dispatchExactYouTubeSearch(cmd: ActionCommand, confirmed: Boolean): Boolean {
+        if (cmd.action != ActionType.OPEN_ANDROID_APP || cmd.target != YouTubeSearchHarness.PACKAGE)
+            return false
+        val query = ((cmd.args as? JsonObject)?.get("query") as? kotlinx.serialization.json.JsonPrimitive)
+            ?.contentOrNull ?: return false
+        if (YouTubeSearchHarness.parse("open YouTube and search for $query", true, false) != query)
+            return false
+        when (SafetyGate.evaluate(cmd)) {
+            is SafetyDecision.Block -> return false
+            is SafetyDecision.RequireConfirm -> if (!confirmed) return false
+            is SafetyDecision.AllowSilent -> Unit
+        }
+        val ctx = context ?: return false
+        val intent = Intent(Intent.ACTION_SEARCH).apply {
+            setPackage(YouTubeSearchHarness.PACKAGE)
+            putExtra("query", query)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val resolved = ctx.packageManager.resolveActivity(intent, 0)?.activityInfo ?: return false
+        if (resolved.packageName != YouTubeSearchHarness.PACKAGE || !resolved.exported || !resolved.enabled)
+            return false
+        intent.setClassName(resolved.packageName, resolved.name)
+        ctx.startActivity(intent)
+        return true
+    }
+
     private fun launchYouTubeSearch(query: String): AndroidExecutionResult {
         val ctx = context ?: return AndroidExecutionResult.Success(
             action = "launch_app",
