@@ -1,0 +1,113 @@
+name: Cohere Nano frozen bilingual host CPU diagnostic
+on:
+  push:
+    branches: [test/cloud-cohere-nano-fleurs-diagnostic-v1]
+permissions:
+  contents: read
+concurrency:
+  group: cohere-nano-fleurs-diagnostic-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Checkout pinned transcribe.cpp source only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: handy-computer/transcribe.cpp
+          ref: fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+          path: asr-source
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /CMakeLists.txt
+            /LICENSE
+            /THIRD-PARTY-LICENSES.md
+            /cmake/
+            /include/
+            /src/
+            /ggml/
+      - name: Build exact CPU engine and no-output-log evaluation driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C asr-source rev-parse HEAD)" = fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+          grep -Fx 'sha:  2ca32666e16586ff4e8008b8c92f2e534b8e4f51' asr-source/ggml/UPSTREAM
+          for f in LICENSE ggml/LICENSE src/third_party/miniz/LICENSE src/third_party/silero_vad/LICENSE; do
+            test -s "asr-source/$f"; grep -q 'Permission is hereby granted' "asr-source/$f"; sha256sum "asr-source/$f"
+          done
+          test -z "$(find asr-source -path '*/.git' -prune -o -type f \( -iname '*.wav' -o -iname '*.mp3' -o -iname '*.flac' -o -iname '*.ogg' -o -iname '*.gguf' -o -iname '*.safetensors' -o -iname '*.onnx' \) -print -quit)"
+          test "$(sha256sum scripts/whisper_bilingual_validation_lock.json | awk '{print $1}')" = a17312db3028d727adf360c9386c56902e774ac4581eb3ca1b1392d2756ea8bf
+          grep -qw avx2 /proc/cpuinfo
+          mkdir -p "$RUNNER_TEMP/cohere-src"
+          cat > "$RUNNER_TEMP/cohere-src/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.22)
+          project(cohere_diagnostic LANGUAGES C CXX)
+          set(TRANSCRIBE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_REAL_MODEL_TESTS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_USE_SYSTEM_BLAS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_USE_OPENMP OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
+          foreach(v METAL VULKAN CUDA HIP)
+            set(TRANSCRIBE_${v} OFF CACHE BOOL "" FORCE)
+          endforeach()
+          foreach(v NATIVE CPU_ALL_VARIANTS CPU_KLEIDIAI OPENMP OPENMP_FETCH BLAS BACKEND_DL RPC OPENCL SYCL WEBGPU VIRTGPU MUSA CUDA HIP VULKAN METAL AVX512 AVX512_VBMI AVX512_VNNI AVX512_BF16 AMX_TILE AMX_INT8 AMX_BF16)
+            set(GGML_${v} OFF CACHE BOOL "" FORCE)
+          endforeach()
+          set(GGML_AVX2 ON CACHE BOOL "" FORCE)
+          add_subdirectory("${ASR_SOURCE}" upstream EXCLUDE_FROM_ALL)
+          target_include_directories(transcribe PUBLIC "${ASR_SOURCE}/include")
+          add_executable(cohere-diagnostic "${DRIVER}")
+          target_compile_features(cohere-diagnostic PRIVATE cxx_std_17)
+          target_link_libraries(cohere-diagnostic PRIVATE transcribe)
+          CMAKE
+          cmake -S "$RUNNER_TEMP/cohere-src" -B "$RUNNER_TEMP/cohere-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DASR_SOURCE="$GITHUB_WORKSPACE/asr-source" \
+            -DDRIVER="$GITHUB_WORKSPACE/scripts/cohere_nano_diagnostic.cpp"
+          cmake --build "$RUNNER_TEMP/cohere-build" --target cohere-diagnostic -j4
+          test -x "$RUNNER_TEMP/cohere-build/cohere-diagnostic"
+      - name: Verify prior public corpus and pinned model; run isolated one-shot CPU diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          workspace="$(mktemp -d "$RUNNER_TEMP/cohere-diagnostic.XXXXXX")"
+          trap 'rm -rf -- "$workspace"' EXIT
+          # Intake first. Never substitute rows or revisions if the old cache drifted.
+          python3 scripts/cohere_nano_diagnostic.py prepare "$workspace/fixtures"
+          base='https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf'
+          rev='e964315c3683c5c767418452ccce0819f455ac11'
+          file='cohere-transcribe-2.0-nano-Q8_0.gguf'
+          # The exact LFS pointer identity was obtained independently from the HF file tree.
+          # Only then use its full sha256 as the expected artifact digest.
+          curl --silent --show-error --fail --proto '=https' --max-time 30 --max-filesize 1024 \
+            "$base/raw/$rev/$file" -o "$workspace/model.pointer"
+          test "$(git hash-object "$workspace/model.pointer")" = 031139b5e57cf1334a2af2b3043a45ff0b8e2e18
+          model_sha="$(python3 - "$workspace/model.pointer" <<'PY'
+          import re,sys
+          s=open(sys.argv[1],encoding='ascii').read()
+          m=re.fullmatch(r'version https://git-lfs.github.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize 527797280\n?',s)
+          if not m: raise RuntimeError('Pinned LFS pointer schema mismatch')
+          print(m.group(1))
+          PY
+          )"
+          curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' \
+            --max-time 240 --max-filesize 527797280 "$base/resolve/$rev/$file" -o "$workspace/model.gguf"
+          test "$(stat -c %s "$workspace/model.gguf")" = 527797280
+          printf '%s  %s\n' "$model_sha" "$workspace/model.gguf" | sha256sum -c -
+          printf 'COHERE_PINNED_MODEL_VERIFIED sha256=%s bytes=527797280 rev=%s\n' "$model_sha" "$rev"
+          host_netns="$(readlink /proc/self/ns/net)"
+          timeout 600 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            python3 scripts/cohere_nano_diagnostic.py evaluate \
+            "$RUNNER_TEMP/cohere-build/cohere-diagnostic" "$workspace/model.gguf" "$workspace/fixtures" \
+            --model-sha256 "$model_sha" --host-netns "$host_netns"
