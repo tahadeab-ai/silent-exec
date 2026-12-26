@@ -11,6 +11,12 @@
 
 SilentExec is a bilingual Android AI assistant for chat, supported documents, and user-authorized device tasks. It supports Arabic and English, on-device model runtimes, and configurable remote providers. See the [Android guide](android-agent/README.md) for setup, permissions, and verification limits.
 
+> [!IMPORTANT]
+> **Permissions, Privacy & Risks**
+> - **100% local on-device execution by default (zero cloud telemetry):** Local GGUF (`llama.cpp`) and `LiteRT-LM` models run offline on-device with zero SilentExec telemetry. Network access is used only if you explicitly download models, check updates, or configure a remote Cloud/LAN provider.
+> - **Accessibility Service & optional Shizuku:** Required only for **Agent** screen automation — never for **Chat**. You can skip setup or revoke either permission at any time in Android Settings.
+> - **Explicit user control & risks:** Screen automation can tap and type inside other apps on your behalf. Sensitive steps require your explicit approval, and a visible **Stop** button cancels execution. Model output may be incorrect or incomplete; always review actions on banking, messaging, or destructive screens.
+
 > [!NOTE]
 > The Windows/Linux desktop client is frozen. Active development targets `android-agent/`.
 
@@ -18,7 +24,7 @@ SilentExec is a bilingual Android AI assistant for chat, supported documents, an
 
 ## Ecosystem Integration — Ara-Reason-GRPO
 
-[Ara-Reason-GRPO](https://github.com/tahadeab-ai/ara-reason-grpo) is an Apache-2.0 Arabic math reasoning model. The in-app download requires an Android build that includes the Ara-Reason catalog entry; the currently published APK does not include it. In a supported build, download the [1.11 GB Q4_K_M GGUF from Hugging Face](https://huggingface.co/tahadhiab/ara-reason-qwen3-1.7b-grpo) in **Models** and use it offline in **Chat** via llama.cpp. The catalog download verifies the exact byte length and the SHA-256 of the published GGUF. After verification, select **Load** on the model card; the download does not switch your active model. SilentExec's `ThinkStreamParser` renders the model's tagged steps in a collapsible card and shows the final answer separately. The catalog model and recognizable Ara-Reason GGUF filenames are Chat-only. The app does not identify arbitrarily renamed imports.
+[Ara-Reason-GRPO](https://github.com/tahadeab-ai/ara-reason-grpo) is an Apache-2.0 Arabic math reasoning model. Try the **live ZeroGPU Gradio demo** at [`tahadhiab/ara-reason-qwen3-1.7b-demo`](https://huggingface.co/spaces/tahadhiab/ara-reason-qwen3-1.7b-demo). The in-app download requires an Android build that includes the Ara-Reason catalog entry; the currently published APK does not include it. In a supported build, download the [1.11 GB Q4_K_M GGUF from Hugging Face](https://huggingface.co/tahadhiab/ara-reason-qwen3-1.7b-grpo) in **Models** and use it offline in **Chat** via llama.cpp. The catalog download verifies the exact byte length and the SHA-256 of the published GGUF. After verification, select **Load** on the model card; the download does not switch your active model. SilentExec's `ThinkStreamParser` renders the model's tagged steps in a collapsible card and shows the final answer separately. The catalog model and recognizable Ara-Reason GGUF filenames are Chat-only. The app does not identify arbitrarily renamed imports.
 
 ## Android screenshots
 
@@ -63,11 +69,30 @@ The capture fixture uses synthetic, explicitly labeled chat content and an idle,
 
 ---
 
-## ⚡ Quick Start (Android `arm64-v8a`)
+## Installation
 
-1. Download the latest published Android APK from [GitHub Releases](https://github.com/tahadeab-ai/silent-exec/releases). The development screenshots above are not an APK download.
-2. In the **Models** tab, download a local GGUF/LiteRT-LM model (e.g., `Qwen3.5-2B-Q4_K_M.gguf`) or configure a Cloud/LAN endpoint.
-3. Start in **Chat**; it does not require screen control. Enable **Accessibility Service** only for supported Agent tasks that need it. Microphone access is separate.
+Download the signed `arm64-v8a` APK and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/tahadeab-ai/silent-exec/releases):
+
+- **Latest stable:** [`v6.7.0-android`](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.7.0-android) — `silent-exec-android-arm64.apk` (`SHA-256: fed55aef369e14d510812c4ccf357a73f3d18644b4f88b31a9f089744662fb1a`)
+- **Pre-release candidate:** [`v6.8.0-android-rc1`](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.8.0-android-rc1) — `silent-exec-android-arm64.apk` (`SHA-256: 95879f25405b09c329d9ea87ee9ceee948f0abc40a11c51cb55a82838897630a`)
+
+Verify the SHA-256 checksum before installing (the development screenshots above are not an APK download):
+
+```bash
+# Linux / macOS
+sha256sum -c SHA256SUMS.txt
+
+# Windows PowerShell
+Get-FileHash .\silent-exec-android-arm64.apk -Algorithm SHA256
+```
+
+## Usage
+
+1. Install `silent-exec-android-arm64.apk` on an Android 8.0+ (`arm64-v8a`, `minSdk = 26`) device.
+2. In the **Models** tab, download a local GGUF / LiteRT-LM model (e.g., `Qwen3.5-2B-Q4_K_M.gguf`) for offline inference, or configure an optional Cloud/LAN HTTPS endpoint.
+3. Start in **Chat**; it does not require screen control or Accessibility Service.
+4. To run supported **Agent** screen tasks, explicitly enable **Accessibility Service** (and optionally **Shizuku**) in Android Settings. Approve sensitive actions when prompted and use **Stop** to cancel at any time.
+5. Microphone access is optional and separate, used only for voice drafts and Voice Mode.
 
 ---
 
