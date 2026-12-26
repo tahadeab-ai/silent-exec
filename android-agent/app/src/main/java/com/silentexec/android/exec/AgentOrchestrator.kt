@@ -7,6 +7,7 @@ import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.AgentWorkingMemory
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.CrashDiagnosticStore
+import com.silentexec.android.core.AgentPhase
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.PerformanceMetrics
@@ -142,7 +143,8 @@ class AgentOrchestrator(
     private val fastIntent: FastIntent? = null,
     private val fastLaunchForeground: () -> String = { observer.observe().packageName },
     // Prototype remains opt-in on an isolated test branch until device acceptance.
-    private val deterministicSearchEnabled: Boolean = false
+    private val deterministicSearchEnabled: Boolean = false,
+    private val phaseObserver: (AgentPhase) -> Unit = {}
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -282,6 +284,7 @@ class AgentOrchestrator(
         // Neither deterministic route needs model preparation.
         if (direct == null && deterministicName == null && settings.inferenceSource == InferenceSource.OFFLINE &&
             runtimeEngine?.runtimeType != ModelRuntimeType.LITERT_LM) {
+            phaseObserver(AgentPhase.CONTEXT_ADMISSION)
             val admitted = runCatching {
                 if (runtimeEngine is LlamaCppRuntime) runtimeEngine.ensureAgentContext4K()
                 else llamaEngine?.ensureAgentContext4K() ?: true
@@ -357,6 +360,7 @@ class AgentOrchestrator(
             }
 
             // 1. Observe
+            phaseObserver(AgentPhase.OBSERVING)
             val obsStartMs = System.currentTimeMillis()
             val beforeObs = observer.observe()
             if (isCancelled) {
@@ -444,6 +448,7 @@ class AgentOrchestrator(
                     "Step $step promptChars=${prompt.length} n_ctx=$activeCtx maxTok=$AGENT_MAX_TOKENS nodes=${beforeObs.elements.size} timeoutMs=$stepTimeoutMs"
                 )
                 inferStartMs = System.currentTimeMillis()
+                phaseObserver(AgentPhase.INFERENCE)
                 val initialRaw = try {
                     decideNextJsonWithTimeout(inferenceWorker, prompt, stepTimeoutMs)
                 } catch (t: Throwable) {
@@ -720,6 +725,7 @@ class AgentOrchestrator(
             }
 
             // 3. Safety Confirmation
+            phaseObserver(AgentPhase.APPROVAL)
             val approval = if (isCancelled) StepApproval.DENIED else confirmIfSensitive(step, cmd, onEvent)
             if (approval == StepApproval.DENIED || isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
@@ -792,9 +798,11 @@ class AgentOrchestrator(
             }
 
             // 4. Act
+            phaseObserver(AgentPhase.DISPATCH)
             val actStartMs = System.currentTimeMillis()
             val execResult = executeCommand(cmd, approval)
             val actMs = System.currentTimeMillis() - actStartMs
+            phaseObserver(AgentPhase.VERIFYING)
             onEvent(AgentTraceEvent.Acted(step, cmd, execResult.toAgentActionResult()))
             if (isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
