@@ -100,6 +100,7 @@ else
   apkanalyzer="$(find "$sdk/cmdline-tools" -type f -name apkanalyzer | sort -V | tail -n 1)"
   test -x "$apkanalyzer"
   while IFS= read -r row; do
+    asset_id="$(jq -er '.id' <<< "$row")"
     url="$(jq -er '.url' <<< "$row")"
     size="$(jq -er '.size' <<< "$row")"
     digest="$(jq -r '.digest // ""' <<< "$row")"
@@ -110,7 +111,7 @@ else
     [[ -z "$digest" || "$(sha256sum "$apk" | cut -d' ' -f1)" == "${digest#sha256:}" ]]
     package="$("$apkanalyzer" manifest application-id "$apk")"
     prior_code="$("$apkanalyzer" manifest version-code "$apk")"
-    python3 android-agent/tools/android_release_policy.py historical-code "$package" "$prior_code"
+    python3 android-agent/tools/android_release_policy.py historical-code "$package" "$prior_code" "$asset_id" "$digest"
     rm -f -- "$apk"
   done < <(jq -c '.[]' "$work/census.json")
   cp "$work/census.json" "$receipt"

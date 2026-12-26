@@ -9,6 +9,14 @@ import re
 APK = "silent-exec-android-arm64.apk"
 FILES = {APK, "SHA256SUMS.txt", "android-verification.json", "release.json"}
 MIN_NEW_CODE = 35  # Conservative floor; additionally inspect the distributed APKs.
+# Actual archive evidence: GitHub Actions 51954989764 (all 33 historical APKs).
+# These exact public debug asset IDs have a different Android package namespace.
+LEGACY_DEBUG_APKS = {
+    780004616: ("v0.1.0-android", 1, 6155623, "sha256:4634cc38f2a5c1c8b66a30210dc7016a3e0cd9a5353c00164e7d258164936dec"),
+    780461171: ("v0.2.0-android", 2, 11994542, "sha256:899f41fe074302557c3ad433742037cb464bcba33021a84dd755b88cf4e5bd52"),
+    782619553: ("v0.3.0-android", 3, 12095229, "sha256:00d0165152dd0cc05d8754561a14d67b3125423c9f7d78729ea7f6bb33f40038"),
+    786162914: ("v0.4.0-android", 4, 12147681, "sha256:f05181fe3b79515a3146f915d574374fa2f81e0ccbf6a7a525b3bdcb6ea37c24"),
+}
 SHA = re.compile(r"[0-9a-f]{40}")
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 
@@ -82,6 +90,10 @@ def historical_assets(releases, repo):
                     or not isinstance(asset.get("updated_at"), str)
                     or (digest is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", digest))):
                 raise ValueError("Invalid public APK asset descriptor")
+            if asset_id in LEGACY_DEBUG_APKS:
+                expected_tag, _, expected_size, expected_digest = LEGACY_DEBUG_APKS[asset_id]
+                if (tag, size, digest, name) != (expected_tag, expected_size, expected_digest, APK):
+                    raise ValueError("Pinned historical debug APK descriptor mismatch")
             seen.add(asset_id)
             total += size
             records.append({"id": asset_id, "size": size, "digest": digest,
@@ -92,11 +104,22 @@ def historical_assets(releases, repo):
     return sorted(records, key=lambda row: row["id"])
 
 
-def assert_historical_code(package, published_code, new_code):
-    if (package != "com.silentexec.android"
-            or not re.fullmatch(r"[1-9][0-9]{0,9}", published_code)
-            or not 0 < int(published_code) < new_code <= 2147483647):
-        raise ValueError("VersionCode must exceed every distributed Android APK version")
+def assert_historical_code(package, published_code, new_code, asset_id, digest):
+    if (type(asset_id) is not int or asset_id <= 0
+            or type(new_code) is not int or not MIN_NEW_CODE <= new_code <= 2147483647
+            or not isinstance(published_code, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", published_code)
+            or not 0 < int(published_code) <= 2147483647):
+        raise ValueError("Invalid historical APK identity or versionCode")
+    if asset_id in LEGACY_DEBUG_APKS:
+        _, expected_code, _, expected_digest = LEGACY_DEBUG_APKS[asset_id]
+        if package != "com.silentexec.android.debug" or int(published_code) != expected_code or digest != expected_digest:
+            raise ValueError("Pinned historical debug APK manifest or digest mismatch")
+        return "legacy-debug"
+    if package != "com.silentexec.android":
+        raise ValueError("Unknown historical APK package; owner review required")
+    if int(published_code) >= new_code:
+        raise ValueError("VersionCode must exceed every distributed production Android APK version")
+    return "production"
 
 
 def sha256(path):
@@ -163,6 +186,8 @@ def main():
     compare = sub.add_parser("historical-code")
     compare.add_argument("package")
     compare.add_argument("code")
+    compare.add_argument("asset_id", type=int)
+    compare.add_argument("digest")
     verify = sub.add_parser("verify-assets")
     verify.add_argument("directory", type=Path)
     verify.add_argument("assets", type=Path)
@@ -172,7 +197,8 @@ def main():
     elif args.operation == "historical-assets":
         print(json.dumps(historical_assets(json.loads(args.releases.read_text()), os.environ["GITHUB_REPOSITORY"]), sort_keys=True))
     elif args.operation == "historical-code":
-        assert_historical_code(args.package, args.code, int(os.environ["EXPECTED_VERSION_CODE"]))
+        namespace = assert_historical_code(args.package, args.code, int(os.environ["EXPECTED_VERSION_CODE"]), args.asset_id, args.digest)
+        print(f"Verified historical APK id={args.asset_id} namespace={namespace} versionCode={args.code}")
     elif args.operation == "dispatch":
         version_name, code = gradle_version(args.gradle.read_text())
         validate_dispatch(channel=os.environ["RELEASE_CHANNEL"], ref_type=os.environ["GITHUB_REF_TYPE"],
