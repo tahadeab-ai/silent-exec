@@ -38,7 +38,7 @@ jobs:
           java-version: '17'
 
       - name: Set up Gradle cache for the checked-in wrapper
-        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
 
       - name: Verify Android Environment & NDK
         run: |
