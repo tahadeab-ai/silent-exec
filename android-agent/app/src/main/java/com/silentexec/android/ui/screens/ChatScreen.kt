@@ -138,6 +138,7 @@ import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.ChatUiState
 import com.silentexec.android.ui.DrawerFilterState
 import com.silentexec.android.ui.SmartScrollLatch
+import com.silentexec.android.ui.chatHistoryLoadingLabel
 import com.silentexec.android.ui.components.ChatParametersSheet
 import com.silentexec.android.ui.components.ContextUsageBar
 import com.silentexec.android.ui.components.LiveAgentMissionCard
@@ -315,7 +316,7 @@ fun ChatScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
-                        if (chatState.sessions.isNotEmpty()) {
+                        if (chatState.historyLoaded && chatState.sessions.isNotEmpty()) {
                             IconButton(
                                 onClick = {
                                     scope.launch { drawerState.close() }
@@ -338,6 +339,7 @@ fun ChatScreen(
                             scope.launch { drawerState.close() }
                             onNewChat()
                         },
+                        enabled = chatState.historyLoaded,
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -381,7 +383,10 @@ fun ChatScreen(
                         else -> null
                     }
 
-                    if (filteredSessions == null) {
+                    if (!chatState.historyLoaded) {
+                        Text(chatHistoryLoadingLabel(ar), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else if (filteredSessions == null) {
                         Text(
                             text = if (ar) "جارٍ البحث في المحادثات…" else "Searching chats…",
                             style = MaterialTheme.typography.bodySmall,
@@ -703,6 +708,12 @@ fun ChatScreen(
             )
         }
 
+        if (!chatState.historyLoaded && !chatState.isAgentMode) {
+            Text(chatHistoryLoadingLabel(ar), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
+        }
+
         // Message Stream or 4-Card Empty Starter Grid
         Box(modifier = Modifier.weight(1f)) {
             val isRunningForThisSession = agentState.isRunning &&
@@ -713,7 +724,8 @@ fun ChatScreen(
                     isArabic = ar,
                     modifier = Modifier.align(Alignment.TopCenter),
                     onPickStarter = { prompt ->
-                        if (!chatState.isStreaming && !agentState.isRunning) {
+                        if (!chatState.isStreaming && !agentState.isRunning &&
+                            (chatState.isAgentMode || chatState.historyLoaded)) {
                             if (chatState.isAgentMode) onSendAgentGoal(prompt) else onSendMessage(prompt)
                         }
                     }
@@ -973,7 +985,8 @@ fun ChatScreen(
                                     val text = chatState.composerText.trim()
                                     val busy = chatState.isStreaming || agentState.isRunning
                                     if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) &&
-                                        !busy && !attachmentsBlockAgent && !chatState.requiresComposerModeReview
+                                        !busy && !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
+                                        (chatState.isAgentMode || chatState.historyLoaded)
                                     ) {
                                         if (chatState.isAgentMode) {
                                             submitAgentComposerDraft(chatState, onSendAgentGoal)
@@ -1125,6 +1138,7 @@ fun ChatScreen(
                             }
 
                             val canSend = !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
+                                (chatState.isAgentMode || chatState.historyLoaded) &&
                                 (chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty())
                             val isBusy = chatState.isStreaming || agentState.isRunning
                             if (isBusy) {

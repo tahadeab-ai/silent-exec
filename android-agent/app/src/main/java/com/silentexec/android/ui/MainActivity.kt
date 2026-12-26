@@ -613,7 +613,17 @@ class MainActivity : AppCompatActivity() {
         val startupInventoryRevision = sessionVm.modelInventoryRevision
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { SkillRegistry.init(applicationContext) }
+            // Hydrate history before diagnostics and model inventory. Keep the admission
+            // fence closed until the retained VM owns the disk snapshot.
             val loaded = ChatHistoryStore.loadSessions(applicationContext)
+            postOwned {
+                if (activeInstance !== this@MainActivity || isDestroyed || isFinishing) return@postOwned
+                val previousChatId = chatState.activeSessionId
+                val pendingHistoryWrites = chatState.hydrateHistory(loaded,
+                    allowRestore = !uiState.isRunning && uiState.traceItems.isEmpty())
+                if (previousChatId != chatState.activeSessionId) uiState.switchSession(chatState.activeSessionId)
+                if (pendingHistoryWrites) sessionSaver.schedule(chatState.sessions.toList())
+            }
             val hasCrash = CrashDiagnosticStore.hasCrashLog(applicationContext)
             val diagPreview = CrashDiagnosticStore.buildDiagnosticReport(
                 context = applicationContext,
@@ -624,10 +634,6 @@ class MainActivity : AppCompatActivity() {
             val localFiles = modelDownloader.listDownloadedModels()
             postOwned {
                 if (activeInstance !== this@MainActivity || isDestroyed) return@postOwned
-                val previousChatId = chatState.activeSessionId
-                val pendingHistoryWrites = chatState.hydrateHistory(loaded, allowRestore = !uiState.isRunning)
-                if (previousChatId != chatState.activeSessionId) uiState.switchSession(chatState.activeSessionId)
-                if (pendingHistoryWrites) sessionSaver.schedule(chatState.sessions.toList())
                 uiState.hasCrashLogBanner = hasCrash
                 uiState.diagnosticReportPreview = diagPreview
                 if (startupInventoryRevision == sessionVm.modelInventoryRevision) applyModelsList(localFiles)
@@ -951,7 +957,7 @@ class MainActivity : AppCompatActivity() {
                 "Agent is already running. Stop it first or wait for the current task to finish."
             }
             uiState.traceItems.add(TraceItem.Error(message = busyMsg))
-            if (chatState.isAgentMode) {
+            if (chatState.isAgentMode && chatState.historyLoaded) {
                 chatState.messages.add(ChatMessage(role = ChatRole.ASSISTANT, content = busyMsg))
             }
             Toast.makeText(this, busyMsg, Toast.LENGTH_SHORT).show()
@@ -1924,7 +1930,7 @@ class MainActivity : AppCompatActivity() {
 
     @androidx.annotation.MainThread
     internal fun runModelSpeedTest() {
-        if (warnIfRuntimeBusy()) return
+        if (!requireChatHistory() || warnIfRuntimeBusy()) return
         // A diagnostic must not send a user's unrelated draft or attachments.
         if (chatState.pendingAttachments.isNotEmpty() || chatState.composerText.isNotBlank()) {
             Toast.makeText(
@@ -2022,7 +2028,14 @@ class MainActivity : AppCompatActivity() {
         ).show()
     }
 
+    private fun requireChatHistory(): Boolean {
+        if (chatState.historyLoaded) return true
+        Toast.makeText(this, chatHistoryLoadingLabel(uiState.isArabic), Toast.LENGTH_SHORT).show()
+        return false
+    }
+
     private fun persistCurrentChatSession() {
+        if (!chatState.historyLoaded) return
         val currentMsgs = chatState.messages.toList()
         if (currentMsgs.isEmpty()) return
         val title = currentMsgs.firstOrNull { it.role == ChatRole.USER }?.content?.take(42)?.trim()
@@ -2043,6 +2056,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun newChatSession() {
+        if (!requireChatHistory()) return
         stopChatStreaming()
         persistCurrentChatSession()
         val newId = UUID.randomUUID().toString()
@@ -2052,6 +2066,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectChatSession(sessionId: String) {
+        if (!requireChatHistory()) return
         stopChatStreaming()
         persistCurrentChatSession()
         val target = chatState.sessions.firstOrNull { it.id == sessionId } ?: return
@@ -2062,6 +2077,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deleteChatSession(sessionId: String) {
+        if (!requireChatHistory()) return
         uiState.clearSession(sessionId)
         if (chatState.activeSessionId == sessionId) {
             stopChatStreaming()
@@ -2075,8 +2091,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun clearChatSessions() {
-        // Do not clear disk history before the UI has loaded it.
-        if (!chatState.historyLoaded) return
+        // Do not silently discard a clear request or mutate unhydrated history.
+        if (!requireChatHistory()) return
         stopChatStreaming()
         chatState.sessions.clear()
         chatState.messages.clear()
@@ -2084,7 +2100,10 @@ class MainActivity : AppCompatActivity() {
         val newId = UUID.randomUUID().toString()
         chatState.activeSessionId = newId
         uiState.bindSession(newId)
-        ChatHistoryStore.saveSessions(this, emptyList())
+        // Serialize the empty snapshot behind any in-flight writer; never let
+        // a pre-clear debounced snapshot restore deleted history.
+        sessionSaver.schedule(emptyList())
+        sessionSaver.flushNow()
     }
 
     internal fun stopChatStreaming() {
@@ -2240,6 +2259,7 @@ class MainActivity : AppCompatActivity() {
     @androidx.annotation.MainThread
     internal fun regenerateChatMessage(assistantMsgId: String) {
         if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
+        if (!requireChatHistory()) return
         if (chatState.isStreaming || sessionVm.chatModelWork.hasOutstandingWork() ||
             sessionVm.agentModelWork.blocksDiagnostic(uiState.isRunning)) return
         val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
@@ -2277,6 +2297,12 @@ class MainActivity : AppCompatActivity() {
         }
         val clean = userText.trim()
         if (clean.isEmpty() && chatState.pendingAttachments.isEmpty()) return
+        // A callback racing the first frame must retain its editable draft;
+        // no message, attachment consumption or model work before hydration.
+        if (!requireChatHistory()) {
+            if (chatState.composerText.isBlank()) chatState.composerText = userText
+            return
+        }
         if (chatState.isAgentMode) {
             if (isAraReasonChatSelected()) {
                 // A chat-only model cannot execute Agent input. Keep the draft
@@ -2401,7 +2427,7 @@ class MainActivity : AppCompatActivity() {
         usedSkills: List<String> = emptyList(),
         activeRuntime: ModelRuntimeEngine = activeRuntimeEngine()
     ) {
-        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
+        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed || !chatState.historyLoaded) return
         val requestCancelled = AtomicBoolean(false)
         chatCancelled = requestCancelled
         val assistantMsgId = UUID.randomUUID().toString()
