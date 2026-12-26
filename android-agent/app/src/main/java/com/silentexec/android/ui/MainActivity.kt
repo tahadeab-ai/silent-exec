@@ -913,6 +913,14 @@ class MainActivity : AppCompatActivity() {
         if (resumedTask != null && !isCurrentResumeGoal(goal, resumedTask, TaskStateStore.load(this))) {
             return false
         }
+        if (resumedTask != null && YouTubeSearchHarness.isNonReplayableCheckpoint(
+                resumedTask.goal, resumedTask.modelFree)) {
+            Toast.makeText(this, if (uiState.isArabic)
+                "راجع يوتيوب؛ قد يكون طلب البحث السابق قد أُرسل. احذف نقطة المهمة فقط، ولا تستأنفها."
+                else "Check YouTube for the previous search request. Dismiss the checkpoint only; it cannot be resumed.",
+                Toast.LENGTH_LONG).show()
+            return false
+        }
         if (resumedTask == null && goal.length > MAX_COMPOSER_CHARS) {
             chatState.reportComposerLimitExceeded()
             return false

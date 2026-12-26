@@ -1,6 +1,7 @@
 package com.silentexec.android.ui.screens
 
 import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.exec.YouTubeSearchHarness
 
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -631,6 +632,7 @@ fun ChatScreen(
                 }
             }
         } else if (resumable != null && !agentState.isRunning) {
+            val oneShot = YouTubeSearchHarness.isNonReplayableCheckpoint(resumable.goal, resumable.modelFree)
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -640,7 +642,9 @@ fun ChatScreen(
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Column {
-                    modelFreeResumeNotice(resumable.modelFree, ar)?.let { notice ->
+                    val notice = if (oneShot) oneShotCheckpointNotice(ar)
+                        else modelFreeResumeNotice(resumable.modelFree, ar)
+                    notice?.let { notice ->
                         Text(
                             text = notice,
                             style = MaterialTheme.typography.bodySmall,
@@ -655,7 +659,9 @@ fun ChatScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
+                                text = if (oneShot) {
+                                    if (ar) "راجع مهمة البحث السابقة" else "Review interrupted search"
+                                } else if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -671,7 +677,8 @@ fun ChatScreen(
                         InterruptedTaskControls(
                             isArabic = ar,
                             onResume = { onResumeInterruptedTask(resumable) },
-                            onDismiss = { onDismissResumableTask(resumable) }
+                            onDismiss = { onDismissResumableTask(resumable) },
+                            reviewOnly = oneShot
                         )
                     }
                 }
@@ -1243,8 +1250,21 @@ internal fun modelFreeResumeNotice(modelFree: Boolean, isArabic: Boolean): Strin
     else if (isArabic) "قد تكون الإجراءات السابقة نُفّذت بالفعل. راجع الحالة الفعلية قبل الاستئناف."
     else "Previous actions may already have taken effect. Review the current state before resuming."
 
+internal fun oneShotCheckpointNotice(isArabic: Boolean): String =
+    if (isArabic) "قد يكون طلب البحث السابق قد أُرسل. راجع يوتيوب ثم احذف نقطة المهمة فقط؛ الحذف لا يتراجع عن الإجراء ولا يستأنفه."
+    else "The previous search may have been dispatched. Check YouTube, then dismiss the checkpoint only; this neither undoes nor resumes the action."
+
 @Composable
-internal fun InterruptedTaskControls(isArabic: Boolean, onResume: () -> Unit, onDismiss: () -> Unit) {
+internal fun InterruptedTaskControls(isArabic: Boolean, onResume: () -> Unit, onDismiss: () -> Unit,
+    reviewOnly: Boolean = false) {
+    if (reviewOnly) {
+        OutlinedButton(onClick = onDismiss,
+            modifier = Modifier.heightIn(min = ChatActionSize),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+            Text(if (isArabic) "حذف النقطة" else "Dismiss checkpoint", style = MaterialTheme.typography.labelSmall)
+        }
+        return
+    }
     OutlinedButton(
         onClick = onResume,
         modifier = Modifier.heightIn(min = ChatActionSize),

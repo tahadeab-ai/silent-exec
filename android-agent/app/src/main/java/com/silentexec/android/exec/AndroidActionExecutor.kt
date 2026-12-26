@@ -339,7 +339,9 @@ class AndroidActionExecutor(
 
     /** Explicit native-only search adapter. False means no intent was dispatched.
      * A thrown startActivity error is uncertain and must never trigger fallback/retry. */
-    internal fun dispatchExactYouTubeSearch(cmd: ActionCommand, confirmed: Boolean): Boolean {
+    internal fun dispatchExactYouTubeSearch(
+        cmd: ActionCommand, confirmed: Boolean, admitHandoff: () -> Boolean
+    ): Boolean {
         if (cmd.action != ActionType.OPEN_ANDROID_APP || cmd.target != YouTubeSearchHarness.PACKAGE)
             return false
         val query = ((cmd.args as? JsonObject)?.get("query") as? kotlinx.serialization.json.JsonPrimitive)
@@ -361,6 +363,9 @@ class AndroidActionExecutor(
         if (resolved.packageName != YouTubeSearchHarness.PACKAGE || !resolved.exported || !resolved.enabled)
             return false
         intent.setClassName(resolved.packageName, resolved.name)
+        // Resolution can take time. Stop before this one-shot handoff must not
+        // start the Activity. Stop after admission cannot undo an external action.
+        if (!admitHandoff()) return false
         ctx.startActivity(intent)
         return true
     }

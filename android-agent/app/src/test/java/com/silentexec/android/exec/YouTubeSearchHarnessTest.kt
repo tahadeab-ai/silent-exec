@@ -52,4 +52,11 @@ class YouTubeSearchHarnessTest {
         assertFalse(YouTubeSearchHarness.queryEntered(type, after.copy(window = window), profile))
         assertFalse(YouTubeSearchHarness.queryEntered(type, after.copy(targets = listOf(field, field.copy(index = 6))), profile))
     }
+    @Test fun onlyModelFreeExactOneShotCheckpointsAreReviewOnly() {
+        assertTrue(YouTubeSearchHarness.isNonReplayableCheckpoint("open YouTube and search for llms", true))
+        assertTrue(YouTubeSearchHarness.isNonReplayableCheckpoint("افتح يوتيوب وابحث عن تعلم الذكاء الاصطناعي", true))
+        assertFalse(YouTubeSearchHarness.isNonReplayableCheckpoint("open YouTube and search for llms", false))
+        assertFalse(YouTubeSearchHarness.isNonReplayableCheckpoint("open YouTube", true))
+        assertFalse(YouTubeSearchHarness.isNonReplayableCheckpoint("open WhatsApp and search for Ahmad", true))
+    }
 }

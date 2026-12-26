@@ -19,11 +19,15 @@ internal object YouTubeSearchDispatch {
     // None of these outcomes proves that search results loaded. In particular,
     // an exception during dispatch can mean the action took effect: never retry.
     fun run(goal: String, enabled: Boolean, resumed: Boolean,
-        driver: Driver, cancelled: () -> Boolean): Outcome {
+        driver: Driver, beforeDispatch: () -> Unit = {}, cancelled: () -> Boolean): Outcome {
         val query = YouTubeSearchHarness.parse(goal, enabled, resumed) ?: return Outcome.NOT_ELIGIBLE
         if (cancelled()) return Outcome.CANCELLED_BEFORE_DISPATCH
+        // Recording the phase may synchronously block or deliver Stop.
+        beforeDispatch()
+        if (cancelled()) return Outcome.CANCELLED_BEFORE_DISPATCH
         try {
-            if (!driver.dispatchExactYouTube(query)) return Outcome.UNAVAILABLE
+            if (!driver.dispatchExactYouTube(query)) return if (cancelled())
+                Outcome.CANCELLED_BEFORE_DISPATCH else Outcome.UNAVAILABLE
         } catch (_: Exception) {
             return Outcome.DISPATCH_ATTEMPT_UNCERTAIN
         }

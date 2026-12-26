@@ -20,6 +20,11 @@ internal object YouTubeSearchHarness {
     private val marks = Regex("""\p{M}+""")
     private val alef = Regex("[أإآ]")
 
+    /** Model-free checkpoints for the exact one-shot grammar are review-only.
+     * Ordinary model-backed and other local routes retain their resume policy. */
+    fun isNonReplayableCheckpoint(goal: String, modelFree: Boolean): Boolean =
+        modelFree && parse(goal, enabled = true, resumed = false) != null
+
     fun parse(goal: String, enabled: Boolean, resumed: Boolean): String? {
         if (!enabled || resumed || goal.length > 200) return null
         val query = request.matchEntire(goal.trim())?.groupValues?.get(1) ?: return null
