@@ -27,11 +27,11 @@ The manual Android publication workflow defaults to prerelease (matching RC tag,
 never latest). Stable publication is separately selected by an authorized operator
 with the matching non-RC tag, exact reviewed current main SHA, typed tag confirmation
 and explicit device/redistribution acceptance. Both channels require exact main CI,
-a newer versionCode than all published APK source tags, and verified signed artifact
+a newer versionCode than the actual distributed public APK archives, and verified signed artifact
 metadata. A new draft holds the APK, checksum, verification report and release.json;
 all uploaded asset sizes and SHA-256 digests must match before publishing. No release
 or draft is overwritten. Only the stable channel sets the repository latest release.
-A future desktop or model release must not supersede this stable channel. Until
+A future desktop or model release must not supersede this stable channel. Repository-wide latest selection is shared: the PC and unified release publishers must explicitly set `make_latest: false` before stable Android promotion. Do not modify those publishers without owner approval. Historical public APKs are checked by bounded HTTPS downloads and Android manifest inspection; tags alone do not prove distributed versions. A second census must match the first, or publication stops. Main/tag are checked immediately before and after promotion, but GitHub does not offer an atomic ref/release transaction; if a post-publication check fails, the release may already be public and requires owner inspection. Until
 the stable gate is fulfilled, the app may have no eligible OTA update. The final
 APK is not proven by debug CI alone; see [release checklist](release-checklist.md).
 

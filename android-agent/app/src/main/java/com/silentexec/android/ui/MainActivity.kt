@@ -23,6 +23,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
@@ -50,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -389,6 +391,8 @@ class MainActivity : AppCompatActivity() {
         sessionVm.modelDownloader(applicationContext)
         appUpdater = AppUpdater.obtain(this)
         uiState.autoUpdateDiscovery = appUpdater.autoDiscoveryEnabled()
+        // The process-owned updater can already hold a status before a new Activity starts.
+        uiState.isArabic = settings.language != "en"
         observeAppUpdater()
         lifecycle.addObserver(OtaForegroundDiscovery(
             isCurrentOwner = { ownedActivityInitialized && !isDestroyed && !isFinishing &&
@@ -1635,8 +1639,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun observeAppUpdater() {
-        fun render(status: AppUpdateStatus) {
-            val ar = uiState.isArabic
+        fun render(status: AppUpdateStatus, ar: Boolean) {
             uiState.isCheckingUpdate = status == AppUpdateStatus.Checking || status == AppUpdateStatus.Verifying
             uiState.updateDownloadProgress = (status as? AppUpdateStatus.Downloading)?.percent
             uiState.availableRelease = (status as? AppUpdateStatus.Available)?.manifest
@@ -1659,18 +1662,19 @@ class MainActivity : AppCompatActivity() {
                 AppUpdateStatus.Cancelled -> if (ar) "أُلغي التحديث." else "Update cancelled."
                 is AppUpdateStatus.Failed -> when (status.reason) {
                     UpdateFailure.NETWORK -> if (ar) "تغير اتصال الشبكة؛ استخدم اتصالًا غير محدود أو وافق على البيانات." else "Network changed; use unmetered Wi-Fi or approve mobile data."
-                    UpdateFailure.CACHE_LIMIT -> if (ar) "ذاكرة التحديث المؤقتة ممتلئة بملفات قد يستخدمها المثبت. أكمل التثبيت في Android ثم تحقق مجددًا. إذا استمر الامتلاء، تواصل للدعم؛ لا تُحذف الملفات المحمية دون إثبات." else "Update cache is full of protected or existing stages. Finish installation in Android and check again. If still full, contact support; protected files are retained without proof."
+                    UpdateFailure.CACHE_LIMIT -> if (ar) "ذاكرة التحديث المؤقتة ممتلئة. أكمل التثبيت في Android ثم تحقق مجددًا. إذا استمر الامتلاء، نزّل APK Android مستقرًا أحدث من إصدار GitHub الرسمي، وتحقق من SHA-256 وشهادة التوقيع، وثبّته فوق التطبيق دون حذفه أو مسح بياناته. افتح التطبيق وتحقق مجددًا؛ إذا استمر الامتلاء، تواصل مع الدعم." else "Update cache is full. Finish installation in Android and check again. If still full, get a newer stable Android APK from the official GitHub release, verify its SHA-256 and signing certificate, and install over the existing app without uninstalling or clearing data. Reopen and check again; contact support if still full."
                     UpdateFailure.CHECK -> if (ar) "تعذر التحقق من بيانات التحديث المستقر." else "Could not verify the stable update metadata."
                     UpdateFailure.DOWNLOAD, UpdateFailure.VERIFY -> if (ar) "تعذر تنزيل التحديث أو التحقق منه. لم يُفتح المثبت." else "Update download or verification failed. Installer was not opened."
                     else -> if (ar) "تعذر فتح مثبت Android." else "Could not open Android installer."
                 }
             }
         }
-        render(appUpdater.status.value)
+        render(appUpdater.status.value, uiState.isArabic)
         lifecycleScope.launch {
-            appUpdater.status.collect { status ->
-                if (!isDestroyed && activeInstance === this@MainActivity && sessionVm.hasRuntimeAdmission()) render(status)
-            }
+            appUpdater.status.combine(snapshotFlow { uiState.isArabic }) { status, ar -> status to ar }
+                .collect { (status, ar) ->
+                    if (!isDestroyed && activeInstance === this@MainActivity && sessionVm.hasRuntimeAdmission()) render(status, ar)
+                }
         }
     }
 

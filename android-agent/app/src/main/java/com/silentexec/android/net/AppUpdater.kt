@@ -366,23 +366,27 @@ class AppUpdater private constructor(context: Context) {
                 val coroutine = currentCoroutineContext()
                 verifyStaged(ready.file, ready.manifest) { coroutine.ensureActive() }
                 require(app.packageManager.canRequestPackageInstalls())
-                // Protect the exact path before creating any grantable URI. If
-                // prompt cancellation or an ambiguous launch happens afterward,
-                // the path remains reusable and must not be deleted as a partial.
-                if (!ready.protectedHandoff) {
-                    val target = cache.handoff(ready.manifest)
-                    require(!target.exists())
-                    Files.move(ready.file.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
-                    exact = ready.copy(file = target, protectedHandoff = true)
-                }
-                coroutine.ensureActive()
-                val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", exact.file)
-                Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    component = selectUniqueSystemInstaller(app.packageManager.queryIntentActivities(
-                        this, PackageManager.MATCH_SYSTEM_ONLY)) ?: error("No unique trusted system installer")
-                }
+                // Resolve the exact prospective URI before claiming a protected slot.
+                // Constructing/querying this Intent grants nothing. A missing or
+                // ambiguous installer must leave a never-shared stage discardable.
+                val selected = cache.resolveThenProtect(ready.file, ready.manifest, ready.protectedHandoff) { target ->
+                    val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", target)
+                    val candidate = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val component = selectUniqueSystemInstaller(app.packageManager.queryIntentActivities(
+                        candidate, PackageManager.MATCH_SYSTEM_ONLY)) ?: return@resolveThenProtect null
+                    coroutine.ensureActive()
+                    candidate.setComponent(component)
+                } ?: return@withContext null
+                // No suspension between the atomic promotion and tracking ownership.
+                exact = ready.copy(file = selected.first, protectedHandoff = true)
+                selected.second
+            }
+            if (intent == null) {
+                mutableStatus.value = exact.copy(installerFailed = true)
+                return null
             }
             pendingInstaller = exact
             return intent

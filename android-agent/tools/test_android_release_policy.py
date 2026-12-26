@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from android_release_policy import APK, FILES, gradle_version, validate_dispatch, verify_uploaded
+from android_release_policy import APK, FILES, gradle_version, validate_dispatch, verify_uploaded, historical_assets, assert_historical_code, assert_latest_reservation
 from generate_ota_manifest import generate
 from verify_release_apk import BASELINE_SIGNER, PACKAGE
 
@@ -38,6 +38,29 @@ class AndroidReleasePolicyTest(unittest.TestCase):
         self.assertEqual(("6.8.1", 35), gradle_version(text))
         with self.assertRaises(ValueError):
             gradle_version(text+'versionCode = 36\n')
+
+    def test_legacy_latest_reservation(self):
+        publisher = "      - name: Publish\\n        uses: softprops/action-gh-release@v2\\n        with:\\n          make_latest: false\\n"
+        assert_latest_reservation(publisher.replace("\\n", "\n"))
+        with self.assertRaises(ValueError):
+            assert_latest_reservation(publisher.replace("make_latest: false", "make_latest: true").replace("\\n", "\n"))
+
+    def test_historical_asset_and_actual_manifest_code(self):
+        repo = "tahadeab-ai/silent-exec"
+        asset = {"id": 42, "name": "SilentExec-v5.0.0-android.apk", "size": 1024,
+                 "state": "uploaded", "digest": None, "updated_at": "2026-12-25T00:00:00Z",
+                 "browser_download_url": f"https://github.com/{repo}/releases/download/v5.0.0/SilentExec-v5.0.0-android.apk"}
+        release = {"draft": False, "tag_name": "v5.0.0", "assets": [asset]}
+        self.assertEqual(42, historical_assets([release], repo)[0]["id"])
+        for changes in ({"size": 0}, {"digest": "wrong"}, {"browser_download_url": "https://example.com/a.apk"}, {"state": "starter"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                historical_assets([{**release, "assets": [{**asset, **changes}]}], repo)
+        with self.assertRaises(ValueError):
+            historical_assets([release, release], repo)
+        assert_historical_code("com.silentexec.android", "34", 35)
+        for package, code in (("com.other", "34"), ("com.silentexec.android", "35"), ("com.silentexec.android", "36"), ("com.silentexec.android", "invalid")):
+            with self.subTest(package=package, code=code), self.assertRaises(ValueError):
+                assert_historical_code(package, code, 35)
 
     def test_exact_uploaded_assets_and_manifest_gate(self):
         with tempfile.TemporaryDirectory() as temporary:
