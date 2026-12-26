@@ -2,12 +2,14 @@ package com.silentexec.android
 
 import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.ui.AgentModelWork
+import com.silentexec.android.ui.AgentPhaseRetirement
 import com.silentexec.android.ui.LocalModelPreparation
 import com.silentexec.android.ui.awaitTrackedLocalModelPreparation
 import com.silentexec.android.ui.awaitTrackedDiagnosticModelLoad
 import com.silentexec.android.ui.ChatUiState
 import com.silentexec.android.ui.screens.submitAgentComposerDraft
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
@@ -26,6 +28,130 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgentModelWorkTest {
+
+    @Test
+    fun phaseMarkerSurvivesTimedOutPreparationUntilActualWorkerDrains() = runBlocking {
+        val work = AgentModelWork()
+        val executor = Executors.newSingleThreadExecutor()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val retired = AtomicInteger()
+        val marker = AgentPhaseRetirement { retired.incrementAndGet() }
+        try {
+            val request = async(start = CoroutineStart.UNDISPATCHED) {
+                marker.beginPreparation()
+                try {
+                    awaitTrackedLocalModelPreparation(executor, work, timeoutMs = 1000,
+                        onPreparationDrained = marker::preparationDrained) {
+                        entered.countDown()
+                        release.await()
+                        true
+                    }
+                } finally {
+                    marker.outerFinished()
+                }
+            }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            assertEquals(LocalModelPreparation.TIMED_OUT, request.await())
+            assertEquals("UI deadline is not actual native retirement", 0, retired.get())
+            assertTrue(work.hasOutstandingWork())
+            release.countDown()
+            executor.submit {}.get(3, TimeUnit.SECONDS)
+            assertEquals(1, retired.get())
+            assertFalse(work.hasOutstandingWork())
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun phaseMarkerSurvivesStoppedPreparationUntilActualWorkerDrains() = runBlocking {
+        val work = AgentModelWork()
+        val executor = Executors.newSingleThreadExecutor()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val retired = AtomicInteger()
+        val marker = AgentPhaseRetirement { retired.incrementAndGet() }
+        try {
+            val request = launch(start = CoroutineStart.UNDISPATCHED) {
+                marker.beginPreparation()
+                try {
+                    awaitTrackedLocalModelPreparation(executor, work, timeoutMs = 10_000,
+                        onPreparationDrained = marker::preparationDrained) {
+                        entered.countDown()
+                        release.await()
+                        true
+                    }
+                } finally {
+                    marker.outerFinished()
+                }
+            }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            withTimeout(3000) { request.cancelAndJoin() }
+            assertEquals("Stop remains prompt without clearing an in-flight native marker", 0, retired.get())
+            assertTrue(work.hasOutstandingWork())
+            release.countDown()
+            executor.submit {}.get(3, TimeUnit.SECONDS)
+            assertEquals(1, retired.get())
+            assertFalse(work.hasOutstandingWork())
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun drainedPreparationDoesNotRetireMarkerBeforeOuterAgentEnds() = runBlocking {
+        val work = AgentModelWork()
+        val executor = Executors.newSingleThreadExecutor()
+        val retired = AtomicInteger()
+        val marker = AgentPhaseRetirement { retired.incrementAndGet() }
+        try {
+            marker.beginPreparation()
+            assertEquals(LocalModelPreparation.READY, awaitTrackedLocalModelPreparation(executor, work,
+                timeoutMs = 2000, onPreparationDrained = marker::preparationDrained) { true })
+            assertEquals(0, retired.get())
+            marker.outerFinished()
+            marker.outerFinished()
+            assertEquals(1, retired.get())
+            assertFalse(work.hasOutstandingWork())
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun queuedCancelledPreparationReleasesMarkerWhenOuterEnds() = runBlocking {
+        val work = AgentModelWork()
+        val executor = Executors.newSingleThreadExecutor()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val retired = AtomicInteger()
+        val marker = AgentPhaseRetirement { retired.incrementAndGet() }
+        try {
+            executor.submit { entered.countDown(); release.await() }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            marker.beginPreparation()
+            try {
+                assertEquals(LocalModelPreparation.TIMED_OUT, awaitTrackedLocalModelPreparation(executor, work,
+                    timeoutMs = 100, onPreparationDrained = marker::preparationDrained) {
+                    calls.incrementAndGet(); true
+                })
+            } finally {
+                marker.outerFinished()
+            }
+            assertEquals(1, retired.get())
+            assertFalse(work.hasOutstandingWork())
+            release.countDown()
+            executor.submit {}.get(3, TimeUnit.SECONDS)
+            assertEquals(0, calls.get())
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
     @Test
     fun araReasonWaitsForCancelledAgentContextCleanup() = runBlocking {
         val work = AgentModelWork()

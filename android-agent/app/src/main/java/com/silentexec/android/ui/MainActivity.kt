@@ -1035,6 +1035,9 @@ class MainActivity : AppCompatActivity() {
         val agentJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             var agentStarted = false
             var preparation = LocalModelPreparation.READY
+            // The waiter can time out while its native preparation still owns
+            // the runtime. Retire only after both actual worker and outer job end.
+            val phaseRetirement = AgentPhaseRetirement { phaseRecorder?.retire() }
             val reportUnavailable = {
                 postOwned {
                     val message = if (preparation == LocalModelPreparation.TIMED_OUT) {
@@ -1052,7 +1055,12 @@ class MainActivity : AppCompatActivity() {
                 val ran = runAgentWhenModelIsReady(
                     prepare = {
                         if (usesLocalModel) {
-                            preparation = awaitTrackedLocalModelPreparation(modelLoadExecutor, sessionVm.agentModelWork) {
+                            phaseRetirement.beginPreparation()
+                            preparation = awaitTrackedLocalModelPreparation(
+                                modelLoadExecutor,
+                                sessionVm.agentModelWork,
+                                onPreparationDrained = phaseRetirement::preparationDrained
+                            ) {
                                 ensureLocalModelLoadedBlocking(publishChatUi = false)
                             }
                         }
@@ -1100,7 +1108,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 } finally {
-                    phaseRecorder?.retire()
+                    phaseRetirement.outerFinished()
                 }
             }
         }

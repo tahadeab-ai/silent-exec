@@ -31,17 +31,28 @@ internal suspend fun awaitTrackedDiagnosticModelLoad(
     work: AgentModelWork,
     timeoutMs: Long = MODEL_PREPARATION_WAIT_MS,
     load: () -> Boolean
-): Boolean = awaitTrackedLocalModelPreparation(executor, work, timeoutMs, load) == LocalModelPreparation.READY
+): Boolean = awaitTrackedLocalModelPreparation(executor, work, timeoutMs, load = load) == LocalModelPreparation.READY
 
 internal suspend fun awaitTrackedLocalModelPreparation(
     executor: ExecutorService,
     work: AgentModelWork,
     timeoutMs: Long = MODEL_PREPARATION_WAIT_MS,
+    onPreparationDrained: () -> Unit = {},
     load: () -> Boolean
 ): LocalModelPreparation {
     val lease = CompletableDeferred<Unit>()
     val phase = AtomicInteger(0) // 0 queued, 1 executing, 2 finished/cancelled
-    if (!work.track(lease)) return LocalModelPreparation.UNAVAILABLE
+    if (!work.track(lease)) {
+        onPreparationDrained()
+        return LocalModelPreparation.UNAVAILABLE
+    }
+    fun releaseLease() {
+        try {
+            onPreparationDrained()
+        } finally {
+            lease.complete(Unit)
+        }
+    }
     return try {
         awaitLocalModelPreparation(executor, timeoutMs) {
             if (!phase.compareAndSet(0, 1)) {
@@ -51,14 +62,14 @@ internal suspend fun awaitTrackedLocalModelPreparation(
                     load()
                 } finally {
                     phase.set(2)
-                    lease.complete(Unit)
+                    releaseLease()
                 }
             }
         }
     } finally {
         // Release a cancelled request that never reached the worker. If the
         // worker started, only its own finally may release the lease.
-        if (phase.compareAndSet(0, 2)) lease.complete(Unit)
+        if (phase.compareAndSet(0, 2)) releaseLease()
     }
 }
 
