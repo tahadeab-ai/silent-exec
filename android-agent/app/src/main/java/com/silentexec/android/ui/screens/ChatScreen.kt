@@ -639,31 +639,41 @@ fun ChatScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                Column {
+                    modelFreeResumeNotice(resumable.modelFree, ar)?.let { notice ->
                         Text(
-                            text = if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = resumable.goal,
+                            text = notice,
                             style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp)
                         )
                     }
-                    InterruptedTaskControls(
-                        isArabic = ar,
-                        onResume = { onResumeInterruptedTask(resumable) },
-                        onDismiss = { onDismissResumableTask(resumable) }
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = resumable.goal,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        InterruptedTaskControls(
+                            isArabic = ar,
+                            onResume = { onResumeInterruptedTask(resumable) },
+                            onDismiss = { onDismissResumableTask(resumable) }
+                        )
+                    }
                 }
             }
         }
@@ -1225,6 +1235,13 @@ private fun groupSessionsByDate(
         if (older.isNotEmpty()) add((if (isArabic) "الأقدم" else "Older") to older)
     }
 }
+
+// A surviving model-free checkpoint is not proof that its last action
+// remained pending: process death can follow an unacknowledged retirement.
+internal fun modelFreeResumeNotice(modelFree: Boolean, isArabic: Boolean): String? =
+    if (!modelFree) null
+    else if (isArabic) "قد تكون الإجراءات السابقة نُفّذت بالفعل. راجع الحالة الفعلية قبل الاستئناف."
+    else "Previous actions may already have taken effect. Review the current state before resuming."
 
 @Composable
 internal fun InterruptedTaskControls(isArabic: Boolean, onResume: () -> Unit, onDismiss: () -> Unit) {

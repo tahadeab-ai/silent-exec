@@ -11,7 +11,7 @@ import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.exec.AgentCompletionSource
 import com.silentexec.android.exec.PlanStep
-import com.silentexec.android.net.AppReleaseItem
+import com.silentexec.android.net.OtaManifest
 import com.silentexec.android.net.DownloadStatus
 import com.silentexec.android.net.ModelReleaseItem
 import java.util.UUID
@@ -209,6 +209,9 @@ class AgentUiState {
 
     var isCheckingUpdate by mutableStateOf(false)
     var updateMessage by mutableStateOf<String?>(null)
-    var availableRelease by mutableStateOf<AppReleaseItem?>(null)
+    var availableRelease by mutableStateOf<OtaManifest?>(null)
+    var updateReady by mutableStateOf(false)
+    var updateCleanupRequired by mutableStateOf(false)
+    var autoUpdateDiscovery by mutableStateOf(false)
     var updateDownloadProgress by mutableStateOf<Int?>(null)
 }
