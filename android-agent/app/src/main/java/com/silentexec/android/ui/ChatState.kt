@@ -1,6 +1,7 @@
 package com.silentexec.android.ui
 
 import android.content.Context
+import android.util.AtomicFile
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -67,27 +68,65 @@ object ChatHistoryStore {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
+    // One queue per private history path for the process lifetime. No Activity
+    // or Context is captured by the writer; recreation cannot create a competing writer.
+    private val savers = mutableMapOf<File, DebouncedSessionSaver<List<ChatSession>>>()
+
+    private fun historyFile(context: Context): File =
+        File(context.applicationContext.filesDir, FILE_NAME).absoluteFile
+
+    @Synchronized
+    internal fun saver(context: Context): DebouncedSessionSaver<List<ChatSession>> {
+        val file = historyFile(context)
+        return savers.getOrPut(file) {
+            DebouncedSessionSaver(debounceMs = 450L) { sessions -> writeSessions(file, sessions) }
+        }
+    }
 
     fun loadSessions(context: Context?): List<ChatSession> {
         if (context == null) return emptyList()
-        val file = File(context.filesDir, FILE_NAME)
-        if (!file.exists()) return emptyList()
-        return runCatching {
-            val raw = file.readText()
-            if (raw.isBlank()) emptyList() else json.decodeFromString<List<ChatSession>>(raw)
-        }.getOrDefault(emptyList())
+        val file = historyFile(context)
+        // Flush any accepted snapshot and read behind the exact same writer.
+        // A genuinely absent history is empty; a failed read must not authorize
+        // overwriting an existing history with a fabricated empty snapshot.
+        return saver(context).readAfterWrites {
+            try {
+                val raw = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
+                json.decodeFromString<List<ChatSession>>(raw)
+            } catch (missing: java.io.FileNotFoundException) {
+                if (file.exists() || File(file.path + ".bak").exists()) throw missing
+                emptyList()
+            }
+        }.get()
     }
 
+    /** Synchronous compatibility entry point, serialized with production writes. */
     fun saveSessions(context: Context?, sessions: List<ChatSession>) {
         if (context == null) return
-        runCatching {
-            val file = File(context.filesDir, FILE_NAME)
-            val cleaned = sessions.take(30).map { session ->
-                session.copy(
-                    messages = session.messages.map { it.copy(isStreaming = false) }
-                )
+        saver(context).writeNow(sessions.toList()).get()
+    }
+
+    private fun writeSessions(file: File, sessions: List<ChatSession>) {
+        val cleaned = sessions.take(30).map { session ->
+            session.copy(messages = session.messages.map { it.copy(isStreaming = false) })
+        }
+        val encoded = json.encodeToString(cleaned)
+        val atomic = AtomicFile(file)
+        val stream = atomic.startWrite()
+        try {
+            stream.write(encoded.toByteArray(Charsets.UTF_8))
+            stream.fd.sync()
+            atomic.finishWrite(stream)
+        } catch (failure: Exception) {
+            atomic.failWrite(stream)
+            throw failure
+        }
+        // Android's finishWrite may log a failed rename instead of throwing.
+        // A clear is only acknowledged after its exact empty snapshot can be read.
+        if (sessions.isEmpty()) {
+            check(atomic.openRead().bufferedReader().use { it.readText() } == encoded) {
+                "Chat history deletion could not be verified"
             }
-            file.writeText(json.encodeToString(cleaned))
         }
     }
 }
@@ -144,40 +183,55 @@ class DebouncedSessionSaver<T>(
     }
     private val lock = Any()
     private var pendingTask: java.util.concurrent.ScheduledFuture<*>? = null
-    @Volatile
     private var latestSnapshot: T? = null
+    private var generation = 0L
 
     fun schedule(snapshot: T) {
         synchronized(lock) {
             latestSnapshot = snapshot
             pendingTask?.cancel(false)
-            pendingTask = executor.schedule({
+            val token = ++generation
+            pendingTask = executor.schedule(task@{
                 val toWrite = synchronized(lock) {
-                    val s = latestSnapshot
+                    if (token != generation) return@task
+                    val current = latestSnapshot
                     latestSnapshot = null
                     pendingTask = null
-                    s
+                    current
                 }
                 if (toWrite != null) writer(toWrite)
             }, debounceMs, java.util.concurrent.TimeUnit.MILLISECONDS)
         }
     }
 
-    fun flushNow() {
-        val toWrite = synchronized(lock) {
-            pendingTask?.cancel(false)
-            pendingTask = null
-            val s = latestSnapshot
-            latestSnapshot = null
-            s
-        }
-        if (toWrite != null && !executor.isShutdown) {
-            executor.execute { writer(toWrite) }
+    // Must enqueue while holding the lock: a later clear/read/save cannot
+    // overtake an older pending snapshot between extraction and enqueue.
+    private fun flushLocked() {
+        ++generation
+        pendingTask?.cancel(false)
+        pendingTask = null
+        val snapshot = latestSnapshot
+        latestSnapshot = null
+        if (snapshot != null && !executor.isShutdown) {
+            executor.execute { writer(snapshot) }
         }
     }
 
-    fun shutdown() {
-        flushNow()
+    fun flushNow() = synchronized(lock) { flushLocked() }
+
+    /** The Future resolves only when this exact snapshot's writer returns. */
+    fun writeNow(snapshot: T): java.util.concurrent.Future<Unit> = synchronized(lock) {
+        flushLocked()
+        executor.submit(java.util.concurrent.Callable { writer(snapshot) })
+    }
+
+    fun <R> readAfterWrites(reader: () -> R): java.util.concurrent.Future<R> = synchronized(lock) {
+        flushLocked()
+        executor.submit(java.util.concurrent.Callable { reader() })
+    }
+
+    fun shutdown() = synchronized(lock) {
+        flushLocked()
         executor.shutdown()
     }
 }
@@ -186,6 +240,71 @@ class ChatUiState {
     var activeSessionId by mutableStateOf(UUID.randomUUID().toString())
     val sessions = mutableStateListOf<ChatSession>()
     val messages = mutableStateListOf<ChatMessage>()
+    // History belongs to the retained VM. A new launcher starts a blank chat;
+    // Android saved-instance restoration may reopen the exact prior selection.
+    private var historyHydrated by mutableStateOf(false)
+    private var historyLoadFailed by mutableStateOf(false)
+    internal fun markHistoryLoadFailed() { if (!historyHydrated) historyLoadFailed = true }
+    internal var historyClearPending by mutableStateOf(false)
+        private set
+    internal var historyClearFailed by mutableStateOf(false)
+        private set
+    internal val historyClearBlocked: Boolean get() = historyClearPending || historyClearFailed
+    internal val historyLoaded: Boolean get() = historyHydrated && !historyClearBlocked
+    internal val canClearHistory: Boolean get() = historyHydrated && !historyClearPending
+
+    internal fun beginHistoryClear(): Boolean {
+        if (!canClearHistory) return false
+        historyClearPending = true
+        historyClearFailed = false
+        return true
+    }
+
+    internal fun finishHistoryClear(success: Boolean) {
+        check(historyClearPending)
+        historyClearFailed = !success
+        historyClearPending = false
+        if (!success) return
+        sessions.clear()
+        messages.clear()
+        activeSessionId = UUID.randomUUID().toString()
+    }
+
+    internal fun historyStatusLabel(isArabic: Boolean): String = when {
+        historyClearPending -> if (isArabic) "جارٍ مسح سجل المحادثات والتحقق منه…" else "Clearing and verifying chat history…"
+        historyClearFailed -> if (isArabic) "تعذّر تأكيد مسح السجل. احتُفظ بالمحادثات المعروضة. اضغط مسح الكل لإعادة المحاولة." else "History deletion could not be verified. Displayed conversations were retained. Use Clear all to retry."
+        historyLoadFailed -> if (isArabic) "تعذّر تحميل سجل المحادثات. أعد تشغيل التطبيق قبل الكتابة." else "Chat history could not be loaded. Restart the app before writing."
+        else -> chatHistoryLoadingLabel(isArabic)
+    }
+    private var historyRestorePrepared = false
+    private var restoredHistoryId: String? = null
+    private var initialHistoryId: String? = null
+
+    internal fun prepareHistoryRestore(savedSessionId: String?) {
+        if (historyRestorePrepared) return
+        historyRestorePrepared = true
+        restoredHistoryId = savedSessionId
+        initialHistoryId = activeSessionId
+    }
+
+    // Merge disk history behind any new messages persisted while startup I/O
+    // was pending. Never switch away from a user's newly selected conversation.
+    internal fun hydrateHistory(loaded: List<ChatSession>, allowRestore: Boolean = true): Boolean {
+        if (historyHydrated) return false
+        historyHydrated = true
+        historyLoadFailed = false
+        val hadPendingWrites = sessions.isNotEmpty()
+        val existingIds = sessions.mapTo(mutableSetOf()) { it.id }
+        sessions.addAll(loaded.filter { existingIds.add(it.id) })
+        if (allowRestore && activeSessionId == initialHistoryId && messages.isEmpty() && !isStreaming && !hadPendingWrites) {
+            sessions.firstOrNull { it.id == restoredHistoryId }?.let {
+                activeSessionId = it.id
+                messages.addAll(it.messages)
+            }
+        }
+        restoredHistoryId = null
+        return hadPendingWrites
+    }
     val pendingAttachments = mutableStateListOf<ChatAttachment>()
     private var acceptedComposerText by mutableStateOf("")
     var composerText: String
@@ -277,3 +396,6 @@ class ChatUiState {
         return sysTok + msgTok + attachTok
     }
 }
+
+internal fun chatHistoryLoadingLabel(isArabic: Boolean): String =
+    if (isArabic) "جارٍ تحميل سجل المحادثات. يمكنك كتابة مسودة الآن." else "Loading chat history. You can write a draft now."

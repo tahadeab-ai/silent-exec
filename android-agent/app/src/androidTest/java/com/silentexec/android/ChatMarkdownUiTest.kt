@@ -43,6 +43,7 @@ import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import com.silentexec.android.ui.components.VoiceModeOverlay
 import com.silentexec.android.ui.theme.SilentExecTheme
+import com.silentexec.android.voice.LocalRecognitionAvailability
 import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.voice.VoicePhase
 import java.io.ByteArrayOutputStream
@@ -67,6 +68,7 @@ class VoiceOverlayUiTest {
                 // No microphone or speech playback: exercise only overlay layout and actions.
                 val controller = VoiceController(activity) { error("Unexpected voice transcript") }
                 fixtureController = controller
+                controller.state.recognitionAvailability = LocalRecognitionAvailability.AVAILABLE
                 controller.state.phase = VoicePhase.LISTENING
                 controller.state.liveTranscript = "Synthetic voice transcript. ".repeat(80)
                 activity.setContent {
@@ -108,6 +110,51 @@ class VoiceOverlayUiTest {
             }
         }
     }
+    @Test
+    fun unavailableProviderOffersSetupAndDoesNotExposeRecordingAction() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+        val arabic = mutableStateOf(false)
+        var fixtureController: VoiceController? = null
+        try {
+            inst.runOnMainSync {
+                val controller = VoiceController(activity) { error("Unexpected voice transcript") }
+                fixtureController = controller
+                controller.state.recognitionAvailability = LocalRecognitionAvailability.PROVIDER_UNAVAILABLE
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                        Box(Modifier.fillMaxSize()) {
+                            VoiceModeOverlay(controller, arabic.value) {}
+                        }
+                    }
+                }
+            }
+            awaitText(inst, context.packageName, "Offline dictation unavailable", waitForIdle = false)
+            awaitText(inst, context.packageName, "Open voice input settings", waitForIdle = false, scrollForward = true)
+            awaitTextButton(inst, context.packageName, "Open voice input settings")
+            awaitText(inst, context.packageName, "Recheck offline recognizer", waitForIdle = false, scrollForward = true)
+            awaitTextButton(inst, context.packageName, "Recheck offline recognizer")
+            val mic = awaitText(inst, context.packageName, "Speak", waitForIdle = false, exactLabel = true)
+            assertTrue("Unavailable provider must not expose an enabled microphone action",
+                generateSequence(mic) { it.parent }.none { it.isClickable && it.isEnabled })
+            inst.runOnMainSync { arabic.value = true }
+            awaitText(inst, context.packageName, "فتح إعدادات الإدخال الصوتي", waitForIdle = false, scrollForward = true)
+            awaitTextButton(inst, context.packageName, "فتح إعدادات الإدخال الصوتي")
+            awaitText(inst, context.packageName, "إعادة التحقق", waitForIdle = false, scrollForward = true)
+            awaitTextButton(inst, context.packageName, "إعادة التحقق")
+            val micAr = awaitText(inst, context.packageName, "تحدث", waitForIdle = false, exactLabel = true)
+            assertTrue(generateSequence(micAr) { it.parent }.none { it.isClickable && it.isEnabled })
+            inst.runOnMainSync { assertEquals(VoicePhase.IDLE, checkNotNull(fixtureController).state.phase) }
+        } finally {
+            inst.runOnMainSync {
+                fixtureController?.destroy()
+                activity.finish()
+            }
+        }
+    }
+
 }
 
 class ChatMarkdownUiTest {
@@ -481,6 +528,52 @@ class ChatMarkdownUiTest {
                 val action = awaitAction(inst, context.packageName, label)
                 val bounds = Rect().also { action.getBoundsInScreen(it) }
                 assertTrue("Dismiss action must be at least 48dp", bounds.width() >= minPixels && bounds.height() >= minPixels)
+                tap(inst, action)
+                assertEquals(index + 1, dismissals.get())
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
+    fun oneShotRecoveryOnlyOffersDismissInBothLanguages() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val arabic = mutableStateOf(false)
+        val dismissals = java.util.concurrent.atomic.AtomicInteger(0)
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                        androidx.compose.foundation.layout.Row {
+                            com.silentexec.android.ui.screens.InterruptedTaskControls(
+                                arabic.value, { error("One-shot task must never resume") },
+                                { dismissals.incrementAndGet() }, reviewOnly = true
+                            )
+                        }
+                    }
+                }
+            }
+            listOf("Dismiss checkpoint", "حذف النقطة").forEachIndexed { index, label ->
+                inst.runOnMainSync { arabic.value = index == 1 }
+                val action = awaitTextButton(inst, context.packageName, label)
+                val root = inst.uiAutomation.rootInActiveWindow
+                    ?: throw AssertionError("No active recovery controls")
+                assertEquals(context.packageName, root.packageName?.toString())
+                val nodes = ArrayDeque<AccessibilityNodeInfo>()
+                nodes.add(root)
+                while (nodes.isNotEmpty()) {
+                    val node = nodes.removeFirst()
+                    if (node.isVisibleToUser && node.packageName?.toString() == context.packageName) {
+                        val forbidden = setOf("Resume", "استئناف")
+                        assertTrue("Unexpected Resume semantics", node.text?.toString() !in forbidden &&
+                            node.contentDescription?.toString() !in forbidden)
+                    }
+                    for (i in 0 until node.childCount) node.getChild(i)?.let(nodes::add)
+                }
                 tap(inst, action)
                 assertEquals(index + 1, dismissals.get())
             }

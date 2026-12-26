@@ -1,6 +1,7 @@
 package com.silentexec.android.ui.screens
 
 import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.exec.YouTubeSearchHarness
 
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -315,7 +316,7 @@ fun ChatScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
-                        if (chatState.sessions.isNotEmpty()) {
+                        if (chatState.canClearHistory && (chatState.sessions.isNotEmpty() || chatState.historyClearFailed)) {
                             IconButton(
                                 onClick = {
                                     scope.launch { drawerState.close() }
@@ -338,6 +339,7 @@ fun ChatScreen(
                             scope.launch { drawerState.close() }
                             onNewChat()
                         },
+                        enabled = chatState.historyLoaded,
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -381,7 +383,13 @@ fun ChatScreen(
                         else -> null
                     }
 
-                    if (filteredSessions == null) {
+                    if (!chatState.historyLoaded) {
+                        Text(chatState.historyStatusLabel(ar), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (!chatState.historyLoaded && !chatState.historyClearBlocked) {
+                        // Hydration is still pending; no loaded sessions to display.
+                    } else if (filteredSessions == null) {
                         Text(
                             text = if (ar) "جارٍ البحث في المحادثات…" else "Searching chats…",
                             style = MaterialTheme.typography.bodySmall,
@@ -421,7 +429,7 @@ fun ChatScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
+                                            .clickable(enabled = chatState.historyLoaded) {
                                                 scope.launch { drawerState.close() }
                                                 onSelectSession(session.id)
                                             }
@@ -448,6 +456,7 @@ fun ChatScreen(
                                             }
                                             IconButton(
                                                 onClick = { onDeleteSession(session.id) },
+                                                enabled = chatState.historyLoaded,
                                                 modifier = Modifier.size(48.dp)
                                             ) {
                                                 Icon(
@@ -631,6 +640,7 @@ fun ChatScreen(
                 }
             }
         } else if (resumable != null && !agentState.isRunning) {
+            val oneShot = YouTubeSearchHarness.isNonReplayableCheckpoint(resumable.goal, resumable.modelFree)
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -640,7 +650,9 @@ fun ChatScreen(
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Column {
-                    modelFreeResumeNotice(resumable.modelFree, ar)?.let { notice ->
+                    val notice = if (oneShot) oneShotCheckpointNotice(ar)
+                        else modelFreeResumeNotice(resumable.modelFree, ar)
+                    notice?.let { notice ->
                         Text(
                             text = notice,
                             style = MaterialTheme.typography.bodySmall,
@@ -655,7 +667,9 @@ fun ChatScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
+                                text = if (oneShot) {
+                                    if (ar) "راجع مهمة البحث السابقة" else "Review interrupted search"
+                                } else if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -671,7 +685,8 @@ fun ChatScreen(
                         InterruptedTaskControls(
                             isArabic = ar,
                             onResume = { onResumeInterruptedTask(resumable) },
-                            onDismiss = { onDismissResumableTask(resumable) }
+                            onDismiss = { onDismissResumableTask(resumable) },
+                            reviewOnly = oneShot
                         )
                     }
                 }
@@ -703,6 +718,12 @@ fun ChatScreen(
             )
         }
 
+        if (!chatState.historyLoaded && (!chatState.isAgentMode || chatState.historyClearBlocked)) {
+            Text(chatState.historyStatusLabel(ar), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
+        }
+
         // Message Stream or 4-Card Empty Starter Grid
         Box(modifier = Modifier.weight(1f)) {
             val isRunningForThisSession = agentState.isRunning &&
@@ -713,7 +734,8 @@ fun ChatScreen(
                     isArabic = ar,
                     modifier = Modifier.align(Alignment.TopCenter),
                     onPickStarter = { prompt ->
-                        if (!chatState.isStreaming && !agentState.isRunning) {
+                        if (!chatState.isStreaming && !agentState.isRunning &&
+                            (!chatState.historyClearBlocked && (chatState.isAgentMode || chatState.historyLoaded))) {
                             if (chatState.isAgentMode) onSendAgentGoal(prompt) else onSendMessage(prompt)
                         }
                     }
@@ -973,7 +995,8 @@ fun ChatScreen(
                                     val text = chatState.composerText.trim()
                                     val busy = chatState.isStreaming || agentState.isRunning
                                     if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) &&
-                                        !busy && !attachmentsBlockAgent && !chatState.requiresComposerModeReview
+                                        !busy && !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
+                                        (!chatState.historyClearBlocked && (chatState.isAgentMode || chatState.historyLoaded))
                                     ) {
                                         if (chatState.isAgentMode) {
                                             submitAgentComposerDraft(chatState, onSendAgentGoal)
@@ -1125,6 +1148,7 @@ fun ChatScreen(
                             }
 
                             val canSend = !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
+                                (!chatState.historyClearBlocked && (chatState.isAgentMode || chatState.historyLoaded)) &&
                                 (chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty())
                             val isBusy = chatState.isStreaming || agentState.isRunning
                             if (isBusy) {
@@ -1243,8 +1267,21 @@ internal fun modelFreeResumeNotice(modelFree: Boolean, isArabic: Boolean): Strin
     else if (isArabic) "قد تكون الإجراءات السابقة نُفّذت بالفعل. راجع الحالة الفعلية قبل الاستئناف."
     else "Previous actions may already have taken effect. Review the current state before resuming."
 
+internal fun oneShotCheckpointNotice(isArabic: Boolean): String =
+    if (isArabic) "قد يكون طلب البحث السابق قد أُرسل. راجع يوتيوب ثم احذف نقطة المهمة فقط؛ الحذف لا يتراجع عن الإجراء ولا يستأنفه."
+    else "The previous search may have been dispatched. Check YouTube, then dismiss the checkpoint only; this neither undoes nor resumes the action."
+
 @Composable
-internal fun InterruptedTaskControls(isArabic: Boolean, onResume: () -> Unit, onDismiss: () -> Unit) {
+internal fun InterruptedTaskControls(isArabic: Boolean, onResume: () -> Unit, onDismiss: () -> Unit,
+    reviewOnly: Boolean = false) {
+    if (reviewOnly) {
+        OutlinedButton(onClick = onDismiss,
+            modifier = Modifier.heightIn(min = ChatActionSize),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+            Text(if (isArabic) "حذف النقطة" else "Dismiss checkpoint", style = MaterialTheme.typography.labelSmall)
+        }
+        return
+    }
     OutlinedButton(
         onClick = onResume,
         modifier = Modifier.heightIn(min = ChatActionSize),

@@ -7,6 +7,8 @@ import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.AgentWorkingMemory
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.CrashDiagnosticStore
+import com.silentexec.android.core.AgentPhase
+import com.silentexec.android.core.EmptyTaskSaveResult
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.PerformanceMetrics
@@ -142,12 +144,19 @@ class AgentOrchestrator(
     private val fastIntent: FastIntent? = null,
     private val fastLaunchForeground: () -> String = { observer.observe().packageName },
     // Prototype remains opt-in on an isolated test branch until device acceptance.
-    private val deterministicSearchEnabled: Boolean = false
+    private val deterministicSearchEnabled: Boolean = false,
+    private val phaseObserver: (AgentPhase) -> Unit = {},
+    // Fresh-only one-shot route. It never claims search results or allows replay.
+    private val youtubeSearchIntent: ((ActionCommand, Boolean, () -> Boolean) -> Boolean)? = null
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
     @Volatile
     private var isCancelled: Boolean = false
+
+    @Volatile private var youtubeHandoffAdmitted = false
+
+    internal fun mayHaveDispatchedYouTubeSearch(): Boolean = youtubeHandoffAdmitted
 
     private val checkpointLock = Any()
 
@@ -175,8 +184,30 @@ class AgentOrchestrator(
         val inferenceWorker = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "agent-infer").apply { isDaemon = true }
         }
+        var terminalReported = false
+        val report: (AgentTraceEvent) -> Unit = { event ->
+            if (event is AgentTraceEvent.Finished || event is AgentTraceEvent.Failed ||
+                event == AgentTraceEvent.Cancelled) terminalReported = true
+            onEvent(event)
+        }
         try {
-            runWithWorker(cleanGoal, inferenceWorker, onEvent)
+            runWithWorker(cleanGoal, inferenceWorker, report)
+        } catch (failure: Exception) {
+            // Observation, policy, dispatch and verification can throw independently
+            // of inference (for example, a stale Accessibility window). Never
+            // allow an ordinary exception to escape the Agent worker as a crash.
+            if (failure is InterruptedException) Thread.currentThread().interrupt()
+            val cancelled = isCancelled || failure is CancellationException ||
+                Thread.currentThread().isInterrupted
+            // No exception text, screen content or model output in diagnostics.
+            CrashDiagnosticStore.recordEvent("AGENT_BOUNDARY", failure.javaClass.simpleName)
+            if (!terminalReported) {
+                report(if (cancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
+                    if (settings.language == "en")
+                        "Agent execution was interrupted by an error. Review the last action before trying again."
+                    else "توقّف تنفيذ الوكيل بسبب خطأ. راجع آخر إجراء قبل المحاولة مرة أخرى."
+                ))
+            }
         } finally {
             // A timed-out Future can be cancelled while its native work is
             // still executing. Keep the outer Agent job (and runtime lease)
@@ -206,12 +237,154 @@ class AgentOrchestrator(
         return false
     }
 
+    /** One explicit app search dispatch, distinct from completion of the requested search. */
+    private fun runYouTubeSearch(
+        goal: String,
+        dispatch: (ActionCommand, Boolean, () -> Boolean) -> Boolean,
+        onEvent: (AgentTraceEvent) -> Unit
+    ) {
+        fun enabled() = settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE &&
+            settings.executionMode == ExecutionMode.INTERACTIVE
+        fun fail(en: String, ar: String) =
+            onEvent(AgentTraceEvent.Failed(if (settings.language == "en") en else ar, step = 1))
+        val query = YouTubeSearchHarness.parse(goal, enabled(), resumedCheckpoint != null)
+        if (query == null) {
+            fail("The one-shot YouTube search is not available for this task.",
+                "مسار بحث يوتيوب المباشر غير متاح لهذه المهمة.")
+            return
+        }
+        if (isCancelled) { onEvent(AgentTraceEvent.Cancelled); return }
+        phaseObserver(AgentPhase.OBSERVING)
+        val before = observer.observe()
+        val cmd = ActionCommand(ActionType.OPEN_ANDROID_APP, target = YouTubeSearchHarness.PACKAGE,
+            args = JsonObject(mapOf("query" to JsonPrimitive(query))),
+            platform = Platform.ANDROID, confidence = 1.0)
+        if (before.packageName.isBlank() ||
+            SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = before.elements) != null) {
+            fail("Cannot verify a safe active window; no search was dispatched.",
+                "تعذّر التحقق من النافذة النشطة الآمنة؛ لم يُرسل البحث.")
+            return
+        }
+        phaseObserver(AgentPhase.APPROVAL)
+        val approval = confirmIfSensitive(1, cmd, onEvent)
+        if (approval == StepApproval.DENIED || isCancelled) {
+            onEvent(AgentTraceEvent.Cancelled)
+            return
+        }
+        // Mark the pending dispatch durably, but this one-shot route may not be replayed.
+        val pending = PersistedTaskState(goal = goal, workingMemory = AgentWorkingMemory(goal = goal, maxSteps = 1),
+            stepHistory = emptyList(), checkpointId = java.util.UUID.randomUUID().toString(), modelFree = true)
+        val saved = synchronized(checkpointLock) {
+            if (isCancelled || Thread.currentThread().isInterrupted) null
+            else context?.let { TaskStateStore.saveIfEmpty(it, pending) } ?: EmptyTaskSaveResult.SAVED
+        }
+        when (saved) {
+            null -> { onEvent(AgentTraceEvent.Cancelled); return }
+            EmptyTaskSaveResult.OCCUPIED -> {
+                fail("An interrupted task is already saved. Review its recovery options or explicitly dismiss its checkpoint before starting a new search. No search was dispatched.",
+                    "توجد مهمة متوقفة محفوظة. راجع خيارات استردادها أو احذف نقطتها صراحةً قبل بدء بحث جديد. لم يُرسل البحث.")
+                return
+            }
+            EmptyTaskSaveResult.UNCERTAIN -> {
+                fail("Task checkpoint state is uncertain. Review the interrupted-task or cleanup controls before starting a new search. No search was dispatched.",
+                    "حالة نقطة المهمة غير مؤكدة. راجع خيارات المهمة المتوقفة أو تنظيف النقطة قبل بدء بحث جديد. لم يُرسل البحث.")
+                return
+            }
+            EmptyTaskSaveResult.SAVED -> Unit
+        }
+        phaseObserver(AgentPhase.OBSERVING)
+        val fresh = observer.observe()
+        val decision = SafetyGate.evaluate(cmd)
+        val permitted = enabled() && fresh.packageName == before.packageName &&
+            fresh.signatureHash == before.signatureHash && fresh.hasSamePlanningTargets(before) &&
+            SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = fresh.elements) == null &&
+            decision !is SafetyDecision.Block &&
+            (decision !is SafetyDecision.RequireConfirm || approval == StepApproval.APPROVED)
+        var handoffClaimed = false
+        var handoffRejected = false
+        val attempt = if (!permitted) YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE else
+            YouTubeSearchDispatch.run(goal, enabled(), false, object : YouTubeSearchDispatch.Driver {
+                override fun dispatchExactYouTube(query: String): Boolean =
+                    dispatch(cmd, approval == StepApproval.APPROVED) {
+                        // Last admission point, called by the adapter after resolution
+                        // immediately before startActivity. Stop and handoff compete
+                        // under the same lock; never hold it during the Android call.
+                        val dispatchWindow = if (!isCancelled && !Thread.currentThread().isInterrupted)
+                            observer.observe() else null
+                        val safeWindow = dispatchWindow != null &&
+                            dispatchWindow.packageName == fresh.packageName &&
+                            dispatchWindow.signatureHash == fresh.signatureHash &&
+                            dispatchWindow.hasSamePlanningTargets(fresh) &&
+                            SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = dispatchWindow.elements) == null
+                        synchronized(checkpointLock) {
+                            val eligible = safeWindow && !isCancelled && !Thread.currentThread().isInterrupted &&
+                                enabled() && !handoffClaimed
+                            val claim = {
+                                handoffClaimed = true
+                                youtubeHandoffAdmitted = true
+                            }
+                            val current = eligible && (context?.let {
+                                TaskStateStore.claimIfCurrent(it, pending, claim)
+                            } ?: run { claim(); true })
+                            if (!current) handoffRejected = true
+                            current
+                        }
+                    }
+                override fun observeForeground(): String? {
+                    phaseObserver(AgentPhase.VERIFYING)
+                    return YouTubeSearchHarness.PACKAGE.takeIf { awaitFastLaunchForeground(it) }
+                }
+            }, beforeDispatch = { phaseObserver(AgentPhase.DISPATCH) }) {
+                isCancelled || Thread.currentThread().isInterrupted
+            }
+        val outcome = when {
+            // Once logical admission wins, even a false adapter acknowledgement
+            // cannot prove that the external activity did not start.
+            handoffClaimed && (attempt == YouTubeSearchDispatch.Outcome.CANCELLED_BEFORE_DISPATCH ||
+                attempt == YouTubeSearchDispatch.Outcome.UNAVAILABLE) ->
+                YouTubeSearchDispatch.Outcome.DISPATCH_ATTEMPT_UNCERTAIN
+            handoffRejected && !handoffClaimed && attempt == YouTubeSearchDispatch.Outcome.UNAVAILABLE ->
+                YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE
+            else -> attempt
+        }
+        // On process death this checkpoint remains model-free and is intentionally
+        // rejected by fresh-only admission. Normal return retires only our exact record.
+        val retired = context?.let { TaskStateStore.retireIfCurrent(it, pending) } ?: true
+        if (!retired) {
+            if (handoffClaimed) {
+                fail("Task checkpoint changed or cleanup is uncertain. Review the saved task and phone before retrying; no automatic replay.",
+                    "تغيّرت نقطة المهمة أو تعذّر التأكد من تنظيفها. راجع المهمة المحفوظة والهاتف قبل إعادة المحاولة؛ لن يُعاد التنفيذ تلقائياً.")
+            } else {
+                fail("Task checkpoint changed or cleanup is uncertain. Review the saved task; no search was dispatched.",
+                    "تغيّرت نقطة المهمة أو تعذّر التأكد من تنظيفها. راجع المهمة المحفوظة؛ لم يُرسل البحث.")
+            }
+            return
+        }
+        when (outcome) {
+            YouTubeSearchDispatch.Outcome.CANCELLED_BEFORE_DISPATCH -> onEvent(AgentTraceEvent.Cancelled)
+            YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE -> fail("Screen, settings or task checkpoint changed; no search was dispatched.",
+                "تغيّرت الشاشة أو الإعدادات أو نقطة المهمة؛ لم يُرسل البحث.")
+            YouTubeSearchDispatch.Outcome.UNAVAILABLE -> fail("YouTube search intent unavailable. Search manually; no browser was opened.",
+                "أمر بحث يوتيوب غير متاح. ابحث يدوياً؛ لم يُفتح المتصفح.")
+            YouTubeSearchDispatch.Outcome.DISPATCH_ATTEMPT_UNCERTAIN -> fail("Search dispatch is uncertain. Check YouTube before trying again.",
+                "إرسال البحث غير مؤكد. راجع يوتيوب قبل إعادة المحاولة.")
+            YouTubeSearchDispatch.Outcome.DISPATCHED_UNVERIFIED -> fail("Search dispatched; foreground and results were not verified. Check the phone.",
+                "أُرسل طلب البحث؛ لم يتم التحقق من التطبيق النشط أو النتائج. راجع الهاتف.")
+            YouTubeSearchDispatch.Outcome.DISPATCHED_APP_VISIBLE -> fail("Search dispatched and YouTube is visible. Search results were not verified.",
+                "أُرسل طلب البحث وظهر يوتيوب. لم يتم التحقق من نتائج البحث.")
+        }
+    }
+
     private fun runWithWorker(
         cleanGoal: String,
         inferenceWorker: ExecutorService,
         onEvent: (AgentTraceEvent) -> Unit
     ) {
         onEvent(AgentTraceEvent.Started(cleanGoal))
+        if (youtubeSearchIntent != null) {
+            runYouTubeSearch(cleanGoal, youtubeSearchIntent, onEvent)
+            return
+        }
 
         val direct = fastIntent?.takeIf {
             FastIntentRouter.select(cleanGoal, enabled = true, resumed = resumedCheckpoint != null && !resumedCheckpoint.modelFree) == it
@@ -260,6 +433,7 @@ class AgentOrchestrator(
         // Neither deterministic route needs model preparation.
         if (direct == null && deterministicName == null && settings.inferenceSource == InferenceSource.OFFLINE &&
             runtimeEngine?.runtimeType != ModelRuntimeType.LITERT_LM) {
+            phaseObserver(AgentPhase.CONTEXT_ADMISSION)
             val admitted = runCatching {
                 if (runtimeEngine is LlamaCppRuntime) runtimeEngine.ensureAgentContext4K()
                 else llamaEngine?.ensureAgentContext4K() ?: true
@@ -335,6 +509,7 @@ class AgentOrchestrator(
             }
 
             // 1. Observe
+            phaseObserver(AgentPhase.OBSERVING)
             val obsStartMs = System.currentTimeMillis()
             val beforeObs = observer.observe()
             if (isCancelled) {
@@ -422,6 +597,7 @@ class AgentOrchestrator(
                     "Step $step promptChars=${prompt.length} n_ctx=$activeCtx maxTok=$AGENT_MAX_TOKENS nodes=${beforeObs.elements.size} timeoutMs=$stepTimeoutMs"
                 )
                 inferStartMs = System.currentTimeMillis()
+                phaseObserver(AgentPhase.INFERENCE)
                 val initialRaw = try {
                     decideNextJsonWithTimeout(inferenceWorker, prompt, stepTimeoutMs)
                 } catch (t: Throwable) {
@@ -698,6 +874,7 @@ class AgentOrchestrator(
             }
 
             // 3. Safety Confirmation
+            phaseObserver(AgentPhase.APPROVAL)
             val approval = if (isCancelled) StepApproval.DENIED else confirmIfSensitive(step, cmd, onEvent)
             if (approval == StepApproval.DENIED || isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)
@@ -770,9 +947,11 @@ class AgentOrchestrator(
             }
 
             // 4. Act
+            phaseObserver(AgentPhase.DISPATCH)
             val actStartMs = System.currentTimeMillis()
             val execResult = executeCommand(cmd, approval)
             val actMs = System.currentTimeMillis() - actStartMs
+            phaseObserver(AgentPhase.VERIFYING)
             onEvent(AgentTraceEvent.Acted(step, cmd, execResult.toAgentActionResult()))
             if (isCancelled) {
                 onEvent(AgentTraceEvent.Cancelled)

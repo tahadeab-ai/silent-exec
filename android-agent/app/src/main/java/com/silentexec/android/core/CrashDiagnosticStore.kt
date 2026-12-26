@@ -167,7 +167,9 @@ object CrashDiagnosticStore {
 
     // Only our main process and an allowlisted reason. Never read the framework trace,
     // description, process name or memory dump into a user-shareable report.
-    private fun previousProcessExit(context: Context?): String? {
+    private data class PreviousExit(val summary: String, val timestampMs: Long)
+
+    private fun previousProcessExit(context: Context?): PreviousExit? {
         if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         return runCatching {
             val manager = context.getSystemService(ActivityManager::class.java) ?: return@runCatching null
@@ -175,7 +177,7 @@ object CrashDiagnosticStore {
             val exit = manager.getHistoricalProcessExitReasons(context.packageName, 0, 8)
                 .filter { it.processName == context.packageName && it.timestamp > 0 }
                 .maxByOrNull { it.timestamp } ?: return@runCatching null
-            formatPreviousProcessExit(exit.reason, exit.status, exit.timestamp)
+            PreviousExit(formatPreviousProcessExit(exit.reason, exit.status, exit.timestamp), exit.timestamp)
         }.getOrNull()
     }
 
@@ -214,7 +216,11 @@ object CrashDiagnosticStore {
             appendLine("Inference Source: $inferenceSource")
             appendLine("Active Model: ${if (activeModel.isBlank()) snapshotActiveModel else modelState(activeModel)}")
             appendLine("Last Agent Step: $snapshotLastStep")
-            previousProcessExit(context)?.let { appendLine("Previous Android process exit: $it") }
+            val previousExit = previousProcessExit(context)
+            previousExit?.let { appendLine("Previous Android process exit: ${it.summary}") }
+            AgentPhaseJournal.describe(context, previousExit?.timestampMs)?.let {
+                appendLine("Last durable Agent phase: $it")
+            }
             appendLine()
             appendLine("--- Performance Telemetry ---")
             appendLine(PerformanceMetrics.formatSummary(includeModelName = false))

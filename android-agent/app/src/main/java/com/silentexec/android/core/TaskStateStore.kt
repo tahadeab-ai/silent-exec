@@ -21,6 +21,7 @@ data class PersistedTaskState(
 
 internal data class TaskCleanupRetry(val id: String)
 internal enum class TaskCleanupResult { CLEARED, UNCERTAIN, CHANGED }
+internal enum class EmptyTaskSaveResult { SAVED, OCCUPIED, UNCERTAIN }
 
 /**
  * Resumable Task Persistence (inspired by ForrestGump618/mobile-agent MIT).
@@ -123,6 +124,51 @@ object TaskStateStore {
             saveEncoded(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), state.modelFree, encoded) { it.commit() }
         }.getOrDefault(false)
     }
+
+    /**
+     * Fresh one-shot admission must never replace a saved or uncertain task.
+     * Check raw slots and persistence fences under the same monitor as save,
+     * retirement and cleanup; load() alone can hide malformed/fenced data or
+     * migrate old slots. No editor is created for occupied/uncertain state.
+     */
+    @Synchronized
+    internal fun saveIfEmpty(context: Context, state: PersistedTaskState): EmptyTaskSaveResult =
+        runCatching {
+            saveIfEmptyToPreferences(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), state)
+        }.getOrDefault(EmptyTaskSaveResult.UNCERTAIN)
+
+    @Synchronized
+    internal fun saveIfEmptyToPreferences(
+        prefs: SharedPreferences,
+        state: PersistedTaskState,
+        commitSave: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): EmptyTaskSaveResult = runCatching {
+        if (pendingCleanup?.prefs === prefs || failedSavePreferences === prefs || failedLocalPersistence)
+            return EmptyTaskSaveResult.UNCERTAIN
+        val entries = prefs.all
+        if (entries.containsKey(KEY_ACTIVE_TASK) || entries.containsKey(KEY_LOCAL_TASK_V1))
+            return EmptyTaskSaveResult.OCCUPIED
+        val encoded = json.encodeToString(state)
+        if (saveEncoded(prefs, state.modelFree, encoded, commitSave)) EmptyTaskSaveResult.SAVED
+        else EmptyTaskSaveResult.UNCERTAIN
+    }.getOrDefault(EmptyTaskSaveResult.UNCERTAIN)
+
+    /** Non-mutating ownership check and logical handoff claim in one monitor. */
+    @Synchronized
+    internal fun claimIfCurrent(context: Context, expected: PersistedTaskState, claim: () -> Unit): Boolean =
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (pendingCleanup?.prefs === prefs || failedSavePreferences === prefs || failedLocalPersistence)
+                return false
+            val slot = if (expected.modelFree) KEY_LOCAL_TASK_V1 else KEY_ACTIVE_TASK
+            val other = if (expected.modelFree) KEY_ACTIVE_TASK else KEY_LOCAL_TASK_V1
+            val entries = prefs.all
+            if (entries.containsKey(other)) return false
+            val current = decode(entries[slot] as? String) ?: return false
+            if (current != expected) return false
+            claim()
+            true
+        }.getOrDefault(false)
 
     @Synchronized
     internal fun saveToPreferences(
