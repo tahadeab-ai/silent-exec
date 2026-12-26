@@ -1,0 +1,149 @@
+name: Offline ASR Android native source feasibility
+on:
+  push:
+    branches: [test/android-asr-cohere-native-feasibility]
+permissions:
+  contents: read
+concurrency:
+  group: asr-native-feasibility-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  source-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact native ASR source (no sample audio or weights)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: handy-computer/transcribe.cpp
+          ref: fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+          path: asr-source
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /CMakeLists.txt
+            /LICENSE
+            /THIRD-PARTY-LICENSES.md
+            /cmake/
+            /include/
+            /src/
+            /ggml/
+      - name: Verify source provenance and Android toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C asr-source rev-parse HEAD)" = fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+          grep -Fx 'sha:  2ca32666e16586ff4e8008b8c92f2e534b8e4f51' asr-source/ggml/UPSTREAM
+          for f in LICENSE ggml/LICENSE src/third_party/miniz/LICENSE src/third_party/silero_vad/LICENSE; do
+            test -s "asr-source/$f"
+            grep -q 'Permission is hereby granted' "asr-source/$f"
+            sha256sum "asr-source/$f"
+          done
+          test -z "$(find asr-source -path '*/.git' -prune -o -type f \( -iname '*.wav' -o -iname '*.mp3' -o -iname '*.flac' -o -iname '*.ogg' -o -iname '*.gguf' -o -iname '*.safetensors' -o -iname '*.onnx' \) -print -quit)"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          ndk="$sdk/ndk/27.3.13750724"
+          cmake="$sdk/cmake/3.22.1/bin/cmake"
+          if [[ ! -x "$cmake" || ! -f "$ndk/build/cmake/android.toolchain.cmake" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.3.13750724' 'cmake;3.22.1'
+          fi
+          test -f "$ndk/build/cmake/android.toolchain.cmake"
+          test -x "$cmake"
+          grep -F 'Pkg.Revision = 27.3.13750724' "$ndk/source.properties"
+          "$cmake" --version
+          echo "NDK=$ndk" >> "$GITHUB_ENV"
+          echo "ASR_CMAKE=$cmake" >> "$GITHUB_ENV"
+          echo ASR_SOURCE_PROVENANCE_VERIFIED
+      - name: Build isolated hidden-symbol ARM64 API26 native link probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/asr-probe"
+          cd "$RUNNER_TEMP/asr-probe"
+          cat > CMakeLists.txt <<'CMAKE'
+          cmake_minimum_required(VERSION 3.22.1)
+          project(silentexec_asr_probe LANGUAGES C CXX)
+          set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+          set(CMAKE_C_VISIBILITY_PRESET hidden)
+          set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+          set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+          set(TRANSCRIBE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_REAL_MODEL_TESTS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_USE_SYSTEM_BLAS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_USE_OPENMP OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
+          foreach(v METAL VULKAN CUDA HIP)
+            set(TRANSCRIBE_${v} OFF CACHE BOOL "" FORCE)
+          endforeach()
+          foreach(v NATIVE CPU_ALL_VARIANTS CPU_KLEIDIAI OPENMP OPENMP_FETCH BLAS BACKEND_DL RPC OPENCL SYCL WEBGPU VIRTGPU MUSA CUDA HIP VULKAN METAL)
+            set(GGML_${v} OFF CACHE BOOL "" FORCE)
+          endforeach()
+          set(GGML_CPU_ARM_ARCH "armv8-a" CACHE STRING "" FORCE)
+          add_subdirectory("${ASR_SOURCE}" upstream EXCLUDE_FROM_ALL)
+          add_library(silentexec_asr_probe SHARED probe.cpp)
+          target_compile_features(silentexec_asr_probe PRIVATE cxx_std_17)
+          target_link_libraries(silentexec_asr_probe PRIVATE transcribe log dl)
+          target_link_options(silentexec_asr_probe PRIVATE
+            "-Wl,--no-undefined" "-Wl,--exclude-libs,ALL"
+            "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
+          set_property(TARGET silentexec_asr_probe APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
+          CMAKE
+          cat > probe.cpp <<'CPP'
+          #include <cstdint>
+          #include "transcribe.h"
+          // Addresses are linked only. No main, model, audio, inference or JNI calls.
+          extern "C" __attribute__((visibility("default"))) uintptr_t silentexec_asr_probe_symbol(unsigned n) {
+            switch (n) {
+              case 0: return reinterpret_cast<uintptr_t>(&transcribe_version);
+              case 1: return reinterpret_cast<uintptr_t>(&transcribe_init_backends_ex);
+              case 2: return reinterpret_cast<uintptr_t>(&transcribe_model_load_file);
+              case 3: return reinterpret_cast<uintptr_t>(&transcribe_session_init);
+              case 4: return reinterpret_cast<uintptr_t>(&transcribe_run);
+              case 5: return reinterpret_cast<uintptr_t>(&transcribe_set_abort_callback);
+              case 6: return reinterpret_cast<uintptr_t>(&transcribe_full_text);
+              case 7: return reinterpret_cast<uintptr_t>(&transcribe_session_free);
+              case 8: return reinterpret_cast<uintptr_t>(&transcribe_model_free);
+              default: return 0;
+            }
+          }
+          CPP
+          cat > exports.map <<'MAP'
+          { global: silentexec_asr_probe_symbol; local: *; };
+          MAP
+          "$ASR_CMAKE" -S . -B build -G Ninja \
+            -DASR_SOURCE="$GITHUB_WORKSPACE/asr-source" \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
+            -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release
+          "$ASR_CMAKE" --build build --target silentexec_asr_probe -j 2
+          so="$PWD/build/libsilentexec_asr_probe.so"
+          test -s "$so"
+          tools="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$tools/llvm-readelf" -h "$so" | grep -E 'Class:.*ELF64|Machine:.*AArch64'
+          "$tools/llvm-readelf" -d "$so" | grep NEEDED
+          "$tools/llvm-readelf" -d "$so" | sed -n 's/.*Shared library: \[\([^]]*\)\].*/\1/p' > needed.txt
+          while read -r lib; do
+            case "$lib" in libc.so|libm.so|libdl.so|liblog.so|libandroid.so|libc++_shared.so) ;; *) echo "Unexpected native dependency: $lib"; exit 1;; esac
+          done < needed.txt
+          "$tools/llvm-nm" -D --defined-only --format=posix "$so" > exports.txt
+          cat exports.txt
+          test "$(awk '{print $1}' exports.txt)" = silentexec_asr_probe_symbol
+          "$tools/llvm-nm" -D --undefined-only --format=posix "$so" > imports.txt
+          if grep -Ei '(^|[[:space:]])(ggml_|transcribe_|llama_|connect(@|[[:space:]]|$)|socket(@|[[:space:]]|$)|getaddrinfo(@|[[:space:]]|$)|curl_)' imports.txt; then
+            echo "Unexpected cross-runtime or network import"; exit 1
+          fi
+          "$tools/llvm-nm" --defined-only --format=posix "$so" > private-symbols.txt
+          for symbol in transcribe_model_load_file transcribe_session_init transcribe_run transcribe_set_abort_callback ggml_init; do
+            grep -E "^$symbol [a-z] " private-symbols.txt
+          done
+          printf 'Unstripped probe bytes: '; stat -c %s "$so"
+          "$tools/llvm-strip" --strip-unneeded -o probe-stripped.so "$so"
+          printf 'Stripped probe bytes: '; stat -c %s probe-stripped.so
+          sha256sum probe-stripped.so
+          printf 'Private native ggml symbols: '; grep -c '^ggml_' private-symbols.txt
+          echo ASR_ARM64_API26_LINK_AND_SYMBOL_ISOLATION_VERIFIED
