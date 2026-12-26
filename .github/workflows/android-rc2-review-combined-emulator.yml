@@ -1,0 +1,200 @@
+name: RC2 review repair combined targeted emulator
+on:
+  push:
+    branches: [test/android-rc2-review-combined-emulator]
+permissions:
+  contents: read
+
+concurrency:
+  group: android-rc2-review-combined-emulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/android-v6.8-product-overhaul' }}
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-35;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/silentexec-apk-files.txt"; then
+            echo 'Unexpected release ABI in isolated emulator fixture'
+            exit 1
+          fi
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+      - name: Actual history hydration, cancellation, recovery and voice
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          emulator_log="$RUNNER_TEMP/silentexec-emulator.log"
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$emulator_log" 2>&1 &
+          emulator_pid=$!
+          cleanup() {
+            status=$?
+            if (( status != 0 )); then
+              "$adb_bin" devices -l || true
+              tail -n 60 "$emulator_log" || true
+            fi
+            kill "$emulator_pid" 2>/dev/null || true
+            return "$status"
+          }
+          trap cleanup EXIT
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          for attempt in $(seq 1 90); do
+            kill -0 "$emulator_pid" 2>/dev/null || { echo 'Emulator process exited before ADB connected'; exit 1; }
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null || true)" == device ]]; then break; fi
+            sleep 2
+          done
+          test "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null)" = device
+          echo 'Emulator connected to ADB; waiting for Android boot'
+          for attempt in $(seq 1 90); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == '1' ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          # Android can report boot complete before the phone service is registered.
+          # Keep tests offline: never install the fixture until both commands succeed.
+          radios_disabled=false
+          for attempt in $(seq 1 12); do
+            if timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable &&
+               timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then
+              radios_disabled=true
+              break
+            fi
+            echo "Waiting for offline emulator controls (attempt $attempt of 12)"
+            sleep 2
+          done
+          [[ "$radios_disabled" == true ]] || { echo 'Could not disable emulator network'; exit 1; }
+          adb install --no-streaming "$SMOKE_APK"
+          adb install --no-streaming "$SMOKE_TEST_APK"
+          instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
+          # A prior combined fixture had activeNetwork=100 despite successful svc
+          # commands. Tighten the disposable emulator's offline precondition.
+          ensure_offline() {
+            adb shell cmd connectivity airplane-mode enable
+            adb shell svc wifi disable
+            adb shell svc data disable
+            for attempt in $(seq 1 24); do
+              active_line="$(adb shell dumpsys connectivity | tr -d '\r' | grep -F 'Active default network:' | head -n1 || true)"
+              if [[ "$active_line" =~ Active\ default\ network:[[:space:]]*(none|null)[[:space:]]*$ ]]; then
+                echo OFFLINE_DEFAULT_NETWORK_CONFIRMED
+                return 0
+              fi
+              if [[ "$attempt" == 8 ]]; then
+                # Android's Ethernet shell command is optional; only invoke if
+                # this SDK image advertises the exact disable command.
+                eth_help="$(adb shell cmd ethernet help 2>/dev/null || true)"
+                if grep -Eq 'set-ethernet-enabled.*(disabled|enabled)' <<< "$eth_help"; then
+                  adb shell cmd ethernet set-ethernet-enabled disabled
+                fi
+              fi
+              sleep 2
+            done
+            printf 'No offline default-network precondition: %s\n' "$active_line"
+            return 1
+          }
+          run_case() {
+            local name="$1" expected="$2"
+            shift 2
+            adb shell am force-stop com.silentexec.android.debug
+            ensure_offline
+            local output="$RUNNER_TEMP/$name.txt"
+            timeout 120 "$adb_bin" -s emulator-5554 shell am instrument -w -r "$@" "$instrumentation" | tr -d '\r' | tee "$output"
+            grep -Fxq "$expected" "$output"
+            echo "COMBINED_CASE_VERIFIED $name"
+          }
+          run_case fresh_chat 'OK (1 test)' -e class com.silentexec.android.FreshChatLifecycleTest
+          run_case agent_stop 'OK (3 tests)' -e class com.silentexec.android.AgentStopButtonTest
+          run_case voice_long 'OK (1 test)' -e class 'com.silentexec.android.VoiceOverlayUiTest#voiceOverlayKeepsControlsVisibleWithLongTranscript'
+          run_case voice_unavailable 'OK (1 test)' -e class 'com.silentexec.android.VoiceOverlayUiTest#unavailableProviderOffersSetupAndDoesNotExposeRecordingAction'
+          run_case voice_capability 'OK (1 test)' -e localSpeechCapabilityFixture true -e class com.silentexec.android.voice.LocalSpeechCapabilityFixtureTest
+          run_case phase_journal 'OK (1 test)' -e class com.silentexec.android.core.AgentPhaseJournalInstrumentedTest
+          run_case one_shot_recovery 'OK (1 test)' -e class 'com.silentexec.android.ChatMarkdownUiTest#oneShotRecoveryOnlyOffersDismissInBothLanguages'
+          run_case history_hydration_race 'OK (1 test)' -e class com.silentexec.android.HistoryHydrationRaceFixtureTest
+          echo RC2_REVIEW_COMBINED_EMULATOR_VERIFIED

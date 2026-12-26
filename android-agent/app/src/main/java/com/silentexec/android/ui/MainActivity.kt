@@ -615,6 +615,7 @@ class MainActivity : AppCompatActivity() {
             runCatching { SkillRegistry.init(applicationContext) }
             // Hydrate history before diagnostics and model inventory. Keep the admission
             // fence closed until the retained VM owns the disk snapshot.
+            HistoryHydrationFixtureGate.awaitBeforeLoad()
             val loaded = ChatHistoryStore.loadSessions(applicationContext)
             postOwned {
                 if (activeInstance !== this@MainActivity || isDestroyed || isFinishing) return@postOwned
