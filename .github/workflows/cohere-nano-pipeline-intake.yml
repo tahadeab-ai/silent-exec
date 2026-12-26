@@ -20,6 +20,17 @@ jobs:
           work="$(mktemp -d "$RUNNER_TEMP/nano-intake.XXXXXX")"
           trap 'rm -rf -- "$work"' EXIT
           curl --silent --show-error --fail --proto '=https' --max-time 30 --max-filesize 200000             'https://huggingface.co/datasets/google/fleurs/raw/70bb2e84b976b7e960aa89f1c648e09c59f894dd/README.md' -o "$work/dataset-card"
-          grep -Eqi '^license:[[:space:]]*cc-by-4\.0' "$work/dataset-card"
+          python3 - "$work/dataset-card" <<'PY'
+          from pathlib import Path
+          import re,sys
+          card=Path(sys.argv[1]).read_text(encoding="utf-8")
+          parts=card.split("---\n",2)
+          if len(parts)!=3 or parts[0]!="":
+              raise RuntimeError("Missing pinned card YAML front matter")
+          header=parts[1]
+          if len(re.findall(r"(?m)^license\s*:",header))!=1 or not re.search(r"(?m)^license:\n- cc-by-4\.0\n(?=[A-Za-z_][A-Za-z0-9_]*:)",header):
+              raise RuntimeError("Pinned card license must be exactly one CC-BY-4.0 list entry")
+          print("PINNED_FLEURS_CC_BY_4_0_VERIFIED")
+          PY
           timeout 600 python3 scripts/cohere_nano_pipeline_intake.py "$work/fixtures"
           echo NANO_PIPELINE_LOCK_MATERIALIZED_NO_INFERENCE
