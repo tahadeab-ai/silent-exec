@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from android_release_policy import APK, FILES, gradle_version, validate_dispatch, verify_uploaded, historical_assets, assert_historical_code, assert_latest_reservation
+from android_release_policy import APK, FILES, LEGACY_DEBUG_APKS, gradle_version, validate_dispatch, verify_uploaded, historical_assets, assert_historical_code, assert_latest_reservation
 from generate_ota_manifest import generate
 from verify_release_apk import BASELINE_SIGNER, PACKAGE
 
@@ -57,10 +57,39 @@ class AndroidReleasePolicyTest(unittest.TestCase):
                 historical_assets([{**release, "assets": [{**asset, **changes}]}], repo)
         with self.assertRaises(ValueError):
             historical_assets([release, release], repo)
-        assert_historical_code("com.silentexec.android", "34", 35)
+        self.assertEqual("production", assert_historical_code("com.silentexec.android", "34", 35, 42, ""))
         for package, code in (("com.other", "34"), ("com.silentexec.android", "35"), ("com.silentexec.android", "36"), ("com.silentexec.android", "invalid")):
             with self.subTest(package=package, code=code), self.assertRaises(ValueError):
-                assert_historical_code(package, code, 35)
+                assert_historical_code(package, code, 35, 42, "")
+
+    def test_pinned_legacy_debug_assets_are_separate_from_production(self):
+        repo = "tahadeab-ai/silent-exec"
+        expected_ids = {780004616, 780461171, 782619553, 786162914}
+        self.assertEqual(expected_ids, set(LEGACY_DEBUG_APKS))
+        for asset_id, (tag, code, size, digest) in LEGACY_DEBUG_APKS.items():
+            asset = {"id": asset_id, "name": APK, "size": size, "digest": digest,
+                     "state": "uploaded", "updated_at": "2026-12-26T00:00:00Z",
+                     "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{APK}"}
+            release = {"draft": False, "tag_name": tag, "assets": [asset]}
+            self.assertEqual(asset_id, historical_assets([release], repo)[0]["id"])
+            self.assertEqual("legacy-debug", assert_historical_code("com.silentexec.android.debug", str(code), 35, asset_id, digest))
+            for package, actual_code, actual_digest in (
+                    ("com.silentexec.android", str(code), digest),
+                    ("com.silentexec.android.debug", str(code + 1), digest),
+                    ("com.silentexec.android.debug", str(code), ""),
+                    ("com.silentexec.android.debug", str(code), "sha256:" + "0" * 64)):
+                with self.subTest(asset_id=asset_id, package=package, code=actual_code), self.assertRaises(ValueError):
+                    assert_historical_code(package, actual_code, 35, asset_id, actual_digest)
+            for changes in ({"size": size + 1}, {"digest": None}, {"digest": "sha256:" + "0" * 64}):
+                with self.subTest(asset_id=asset_id, changes=changes), self.assertRaises(ValueError):
+                    historical_assets([{**release, "assets": [{**asset, **changes}]}], repo)
+        for package in ("com.silentexec.android.debug", "com.foreign"):
+            with self.subTest(package=package), self.assertRaises(ValueError):
+                assert_historical_code(package, "1", 35, 999999, "")
+        self.assertEqual("production", assert_historical_code("com.silentexec.android", "34", 35, 885656320, ""))
+        for code in ("35", "36"):
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                assert_historical_code("com.silentexec.android", code, 35, 885656320, "")
 
     def test_historical_custom_tags_without_relaxing_asset_identity(self):
         repo = "tahadeab-ai/silent-exec"
