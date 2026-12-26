@@ -191,7 +191,23 @@ jobs:
           sha256sum probe-stripped.so
           printf 'Private native ggml symbols: '; grep -c '^ggml_' private-symbols.txt
           mkdir -p "$GITHUB_WORKSPACE/android-agent/app/src/debug/jniLibs/x86_64"
-          cp probe-stripped.so "$GITHUB_WORKSPACE/android-agent/app/src/debug/jniLibs/x86_64/libsilentexec_asr_probe.so"
+          fixture_lib="$GITHUB_WORKSPACE/android-agent/app/src/debug/jniLibs/x86_64"
+          cp probe-stripped.so "$fixture_lib/libsilentexec_asr_probe.so"
+          # The previous actual runtime test failed solely because this NDK
+          # shared C++ dependency was absent from the disposable debug APK.
+          # Include the matching official NDK binary, never an arbitrary AAR.
+          shared="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so"
+          test -s "$shared"
+          test -s "$NDK/NOTICE"
+          grep -qi 'Apache License' "$NDK/NOTICE"
+          grep -qi 'LLVM Exceptions' "$NDK/NOTICE"
+          mkdir -p "$GITHUB_WORKSPACE/android-agent/app/src/debug/assets/test-only-ndk-notices"
+          cp "$NDK/NOTICE" "$GITHUB_WORKSPACE/android-agent/app/src/debug/assets/test-only-ndk-notices/NOTICE.txt"
+          "$tools/llvm-readelf" -h "$shared" | grep -E 'Class:.*ELF64|Machine:.*Advanced Micro Devices X86-64'
+          "$tools/llvm-readelf" -d "$shared" | grep -E 'SONAME.*libc[+][+]_shared.so'
+          sha256sum "$shared" "$NDK/NOTICE"
+          "$tools/llvm-strip" --strip-unneeded -o "$fixture_lib/libc++_shared.so" "$shared"
+          sha256sum "$fixture_lib/libc++_shared.so"
           echo ASR_X86_64_API26_LINK_AND_SYMBOL_ISOLATION_VERIFIED
       - name: Prepare Android SDK emulator image
         shell: bash
@@ -286,6 +302,29 @@ jobs:
           unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
           grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
           grep -Fxq 'lib/x86_64/libsilentexec_asr_probe.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libc++_shared.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'assets/test-only-ndk-notices/NOTICE.txt' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          python3 - "$apk" <<'PY'
+          from pathlib import Path
+          import hashlib, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              names = z.namelist()
+              if len(names) != len(set(names)):
+                  raise RuntimeError("Duplicate ZIP members")
+              stdlibs = [name for name in names if name.startswith("lib/") and name.rsplit("/", 1)[-1] == "libc++_shared.so"]
+              if stdlibs != ["lib/x86_64/libc++_shared.so"]:
+                  raise RuntimeError("Unexpected STL inventory")
+              for name in ("libsilentexec_asr_probe.so", "libc++_shared.so"):
+                  member = z.read("lib/x86_64/" + name)
+                  expected = (Path("app/src/debug/jniLibs/x86_64") / name).read_bytes()
+                  if member != expected:
+                      raise RuntimeError("Unexpected member bytes: " + name)
+                  print(name, len(member), hashlib.sha256(member).hexdigest())
+              Path("app/build/llama-jni-inventory.so").write_bytes(z.read("lib/x86_64/libllama_jni.so"))
+          PY
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d app/build/llama-jni-inventory.so | grep NEEDED
+          rm app/build/llama-jni-inventory.so
+          echo EXACT_ASR_AND_NDK_STL_ZIP_INVENTORY_VERIFIED
           llama_src=$(find app/.cxx app/build -type d -name llama_cpp-src -print -quit)
           test -n "$llama_src"
           test "$(git -C "$llama_src" rev-parse HEAD)" = 1579b02545274244eb159d204218d8dfab37baf0
