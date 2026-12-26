@@ -762,7 +762,7 @@ fun ChatScreen(
                     }
                     if (hasAgentCard) {
                         item(key = "live_agent_mission_card") {
-                            LiveAgentMissionCard(agentState = agentState)
+                            LiveAgentMissionCard(agentState = agentState, isRunningForThisSession = isRunningForThisSession)
                         }
                     }
                 }
