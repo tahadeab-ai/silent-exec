@@ -1,0 +1,37 @@
+name: Standalone voice scaffold reconciliation
+on:
+  push:
+    branches: [test/android-rc2-whisper-core-scaffold]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+      - name: Compile ARM64 standalone module only (no models)
+        working-directory: android-agent
+        run: |
+          chmod +x gradlew
+          ./gradlew :whisper-native:assembleDebug -PsilentexecVoiceScaffold=true --no-daemon --stacktrace
+          python3 - <<'PY'
+          import pathlib,zipfile
+          aar, = pathlib.Path('whisper-native/build/outputs/aar').glob('*debug.aar')
+          with zipfile.ZipFile(aar) as z:
+              names = z.namelist()
+              libs = [n for n in names if n.startswith('jni/') and n.endswith('.so')]
+              assert libs == ['jni/arm64-v8a/libsilentexec_whisper_small_native.so'], libs
+              assert all('third-party-notices/'+n in ' '.join(names) for n in ('OpenAI-Whisper-LICENSE.txt','Whisper.cpp-LICENSE.txt','Silero-VAD-LICENSE.txt'))
+              assert not any(n.endswith('.bin') for n in names)
+              h = z.read(libs[0])[:20]
+              assert h[:6] == b'\x7fELF\x02\x01' and int.from_bytes(h[18:20], 'little') == 183
+          print('STANDALONE_WHISPER_ARM64_AAR_VERIFIED_NO_MODELS')
+          PY

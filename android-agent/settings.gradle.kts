@@ -22,3 +22,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "SilentExecAndroid"
 include(":app")
+
+// Standalone native ASR build only. The app never depends on this module yet.
+if (providers.gradleProperty("silentexecVoiceScaffold").orNull == "true") include(":whisper-native")
