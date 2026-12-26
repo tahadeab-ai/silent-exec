@@ -760,7 +760,7 @@ jobs:
 
       - name: Attach synthetic Android UI screenshots
         if: ${{ inputs.warm_gguf != true }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: android-permission-ui-evidence
           path: ${{ runner.temp }}/silentexec-ui-evidence/*.png

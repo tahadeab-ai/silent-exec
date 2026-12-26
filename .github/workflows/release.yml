@@ -74,7 +74,7 @@ jobs:
         run: rm -f /tmp/release.keystore
 
       - name: Upload Android Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-android
           path: release_android/
@@ -117,7 +117,7 @@ jobs:
           (cd release_windows && sha256sum silent-exec-pc.exe SilentExec-Desktop-x64.exe > SHA256SUMS-windows.txt)
 
       - name: Upload Windows Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-windows
           path: release_windows/
