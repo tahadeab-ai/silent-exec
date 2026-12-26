@@ -71,6 +71,42 @@ class OtaCacheOwnershipTest {
         Files.delete(stage.part.toPath())
     }
 
+    @Test fun unresolvedInstallerNeverClaimsProtectedCapacity() {
+        val cache = OtaCacheOwnership(temp.root)
+        repeat(4) { index ->
+            val release = manifest.copy(versionCode = 35 + index)
+            val stage = cache.newStage(release)
+            stage.ready.writeText("data")
+            assertNull(cache.resolveThenProtect<String>(stage.ready, release, false) { target ->
+                assertEquals(cache.handoff(release), target)
+                assertFalse(target.exists())
+                null
+            })
+            assertTrue(stage.ready.exists())
+            assertFalse(cache.handoff(release).exists())
+            assertTrue(cache.deleteUnhanded(listOf(stage.ready)).isEmpty())
+            assertEquals(0, cache.countStages())
+        }
+    }
+
+    @Test fun resolvedInstallerPromotesOnlyAfterResolutionAndReusesExactProtectedPath() {
+        val cache = OtaCacheOwnership(temp.root)
+        val stage = cache.newStage(manifest)
+        stage.ready.writeText("data")
+        val selected = cache.resolveThenProtect(stage.ready, manifest, false) { target ->
+            assertFalse(target.exists())
+            assertTrue(stage.ready.exists())
+            "trusted"
+        }!!
+        assertEquals(cache.handoff(manifest), selected.first)
+        assertEquals("trusted", selected.second)
+        assertFalse(stage.ready.exists())
+        assertEquals("data", selected.first.readText())
+        assertNull(cache.resolveThenProtect<String>(selected.first, manifest, true) { null })
+        assertTrue(selected.first.exists())
+        assertEquals(selected, cache.resolveThenProtect(selected.first, manifest, true) { "trusted" })
+    }
+
     @Test fun processMaintenanceSeparatesUnhandedAndPotentialInstallerFiles() {
         val cache = OtaCacheOwnership(temp.root)
         val stage = cache.newStage(manifest)

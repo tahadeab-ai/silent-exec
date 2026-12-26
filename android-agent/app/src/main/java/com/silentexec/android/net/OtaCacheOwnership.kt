@@ -2,6 +2,7 @@ package com.silentexec.android.net
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.UUID
 
@@ -22,6 +23,19 @@ internal class OtaCacheOwnership(private val directory: File,
     }
     fun handoff(manifest: OtaManifest) =
         File(directory, "ota-v2-${manifest.versionCode}-${manifest.sha256}.handoff.apk")
+
+    /** Resolver constructs/queries the exact URI; it must not grant or launch it.
+     * No protected path is created until a unique trusted target is available.
+     */
+    fun <T : Any> resolveThenProtect(file: File, manifest: OtaManifest, alreadyProtected: Boolean,
+        resolve: (File) -> T?): Pair<File, T>? {
+        val target = handoff(manifest)
+        if (alreadyProtected) require(file == target)
+        else require(Files.notExists(target.toPath(), NOFOLLOW_LINKS) && unhanded.matches(file.name) && file.parentFile == directory)
+        val intent = resolve(target) ?: return null
+        if (!alreadyProtected) Files.move(file.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        return target to intent
+    }
 
     // Keep old/unknown OTA filenames in the cap, but do not delete them.
     fun countStages() = directory.listFiles().orEmpty().count { it.name.startsWith("ota-") }
