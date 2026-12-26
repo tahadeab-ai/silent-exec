@@ -279,9 +279,7 @@ class MainActivity : AppCompatActivity() {
     internal var legacyMigrationCoordinator: Job? = null
         private set
     private val sessionSaver by lazy {
-        DebouncedSessionSaver<List<ChatSession>>(debounceMs = 450L) { snapshot ->
-            ChatHistoryStore.saveSessions(applicationContext, snapshot)
-        }
+        ChatHistoryStore.saver(applicationContext)
     }
 
     private val shizukuPermissionListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -615,11 +613,15 @@ class MainActivity : AppCompatActivity() {
             runCatching { SkillRegistry.init(applicationContext) }
             // Hydrate history before diagnostics and model inventory. Keep the admission
             // fence closed until the retained VM owns the disk snapshot.
-            val loaded = ChatHistoryStore.loadSessions(applicationContext)
+            val loaded = runCatching { ChatHistoryStore.loadSessions(applicationContext) }
             postOwned {
                 if (activeInstance !== this@MainActivity || isDestroyed || isFinishing) return@postOwned
+                val history = loaded.getOrElse {
+                    chatState.markHistoryLoadFailed()
+                    return@postOwned
+                }
                 val previousChatId = chatState.activeSessionId
-                val pendingHistoryWrites = chatState.hydrateHistory(loaded,
+                val pendingHistoryWrites = chatState.hydrateHistory(history,
                     allowRestore = !uiState.isRunning && uiState.traceItems.isEmpty())
                 if (previousChatId != chatState.activeSessionId) uiState.switchSession(chatState.activeSessionId)
                 if (pendingHistoryWrites) sessionSaver.schedule(chatState.sessions.toList())
@@ -909,6 +911,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun runAgentGoal(goal: String, resumedTask: PersistedTaskState? = null): Boolean {
         if (!sessionVm.hasRuntimeAdmission()) return false
+        if (chatState.historyClearBlocked && !requireChatHistory()) return false
         if (resumedTask == null && chatState.requiresComposerModeReview) {
             Toast.makeText(this, composerModeReviewMessage(), Toast.LENGTH_LONG).show()
             return false
@@ -2051,12 +2054,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun requireChatHistory(): Boolean {
         if (chatState.historyLoaded) return true
-        Toast.makeText(this, chatHistoryLoadingLabel(uiState.isArabic), Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, chatState.historyStatusLabel(uiState.isArabic), Toast.LENGTH_SHORT).show()
         return false
     }
 
     private fun persistCurrentChatSession() {
-        if (!chatState.historyLoaded) return
+        if (!ownedActivityInitialized || !sessionVm.hasRuntimeAdmission() ||
+            activeInstance !== this || !chatState.historyLoaded) return
         val currentMsgs = chatState.messages.toList()
         if (currentMsgs.isEmpty()) return
         val title = currentMsgs.firstOrNull { it.role == ChatRole.USER }?.content?.take(42)?.trim()
@@ -2112,19 +2116,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun clearChatSessions() {
-        // Do not silently discard a clear request or mutate unhydrated history.
-        if (!requireChatHistory()) return
+        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
+        // Failure permits explicit retry but not unrelated history mutations.
+        if (!chatState.canClearHistory) {
+            requireChatHistory()
+            return
+        }
+        if (uiState.isRunning || chatState.isModelLoading) {
+            Toast.makeText(this, if (uiState.isArabic) "انتظر تحميل النموذج أو أوقف مهمة الوكيل قبل مسح السجل."
+                else "Wait for model loading or stop the agent task before clearing history.", Toast.LENGTH_SHORT).show()
+            return
+        }
         stopChatStreaming()
-        chatState.sessions.clear()
-        chatState.messages.clear()
-        uiState.clearAllSessions()
-        val newId = UUID.randomUUID().toString()
-        chatState.activeSessionId = newId
-        uiState.bindSession(newId)
-        // Serialize the empty snapshot behind any in-flight writer; never let
-        // a pre-clear debounced snapshot restore deleted history.
-        sessionSaver.schedule(emptyList())
-        sessionSaver.flushNow()
+        sessionVm.clearChatHistory(applicationContext)
     }
 
     internal fun stopChatStreaming() {

@@ -31,6 +31,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +55,30 @@ class SilentExecSessionViewModel : ViewModel() {
     val uiState = AgentUiState()
     val chatState = ChatUiState()
     internal val pendingIncomingDraft = PendingIncomingDraft()
+
+    /** Retained across Activity recreation; the path-owned writer also survives VM retirement. */
+    internal fun clearChatHistory(context: Context) {
+        if (!chatState.beginHistoryClear()) return
+        // Queue the exact deletion on main, before another owner can queue its load.
+        val deletion = try {
+            ChatHistoryStore.saver(context.applicationContext).writeNow(emptyList())
+        } catch (_: Exception) {
+            chatState.finishHistoryClear(success = false)
+            return
+        }
+        viewModelScope.launch {
+            val success = withContext(Dispatchers.IO) {
+                runCatching { deletion.get() }.isSuccess
+            }
+            // No reference to the requesting Activity. This retained owner
+            // publishes success only after the disk writer's verification.
+            chatState.finishHistoryClear(success)
+            if (success) {
+                uiState.clearAllSessions()
+                uiState.bindSession(chatState.activeSessionId)
+            }
+        }
+    }
     private var composerRestoreAttempted = false
 
     // A retained VM is authoritative during Activity recreation. A fresh VM
