@@ -1,0 +1,155 @@
+name: Audit existing signed Android RC2 draft
+on:
+  push:
+    branches: [test/android-rc2-draft-authorized-audit]
+permissions:
+  contents: write
+concurrency:
+  group: android-rc2-draft-readonly-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Verify isolated ancestry and exact README-only drift
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = tahadeab-ai/silent-exec
+          test "$(git rev-parse HEAD^)" = 10767100a63227325e6b9a2b2197602e67a5cb50
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/android-rc2-draft-readonly-audit.yml
+          test "$(git rev-parse 0a2389fa3292d540439bdef195c5c0c00f8a5568^{tree})" = ec1d3084ea0681b8b3476449502ccdc4199a00a5
+          test "$(git rev-parse 10767100a63227325e6b9a2b2197602e67a5cb50^{tree})" = ac42c72b153753f9ebe4d28c14df9dba7fc0abef
+          git merge-base --is-ancestor 0a2389fa3292d540439bdef195c5c0c00f8a5568 10767100a63227325e6b9a2b2197602e67a5cb50
+          test "$(git diff --name-only 0a2389fa3292d540439bdef195c5c0c00f8a5568 10767100a63227325e6b9a2b2197602e67a5cb50)" = README.md
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Read and verify exact draft assets without publication
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK not configured}}"
+          apksigner="$sdk/build-tools/37.0.0/apksigner"
+          apkanalyzer="$(find "$sdk/cmdline-tools" -type f -name apkanalyzer | sort -V | tail -n 1)"
+          test -x "$apksigner" && test -x "$apkanalyzer"
+          export AUDIT_APKSIGNER="$apksigner" AUDIT_APKANALYZER="$apkanalyzer"
+          python3 -u - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+          import urllib.request
+
+          sys.path.insert(0, "android-agent/tools")
+          from android_release_policy import historical_assets, verify_uploaded
+          from verify_release_apk import verify
+
+          repo = "tahadeab-ai/silent-exec"
+          source = "0a2389fa3292d540439bdef195c5c0c00f8a5568"
+          current = "10767100a63227325e6b9a2b2197602e67a5cb50"
+          tag = "v6.8.1-android-rc2"
+          draft_id = 498502839
+          apk_name = "silent-exec-android-arm64.apk"
+          expected = {
+              "android-verification.json": (946899267, 350, "88514355f843cbd7bfb9656116e599cf029bffc0a17ee41c0a6383170e6c1aac"),
+              "release.json": (946899269, 590, "cb1274c67c1b16c2fa5a4d7ce05eb199efc6d0df492ee14f7a421dd2984cc4f6"),
+              "SHA256SUMS.txt": (946899273, 96, "93d2b0c36b35be915710457a22ff25c3d70be39948cbd1a537fabd955edde340"),
+              apk_name: (946899271, 52087144, "8bc3e36e206f70b9726144ed17a68a9f538c507e3788ca637655f02d5bba0fd8"),
+          }
+
+          def api(path, binary=False):
+              command = ["gh", "api", "--method", "GET", f"repos/{repo}/{path}"]
+              if binary:
+                  command += ["--header", "Accept: application/octet-stream"]
+              return subprocess.check_output(command, timeout=180)
+
+          def metadata(path):
+              return json.loads(api(path))
+
+          def check_snapshot():
+              assert metadata("git/ref/heads/main")["object"]["sha"] == current
+              assert metadata(f"git/ref/tags/{tag}")["object"]["sha"] == source
+              assert metadata("git/ref/tags/v6.8.1-android-rc1")["object"]["sha"] == "8510d9f6c878417b6ccc2920fed083c811e12c01"
+              latest = metadata("releases/latest")
+              assert (latest["id"], latest["tag_name"], latest["draft"], latest["prerelease"]) == (474275691, "v6.7.0-android", False, False)
+              releases = []
+              for page in range(1, 11):
+                  rows = metadata(f"releases?per_page=100&page={page}")
+                  assert isinstance(rows, list) and len(rows) <= 100
+                  releases.extend(rows)
+                  if len(rows) < 100:
+                      break
+              else:
+                  raise ValueError("Incomplete release census")
+              historical = historical_assets(releases, repo)
+              assert len(historical) == 33 and sum(x["size"] for x in historical) == 1148323007
+              candidates = [r for r in releases if r["tag_name"].startswith("v6.8.1-android")]
+              assert len(candidates) == 1 and candidates[0]["id"] == draft_id and candidates[0]["draft"] is True
+              draft = metadata(f"releases/{draft_id}")
+              assert (draft["id"], draft["tag_name"], draft["draft"], draft["prerelease"]) == (draft_id, tag, True, True)
+              assert f"Source commit: {source}" in draft["body"]
+              assets = metadata(f"releases/{draft_id}/assets?per_page=100")
+              assert len(assets) == len(expected) and {a["name"] for a in assets} == set(expected)
+              for asset in assets:
+                  aid, size, digest = expected[asset["name"]]
+                  assert (asset["id"], asset["size"], asset["digest"], asset["state"]) == (aid, size, f"sha256:{digest}", "uploaded")
+              return historical, sorted(assets, key=lambda a: a["id"])
+
+          # Public Actions metadata needs no additional credential or token permission.
+          def public_actions(path):
+              url = f"https://api.github.com/repos/{repo}/actions/{path}"
+              req = urllib.request.Request(url, headers={"User-Agent": "silentexec-rc2-draft-audit"})
+              with urllib.request.urlopen(req, timeout=30) as stream:
+                  body = stream.read(8 * 1024 * 1024 + 1)
+              if len(body) > 8 * 1024 * 1024:
+                  raise ValueError("Oversize public Actions metadata")
+              return json.loads(body)
+
+          def check_public_runs():
+              exact = {"ci.yml": 51958488793, "android-ci.yml": 51958488781,
+                       "android-emulator-smoke.yml": 51958697215}
+              for workflow, run_id in exact.items():
+                  run = public_actions(f"runs/{run_id}")
+                  assert run["head_sha"] == source and run["head_branch"] == "main"
+                  assert run["event"] in ("push", "workflow_dispatch") and run["conclusion"] == "success"
+                  assert run["path"] == f".github/workflows/{workflow}"
+              jobs = public_actions("runs/51958697215/jobs?per_page=100")
+              assert sum(1 for job in jobs["jobs"] if job["conclusion"] == "success" for step in job["steps"] if step["name"] == "Core emulator suite verified" and step["status"] == "completed" and step["conclusion"] == "success") == 1
+              for workflow in ("release-android.yml", "release-pc.yml", "release.yml"):
+                  runs = public_actions(f"workflows/{workflow}/runs?per_page=100")
+                  assert all(run["status"] == "completed" for run in runs["workflow_runs"])
+              print("EXACT_SOURCE_CI_AND_PUBLISHER_QUIESCENCE_VERIFIED")
+
+          check_public_runs()
+          before_history, assets = check_snapshot()
+          with tempfile.TemporaryDirectory(prefix="silentexec-rc2-draft-audit-", dir=os.environ["RUNNER_TEMP"]) as temporary:
+              directory = Path(temporary)
+              for name, (aid, size, digest) in expected.items():
+                  data = api(f"releases/assets/{aid}", binary=True)
+                  assert len(data) == size and hashlib.sha256(data).hexdigest() == digest
+                  (directory / name).write_bytes(data)
+                  del data
+                  print("DRAFT_ASSET_BYTES_VERIFIED", aid, name, size, digest)
+              verify_uploaded(directory, assets, tag=tag, version_name="6.8.1", version_code=35)
+              report = verify(directory / apk_name, os.environ["AUDIT_APKSIGNER"], os.environ["AUDIT_APKANALYZER"], expected_version_name="6.8.1", expected_version_code=35)
+              assert report == json.loads((directory / "android-verification.json").read_text(encoding="utf-8"))
+              assert report["apk_sha256"] == expected[apk_name][2]
+              print("DRAFT_APK_SIGNATURE_MANIFEST_ABI_VERIFIED", json.dumps(report, sort_keys=True))
+              check_public_runs()
+              after_history, after_assets = check_snapshot()
+              assert after_history == before_history
+              assert [(a["id"], a["name"], a["size"], a["digest"]) for a in after_assets] == [(a["id"], a["name"], a["size"], a["digest"]) for a in assets]
+          print("DRAFT_READONLY_AUDIT_COMPLETE", draft_id, tag, source)
+          PY
