@@ -583,6 +583,67 @@ class ChatMarkdownUiTest {
     }
 
     @Test
+    fun unreadableCheckpointRequiresExplicitBilingualIsolationConfirmation() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val arabic = mutableStateOf(false)
+        val recovery = mutableStateOf(com.silentexec.android.core.UnreadableTaskRecovery(
+            com.silentexec.android.core.UnreadableTaskKind.ISOLATABLE, "fixture-version"))
+        val confirmations = java.util.concurrent.atomic.AtomicInteger(0)
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                        com.silentexec.android.ui.screens.UnreadableCheckpointControls(
+                            recovery.value, arabic.value
+                        ) { shown ->
+                            assertEquals("fixture-version", shown)
+                            confirmations.incrementAndGet()
+                        }
+                    }
+                }
+            }
+            for (ar in listOf(false, true)) {
+                inst.runOnMainSync { arabic.value = ar }
+                val review = if (ar) "مراجعة الاسترداد" else "Review recovery"
+                val keep = if (ar) "إبقاء البيانات" else "Keep data"
+                val isolate = if (ar) "عزل النقطة" else "Isolate checkpoint"
+                val before = confirmations.get()
+                tap(inst, awaitTextButton(inst, context.packageName, review))
+                awaitText(inst, context.packageName, if (ar) "عزل نقطة المهمة المحفوظة؟" else "Isolate the saved checkpoint?")
+                assertEquals(before, confirmations.get())
+                tap(inst, awaitTextButton(inst, context.packageName, keep))
+                tap(inst, awaitTextButton(inst, context.packageName, review))
+                assertEquals(before, confirmations.get())
+                tap(inst, awaitTextButton(inst, context.packageName, isolate))
+                assertEquals(before + 1, confirmations.get())
+            }
+            inst.runOnMainSync {
+                arabic.value = false
+                recovery.value = com.silentexec.android.core.UnreadableTaskRecovery(
+                    com.silentexec.android.core.UnreadableTaskKind.PRESERVE_ONLY)
+            }
+            awaitText(inst, context.packageName, "Search manually in YouTube")
+            val root = inst.uiAutomation.rootInActiveWindow ?: error("No recovery control window")
+            val nodes = ArrayDeque<AccessibilityNodeInfo>()
+            nodes.add(root)
+            while (nodes.isNotEmpty()) {
+                val n = nodes.removeFirst()
+                if (n.isVisibleToUser && n.packageName?.toString() == context.packageName) {
+                    val forbidden = setOf("Review recovery", "Isolate checkpoint", "Resume")
+                    assertTrue(n.text?.toString() !in forbidden && n.contentDescription?.toString() !in forbidden)
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let(nodes::add)
+            }
+            assertEquals(2, confirmations.get())
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
     fun imageStarterOffersTextExtractionInBothLanguages() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext

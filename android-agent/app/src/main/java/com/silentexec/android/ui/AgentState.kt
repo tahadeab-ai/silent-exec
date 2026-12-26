@@ -8,6 +8,7 @@ import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.UnreadableTaskRecovery
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.exec.AgentCompletionSource
 import com.silentexec.android.exec.PlanStep
@@ -145,6 +146,7 @@ class AgentUiState {
     var microphoneEnabled by mutableStateOf(false)
     var showPermissionsHub by mutableStateOf(false)
     var resumableTask by mutableStateOf<PersistedTaskState?>(null)
+    internal var unreadableCheckpoint by mutableStateOf<UnreadableTaskRecovery?>(null)
     var developerDebugOverlay by mutableStateOf(false)
 
     var executionEngine by mutableStateOf("llama.cpp")

@@ -61,7 +61,7 @@ class EmptyTaskAdmissionTest {
             assertEquals(existing, TaskStateStore.loadFromPreferences(fake.prefs))
         }
         val malformed = FakePreferences().apply { values[ordinary] = 42 }
-        assertEquals(EmptyTaskSaveResult.OCCUPIED,
+        assertEquals(EmptyTaskSaveResult.UNREADABLE,
             TaskStateStore.saveIfEmptyToPreferences(malformed.prefs, task("new", true)))
         assertEquals(mapOf(ordinary to 42), malformed.values)
         assertEquals(0, malformed.edits)
