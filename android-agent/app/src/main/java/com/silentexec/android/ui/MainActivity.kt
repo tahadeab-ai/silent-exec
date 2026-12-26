@@ -143,6 +143,7 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_COMPOSER_AGENT_MODE = "silentexec.composer_agent_mode"
         private const val STATE_COMPOSER_MODE_REVIEW = "silentexec.composer_mode_review"
         private const val STATE_NAVIGATION_TAB = "silentexec.navigation_tab"
+        private const val STATE_ACTIVE_CHAT_ID = "silentexec.active_chat_id"
 
         @Volatile
         var activeInstance: MainActivity? = null
@@ -338,6 +339,7 @@ class MainActivity : AppCompatActivity() {
         settings.applyTheme()
         // Restore the editable composer before reading the launch payload. Draft
         // delivery is local UI state, independent of process-wide runtime admission.
+        chatState.prepareHistoryRestore(savedInstanceState?.getString(STATE_ACTIVE_CHAT_ID))
         sessionVm.restoreComposerOnce(
             savedInstanceState?.getString(STATE_COMPOSER_DRAFT),
             savedInstanceState?.get(STATE_COMPOSER_AGENT_MODE) as? Boolean,
@@ -618,15 +620,10 @@ class MainActivity : AppCompatActivity() {
             val localFiles = modelDownloader.listDownloadedModels()
             postOwned {
                 if (activeInstance !== this@MainActivity || isDestroyed) return@postOwned
-                if (chatState.sessions.isEmpty() && loaded.isNotEmpty()) {
-                    chatState.sessions.clear()
-                    chatState.sessions.addAll(loaded)
-                    if (chatState.messages.isEmpty()) {
-                        val first = loaded.first()
-                        chatState.activeSessionId = first.id
-                        chatState.messages.addAll(first.messages)
-                    }
-                }
+                val previousChatId = chatState.activeSessionId
+                val pendingHistoryWrites = chatState.hydrateHistory(loaded, allowRestore = !uiState.isRunning)
+                if (previousChatId != chatState.activeSessionId) uiState.switchSession(chatState.activeSessionId)
+                if (pendingHistoryWrites) sessionSaver.schedule(chatState.sessions.toList())
                 uiState.hasCrashLogBanner = hasCrash
                 uiState.diagnosticReportPreview = diagPreview
                 if (startupInventoryRevision == sessionVm.modelInventoryRevision) applyModelsList(localFiles)
@@ -713,6 +710,7 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(STATE_COMPOSER_AGENT_MODE, chatState.isAgentMode)
         outState.putBoolean(STATE_COMPOSER_MODE_REVIEW, chatState.requiresComposerModeReview)
         outState.putString(STATE_NAVIGATION_TAB, uiState.activeTab.name)
+        outState.putString(STATE_ACTIVE_CHAT_ID, chatState.activeSessionId)
     }
 
     override fun onStop() {
@@ -1982,18 +1980,6 @@ class MainActivity : AppCompatActivity() {
         ).show()
     }
 
-    private fun loadPersistedChatSessions() {
-        val loaded = ChatHistoryStore.loadSessions(this)
-        chatState.sessions.clear()
-        chatState.sessions.addAll(loaded)
-        val first = loaded.firstOrNull()
-        if (first != null) {
-            chatState.activeSessionId = first.id
-            chatState.messages.clear()
-            chatState.messages.addAll(first.messages)
-        }
-    }
-
     private fun persistCurrentChatSession() {
         val currentMsgs = chatState.messages.toList()
         if (currentMsgs.isEmpty()) return
@@ -2011,7 +1997,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             chatState.sessions.add(0, updated)
         }
-        sessionSaver.schedule(chatState.sessions.toList())
+        if (chatState.historyLoaded) sessionSaver.schedule(chatState.sessions.toList())
     }
 
     private fun newChatSession() {
@@ -2043,10 +2029,12 @@ class MainActivity : AppCompatActivity() {
             uiState.switchSession(newId)
         }
         chatState.sessions.removeAll { it.id == sessionId }
-        sessionSaver.schedule(chatState.sessions.toList())
+        if (chatState.historyLoaded) sessionSaver.schedule(chatState.sessions.toList())
     }
 
     private fun clearChatSessions() {
+        // Do not clear disk history before the UI has loaded it.
+        if (!chatState.historyLoaded) return
         stopChatStreaming()
         chatState.sessions.clear()
         chatState.messages.clear()
