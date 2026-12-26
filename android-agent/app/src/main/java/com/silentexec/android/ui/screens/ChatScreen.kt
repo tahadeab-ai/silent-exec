@@ -139,7 +139,6 @@ import com.silentexec.android.ui.ChatSession
 import com.silentexec.android.ui.ChatUiState
 import com.silentexec.android.ui.DrawerFilterState
 import com.silentexec.android.ui.SmartScrollLatch
-import com.silentexec.android.ui.chatHistoryLoadingLabel
 import com.silentexec.android.ui.components.ChatParametersSheet
 import com.silentexec.android.ui.components.ContextUsageBar
 import com.silentexec.android.ui.components.LiveAgentMissionCard
@@ -317,7 +316,7 @@ fun ChatScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
-                        if (chatState.historyLoaded && chatState.sessions.isNotEmpty()) {
+                        if (chatState.canClearHistory && (chatState.sessions.isNotEmpty() || chatState.historyClearFailed)) {
                             IconButton(
                                 onClick = {
                                     scope.launch { drawerState.close() }
@@ -385,8 +384,11 @@ fun ChatScreen(
                     }
 
                     if (!chatState.historyLoaded) {
-                        Text(chatHistoryLoadingLabel(ar), style = MaterialTheme.typography.bodySmall,
+                        Text(chatState.historyStatusLabel(ar), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (!chatState.historyLoaded && !chatState.historyClearBlocked) {
+                        // Hydration is still pending; no loaded sessions to display.
                     } else if (filteredSessions == null) {
                         Text(
                             text = if (ar) "جارٍ البحث في المحادثات…" else "Searching chats…",
@@ -427,7 +429,7 @@ fun ChatScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
+                                            .clickable(enabled = chatState.historyLoaded) {
                                                 scope.launch { drawerState.close() }
                                                 onSelectSession(session.id)
                                             }
@@ -454,6 +456,7 @@ fun ChatScreen(
                                             }
                                             IconButton(
                                                 onClick = { onDeleteSession(session.id) },
+                                                enabled = chatState.historyLoaded,
                                                 modifier = Modifier.size(48.dp)
                                             ) {
                                                 Icon(
@@ -715,8 +718,8 @@ fun ChatScreen(
             )
         }
 
-        if (!chatState.historyLoaded && !chatState.isAgentMode) {
-            Text(chatHistoryLoadingLabel(ar), style = MaterialTheme.typography.bodySmall,
+        if (!chatState.historyLoaded && (!chatState.isAgentMode || chatState.historyClearBlocked)) {
+            Text(chatState.historyStatusLabel(ar), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
         }
@@ -732,7 +735,7 @@ fun ChatScreen(
                     modifier = Modifier.align(Alignment.TopCenter),
                     onPickStarter = { prompt ->
                         if (!chatState.isStreaming && !agentState.isRunning &&
-                            (chatState.isAgentMode || chatState.historyLoaded)) {
+                            (!chatState.historyClearBlocked && (chatState.isAgentMode || chatState.historyLoaded))) {
                             if (chatState.isAgentMode) onSendAgentGoal(prompt) else onSendMessage(prompt)
                         }
                     }
@@ -993,7 +996,7 @@ fun ChatScreen(
                                     val busy = chatState.isStreaming || agentState.isRunning
                                     if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) &&
                                         !busy && !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
-                                        (chatState.isAgentMode || chatState.historyLoaded)
+                                        (!chatState.historyClearBlocked && (chatState.isAgentMode || chatState.historyLoaded))
                                     ) {
                                         if (chatState.isAgentMode) {
                                             submitAgentComposerDraft(chatState, onSendAgentGoal)
@@ -1145,7 +1148,7 @@ fun ChatScreen(
                             }
 
                             val canSend = !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
-                                (chatState.isAgentMode || chatState.historyLoaded) &&
+                                (!chatState.historyClearBlocked && (chatState.isAgentMode || chatState.historyLoaded)) &&
                                 (chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty())
                             val isBusy = chatState.isStreaming || agentState.isRunning
                             if (isBusy) {

@@ -8,6 +8,7 @@ import com.silentexec.android.core.AgentWorkingMemory
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.AgentPhase
+import com.silentexec.android.core.EmptyTaskSaveResult
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.PerformanceMetrics
@@ -274,12 +275,22 @@ class AgentOrchestrator(
         val pending = PersistedTaskState(goal = goal, workingMemory = AgentWorkingMemory(goal = goal, maxSteps = 1),
             stepHistory = emptyList(), checkpointId = java.util.UUID.randomUUID().toString(), modelFree = true)
         val saved = synchronized(checkpointLock) {
-            !isCancelled && (context?.let { TaskStateStore.save(it, pending) } ?: true)
+            if (isCancelled || Thread.currentThread().isInterrupted) null
+            else context?.let { TaskStateStore.saveIfEmpty(it, pending) } ?: EmptyTaskSaveResult.SAVED
         }
-        if (!saved) {
-            fail("Could not save the pending task; no search was dispatched.",
-                "تعذّر حفظ المهمة المعلّقة؛ لم يُرسل البحث.")
-            return
+        when (saved) {
+            null -> { onEvent(AgentTraceEvent.Cancelled); return }
+            EmptyTaskSaveResult.OCCUPIED -> {
+                fail("An interrupted task is already saved. Review its recovery options or explicitly dismiss its checkpoint before starting a new search. No search was dispatched.",
+                    "توجد مهمة متوقفة محفوظة. راجع خيارات استردادها أو احذف نقطتها صراحةً قبل بدء بحث جديد. لم يُرسل البحث.")
+                return
+            }
+            EmptyTaskSaveResult.UNCERTAIN -> {
+                fail("Task checkpoint state is uncertain. Review the interrupted-task or cleanup controls before starting a new search. No search was dispatched.",
+                    "حالة نقطة المهمة غير مؤكدة. راجع خيارات المهمة المتوقفة أو تنظيف النقطة قبل بدء بحث جديد. لم يُرسل البحث.")
+                return
+            }
+            EmptyTaskSaveResult.SAVED -> Unit
         }
         phaseObserver(AgentPhase.OBSERVING)
         val fresh = observer.observe()
@@ -306,13 +317,16 @@ class AgentOrchestrator(
                             dispatchWindow.hasSamePlanningTargets(fresh) &&
                             SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = dispatchWindow.elements) == null
                         synchronized(checkpointLock) {
-                            val current = safeWindow && !isCancelled && !Thread.currentThread().isInterrupted &&
-                                enabled() && !handoffClaimed &&
-                                (context?.let { pending.isSameCheckpoint(TaskStateStore.load(it)) } ?: true)
-                            if (current) {
+                            val eligible = safeWindow && !isCancelled && !Thread.currentThread().isInterrupted &&
+                                enabled() && !handoffClaimed
+                            val claim = {
                                 handoffClaimed = true
                                 youtubeHandoffAdmitted = true
-                            } else handoffRejected = true
+                            }
+                            val current = eligible && (context?.let {
+                                TaskStateStore.claimIfCurrent(it, pending, claim)
+                            } ?: run { claim(); true })
+                            if (!current) handoffRejected = true
                             current
                         }
                     }
@@ -337,8 +351,13 @@ class AgentOrchestrator(
         // rejected by fresh-only admission. Normal return retires only our exact record.
         val retired = context?.let { TaskStateStore.retireIfCurrent(it, pending) } ?: true
         if (!retired) {
-            fail("Task checkpoint cleanup is uncertain. Review the phone before retrying; no automatic replay.",
-                "تعذّر التأكد من حذف نقطة المهمة. راجع الهاتف قبل إعادة المحاولة؛ لن يُعاد التنفيذ تلقائياً.")
+            if (handoffClaimed) {
+                fail("Task checkpoint changed or cleanup is uncertain. Review the saved task and phone before retrying; no automatic replay.",
+                    "تغيّرت نقطة المهمة أو تعذّر التأكد من تنظيفها. راجع المهمة المحفوظة والهاتف قبل إعادة المحاولة؛ لن يُعاد التنفيذ تلقائياً.")
+            } else {
+                fail("Task checkpoint changed or cleanup is uncertain. Review the saved task; no search was dispatched.",
+                    "تغيّرت نقطة المهمة أو تعذّر التأكد من تنظيفها. راجع المهمة المحفوظة؛ لم يُرسل البحث.")
+            }
             return
         }
         when (outcome) {
