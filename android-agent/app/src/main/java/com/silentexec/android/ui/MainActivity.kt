@@ -1050,9 +1050,28 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
                 if (!ran) reportUnavailable()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // Preparation/execution failures are recoverable task failures,
+                // not uncaught exceptions on lifecycleScope's IO dispatcher.
+                CrashDiagnosticStore.recordEvent("AGENT_WORKER", failure.javaClass.simpleName)
+                postOwned {
+                    handleAgentEvent(engine, AgentTraceEvent.Failed(
+                        if (uiState.isArabic) "توقّف تنفيذ الوكيل بسبب خطأ. راجع آخر إجراء قبل المحاولة مرة أخرى."
+                        else "Agent execution was interrupted by an error. Review the last action before trying again."
+                    ))
+                }
             } finally {
                 if (usesLocalModel && agentStarted && currentRuntime?.runtimeType == ModelRuntimeType.LLAMA_CPP) {
-                    val restoredChatContext = llamaEngine.restoreChatContextAfterAgent()
+                    val restoredChatContext = try {
+                        llamaEngine.restoreChatContextAfterAgent()
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        CrashDiagnosticStore.recordEvent("AGENT_RESTORE", failure.javaClass.simpleName)
+                        false
+                    }
                     postOwned {
                         if (activeEngine == null || activeEngine === engine) {
                             chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx

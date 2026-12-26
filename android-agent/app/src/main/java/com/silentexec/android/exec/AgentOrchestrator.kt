@@ -175,8 +175,30 @@ class AgentOrchestrator(
         val inferenceWorker = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "agent-infer").apply { isDaemon = true }
         }
+        var terminalReported = false
+        val report: (AgentTraceEvent) -> Unit = { event ->
+            if (event is AgentTraceEvent.Finished || event is AgentTraceEvent.Failed ||
+                event == AgentTraceEvent.Cancelled) terminalReported = true
+            onEvent(event)
+        }
         try {
-            runWithWorker(cleanGoal, inferenceWorker, onEvent)
+            runWithWorker(cleanGoal, inferenceWorker, report)
+        } catch (failure: Exception) {
+            // Observation, policy, dispatch and verification can throw independently
+            // of inference (for example, a stale Accessibility window). Never
+            // allow an ordinary exception to escape the Agent worker as a crash.
+            if (failure is InterruptedException) Thread.currentThread().interrupt()
+            val cancelled = isCancelled || failure is CancellationException ||
+                Thread.currentThread().isInterrupted
+            // No exception text, screen content or model output in diagnostics.
+            CrashDiagnosticStore.recordEvent("AGENT_BOUNDARY", failure.javaClass.simpleName)
+            if (!terminalReported) {
+                report(if (cancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
+                    if (settings.language == "en")
+                        "Agent execution was interrupted by an error. Review the last action before trying again."
+                    else "توقّف تنفيذ الوكيل بسبب خطأ. راجع آخر إجراء قبل المحاولة مرة أخرى."
+                ))
+            }
         } finally {
             // A timed-out Future can be cancelled while its native work is
             // still executing. Keep the outer Agent job (and runtime lease)
