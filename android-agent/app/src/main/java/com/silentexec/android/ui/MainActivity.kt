@@ -82,6 +82,7 @@ import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.FastIntentRouter
 import com.silentexec.android.exec.WhatsAppSearchPlanner
+import com.silentexec.android.exec.YouTubeSearchHarness
 import com.silentexec.android.exec.ScreenObserver
 import com.silentexec.android.exec.ScreenObservation
 import com.silentexec.android.exec.AgentTraceEvent
@@ -961,7 +962,11 @@ class MainActivity : AppCompatActivity() {
         val ordinaryResume = resumedTask != null && !modelFreeResume
         val fastIntent = FastIntentRouter.select(clean, localFastEnabled, ordinaryResume)
         val deterministicSearch = WhatsAppSearchPlanner.parse(clean, localFastEnabled, ordinaryResume) != null
-        val usesDeterministic = fastIntent != null || deterministicSearch
+        val youtubeSearch = YouTubeSearchHarness.parse(
+            clean, localFastEnabled && settings.executionMode == ExecutionMode.INTERACTIVE,
+            resumedTask != null
+        ) != null
+        val usesDeterministic = fastIntent != null || deterministicSearch || youtubeSearch
         if (modelFreeResume && !usesDeterministic) {
             val notice = if (uiState.isArabic) {
                 "هذه المهمة محلية دون نموذج. فعّل المسار السريع ووضع عدم الاتصال لاستئنافها."
@@ -984,7 +989,7 @@ class MainActivity : AppCompatActivity() {
                     SilentExecAccessibilityService.get()?.observeDeterministicSearch()
                         ?: ScreenObservation("", emptyList())
                 }
-                fastIntent != null -> ScreenObserver {
+                fastIntent != null || youtubeSearch -> ScreenObserver {
                     SilentExecAccessibilityService.get()?.observeFastLaunchForeground()
                         ?: ScreenObservation("", emptyList())
                 }
@@ -1008,7 +1013,8 @@ class MainActivity : AppCompatActivity() {
             fastLaunchForeground = {
                 SilentExecAccessibilityService.get()?.verifyFastLaunchActivePackage().orEmpty()
             },
-            deterministicSearchEnabled = deterministicSearch
+            deterministicSearchEnabled = deterministicSearch,
+            youtubeSearchIntent = if (youtubeSearch) executor::dispatchExactYouTubeSearch else null
         )
         activeEngine = engine
         overlayController.show(

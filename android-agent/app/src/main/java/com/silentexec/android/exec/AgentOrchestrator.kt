@@ -142,7 +142,9 @@ class AgentOrchestrator(
     private val fastIntent: FastIntent? = null,
     private val fastLaunchForeground: () -> String = { observer.observe().packageName },
     // Prototype remains opt-in on an isolated test branch until device acceptance.
-    private val deterministicSearchEnabled: Boolean = false
+    private val deterministicSearchEnabled: Boolean = false,
+    // Fresh-only one-shot route. It never claims search results or allows replay.
+    private val youtubeSearchIntent: ((ActionCommand, Boolean) -> Boolean)? = null
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -206,12 +208,96 @@ class AgentOrchestrator(
         return false
     }
 
+    /** One explicit app search dispatch, distinct from completion of the requested search. */
+    private fun runYouTubeSearch(
+        goal: String,
+        dispatch: (ActionCommand, Boolean) -> Boolean,
+        onEvent: (AgentTraceEvent) -> Unit
+    ) {
+        fun enabled() = settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE &&
+            settings.executionMode == ExecutionMode.INTERACTIVE
+        fun fail(en: String, ar: String) =
+            onEvent(AgentTraceEvent.Failed(if (settings.language == "en") en else ar, step = 1))
+        val query = YouTubeSearchHarness.parse(goal, enabled(), resumedCheckpoint != null)
+        if (query == null) {
+            fail("The one-shot YouTube search is not available for this task.",
+                "مسار بحث يوتيوب المباشر غير متاح لهذه المهمة.")
+            return
+        }
+        if (isCancelled) { onEvent(AgentTraceEvent.Cancelled); return }
+        val before = observer.observe()
+        val cmd = ActionCommand(ActionType.OPEN_ANDROID_APP, target = YouTubeSearchHarness.PACKAGE,
+            args = JsonObject(mapOf("query" to JsonPrimitive(query))),
+            platform = Platform.ANDROID, confidence = 1.0)
+        if (before.packageName.isBlank() ||
+            SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = before.elements) != null) {
+            fail("Cannot verify a safe active window; no search was dispatched.",
+                "تعذّر التحقق من النافذة النشطة الآمنة؛ لم يُرسل البحث.")
+            return
+        }
+        val approval = confirmIfSensitive(1, cmd, onEvent)
+        if (approval == StepApproval.DENIED || isCancelled) {
+            onEvent(AgentTraceEvent.Cancelled)
+            return
+        }
+        // Mark the pending dispatch durably, but this one-shot route may not be replayed.
+        val pending = PersistedTaskState(goal = goal, workingMemory = AgentWorkingMemory(goal = goal, maxSteps = 1),
+            stepHistory = emptyList(), checkpointId = java.util.UUID.randomUUID().toString(), modelFree = true)
+        val saved = synchronized(checkpointLock) {
+            !isCancelled && (context?.let { TaskStateStore.save(it, pending) } ?: true)
+        }
+        if (!saved) {
+            fail("Could not save the pending task; no search was dispatched.",
+                "تعذّر حفظ المهمة المعلّقة؛ لم يُرسل البحث.")
+            return
+        }
+        val fresh = observer.observe()
+        val decision = SafetyGate.evaluate(cmd)
+        val permitted = enabled() && fresh.packageName == before.packageName &&
+            fresh.signatureHash == before.signatureHash && fresh.hasSamePlanningTargets(before) &&
+            SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = fresh.elements) == null &&
+            decision !is SafetyDecision.Block &&
+            (decision !is SafetyDecision.RequireConfirm || approval == StepApproval.APPROVED)
+        val outcome = if (!permitted) YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE else
+            YouTubeSearchDispatch.run(goal, enabled(), false, object : YouTubeSearchDispatch.Driver {
+                override fun dispatchExactYouTube(query: String): Boolean =
+                    dispatch(cmd, approval == StepApproval.APPROVED)
+                override fun observeForeground(): String? =
+                    YouTubeSearchHarness.PACKAGE.takeIf { awaitFastLaunchForeground(it) }
+            }) { isCancelled || Thread.currentThread().isInterrupted }
+        // On process death this checkpoint remains model-free and is intentionally
+        // rejected by fresh-only admission. Normal return retires only our exact record.
+        val retired = context?.let { TaskStateStore.retireIfCurrent(it, pending) } ?: true
+        if (!retired) {
+            fail("Task checkpoint cleanup is uncertain. Review the phone before retrying; no automatic replay.",
+                "تعذّر التأكد من حذف نقطة المهمة. راجع الهاتف قبل إعادة المحاولة؛ لن يُعاد التنفيذ تلقائياً.")
+            return
+        }
+        when (outcome) {
+            YouTubeSearchDispatch.Outcome.CANCELLED_BEFORE_DISPATCH -> onEvent(AgentTraceEvent.Cancelled)
+            YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE -> fail("Screen or settings changed; no search was dispatched.",
+                "تغيّرت الشاشة أو الإعدادات؛ لم يُرسل البحث.")
+            YouTubeSearchDispatch.Outcome.UNAVAILABLE -> fail("YouTube search intent unavailable. Search manually; no browser was opened.",
+                "أمر بحث يوتيوب غير متاح. ابحث يدوياً؛ لم يُفتح المتصفح.")
+            YouTubeSearchDispatch.Outcome.DISPATCH_ATTEMPT_UNCERTAIN -> fail("Search dispatch is uncertain. Check YouTube before trying again.",
+                "إرسال البحث غير مؤكد. راجع يوتيوب قبل إعادة المحاولة.")
+            YouTubeSearchDispatch.Outcome.DISPATCHED_UNVERIFIED -> fail("Search dispatched; foreground and results were not verified. Check the phone.",
+                "أُرسل طلب البحث؛ لم يتم التحقق من التطبيق النشط أو النتائج. راجع الهاتف.")
+            YouTubeSearchDispatch.Outcome.DISPATCHED_APP_VISIBLE -> fail("Search dispatched and YouTube is visible. Search results were not verified.",
+                "أُرسل طلب البحث وظهر يوتيوب. لم يتم التحقق من نتائج البحث.")
+        }
+    }
+
     private fun runWithWorker(
         cleanGoal: String,
         inferenceWorker: ExecutorService,
         onEvent: (AgentTraceEvent) -> Unit
     ) {
         onEvent(AgentTraceEvent.Started(cleanGoal))
+        if (youtubeSearchIntent != null) {
+            runYouTubeSearch(cleanGoal, youtubeSearchIntent, onEvent)
+            return
+        }
 
         val direct = fastIntent?.takeIf {
             FastIntentRouter.select(cleanGoal, enabled = true, resumed = resumedCheckpoint != null && !resumedCheckpoint.modelFree) == it
