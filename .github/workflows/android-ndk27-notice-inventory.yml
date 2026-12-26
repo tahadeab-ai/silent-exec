@@ -1,0 +1,56 @@
+name: Read-only NDK 27.3 metadata inventory
+on:
+  push:
+    branches: [test/android-asr-ndk27-notice-inventory]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Inspect existing installed SDK NDK files only
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk:?SDK missing}"
+          ndk="$sdk/ndk/27.3.13750724"
+          if [[ ! -f "$ndk/source.properties" ]]; then
+            echo 'Exact NDK absent; no SDK download authorized by this metadata-only job'
+            exit 1
+          fi
+          cd "$ndk"
+          grep -Fx 'Pkg.Revision = 27.3.13750724' source.properties
+          runtime='toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so'
+          tools='./toolchains/llvm/prebuilt/linux-x86_64/bin'
+          echo 'ROOT_NOTICE_INVENTORY'
+          find . -maxdepth 2 -type f -iname '*notice*' -print
+          echo 'TOOLCHAIN_NOTICE_INVENTORY'
+          find ./toolchains/llvm/prebuilt/linux-x86_64 -maxdepth 4 -type f \( -iname '*notice*' -o -iname '*license*' \) -print
+          echo 'X86_SHARED_RUNTIME_INVENTORY'
+          if [[ -f "$runtime" ]]; then
+            stat -c '%n bytes=%s' "$runtime"
+            sha256sum "$runtime"
+            "$tools/llvm-readelf" -h "$runtime" | grep -E 'Class:|Machine:'
+            "$tools/llvm-readelf" -d "$runtime" | grep -E 'SONAME|NEEDED'
+            "$tools/llvm-readelf" -p .note.android.ident "$runtime" || true
+          else
+            echo "MISSING: $runtime"
+            find ./toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib -name 'libc++_shared.so' -print
+          fi
+          echo 'EXACT_NOTICE_METADATA'
+          while IFS= read -r -d '' notice; do
+            printf '%s: ' "$notice"
+            stat -c 'bytes=%s' "$notice"
+            sha256sum "$notice"
+            for phrase in 'Apache License' 'LLVM Exceptions' 'LLVM-exception' 'libc++' 'LLVM Project'; do
+              if grep -qiF "$phrase" "$notice"; then
+                printf 'MATCH %s: ' "$phrase"
+                grep -im1 -F "$phrase" "$notice" | cut -c1-240
+              else
+                printf 'NO_MATCH %s\n' "$phrase"
+              fi
+            done
+          done < <(find . -maxdepth 2 -type f -iname '*notice*' -print0; find ./toolchains/llvm/prebuilt/linux-x86_64 -maxdepth 4 -type f \( -iname '*notice*' -o -iname '*license*' \) -print0)
+          echo 'NDK_READ_ONLY_INVENTORY_COMPLETE'
