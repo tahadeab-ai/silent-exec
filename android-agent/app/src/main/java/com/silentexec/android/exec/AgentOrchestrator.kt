@@ -285,6 +285,11 @@ class AgentOrchestrator(
                     "توجد مهمة متوقفة محفوظة. راجع خيارات استردادها أو احذف نقطتها صراحةً قبل بدء بحث جديد. لم يُرسل البحث.")
                 return
             }
+            EmptyTaskSaveResult.UNREADABLE -> {
+                fail("The saved task is unreadable. It has not been replaced. Review checkpoint recovery or search manually in YouTube.",
+                    "تعذّرت قراءة المهمة المحفوظة ولم تُستبدل. راجع استرداد نقطة المهمة أو ابحث يدويًا في يوتيوب.")
+                return
+            }
             EmptyTaskSaveResult.UNCERTAIN -> {
                 fail("Task checkpoint state is uncertain. Review the interrupted-task or cleanup controls before starting a new search. No search was dispatched.",
                     "حالة نقطة المهمة غير مؤكدة. راجع خيارات المهمة المتوقفة أو تنظيف النقطة قبل بدء بحث جديد. لم يُرسل البحث.")

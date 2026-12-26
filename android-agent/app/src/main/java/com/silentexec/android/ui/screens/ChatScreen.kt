@@ -1,6 +1,8 @@
 package com.silentexec.android.ui.screens
 
 import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.UnreadableTaskRecovery
+import com.silentexec.android.core.UnreadableTaskKind
 import com.silentexec.android.exec.YouTubeSearchHarness
 
 import android.graphics.BitmapFactory
@@ -70,7 +72,9 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerValue
@@ -195,6 +199,7 @@ fun ChatScreen(
     onStopAgent: () -> Unit = {},
     onReadAloud: (String) -> Unit = {},
     checkpointCleanupRetryId: String? = null,
+    onIsolateUnreadableCheckpoint: (String) -> Unit = {},
     onRetryCheckpointCleanup: (String) -> Unit = {},
     onResumeInterruptedTask: (PersistedTaskState) -> Unit = {},
     onDismissResumableTask: (PersistedTaskState) -> Unit = {},
@@ -614,6 +619,7 @@ fun ChatScreen(
 
         // Resumable Interrupted Task Banner
         val resumable = agentState.resumableTask
+        val unreadable = agentState.unreadableCheckpoint
         if (checkpointCleanupRetryId != null && !agentState.isRunning) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -639,6 +645,8 @@ fun ChatScreen(
                     }
                 }
             }
+        } else if (unreadable != null && !agentState.isRunning) {
+            UnreadableCheckpointControls(unreadable, ar, onIsolateUnreadableCheckpoint)
         } else if (resumable != null && !agentState.isRunning) {
             val oneShot = YouTubeSearchHarness.isNonReplayableCheckpoint(resumable.goal, resumable.modelFree)
             Surface(
@@ -1270,6 +1278,77 @@ internal fun modelFreeResumeNotice(modelFree: Boolean, isArabic: Boolean): Strin
 internal fun oneShotCheckpointNotice(isArabic: Boolean): String =
     if (isArabic) "قد يكون طلب البحث السابق قد أُرسل. راجع يوتيوب ثم احذف نقطة المهمة فقط؛ الحذف لا يتراجع عن الإجراء ولا يستأنفه."
     else "The previous search may have been dispatched. Check YouTube, then dismiss the checkpoint only; this neither undoes nor resumes the action."
+
+@Composable
+internal fun UnreadableCheckpointControls(
+    recovery: UnreadableTaskRecovery,
+    isArabic: Boolean,
+    onConfirmIsolation: (String) -> Unit
+) {
+    val ar = isArabic
+    var confirm by remember(recovery.handleId) { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(
+                if (recovery.kind == UnreadableTaskKind.UNCERTAIN) {
+                    if (ar) "حالة نقطة المهمة غير مؤكدة" else "Checkpoint storage uncertain"
+                } else {
+                    if (ar) "تعذّرت قراءة نقطة المهمة" else "Saved checkpoint unreadable"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Text(
+                when (recovery.kind) {
+                    UnreadableTaskKind.ISOLATABLE ->
+                        if (ar) "لم تُستبدل النقطة. راجع آثار المهمة السابقة، ثم اختر استردادها أو ابحث يدويًا في يوتيوب."
+                        else "It has not been replaced. Review prior effects, then choose recovery or search manually in YouTube."
+                    UnreadableTaskKind.PRESERVE_ONLY ->
+                        if (ar) "لا يمكن عزل البيانات هنا بأمان؛ ستبقى محفوظة. ابحث يدويًا في يوتيوب ولا تمسح بيانات التطبيق."
+                        else "This data cannot safely be isolated here; it remains preserved. Search manually in YouTube; do not clear app data."
+                    UnreadableTaskKind.UNCERTAIN ->
+                        if (ar) "لم تُؤكّد حالة التخزين. أعد فتح التطبيق للتحقق؛ لا استئناف تلقائي. يمكنك البحث يدويًا في يوتيوب."
+                        else "Storage state is unconfirmed. Restart the app to recheck; no automatic replay. Search manually in YouTube."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            if (recovery.kind == UnreadableTaskKind.ISOLATABLE && recovery.handleId != null) {
+                OutlinedButton(onClick = { confirm = true }, modifier = Modifier.heightIn(min = ChatActionSize)) {
+                    Text(if (ar) "مراجعة الاسترداد" else "Review recovery")
+                }
+            }
+        }
+    }
+    val shownId = recovery.handleId
+    if (confirm && recovery.kind == UnreadableTaskKind.ISOLATABLE && shownId != null) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text(if (ar) "عزل نقطة المهمة المحفوظة؟" else "Isolate the saved checkpoint?") },
+            text = {
+                Text(if (ar)
+                    "سيحتفظ التطبيق بنسخة محلية خاصة من البيانات المتعذّر قراءتها ثم يعزل النقطة من قائمة الاستئناف. لن تُلغى آثار المهمة السابقة ولن تُستأنف تلقائيًا. راجع الهاتف قبل بدء مهمة جديدة."
+                    else "A private local copy of the unreadable data will be retained, then the checkpoint isolated from recovery. Prior effects are not undone and the task will not replay. Check the phone before starting a new task.")
+            },
+            confirmButton = {
+                TextButton(onClick = { confirm = false; onConfirmIsolation(shownId) }) {
+                    Text(if (ar) "عزل النقطة" else "Isolate checkpoint")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirm = false }) {
+                    Text(if (ar) "إبقاء البيانات" else "Keep data")
+                }
+            }
+        )
+    }
+}
 
 @Composable
 internal fun InterruptedTaskControls(isArabic: Boolean, onResume: () -> Unit, onDismiss: () -> Unit,

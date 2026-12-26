@@ -75,6 +75,7 @@ import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.TaskCleanupRetry
 import com.silentexec.android.core.TaskCleanupResult
+import com.silentexec.android.core.TaskQuarantineResult
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.core.TokenBatcher
 import com.silentexec.android.ui.components.EngineSwitcherSheet
@@ -544,6 +545,19 @@ class MainActivity : AppCompatActivity() {
                         }
                     },
                     checkpointCleanupRetryId = checkpointCleanupRetry?.id,
+                    onIsolateUnreadableCheckpoint = { shownId ->
+                        if (ownedActivityInitialized && activeInstance === this && !isDestroyed &&
+                            sessionVm.hasRuntimeAdmission() && !uiState.isRunning) {
+                            val result = TaskStateStore.quarantineUnreadable(this, shownId)
+                            reloadInterruptedTask()
+                            val notice = when (result) {
+                                TaskQuarantineResult.ISOLATED -> if (uiState.isArabic) "عُزلت نقطة المهمة مع الاحتفاظ بنسخة محلية خاصة. راجع آثار المهمة السابقة قبل بدء مهمة جديدة." else "Checkpoint isolated; a private local copy was retained. Review prior effects before starting a new task."
+                                TaskQuarantineResult.CHANGED -> if (uiState.isArabic) "تغيّرت نقطة المهمة؛ لم يُحذف شيء. راجع الحالة الحالية." else "Checkpoint changed; nothing was removed. Review the current state."
+                                TaskQuarantineResult.UNCERTAIN -> if (uiState.isArabic) "لم يُؤكّد العزل. لا تبدأ مهمة جديدة؛ أعد فتح التطبيق للتحقق من الحالة." else "Isolation was not confirmed. Do not start a new task; restart the app to recheck."
+                            }
+                            Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
+                        }
+                    },
                     onRetryCheckpointCleanup = { shownId ->
                         if (!uiState.isRunning) {
                             val result = TaskStateStore.retryCleanup(this, TaskCleanupRetry(shownId))
@@ -975,6 +989,16 @@ class MainActivity : AppCompatActivity() {
             return false
         }
 
+        // An unreadable slot stays preserved rather than being overwritten by
+        // a differently routed Agent task. Keep the current editable draft.
+        reloadInterruptedTask()
+        if (uiState.unreadableCheckpoint != null) {
+            Toast.makeText(this, if (uiState.isArabic)
+                "تعذّر التحقق من نقطة المهمة المحفوظة. راجع خيارات الاسترداد أو نفّذ المهمة يدويًا."
+                else "The saved checkpoint cannot be verified. Review recovery or perform the task manually.",
+                Toast.LENGTH_LONG).show()
+            return false
+        }
         val modelFreeResume = resumedTask?.modelFree == true
         val localFastEnabled = settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE
         val ordinaryResume = resumedTask != null && !modelFreeResume
@@ -1326,6 +1350,7 @@ class MainActivity : AppCompatActivity() {
     private fun reloadInterruptedTask() {
         uiState.resumableTask = TaskStateStore.load(this)
         checkpointCleanupRetry = TaskStateStore.cleanupRetry(this)
+        uiState.unreadableCheckpoint = TaskStateStore.unreadableRecovery(this)
     }
 
     private fun stopAgent(reason: String? = null) {
@@ -2815,6 +2840,7 @@ private fun SilentExecApp(
     onRequestNotifications: () -> Unit,
     onRequestMicrophone: () -> Unit,
     checkpointCleanupRetryId: String?,
+    onIsolateUnreadableCheckpoint: (String) -> Unit,
     onRetryCheckpointCleanup: (String) -> Unit,
     onResumeInterruptedTask: (PersistedTaskState) -> Unit,
     onDismissResumableTask: (PersistedTaskState) -> Unit,
@@ -2915,6 +2941,7 @@ private fun SilentExecApp(
                     onStopAgent = onStop,
                     onReadAloud = onReadAloud,
                     checkpointCleanupRetryId = checkpointCleanupRetryId,
+                    onIsolateUnreadableCheckpoint = onIsolateUnreadableCheckpoint,
                     onRetryCheckpointCleanup = onRetryCheckpointCleanup,
                     onResumeInterruptedTask = onResumeInterruptedTask,
                     onDismissResumableTask = onDismissResumableTask,

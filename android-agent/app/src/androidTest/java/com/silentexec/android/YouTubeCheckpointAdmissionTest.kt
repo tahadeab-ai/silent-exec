@@ -69,6 +69,29 @@ class YouTubeCheckpointAdmissionTest {
         }
     }
 
+    @Test fun unreadableCheckpointBlocksDispatchUntilExplicitIsolation() = fixture { ctx ->
+        val prefs = ctx.getSharedPreferences("fixture", Context.MODE_PRIVATE)
+        val slot = "active_model_free_task_v1_json"
+        val raw = "invalid saved checkpoint"
+        assertTrue(prefs.edit().putString(slot, raw).commit())
+        val runner = agent(ctx) { _, _, _ -> error("Unconfirmed recovery dispatched") }
+        assertTrue((runAgent(runner) as AgentTraceEvent.Failed).message.contains("unreadable"))
+        assertEquals(raw, prefs.all[slot])
+        val recovery = checkNotNull(TaskStateStore.unreadableRecovery(ctx))
+        assertEquals(UnreadableTaskKind.ISOLATABLE, recovery.kind)
+        val handle = checkNotNull(recovery.handleId)
+        assertEquals(raw, prefs.all[slot])
+        assertEquals(TaskQuarantineResult.ISOLATED, TaskStateStore.quarantineUnreadable(ctx, handle))
+        assertEquals(raw, prefs.all["unreadable_task_quarantine_raw_v1"])
+        assertFalse(prefs.all.containsKey(slot))
+        var calls = 0
+        val fresh = agent(ctx) { _, _, _ -> calls++; false }
+        assertTrue((runAgent(fresh) as AgentTraceEvent.Failed).message.contains("no browser was opened"))
+        assertEquals(1, calls)
+        assertNull(TaskStateStore.load(ctx))
+        assertEquals(raw, prefs.all["unreadable_task_quarantine_raw_v1"])
+    }
+
     @Test fun unavailableIntentRetiresOnlyItsOwnFreshRecord() = fixture { ctx ->
         var calls = 0
         val runner = agent(ctx) { _, _, _ ->
