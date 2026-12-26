@@ -1,0 +1,210 @@
+name: Frozen gated Nano ASR host pipeline (exact official Parquet)
+on:
+  push:
+    branches: [test/cloud-nano-gated-pipeline-v1]
+permissions:
+  contents: read
+concurrency:
+  group: nano-gated-pipeline-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  pipeline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exact source rights, immutable original Parquet intake and lock
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/nano-gated-pipeline"
+          test ! -e "$work"
+          mkdir -p "$work/home"
+          echo "PIPELINE_WORK=$work" >> "$GITHUB_ENV"
+          curl --silent --show-error --fail --proto '=https' --max-time 30 --max-filesize 385614 \
+            'https://huggingface.co/datasets/google/fleurs/raw/70bb2e84b976b7e960aa89f1c648e09c59f894dd/README.md' -o "$work/dataset-card"
+          test "$(stat -c %s "$work/dataset-card")" = 385614
+          test "$(git hash-object "$work/dataset-card")" = dcc0872174e54ad416dee938651d777378d4ba4f
+          python3 - "$work/dataset-card" <<'PY'
+          from pathlib import Path
+          import re,sys
+          card=Path(sys.argv[1]).read_text(encoding="utf-8")
+          parts=card.split("---\n",2)
+          if len(parts)!=3 or parts[0]!="":
+              raise RuntimeError("Missing pinned card YAML front matter")
+          header=parts[1]
+          if len(re.findall(r"(?m)^license\s*:",header))!=1 or not re.search(r"(?m)^license:\n- cc-by-4\.0\n(?=[A-Za-z_][A-Za-z0-9_]*:)",header):
+              raise RuntimeError("Pinned card license must be exactly one CC-BY-4.0 list entry")
+          print("PINNED_FLEURS_CC_BY_4_0_VERIFIED")
+          PY
+          python3 -c 'import sys,platform; assert sys.version_info[:2]==(3,12) and platform.machine()=="x86_64"'
+          python3 -m venv "$work/venv"
+          printf '%s\n' 'pyarrow==25.0.1 --hash=sha256:5389cdf79447ed1515c9e31620e6e1e2302249564d603f2ad727d4f6d313e4c3' > "$work/requirements.txt"
+          "$work/venv/bin/pip" install --disable-pip-version-check --no-cache-dir --only-binary=:all: --no-deps --require-hashes \
+            --index-url https://pypi.org/simple -r "$work/requirements.txt"
+          "$work/venv/bin/python" -c 'import pyarrow,importlib.metadata; assert pyarrow.__version__=="25.0.1" and importlib.metadata.metadata("pyarrow")["License-Expression"]=="Apache-2.0"'
+          timeout 600 "$work/venv/bin/python" scripts/cohere_nano_pipeline_parquet.py "$work/fixtures"
+          test -z "$(find "$work" -type f -name '*.parquet' -print -quit)"
+          lock_sha="$(sha256sum "$work/fixtures/lock.json" | awk '{print $1}')"
+          echo "FROZEN_PIPELINE_LOCK_SHA=$lock_sha" >> "$GITHUB_ENV"
+          host_netns="$(readlink /proc/self/ns/net)"
+          timeout 60 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$work/home" LC_ALL=C.UTF-8 \
+            python3 scripts/cohere_nano_pipeline_eval.py verify "$work/fixtures" --lock-sha256 "$lock_sha" --host-netns "$host_netns"
+          echo FROZEN_LOCK_VERIFIED_BEFORE_ANY_MODEL_DOWNLOAD
+      - name: Checkout pinned MIT Whisper source for fixed VAD only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: 2eeeba56e9edd762b4b38467bab96c2517163158
+          path: whisper-src
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /CMakeLists.txt
+            /LICENSE
+            /cmake/
+            /ggml/
+            /include/
+            /src/
+            /examples/
+      - name: Build previously qualified VAD CLI and verify MIT artifact rights
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C whisper-src rev-parse HEAD)" = 2eeeba56e9edd762b4b38467bab96c2517163158
+          grep -Fxq "MIT License" whisper-src/LICENSE
+          test -z "$(find whisper-src -path '*/.git' -prune -o -type f \( -iname '*.wav' -o -iname '*.mp3' -o -iname '*.flac' -o -iname '*.gguf' -o -iname '*.bin' \) -print -quit)"
+          cmake -S whisper-src -B "$RUNNER_TEMP/whisper-build" -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DGGML_CUDA=OFF -DGGML_NATIVE=OFF
+          cmake --build "$RUNNER_TEMP/whisper-build" --target whisper-vad-speech-segments --parallel 4
+          test -x "$RUNNER_TEMP/whisper-build/bin/whisper-vad-speech-segments"
+          curl --silent --show-error --fail --proto '=https' --max-time 30 --max-filesize 182 \
+            'https://huggingface.co/ggml-org/whisper-vad/raw/9ffd54a1e1ee413ddf265af9913beaf518d1639b/README.md' -o "$PIPELINE_WORK/vad-card"
+          test "$(git hash-object "$PIPELINE_WORK/vad-card")" = 5aee65638bcdc878278ed393aa1bf76d31fc45ab
+          grep -Fxq 'license: mit' "$PIPELINE_WORK/vad-card"
+          curl --silent --show-error --fail --proto '=https' --max-time 30 --max-filesize 4096 \
+            'https://raw.githubusercontent.com/snakers4/silero-vad/6478567951ae5c9979ad7b234185b5515f4be7a1/LICENSE' -o "$PIPELINE_WORK/silero-LICENSE"
+          grep -Fxq 'MIT License' "$PIPELINE_WORK/silero-LICENSE"
+          timeout 90 python3 scripts/cohere_nano_pipeline_fetch.py vad "$PIPELINE_WORK/ggml-silero-v5.1.2.bin"
+      - name: Run actual fixed VAD offline; reject any negative before Nano download
+        shell: bash
+        run: |
+          set -euo pipefail
+          host_netns="$(readlink /proc/self/ns/net)"
+          timeout 600 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$PIPELINE_WORK/home" LC_ALL=C.UTF-8 \
+            python3 scripts/cohere_nano_pipeline_eval.py vad "$RUNNER_TEMP/whisper-build/bin/whisper-vad-speech-segments" \
+            "$PIPELINE_WORK/ggml-silero-v5.1.2.bin" "$PIPELINE_WORK/fixtures" \
+            --lock-sha256 "$FROZEN_PIPELINE_LOCK_SHA" --host-netns "$host_netns"
+          vsha="$(sha256sum "$PIPELINE_WORK/fixtures/vad-receipt.json" | awk '{print $1}')"
+          echo "FROZEN_VAD_RECEIPT_SHA=$vsha" >> "$GITHUB_ENV"
+          echo VAD_NEGATIVES_REJECTED_NANO_DOWNLOAD_ALLOWED
+      - name: Checkout pinned transcribe.cpp source only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: handy-computer/transcribe.cpp
+          ref: fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+          path: asr-source
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /CMakeLists.txt
+            /LICENSE
+            /THIRD-PARTY-LICENSES.md
+            /cmake/
+            /include/
+            /src/
+            /ggml/
+      - name: Build exact CPU engine and no-output-log evaluation driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C asr-source rev-parse HEAD)" = fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+          grep -Fx 'sha:  2ca32666e16586ff4e8008b8c92f2e534b8e4f51' asr-source/ggml/UPSTREAM
+          for f in LICENSE ggml/LICENSE src/third_party/miniz/LICENSE src/third_party/silero_vad/LICENSE; do
+            test -s "asr-source/$f"; grep -q 'Permission is hereby granted' "asr-source/$f"; sha256sum "asr-source/$f"
+          done
+          test -z "$(find asr-source -path '*/.git' -prune -o -type f \( -iname '*.wav' -o -iname '*.mp3' -o -iname '*.flac' -o -iname '*.ogg' -o -iname '*.gguf' -o -iname '*.safetensors' -o -iname '*.onnx' \) -print -quit)"
+          test "$(sha256sum scripts/whisper_bilingual_validation_lock.json | awk '{print $1}')" = a17312db3028d727adf360c9386c56902e774ac4581eb3ca1b1392d2756ea8bf
+          grep -qw avx2 /proc/cpuinfo
+          mkdir -p "$RUNNER_TEMP/cohere-src"
+          cat > "$RUNNER_TEMP/cohere-src/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.22)
+          project(cohere_diagnostic LANGUAGES C CXX)
+          set(TRANSCRIBE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_REAL_MODEL_TESTS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_USE_SYSTEM_BLAS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_USE_OPENMP OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
+          foreach(v METAL VULKAN CUDA HIP)
+            set(TRANSCRIBE_${v} OFF CACHE BOOL "" FORCE)
+          endforeach()
+          foreach(v NATIVE CPU_ALL_VARIANTS CPU_KLEIDIAI OPENMP OPENMP_FETCH BLAS BACKEND_DL RPC OPENCL SYCL WEBGPU VIRTGPU MUSA CUDA HIP VULKAN METAL AVX512 AVX512_VBMI AVX512_VNNI AVX512_BF16 AMX_TILE AMX_INT8 AMX_BF16)
+            set(GGML_${v} OFF CACHE BOOL "" FORCE)
+          endforeach()
+          set(GGML_AVX2 ON CACHE BOOL "" FORCE)
+          add_subdirectory("${ASR_SOURCE}" upstream EXCLUDE_FROM_ALL)
+          target_include_directories(transcribe PUBLIC "${ASR_SOURCE}/include")
+          add_executable(cohere-diagnostic "${DRIVER}")
+          target_compile_features(cohere-diagnostic PRIVATE cxx_std_17)
+          target_link_libraries(cohere-diagnostic PRIVATE transcribe)
+          CMAKE
+          cmake -S "$RUNNER_TEMP/cohere-src" -B "$RUNNER_TEMP/cohere-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DASR_SOURCE="$GITHUB_WORKSPACE/asr-source" \
+            -DDRIVER="$GITHUB_WORKSPACE/scripts/cohere_nano_diagnostic.cpp"
+          cmake --build "$RUNNER_TEMP/cohere-build" --target cohere-diagnostic -j4
+          test -x "$RUNNER_TEMP/cohere-build/cohere-diagnostic"
+      - name: Verify exact Nano rights and download one pinned Q8 checkpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$FROZEN_VAD_RECEIPT_SHA"
+          curl --silent --show-error --fail --proto '=https' --max-time 30 --max-filesize 31549 \
+            'https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/raw/f99c59783033a47d6258fc658ed64b6e5be9c2de/README.md' -o "$PIPELINE_WORK/nano-original-card"
+          curl --silent --show-error --fail --proto '=https' --max-time 30 --max-filesize 38170 \
+            'https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/raw/e964315c3683c5c767418452ccce0819f455ac11/README.md' -o "$PIPELINE_WORK/nano-converted-card"
+          test "$(git hash-object "$PIPELINE_WORK/nano-original-card")" = 2aa6201b6e07f61ff9dcdcb7b1e58289671e462f
+          test "$(git hash-object "$PIPELINE_WORK/nano-converted-card")" = 16b24ad78e762e6f7ef575d420950ac08f856f4f
+          grep -Fxq 'license: apache-2.0' "$PIPELINE_WORK/nano-original-card"
+          grep -Fxq 'license: apache-2.0' "$PIPELINE_WORK/nano-converted-card"
+          grep -Fxq 'base_model: CohereLabs/cohere-transcribe-2.0-nano' "$PIPELINE_WORK/nano-converted-card"
+          timeout 240 python3 scripts/cohere_nano_pipeline_fetch.py nano "$PIPELINE_WORK/nano.gguf"
+      - name: One gated actual host CPU evaluation offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          remaining="$(python3 - "$PIPELINE_WORK/fixtures/vad-receipt.json" <<'PY'
+          import json,math,sys
+          total=json.load(open(sys.argv[1]))["total_vad_seconds"]
+          assert 0<total<600
+          print(math.floor(600-total))
+          PY
+          )"
+          test "$remaining" -gt 0
+          host_netns="$(readlink /proc/self/ns/net)"
+          timeout "$remaining" sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$PIPELINE_WORK/home" LC_ALL=C.UTF-8 \
+            python3 scripts/cohere_nano_pipeline_eval.py evaluate "$RUNNER_TEMP/cohere-build/cohere-diagnostic" \
+            "$PIPELINE_WORK/nano.gguf" "$PIPELINE_WORK/fixtures" --lock-sha256 "$FROZEN_PIPELINE_LOCK_SHA" \
+            --vad-receipt-sha256 "$FROZEN_VAD_RECEIPT_SHA" --host-netns "$host_netns"
+      - name: Always remove temporary weights, recordings, source containers, and references
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/nano-gated-pipeline"
+          rm -rf -- "$work"
+          test ! -e "$work"
+          echo EPHEMERAL_NANO_PIPELINE_CLEANUP_COMPLETE
