@@ -1,0 +1,258 @@
+{
+  "source_sha": "7b0a8b0d05aa1c1d2d50c67f146dd9795ff3f21c",
+  "source_tree": "680ed7b2bfcfaffe327c18cc2fe745f6ab7c920e",
+  "test_sha": "99363ec7224fd27397b3ab6626a901abba2981ce",
+  "run_id": "51946364221",
+  "run_attempt": "1",
+  "package": "com.silentexec.android.debug",
+  "abi": "x86_64",
+  "sdk": 35,
+  "version_code": 35,
+  "version_name": "6.8.1",
+  "apk_sha256": "3883a26a932471518adebdeb2eab05371a61d763c2982e071ecdac924d1a8903",
+  "test_apk_sha256": "b91cf750ad1596c065309b2b3f6aaebf75a5f89c004fb724f176e13eddb09960",
+  "fixture": "FinalAndroidGalleryUiTest.captureActualLocalizedProductGallery",
+  "limitations": "Actual debug emulator UI, synthetic labelled chat and idle Agent draft only; no external inference, agent execution, update download or installation, signed APK or physical-device claim.",
+  "images": [
+    {
+      "file": "gallery-en-light-home.png",
+      "locale": "en",
+      "theme": "light",
+      "screen": "home",
+      "width": 480,
+      "height": 800,
+      "sha256": "24f053bb3cb96c27c8d3b4950f6d72c1282645d8e1f598abad4e61bd2276d862",
+      "mean_luma": 243
+    },
+    {
+      "file": "gallery-en-light-chat.png",
+      "locale": "en",
+      "theme": "light",
+      "screen": "chat",
+      "width": 480,
+      "height": 800,
+      "sha256": "49d2488fadd18dc8be26d41a0bbb636739bd4c833c63bd3d7bd05aa03e45101c",
+      "mean_luma": 244
+    },
+    {
+      "file": "gallery-en-light-agent-draft.png",
+      "locale": "en",
+      "theme": "light",
+      "screen": "agent-draft",
+      "width": 480,
+      "height": 800,
+      "sha256": "fb35bbcb86735cfa2a61141f573e8ab12153aa0e2bbb5dacbc06b738e1030abf",
+      "mean_luma": 242
+    },
+    {
+      "file": "gallery-en-light-models.png",
+      "locale": "en",
+      "theme": "light",
+      "screen": "models",
+      "width": 480,
+      "height": 800,
+      "sha256": "d23f147411c6f6928eadf373047da16a7bb33f34fc4188150ea2bb0f96cad938",
+      "mean_luma": 241
+    },
+    {
+      "file": "gallery-en-light-settings.png",
+      "locale": "en",
+      "theme": "light",
+      "screen": "settings",
+      "width": 480,
+      "height": 800,
+      "sha256": "92b0f2cd5044ff8400957bf739654732ea68c3b321ebc49318972c91ac3f3190",
+      "mean_luma": 246
+    },
+    {
+      "file": "gallery-en-light-ota.png",
+      "locale": "en",
+      "theme": "light",
+      "screen": "ota",
+      "width": 480,
+      "height": 800,
+      "sha256": "bb06223257e99f5e56579e4790bed1d11112bef6ba88c3c3d25e43f52bd52a44",
+      "mean_luma": 245
+    },
+    {
+      "file": "gallery-en-dark-home.png",
+      "locale": "en",
+      "theme": "dark",
+      "screen": "home",
+      "width": 480,
+      "height": 800,
+      "sha256": "f6b73a6b2d0f13dc5c18579dfd8e2f9aa1017b82c7f3300213742521bac15fe7",
+      "mean_luma": 15
+    },
+    {
+      "file": "gallery-en-dark-chat.png",
+      "locale": "en",
+      "theme": "dark",
+      "screen": "chat",
+      "width": 480,
+      "height": 800,
+      "sha256": "bc3c548ee82fc4623650ca9d9db3f118a31a40165593957c583bdb7df724cf97",
+      "mean_luma": 15
+    },
+    {
+      "file": "gallery-en-dark-agent-draft.png",
+      "locale": "en",
+      "theme": "dark",
+      "screen": "agent-draft",
+      "width": 480,
+      "height": 800,
+      "sha256": "c705054746a315c9be65555fff62c5f9df498965d58d1f7529c1bb7f87639170",
+      "mean_luma": 17
+    },
+    {
+      "file": "gallery-en-dark-models.png",
+      "locale": "en",
+      "theme": "dark",
+      "screen": "models",
+      "width": 480,
+      "height": 800,
+      "sha256": "00b703e776a989992ea41bed582e774479368bae72c2388e29db3708c1bb1302",
+      "mean_luma": 25
+    },
+    {
+      "file": "gallery-en-dark-settings.png",
+      "locale": "en",
+      "theme": "dark",
+      "screen": "settings",
+      "width": 480,
+      "height": 800,
+      "sha256": "f474c07046889dcb102c545c253d48943675ece20635cf4fa49265c21211237b",
+      "mean_luma": 24
+    },
+    {
+      "file": "gallery-en-dark-ota.png",
+      "locale": "en",
+      "theme": "dark",
+      "screen": "ota",
+      "width": 480,
+      "height": 800,
+      "sha256": "35e4f974eecf49834b0e64ea8400226293276a65c850ede96413889a70400af6",
+      "mean_luma": 26
+    },
+    {
+      "file": "gallery-ar-light-home.png",
+      "locale": "ar",
+      "theme": "light",
+      "screen": "home",
+      "width": 480,
+      "height": 800,
+      "sha256": "f603fcd03227e920749ae90f225b540c1fb60570494c83c4341d09a7aa250b36",
+      "mean_luma": 244
+    },
+    {
+      "file": "gallery-ar-light-chat.png",
+      "locale": "ar",
+      "theme": "light",
+      "screen": "chat",
+      "width": 480,
+      "height": 800,
+      "sha256": "a5dc9bca96da0bfb5bc406bd277614a6b665cb2674440b8a2240f9a9b253ffe4",
+      "mean_luma": 245
+    },
+    {
+      "file": "gallery-ar-light-agent-draft.png",
+      "locale": "ar",
+      "theme": "light",
+      "screen": "agent-draft",
+      "width": 480,
+      "height": 800,
+      "sha256": "92929ea4c6aaaab5cafafeee5601805dd95e2982fc4f37787d78a943c0f21ed6",
+      "mean_luma": 243
+    },
+    {
+      "file": "gallery-ar-light-models.png",
+      "locale": "ar",
+      "theme": "light",
+      "screen": "models",
+      "width": 480,
+      "height": 800,
+      "sha256": "ec3bf07c538700de5172557cd604daa6ac06eeb698865f935393310254da4883",
+      "mean_luma": 245
+    },
+    {
+      "file": "gallery-ar-light-settings.png",
+      "locale": "ar",
+      "theme": "light",
+      "screen": "settings",
+      "width": 480,
+      "height": 800,
+      "sha256": "45dbbb7030222c2c5c5ad57c454e045ddc8735eaf265809cdc7e8104a1a5bbb9",
+      "mean_luma": 249
+    },
+    {
+      "file": "gallery-ar-light-ota.png",
+      "locale": "ar",
+      "theme": "light",
+      "screen": "ota",
+      "width": 480,
+      "height": 800,
+      "sha256": "5de416f829f749d2bb38a81e3472e0a77bf559fea749208de14f38906e35f41d",
+      "mean_luma": 247
+    },
+    {
+      "file": "gallery-ar-dark-home.png",
+      "locale": "ar",
+      "theme": "dark",
+      "screen": "home",
+      "width": 480,
+      "height": 800,
+      "sha256": "23b4ef23b17c56d0b15e8aeabdcf25b63b5c5aa6ce22af5a08b2c6a422efb230",
+      "mean_luma": 15
+    },
+    {
+      "file": "gallery-ar-dark-chat.png",
+      "locale": "ar",
+      "theme": "dark",
+      "screen": "chat",
+      "width": 480,
+      "height": 800,
+      "sha256": "6d30b90254da28800ff5ab8bcf88a5f8bf3e7767ce6e21b7367634ac162ea28e",
+      "mean_luma": 13
+    },
+    {
+      "file": "gallery-ar-dark-agent-draft.png",
+      "locale": "ar",
+      "theme": "dark",
+      "screen": "agent-draft",
+      "width": 480,
+      "height": 800,
+      "sha256": "6e6fdcaefb2b12a796f69271fd23e574a61b25224b375f6e3c3ad31dc184690b",
+      "mean_luma": 16
+    },
+    {
+      "file": "gallery-ar-dark-models.png",
+      "locale": "ar",
+      "theme": "dark",
+      "screen": "models",
+      "width": 480,
+      "height": 800,
+      "sha256": "22cce78ef40e373b90cc13a02c4fb7d67275b0544d901c8a5ff0ff4f469006f0",
+      "mean_luma": 21
+    },
+    {
+      "file": "gallery-ar-dark-settings.png",
+      "locale": "ar",
+      "theme": "dark",
+      "screen": "settings",
+      "width": 480,
+      "height": 800,
+      "sha256": "4e4d43c65f55a589e32693762c838f7ede4394338633bc07e28a8e237d13caa3",
+      "mean_luma": 21
+    },
+    {
+      "file": "gallery-ar-dark-ota.png",
+      "locale": "ar",
+      "theme": "dark",
+      "screen": "ota",
+      "width": 480,
+      "height": 800,
+      "sha256": "cab52a1519ea9863a4bac75b269c1c7f5121d10e5f894fdcdb75697e007a84ff",
+      "mean_luma": 24
+    }
+  ]
+}

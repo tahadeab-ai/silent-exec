@@ -22,11 +22,21 @@ SilentExec is a bilingual Android AI assistant for chat, supported documents, an
 
 ## Android screenshots
 
-| Chat · English, light | Models · Arabic, dark | Settings · English, light |
-| :---: | :---: | :---: |
-| ![Chat starter cards and a restored synthetic draft](android-agent/docs/screenshots/chat-en.webp) | ![Arabic models screen with runtime filters and a model catalog card](android-agent/docs/screenshots/models-ar.webp) | ![Settings showing feature permissions and the active model preset](android-agent/docs/screenshots/settings-en.webp) |
+Actual **SilentExec Android v6.8.1 (versionCode 35)** UI on an offline Android 15 (API 35), x86_64 GitHub Actions debug emulator at 480 × 800. The gallery covers all six screens in Arabic/English and light/dark themes; twelve representative, unmodified captures are shown here.
 
-Captured from the Android v6.8 development branch on a 320 × 640 GitHub Actions emulator, using synthetic input. These are not photos of a physical device or a released v6.8 APK. [Source commit](https://github.com/tahadeab-ai/silent-exec/commit/b514b451d6e0aa9656663aefdbaf8d2524338233) · [Emulator run](https://github.com/tahadeab-ai/silent-exec/actions/runs/49413081387).
+| Home · English, light | Chat · Arabic, dark | Agent draft · English, dark |
+| :---: | :---: | :---: |
+| ![English light Chat home and starter cards](android-agent/docs/screenshots/v6.8.1/gallery-en-light-home.png) | ![Arabic dark Chat with clearly labeled illustrative messages](android-agent/docs/screenshots/v6.8.1/gallery-ar-dark-chat.png) | ![English dark Agent mode with a synthetic unsent draft and screen control off](android-agent/docs/screenshots/v6.8.1/gallery-en-dark-agent-draft.png) |
+| **Home · Arabic, dark** | **Chat · English, light** | **Agent draft · Arabic, light** |
+| ![Arabic RTL dark home](android-agent/docs/screenshots/v6.8.1/gallery-ar-dark-home.png) | ![English light Chat with illustrative messages](android-agent/docs/screenshots/v6.8.1/gallery-en-light-chat.png) | ![Arabic light idle Agent draft and screen control off](android-agent/docs/screenshots/v6.8.1/gallery-ar-light-agent-draft.png) |
+| **Models · English, light** | **Settings · Arabic, light** | **Updates · English, light** |
+| ![English model catalog with Local File Import and Ara-Reason Chat-only card](android-agent/docs/screenshots/v6.8.1/gallery-en-light-models.png) | ![Arabic settings with Agent mode, Safe mode and active model preset](android-agent/docs/screenshots/v6.8.1/gallery-ar-light-settings.png) | ![English update settings displaying v6.8.1 and opt-in automatic check off](android-agent/docs/screenshots/v6.8.1/gallery-en-light-ota.png) |
+| **Models · Arabic, dark** | **Settings · English, dark** | **Updates · Arabic, dark** |
+| ![Arabic dark model catalog and Ara-Reason Chat-only card](android-agent/docs/screenshots/v6.8.1/gallery-ar-dark-models.png) | ![English dark settings showing Agent and Safe mode controls](android-agent/docs/screenshots/v6.8.1/gallery-en-dark-settings.png) | ![Arabic dark update settings displaying v6.8.1 and opt-in automatic check off](android-agent/docs/screenshots/v6.8.1/gallery-ar-dark-ota.png) |
+
+[Full 24-image gallery](android-agent/docs/screenshots/v6.8.1/) · [SHA-256 and capture provenance](android-agent/docs/screenshots/v6.8.1/manifest.json) · [Source commit](https://github.com/tahadeab-ai/silent-exec/commit/7b0a8b0d05aa1c1d2d50c67f146dd9795ff3f21c) · [Capture workflow](https://github.com/tahadeab-ai/silent-exec/actions/runs/51946364221).
+
+The capture fixture uses synthetic, explicitly labeled chat content and an idle, unsent Agent draft. It performs no inference, device action, update download or installation. The images document the running debug UI, not a signed/released APK, physical-phone test, or model-performance result.
 
 ## Key capabilities
 
