@@ -180,6 +180,7 @@ class MainActivity : AppCompatActivity() {
     private var voiceController: VoiceController? = null
     private var cloudAttachmentConfirmation: AlertDialog? = null
     private var incomingReviewDialog: AlertDialog? = null
+    private var historyRecoveryConfirmation: AlertDialog? = null
     private var incomingReviewForeground = false
 
     private fun activeRuntimeEngine(): ModelRuntimeEngine {
@@ -504,6 +505,8 @@ class MainActivity : AppCompatActivity() {
                     onSelectChatSession = { id -> selectChatSession(id) },
                     onDeleteChatSession = { id -> deleteChatSession(id) },
                     onClearChatSessions = { clearChatSessions() },
+                    onRetryChatHistory = { retryChatHistoryLoad() },
+                    onPreserveUnreadableHistory = { confirmHistoryRecovery() },
                     onCopyText = {
                         Toast.makeText(
                             this,
@@ -607,25 +610,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Defer disk/asset initialization off the pre-first-frame path onto Dispatchers.IO
+        // The retained owner queues history once; a recreating Activity cannot
+        // publish an older load over a retry or a confirmed preservation.
+        sessionVm.loadChatHistory(applicationContext)
+        // Defer independent diagnostics and inventory initialization off main.
         val startupInventoryRevision = sessionVm.modelInventoryRevision
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { SkillRegistry.init(applicationContext) }
-            // Hydrate history before diagnostics and model inventory. Keep the admission
-            // fence closed until the retained VM owns the disk snapshot.
-            val loaded = runCatching { ChatHistoryStore.loadSessions(applicationContext) }
-            postOwned {
-                if (activeInstance !== this@MainActivity || isDestroyed || isFinishing) return@postOwned
-                val history = loaded.getOrElse {
-                    chatState.markHistoryLoadFailed()
-                    return@postOwned
-                }
-                val previousChatId = chatState.activeSessionId
-                val pendingHistoryWrites = chatState.hydrateHistory(history,
-                    allowRestore = !uiState.isRunning && uiState.traceItems.isEmpty())
-                if (previousChatId != chatState.activeSessionId) uiState.switchSession(chatState.activeSessionId)
-                if (pendingHistoryWrites) sessionSaver.schedule(chatState.sessions.toList())
-            }
             val hasCrash = CrashDiagnosticStore.hasCrashLog(applicationContext)
             val diagPreview = CrashDiagnosticStore.buildDiagnosticReport(
                 context = applicationContext,
@@ -733,6 +724,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         incomingReviewForeground = false
         incomingReviewDialog?.dismiss()
+        historyRecoveryConfirmation?.dismiss()
         appUpdateConsent?.dismiss()
         appUpdateJob?.cancel()
         cloudAttachmentConfirmation?.dismiss()
@@ -911,7 +903,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun runAgentGoal(goal: String, resumedTask: PersistedTaskState? = null): Boolean {
         if (!sessionVm.hasRuntimeAdmission()) return false
-        if (chatState.historyClearBlocked && !requireChatHistory()) return false
+        if (chatState.historyInteractionBlocked && !requireChatHistory()) return false
         if (resumedTask == null && chatState.requiresComposerModeReview) {
             Toast.makeText(this, composerModeReviewMessage(), Toast.LENGTH_LONG).show()
             return false
@@ -2052,6 +2044,39 @@ class MainActivity : AppCompatActivity() {
         ).show()
     }
 
+    private fun ownsHistoryRecovery(): Boolean =
+        ownedActivityInitialized && sessionVm.hasRuntimeAdmission() && activeInstance === this &&
+            !isDestroyed && !isFinishing && chatState.historyRecoveryAvailable
+
+    private fun retryChatHistoryLoad() {
+        if (ownsHistoryRecovery()) sessionVm.loadChatHistory(applicationContext, retry = true)
+    }
+
+    private fun confirmHistoryRecovery() {
+        if (!ownsHistoryRecovery() || historyRecoveryConfirmation?.isShowing == true) return
+        if (uiState.isRunning || chatState.isStreaming || chatState.isModelLoading) {
+            Toast.makeText(this, if (uiState.isArabic) "أوقف المهمة قبل استرداد سجل المحادثات."
+                else "Stop the current task before recovering chat history.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val ar = uiState.isArabic
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (ar) "بدء سجل جديد مع حفظ السجل السابق؟" else "Start fresh and preserve unreadable history?")
+            .setMessage(if (ar)
+                "سنحاول القراءة أولاً. إن تعذرت، سنحفظ الملفات الأصلية في مساحة خاصة بالتطبيق ونتحقق منها قبل بدء سجل جديد. لن يُحذف السجل غير المقروء دون نسخة محفوظة. لا تُصدَّر النسخة تلقائياً، ويؤدي حذف التطبيق إلى فقدها. تبقى مسودتك."
+                else "We will retry reading first. If it is still unreadable, we will preserve and verify the original files in private app storage before starting fresh. The copy is not automatically exported and uninstalling removes it. Your draft stays.")
+            .setNegativeButton(if (ar) "إلغاء" else "Cancel", null)
+            .setPositiveButton(if (ar) "حفظ السجل وبدء جديد" else "Preserve and start fresh") { _, _ ->
+                if (ownsHistoryRecovery() && !uiState.isRunning && !chatState.isStreaming && !chatState.isModelLoading) {
+                    sessionVm.preserveUnreadableHistoryAndStartFresh(applicationContext)
+                }
+            }
+            .create()
+        historyRecoveryConfirmation = dialog
+        dialog.setOnDismissListener { if (historyRecoveryConfirmation === dialog) historyRecoveryConfirmation = null }
+        dialog.show()
+    }
+
     private fun requireChatHistory(): Boolean {
         if (!ownedActivityInitialized || !sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return false
         if (chatState.historyLoaded) return true
@@ -2797,6 +2822,8 @@ private fun SilentExecApp(
     onSelectChatSession: (String) -> Unit,
     onDeleteChatSession: (String) -> Unit,
     onClearChatSessions: () -> Unit,
+    onRetryChatHistory: () -> Unit = {},
+    onPreserveUnreadableHistory: () -> Unit = {},
     onCopyText: (String) -> Unit,
     onAttachDocument: (Uri) -> Unit,
     onAttachImage: (Uri) -> Unit,
@@ -2896,6 +2923,8 @@ private fun SilentExecApp(
                     onSelectSession = onSelectChatSession,
                     onDeleteSession = onDeleteChatSession,
                     onClearSessions = onClearChatSessions,
+                    onRetryHistory = onRetryChatHistory,
+                    onPreserveUnreadableHistory = onPreserveUnreadableHistory,
                     onVoiceClick = onVoiceClick,
                     onCopyText = onCopyText,
                     onAttachDocument = onAttachDocument,

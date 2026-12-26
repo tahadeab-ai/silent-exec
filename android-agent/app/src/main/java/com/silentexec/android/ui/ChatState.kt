@@ -83,21 +83,47 @@ object ChatHistoryStore {
         }
     }
 
-    fun loadSessions(context: Context?): List<ChatSession> {
-        if (context == null) return emptyList()
+    private fun readSessions(file: File): List<ChatSession> =
+        HistoryPreservation.readCommitted(file)?.let { json.decodeFromString<List<ChatSession>>(it) } ?: emptyList()
+
+    internal fun queueLoad(context: Context): java.util.concurrent.Future<List<ChatSession>> {
         val file = historyFile(context)
-        // Flush any accepted snapshot and read behind the exact same writer.
-        // A genuinely absent history is empty; a failed read must not authorize
-        // overwriting an existing history with a fabricated empty snapshot.
-        return saver(context).readAfterWrites {
-            try {
-                val raw = AtomicFile(file).openRead().bufferedReader().use { it.readText() }
-                json.decodeFromString<List<ChatSession>>(raw)
-            } catch (missing: java.io.FileNotFoundException) {
-                if (file.exists() || File(file.path + ".bak").exists()) throw missing
-                emptyList()
+        return saver(context).readAfterWrites { readSessions(file) }
+    }
+
+    fun loadSessions(context: Context?): List<ChatSession> =
+        if (context == null) emptyList() else queueLoad(context).get()
+
+    internal data class Recovery(val sessions: List<ChatSession>, val startedFresh: Boolean)
+
+    /** Only after explicit confirmation; queue once before an owner can retire/reload. */
+    internal fun queueRecovery(context: Context): java.util.concurrent.Future<Recovery> {
+        val app = context.applicationContext
+        val file = historyFile(app)
+        val privateRoot = File(app.noBackupFilesDir, "chat_history_recovery")
+        return saver(app).readAfterWrites {
+            // If this was a transient load failure, do not replace readable history.
+            val readable = try { readSessions(file) } catch (_: Exception) { null }
+            if (readable != null) return@readAfterWrites Recovery(readable, startedFresh = false)
+            HistoryPreservation.preserveThenReset(file, privateRoot, ::syncDirectory) {
+                // Exact original bytes survived independent readback and
+                // directory fsync. AtomicFile may retire active components.
+                writeSessions(file, emptyList())
+                syncDirectory(requireNotNull(file.parentFile))
+                check(readSessions(file).isEmpty()) { "Fresh history could not be verified" }
             }
-        }.get()
+            Recovery(emptyList(), startedFresh = true)
+        }
+    }
+
+    private fun syncDirectory(directory: File) {
+        val descriptor = android.system.Os.open(directory.absolutePath,
+            android.system.OsConstants.O_RDONLY or android.system.OsConstants.O_DIRECTORY, 0)
+        try {
+            android.system.Os.fsync(descriptor)
+        } finally {
+            android.system.Os.close(descriptor)
+        }
     }
 
     /** Synchronous compatibility entry point, serialized with production writes. */
@@ -243,14 +269,53 @@ class ChatUiState {
     // History belongs to the retained VM. A new launcher starts a blank chat;
     // Android saved-instance restoration may reopen the exact prior selection.
     private var historyHydrated by mutableStateOf(false)
-    private var historyLoadFailed by mutableStateOf(false)
-    internal fun markHistoryLoadFailed() { if (!historyHydrated) historyLoadFailed = true }
+    internal var historyLoadFailed by mutableStateOf(false)
+        private set
+    internal var historyLoadPending by mutableStateOf(false)
+        private set
+    internal var historyRecoveryPending by mutableStateOf(false)
+        private set
+    private var historyRecoveryFailed by mutableStateOf(false)
+    internal var historyRecoveredFresh by mutableStateOf(false)
+        private set
+    internal val historyRecoveryAvailable: Boolean
+        get() = historyLoadFailed && !historyLoadPending && !historyRecoveryPending
+
+    internal fun beginHistoryLoad(retry: Boolean): Boolean {
+        if (historyHydrated || historyLoadPending || historyRecoveryPending || retry != historyLoadFailed) return false
+        historyLoadPending = true
+        return true
+    }
+
+    internal fun beginHistoryRecovery(): Boolean {
+        if (!historyRecoveryAvailable || historyHydrated) return false
+        historyRecoveryPending = true
+        return true
+    }
+
+    internal fun markHistoryLoadFailed() {
+        if (!historyHydrated) historyLoadFailed = true
+        historyLoadPending = false
+    }
+
+    internal fun markHistoryRecoveryFailed() {
+        if (!historyHydrated) {
+            historyLoadFailed = true
+            historyRecoveryFailed = true
+        }
+        historyRecoveryPending = false
+    }
+
+    internal fun markHistoryRecoveredFresh() { historyRecoveredFresh = true }
+    internal fun dismissHistoryRecoveredNotice() { historyRecoveredFresh = false }
     internal var historyClearPending by mutableStateOf(false)
         private set
     internal var historyClearFailed by mutableStateOf(false)
         private set
     internal val historyClearBlocked: Boolean get() = historyClearPending || historyClearFailed
-    internal val historyLoaded: Boolean get() = historyHydrated && !historyClearBlocked
+    internal val historyInteractionBlocked: Boolean get() =
+        historyClearBlocked || historyLoadFailed || historyRecoveryPending
+    internal val historyLoaded: Boolean get() = historyHydrated && !historyInteractionBlocked
     internal val canClearHistory: Boolean get() = historyHydrated && !historyClearPending
 
     internal fun beginHistoryClear(): Boolean {
@@ -273,7 +338,10 @@ class ChatUiState {
     internal fun historyStatusLabel(isArabic: Boolean): String = when {
         historyClearPending -> if (isArabic) "جارٍ مسح سجل المحادثات والتحقق منه…" else "Clearing and verifying chat history…"
         historyClearFailed -> if (isArabic) "تعذّر تأكيد مسح السجل. احتُفظ بالمحادثات المعروضة. اضغط مسح الكل لإعادة المحاولة." else "History deletion could not be verified. Displayed conversations were retained. Use Clear all to retry."
-        historyLoadFailed -> if (isArabic) "تعذّر تحميل سجل المحادثات. أعد تشغيل التطبيق قبل الكتابة." else "Chat history could not be loaded. Restart the app before writing."
+        historyRecoveryPending -> if (isArabic) "جارٍ حفظ نسخة خاصة من السجل والتحقق منها…" else "Preserving and verifying private history…"
+        historyLoadPending -> chatHistoryLoadingLabel(isArabic)
+        historyRecoveryFailed -> if (isArabic) "تعذّر تأكيد الاسترداد الآمن. لا يمكن الكتابة بعد. أعد محاولة التحميل أو الحفظ الخاص." else "Safe history recovery could not be confirmed. Writing is still blocked. Retry loading or preserving the history."
+        historyLoadFailed -> if (isArabic) "تعذّر تحميل سجل المحادثات. أعد المحاولة أو احفظ السجل غير المقروء قبل بدء محادثة جديدة." else "Chat history could not be loaded. Retry or preserve the unreadable history before starting fresh."
         else -> chatHistoryLoadingLabel(isArabic)
     }
     private var historyRestorePrepared = false
@@ -293,6 +361,9 @@ class ChatUiState {
         if (historyHydrated) return false
         historyHydrated = true
         historyLoadFailed = false
+        historyLoadPending = false
+        historyRecoveryPending = false
+        historyRecoveryFailed = false
         val hadPendingWrites = sessions.isNotEmpty()
         val existingIds = sessions.mapTo(mutableSetOf()) { it.id }
         sessions.addAll(loaded.filter { existingIds.add(it.id) })
