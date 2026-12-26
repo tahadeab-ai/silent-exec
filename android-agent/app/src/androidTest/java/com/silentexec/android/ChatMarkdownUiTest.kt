@@ -43,6 +43,7 @@ import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import com.silentexec.android.ui.components.VoiceModeOverlay
 import com.silentexec.android.ui.theme.SilentExecTheme
+import com.silentexec.android.voice.LocalRecognitionAvailability
 import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.voice.VoicePhase
 import java.io.ByteArrayOutputStream
@@ -67,6 +68,7 @@ class VoiceOverlayUiTest {
                 // No microphone or speech playback: exercise only overlay layout and actions.
                 val controller = VoiceController(activity) { error("Unexpected voice transcript") }
                 fixtureController = controller
+                controller.state.recognitionAvailability = LocalRecognitionAvailability.AVAILABLE
                 controller.state.phase = VoicePhase.LISTENING
                 controller.state.liveTranscript = "Synthetic voice transcript. ".repeat(80)
                 activity.setContent {
@@ -108,6 +110,51 @@ class VoiceOverlayUiTest {
             }
         }
     }
+    @Test
+    fun unavailableProviderOffersSetupAndDoesNotExposeRecordingAction() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+        val arabic = mutableStateOf(false)
+        var fixtureController: VoiceController? = null
+        try {
+            inst.runOnMainSync {
+                val controller = VoiceController(activity) { error("Unexpected voice transcript") }
+                fixtureController = controller
+                controller.state.recognitionAvailability = LocalRecognitionAvailability.PROVIDER_UNAVAILABLE
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                        Box(Modifier.fillMaxSize()) {
+                            VoiceModeOverlay(controller, arabic.value) {}
+                        }
+                    }
+                }
+            }
+            awaitText(inst, context.packageName, "Offline dictation unavailable", waitForIdle = false)
+            awaitText(inst, context.packageName, "Open voice input settings", waitForIdle = false, scrollForward = true)
+            awaitTextButton(inst, context.packageName, "Open voice input settings")
+            awaitText(inst, context.packageName, "Recheck offline recognizer", waitForIdle = false, scrollForward = true)
+            awaitTextButton(inst, context.packageName, "Recheck offline recognizer")
+            val mic = awaitText(inst, context.packageName, "Speak", waitForIdle = false, exactLabel = true)
+            assertTrue("Unavailable provider must not expose an enabled microphone action",
+                generateSequence(mic) { it.parent }.none { it.isClickable && it.isEnabled })
+            inst.runOnMainSync { arabic.value = true }
+            awaitText(inst, context.packageName, "فتح إعدادات الإدخال الصوتي", waitForIdle = false, scrollForward = true)
+            awaitTextButton(inst, context.packageName, "فتح إعدادات الإدخال الصوتي")
+            awaitText(inst, context.packageName, "إعادة التحقق", waitForIdle = false, scrollForward = true)
+            awaitTextButton(inst, context.packageName, "إعادة التحقق")
+            val micAr = awaitText(inst, context.packageName, "تحدث", waitForIdle = false, exactLabel = true)
+            assertTrue(generateSequence(micAr) { it.parent }.none { it.isClickable && it.isEnabled })
+            inst.runOnMainSync { assertEquals(VoicePhase.IDLE, checkNotNull(fixtureController).state.phase) }
+        } finally {
+            inst.runOnMainSync {
+                fixtureController?.destroy()
+                activity.finish()
+            }
+        }
+    }
+
 }
 
 class ChatMarkdownUiTest {

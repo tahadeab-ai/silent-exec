@@ -7,17 +7,26 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import java.util.Locale
 
+internal enum class LocalRecognitionAvailability { UNSUPPORTED_ANDROID, PROVIDER_UNAVAILABLE, AVAILABLE }
+
 /** Local speech is capability-gated, never substituted with a network recognizer. */
 internal object LocalSpeechRuntime {
-    fun canUseOnDeviceRecognizer(sdk: Int, available: () -> Boolean): Boolean =
-        sdk >= 31 && runCatching(available).getOrDefault(false)
+    fun recognitionAvailability(sdk: Int, available: () -> Boolean): LocalRecognitionAvailability = when {
+        sdk < 31 -> LocalRecognitionAvailability.UNSUPPORTED_ANDROID
+        runCatching(available).getOrDefault(false) -> LocalRecognitionAvailability.AVAILABLE
+        else -> LocalRecognitionAvailability.PROVIDER_UNAVAILABLE
+    }
 
-    fun isRecognitionAvailable(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
-        return canUseOnDeviceRecognizer(Build.VERSION.SDK_INT) {
+    fun canUseOnDeviceRecognizer(sdk: Int, available: () -> Boolean): Boolean =
+        recognitionAvailability(sdk, available) == LocalRecognitionAvailability.AVAILABLE
+
+    fun availability(context: Context): LocalRecognitionAvailability =
+        recognitionAvailability(Build.VERSION.SDK_INT) {
             SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
         }
-    }
+
+    fun isRecognitionAvailable(context: Context): Boolean =
+        availability(context) == LocalRecognitionAvailability.AVAILABLE
 
     fun createRecognizer(context: Context): SpeechRecognizer {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) error("On-device recognition requires API 31")

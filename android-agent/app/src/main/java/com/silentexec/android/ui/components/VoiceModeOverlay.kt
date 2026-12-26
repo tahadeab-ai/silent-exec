@@ -45,6 +45,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.ui.theme.SilentExecColors
+import com.silentexec.android.voice.LocalRecognitionAvailability
 import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.voice.VoicePhase
 import kotlin.math.cos
@@ -80,6 +82,9 @@ fun VoiceModeOverlay(
 ) {
     val state = voiceController.state
     var showVoiceSettings by remember { mutableStateOf(false) }
+    val canListen = state.recognitionAvailability == LocalRecognitionAvailability.AVAILABLE
+    val requestedArabic = state.requestedArabic ?: isArabic
+    val showSetup = state.recognitionAvailability == LocalRecognitionAvailability.PROVIDER_UNAVAILABLE || state.languageUnavailable
 
     val smoothAmp by animateFloatAsState(
         targetValue = state.rmsAmplitude,
@@ -110,14 +115,16 @@ fun VoiceModeOverlay(
         VoicePhase.LISTENING -> if (isArabic) "أستمع إليك..." else "Listening..."
         VoicePhase.PAUSED_GENERATING -> if (isArabic) "متوقف مؤقتاً أثناء التوليد..." else "Paused while generating..."
         VoicePhase.SPEAKING -> if (isArabic) "يتحدث..." else "Speaking..."
-        VoicePhase.IDLE -> if (isArabic) "اضغط على الدائرة للتحدث" else "Tap orb to speak"
+        VoicePhase.IDLE -> if (!canListen) {
+            if (isArabic) "الإملاء المحلي غير متاح" else "Offline dictation unavailable"
+        } else if (isArabic) "اضغط على الدائرة للتحدث" else "Tap orb to speak"
     }
 
     val closeLabel = if (isArabic) "إغلاق" else "Close"
     val stopLabel = if (isArabic) "إيقاف" else "Stop"
 
     val orbActionLabel = when (state.phase) {
-        VoicePhase.IDLE -> if (isArabic) "ابدأ التحدث" else "Start speaking"
+        VoicePhase.IDLE -> if (!canListen) null else if (isArabic) "ابدأ التحدث" else "Start speaking"
         VoicePhase.LISTENING -> if (isArabic) "أنهِ التسجيل" else "Finish recording"
         VoicePhase.SPEAKING -> if (isArabic) "أوقف القراءة الصوتية" else "Stop reading aloud"
         VoicePhase.PAUSED_GENERATING -> null
@@ -281,6 +288,17 @@ fun VoiceModeOverlay(
                     color = SilentExecColors.TextPrimaryDark
                 )
 
+                if (state.phase == VoicePhase.IDLE) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TextButton(onClick = { state.requestedArabic = true }, enabled = !requestedArabic) {
+                            Text("العربية")
+                        }
+                        TextButton(onClick = { state.requestedArabic = false }, enabled = requestedArabic) {
+                            Text("English")
+                        }
+                    }
+                }
+
                 if (state.liveTranscript.isNotBlank()) {
                     Surface(
                         shape = DesignTokens.CardShape,
@@ -305,6 +323,14 @@ fun VoiceModeOverlay(
                         color = SilentExecColors.Error,
                         textAlign = TextAlign.Center
                     )
+                }
+                if (showSetup && state.phase == VoicePhase.IDLE) {
+                    TextButton(onClick = { voiceController.openVoiceInputSettings(isArabic) }) {
+                        Text(if (isArabic) "فتح إعدادات الإدخال الصوتي" else "Open voice input settings")
+                    }
+                    TextButton(onClick = { voiceController.refreshRecognitionAvailability(isArabic) }) {
+                        Text(if (isArabic) "إعادة التحقق" else "Recheck offline recognizer")
+                    }
                 }
             }
 
@@ -337,7 +363,7 @@ fun VoiceModeOverlay(
                 } else {
                     FilledIconButton(
                         onClick = { voiceController.startListening(isArabic) },
-                        enabled = state.phase == VoicePhase.IDLE,
+                        enabled = state.phase == VoicePhase.IDLE && canListen,
                         shape = CircleShape,
                         colors = IconButtonDefaults.filledIconButtonColors(containerColor = DesignTokens.IndigoAccent),
                         modifier = Modifier

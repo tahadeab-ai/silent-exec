@@ -186,6 +186,38 @@ class ChatUiState {
     var activeSessionId by mutableStateOf(UUID.randomUUID().toString())
     val sessions = mutableStateListOf<ChatSession>()
     val messages = mutableStateListOf<ChatMessage>()
+    // History belongs to the retained VM. A new launcher starts a blank chat;
+    // Android saved-instance restoration may reopen the exact prior selection.
+    internal var historyLoaded = false
+        private set
+    private var historyRestorePrepared = false
+    private var restoredHistoryId: String? = null
+    private var initialHistoryId: String? = null
+
+    internal fun prepareHistoryRestore(savedSessionId: String?) {
+        if (historyRestorePrepared) return
+        historyRestorePrepared = true
+        restoredHistoryId = savedSessionId
+        initialHistoryId = activeSessionId
+    }
+
+    // Merge disk history behind any new messages persisted while startup I/O
+    // was pending. Never switch away from a user's newly selected conversation.
+    internal fun hydrateHistory(loaded: List<ChatSession>, allowRestore: Boolean = true): Boolean {
+        if (historyLoaded) return false
+        historyLoaded = true
+        val hadPendingWrites = sessions.isNotEmpty()
+        val existingIds = sessions.mapTo(mutableSetOf()) { it.id }
+        sessions.addAll(loaded.filter { existingIds.add(it.id) })
+        if (allowRestore && activeSessionId == initialHistoryId && messages.isEmpty() && !isStreaming && !hadPendingWrites) {
+            sessions.firstOrNull { it.id == restoredHistoryId }?.let {
+                activeSessionId = it.id
+                messages.addAll(it.messages)
+            }
+        }
+        restoredHistoryId = null
+        return hadPendingWrites
+    }
     val pendingAttachments = mutableStateListOf<ChatAttachment>()
     private var acceptedComposerText by mutableStateOf("")
     var composerText: String
