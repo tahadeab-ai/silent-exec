@@ -977,6 +977,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         uiState.composerText = ""
+        uiState.currentPhase = AgentPhase.PREPARING
         uiState.isRunning = true
         uiState.runningSessionId = chatState.activeSessionId
         uiState.planSteps.clear()
@@ -990,7 +991,8 @@ class MainActivity : AppCompatActivity() {
             currentRuntime?.runtimeType == ModelRuntimeType.LITERT_LM -> AgentRuntimeKind.LITERT
             else -> AgentRuntimeKind.GGUF
         }
-        val engine = AgentOrchestrator(
+        lateinit var engine: AgentOrchestrator
+        engine = AgentOrchestrator(
             settings = settings,
             observer = when {
                 deterministicSearch -> ScreenObserver {
@@ -1022,7 +1024,12 @@ class MainActivity : AppCompatActivity() {
                 SilentExecAccessibilityService.get()?.verifyFastLaunchActivePackage().orEmpty()
             },
             deterministicSearchEnabled = deterministicSearch,
-            phaseObserver = { phaseRecorder?.mark(it) },
+            phaseObserver = { phase ->
+                phaseRecorder?.mark(phase)
+                postOwned {
+                    if (activeEngine === engine && uiState.isRunning) uiState.currentPhase = phase
+                }
+            },
             youtubeSearchIntent = if (youtubeSearch) executor::dispatchExactYouTubeSearch else null
         )
         activeEngine = engine
@@ -1110,6 +1117,7 @@ class MainActivity : AppCompatActivity() {
             agentJob.cancel()
             activeEngine = null
             uiState.isRunning = false
+            uiState.currentPhase = null
             uiState.runningSessionId = null
             uiState.composerText = clean
             overlayController.hide()
@@ -1248,6 +1256,7 @@ class MainActivity : AppCompatActivity() {
                 reloadInterruptedTask()
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
+                uiState.currentPhase = null
                 uiState.runningSessionId = null
                 overlayController.updateStatus(event.source.displayLabel(uiState.isArabic))
                 overlayController.hide()
@@ -1262,6 +1271,7 @@ class MainActivity : AppCompatActivity() {
                 reloadInterruptedTask()
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
+                uiState.currentPhase = null
                 uiState.runningSessionId = null
                 CrashDiagnosticStore.recordEvent("AGENT_ERR", "Agent task failed")
                 overlayController.updateStatus(if (uiState.isArabic) "تعذّر إكمال المهمة" else "Agent task failed")
@@ -1282,6 +1292,7 @@ class MainActivity : AppCompatActivity() {
                 reloadInterruptedTask()
                 uiState.activeTakeOverPrompt = null
                 uiState.isRunning = false
+                uiState.currentPhase = null
                 uiState.runningSessionId = null
                 overlayController.hide()
                 uiState.traceItems.add(
@@ -1316,6 +1327,7 @@ class MainActivity : AppCompatActivity() {
         stopThinkingTicker()
         uiState.activeTakeOverPrompt = null
         uiState.isRunning = false
+        uiState.currentPhase = null
         uiState.runningSessionId = null
         for (index in uiState.traceItems.indices) {
             val item = uiState.traceItems[index]
