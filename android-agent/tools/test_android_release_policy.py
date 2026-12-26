@@ -62,6 +62,38 @@ class AndroidReleasePolicyTest(unittest.TestCase):
             with self.subTest(package=package, code=code), self.assertRaises(ValueError):
                 assert_historical_code(package, code, 35)
 
+    def test_historical_custom_tags_without_relaxing_asset_identity(self):
+        repo = "tahadeab-ai/silent-exec"
+
+        def release(tag, name="SilentExec-preview_2027-android.apk", **changes):
+            return {"draft": False, "tag_name": tag, "assets": [{
+                "id": 47, "name": name, "size": 4096, "state": "uploaded",
+                "digest": "sha256:" + "b" * 64,
+                "updated_at": "2026-12-26T00:00:00Z",
+                "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{name}",
+                **changes,
+            }]}
+
+        for tag in ("preview_2027", "legacy-android.QA", "v6.7.0-android-rc2"):
+            with self.subTest(tag=tag):
+                records = historical_assets([release(tag)], repo)
+                self.assertEqual(47, records[0]["id"])
+                self.assertEqual(release(tag)["assets"][0]["browser_download_url"], records[0]["url"])
+        for tag in ("", ".", "..", ".hidden", "x..y", "legacy.", "../preview",
+                    "preview/2027", "preview%2F2027", "x?y", "x#y", r"x\\y",
+                    "with space", "عربي", "a" * 129):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                historical_assets([release(tag)], repo)
+        for name in ("../app.apk", "a/b.apk", "a%2fapp.apk", "x?y.apk"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                historical_assets([release("preview_2027", name)], repo)
+        for changes in ({"browser_download_url": "https://example.com/app.apk"},
+                        {"browser_download_url": f"https://github.com/{repo}/releases/download/other/SilentExec-preview_2027-android.apk"},
+                        {"browser_download_url": f"https://github.com/{repo}/releases/download/preview_2027/SilentExec-preview_2027-android.apk?extra=1"},
+                        {"digest": "not-sha256"}, {"id": 0}, {"size": 0}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                historical_assets([release("preview_2027", **changes)], repo)
+
     def test_historical_count_and_byte_budget_boundaries(self):
         repo = "tahadeab-ai/silent-exec"
 

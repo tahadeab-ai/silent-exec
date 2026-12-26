@@ -65,7 +65,12 @@ def historical_assets(releases, repo):
             name = asset.get("name", "")
             if not isinstance(name, str) or not name.lower().endswith(".apk"):
                 continue
-            if (not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-android(?:-rc[1-9][0-9]*)?)?", tag)
+            # Historical codes come from APK manifests, not tag names. Accept
+            # legacy/custom tags only when they are one unambiguous URL segment.
+            # Never decode percent escapes or allow path/query/fragment separators.
+            if (not isinstance(tag, str)
+                    or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}", tag)
+                    or ".." in tag or tag.endswith(".")
                     or not re.fullmatch(r"[A-Za-z0-9._-]+\.apk", name, re.I)):
                 raise ValueError("Unrecognized public APK asset identity")
             asset_id, size, digest = asset.get("id"), asset.get("size"), asset.get("digest")
