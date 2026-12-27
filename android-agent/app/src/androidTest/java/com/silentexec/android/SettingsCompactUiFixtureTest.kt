@@ -1,0 +1,484 @@
+package com.silentexec.android
+
+import android.app.Instrumentation
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.compose.setContent
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.compose.runtime.mutableStateOf
+import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.SkillManifest
+import com.silentexec.android.core.ThemeMode
+import com.silentexec.android.ui.MainActivity
+import com.silentexec.android.ui.SilentExecSessionViewModel
+import com.silentexec.android.ui.components.PermissionsHubSheet
+import com.silentexec.android.ui.components.SkillsManagerSheet
+import com.silentexec.android.ui.screens.SettingsScreen
+import com.silentexec.android.ui.theme.SilentExecTheme
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Actual Compose screens, synthetic state and callbacks. No real permission grants,
+ * clipboard copying, updates, skill persistence, bridge connections or model calls.
+ * The workflow may set font_scale=1.30 or 2.0 before running this debug-only fixture.
+ */
+class SettingsCompactUiFixtureTest {
+    @Test
+    fun settingsDiagnosticAndPermissionActionsRemainAccessible() {
+        forEachLocale { inst, activity, arabic, dark ->
+            val hubOpen = mutableStateOf(false)
+            val refreshed = AtomicInteger()
+            val copied = AtomicInteger()
+            val permissionsOpened = AtomicInteger()
+            val accessRequests = AtomicInteger()
+            val text = if (arabic) Labels(
+                "متقدم", "المطور", "بسيط", "إدارة الأذونات", "ليس الآن",
+                "مطلوب للتحكم بالشاشة", "قواعد GBNF الصارمة", "تحديث التشخيص",
+                "نسخ تقرير التشخيص"
+            ) else Labels(
+                "Advanced", "Developer", "Simple", "Manage permissions", "Not now",
+                "For screen control", "Strict GBNF Grammar", "Refresh diagnostics",
+                "Copy Diagnostic Report"
+            )
+            inst.runOnMainSync {
+                val state = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java].uiState
+                state.isArabic = arabic
+                state.showPermissionsHub = false
+                state.accessibilityEnabled = false
+                activity.setContent {
+                    SilentExecTheme(if (dark) ThemeMode.DARK else ThemeMode.LIGHT, arabic) {
+                        SettingsScreen(
+                            state = state,
+                            onSetLanguage = {},
+                            onSetTheme = {},
+                            onSetExecutionMode = {},
+                            onSetExecutionEngine = {},
+                            onSetThinkingMode = {},
+                            onSetSafeMode = {},
+                            contextWindowSize = 32768,
+                            observedLocalContextSize = 4096,
+                            onRefreshDiagnostics = { refreshed.incrementAndGet() },
+                            onCopyDiagnosticReport = { copied.incrementAndGet() },
+                            onRequestShizuku = {},
+                            onSaveBridgeConfig = {},
+                            onOpenAccessibilitySettings = {},
+                            onOpenOverlaySettings = {},
+                            onOpenPermissionsHub = {
+                                permissionsOpened.incrementAndGet()
+                                hubOpen.value = true
+                            },
+                            onCheckForUpdate = {},
+                            onInstallUpdate = {}
+                        )
+                        if (hubOpen.value) {
+                            PermissionsHubSheet(
+                                state = state,
+                                onDismiss = { hubOpen.value = false },
+                                onOpenAccessibility = { accessRequests.incrementAndGet() },
+                                onOpenOverlay = {},
+                                onRequestBatteryUnrestricted = {},
+                                onRequestNotifications = {},
+                                onRequestMicrophone = {},
+                                onShizukuAction = {}
+                            )
+                        }
+                    }
+                }
+            }
+            val pkg = inst.targetContext.packageName
+            val density = activity.resources.displayMetrics.density
+            clickTarget(inst, pkg, text.advanced, density)
+            awaitLabel(inst, pkg, text.grammar, direction = 1)
+            screenshot(inst, "settings-advanced", arabic, dark)
+
+            clickTarget(inst, pkg, text.developer, density, direction = -1)
+            // Verify the actual tier transition before searching through its scroll content.
+            awaitLabel(inst, pkg, if (arabic) "لوحة قياس الأداء (4 مقاييس)" else "4-Metric Performance Dashboard", direction = 1)
+            clickTarget(inst, pkg, text.refresh, density, direction = 1)
+            awaitCondition(inst, "Refresh callback exactly once") { refreshed.get() == 1 }
+            clickTarget(inst, pkg, text.copy, density, direction = 1)
+            awaitCondition(inst, "Copy callback exactly once") { copied.get() == 1 }
+            screenshot(inst, "settings-diagnostics", arabic, dark)
+
+            clickTarget(inst, pkg, text.simple, density, direction = -1)
+            awaitLabel(inst, pkg, if (arabic) "النموذج ووضع التشغيل" else "Active Model & Preset", direction = 1)
+            clickTarget(inst, pkg, text.permissions, density, direction = 1)
+            awaitCondition(inst, "Permission sheet opened exactly once") { permissionsOpened.get() == 1 }
+            awaitLabel(inst, pkg, text.permissionHelp, direction = 1)
+            screenshot(inst, "settings-permissions", arabic, dark)
+            clickTarget(inst, pkg, text.dismiss, density, direction = -1)
+            awaitCondition(inst, "Permission dismiss callback and closed sheet") {
+                var closed = false
+                inst.runOnMainSync { closed = !hubOpen.value }
+                closed && visibleLabel(inst, pkg, text.dismiss) == null
+            }
+            inst.runOnMainSync {
+                assertTrue("Permission sheet should be dismissed", !hubOpen.value)
+                assertEquals("Dismiss may not grant screen control", 0, accessRequests.get())
+            }
+            marker(inst, "settings", arabic)
+        }
+    }
+
+    @Test
+    fun skillsListAndCreateDialogKeepNamedTouchTargetsAccessible() {
+        forEachLocale { inst, activity, arabic, dark ->
+            val open = mutableStateOf(true)
+            val toggles = AtomicInteger()
+            val deletes = AtomicInteger()
+            val creates = AtomicInteger()
+            val skill = SkillManifest(
+                id = "fixture-custom",
+                name = "Fixture skill",
+                nameAr = "مهارة اختبارية",
+                description = "Synthetic tool description.",
+                descriptionAr = "وصف أداة تجريبية.",
+                toolName = "fixture_tool",
+                enabled = true,
+                isBuiltIn = false
+            )
+            val fixtureSkills = mutableStateOf(listOf(skill))
+            val createdName = if (arabic) "مهارة جديدة تجريبية" else "New fixture skill"
+            inst.runOnMainSync {
+                activity.setContent {
+                    SilentExecTheme(if (dark) ThemeMode.DARK else ThemeMode.LIGHT, arabic) {
+                        if (open.value) SkillsManagerSheet(
+                            isArabic = arabic,
+                            skills = fixtureSkills.value,
+                            onToggleSkill = { id, enabled ->
+                                check(id == skill.id && !enabled)
+                                fixtureSkills.value = fixtureSkills.value.map {
+                                    if (it.id == id) it.copy(enabled = enabled) else it
+                                }
+                                toggles.incrementAndGet()
+                            },
+                            onCreateCustomSkill = { name, description, instructions ->
+                                check(name == createdName && description.isEmpty() && instructions.isEmpty())
+                                fixtureSkills.value = fixtureSkills.value + skill.copy(
+                                    id = "fixture-created", name = name, nameAr = name
+                                )
+                                creates.incrementAndGet()
+                            },
+                            onDeleteCustomSkill = { id ->
+                                check(id == skill.id)
+                                fixtureSkills.value = fixtureSkills.value.filterNot { it.id == id }
+                                deletes.incrementAndGet()
+                            },
+                            onDismiss = { open.value = false }
+                        )
+                    }
+                }
+            }
+            val pkg = inst.targetContext.packageName
+            val density = activity.resources.displayMetrics.density
+            val toggle = if (arabic) "تفعيل مهارة اختبارية" else "Enable Fixture skill"
+            val delete = if (arabic) "حذف مهارة اختبارية" else "Delete Fixture skill"
+            val create = if (arabic) "إضافة" else "Create"
+            val dialogTitle = if (arabic) "إنشاء مهارة مخصصة" else "Create Custom Skill"
+            val save = if (arabic) "حفظ" else "Save"
+            val cancel = if (arabic) "إلغاء" else "Cancel"
+
+            clickTarget(inst, pkg, toggle, density, direction = 1)
+            awaitCondition(inst, "Real skill toggle callback and unchecked state") {
+                var unchecked = false
+                inst.runOnMainSync { unchecked = fixtureSkills.value.singleOrNull()?.enabled == false }
+                toggles.get() == 1 && unchecked
+            }
+            // Retain a real screenshot of the populated skill list before deleting it.
+            screenshot(inst, "settings-skills", arabic, dark)
+            clickTarget(inst, pkg, delete, density, direction = 1)
+            awaitCondition(inst, "Real skill deletion callback and absence") {
+                var empty = false
+                inst.runOnMainSync { empty = fixtureSkills.value.isEmpty() }
+                deletes.get() == 1 && empty && visibleLabel(inst, pkg, toggle) == null
+            }
+            clickTarget(inst, pkg, create, density, direction = -1)
+            awaitLabel(inst, pkg, dialogTitle)
+            val blankSave = awaitTarget(inst, pkg, save, density, enabled = false)
+            assertTrue("Blank custom skill may not be submitted", !blankSave.node.isEnabled)
+            // Attempt one actual touch on the disabled button; must not call onCreate.
+            tap(inst, blankSave.bounds)
+            inst.waitForIdleSync()
+            SystemClock.sleep(450)
+            assertEquals("Disabled Save must not create a skill", 0, creates.get())
+            awaitLabel(inst, pkg, dialogTitle)
+            screenshot(inst, "settings-skill-create", arabic, dark)
+            clickTarget(inst, pkg, cancel, density)
+            awaitCondition(inst, "Create dialog cancelled") { visibleLabel(inst, pkg, dialogTitle) == null }
+            assertEquals(0, creates.get())
+
+            clickTarget(inst, pkg, create, density, direction = -1)
+            awaitLabel(inst, pkg, dialogTitle)
+            // This is actual editable-field accessibility input with a synthetic name;
+            // no file persistence, permission changes or model calls are wired.
+            val inputLabel = if (arabic) "اسم المهارة" else "Skill Name"
+            val input = awaitEditable(inst, pkg, inputLabel)
+            assertTrue("Set synthetic name through actual editable field", input.performAction(
+                AccessibilityNodeInfo.ACTION_SET_TEXT,
+                Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, createdName) }
+            ))
+            awaitCondition(inst, "Synthetic name visible in dialog") { visibleLabel(inst, pkg, createdName) != null }
+            clickTarget(inst, pkg, save, density)
+            awaitCondition(inst, "Real create callback and dialog closure") {
+                var created = false
+                inst.runOnMainSync { created = fixtureSkills.value.singleOrNull()?.name == createdName }
+                creates.get() == 1 && created && visibleLabel(inst, pkg, dialogTitle) == null
+            }
+            awaitLabel(inst, pkg, createdName, direction = 1)
+            assertEquals(1, toggles.get())
+            assertEquals(1, deletes.get())
+            assertEquals(1, creates.get())
+            marker(inst, "skills", arabic)
+        }
+    }
+
+    private data class Labels(
+        val advanced: String, val developer: String, val simple: String,
+        val permissions: String, val dismiss: String, val permissionHelp: String,
+        val grammar: String, val refresh: String, val copy: String
+    )
+
+    private fun forEachLocale(block: (Instrumentation, MainActivity, Boolean, Boolean) -> Unit) {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        check(context.packageName == "com.silentexec.android.debug") { "Debug emulator fixture only" }
+        val prefs = context.getSharedPreferences(AppSettings.PREFS_NAME, Context.MODE_PRIVATE)
+        val savedLanguage = prefs.getString(AppSettings.KEY_LANGUAGE, null)
+        val savedLocales = AppCompatDelegate.getApplicationLocales()
+        val dark = InstrumentationRegistry.getArguments().getString("settingsTheme") != "light"
+        AppSettings(context).onboardingReadinessShown = true
+        val expectedScale = InstrumentationRegistry.getArguments().getString("expectFontScale")?.toFloatOrNull()
+        try {
+            val selectedLocale = InstrumentationRegistry.getArguments().getString("settingsLocale")
+            val locales = when (selectedLocale) {
+                null -> listOf(false, true)
+                "en" -> listOf(false)
+                "ar" -> listOf(true)
+                else -> error("Unexpected settingsLocale")
+            }
+            for (arabic in locales) {
+                val lang = if (arabic) "ar" else "en"
+                check(prefs.edit().putString(AppSettings.KEY_LANGUAGE, lang).commit())
+                inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(lang)) }
+                val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+                try {
+                    awaitUiFixtureOwner(inst, activity)
+                    assertEquals(lang, activity.resources.configuration.locales[0].language)
+                    expectedScale?.let { assertTrue("Expected font scale $it", activity.resources.configuration.fontScale >= it - 0.01f) }
+                    block(inst, activity, arabic, dark)
+                } finally {
+                    inst.runOnMainSync { activity.finish() }
+                    inst.waitForIdleSync()
+                }
+            }
+        } finally {
+            val edit = prefs.edit()
+            if (savedLanguage == null) edit.remove(AppSettings.KEY_LANGUAGE) else edit.putString(AppSettings.KEY_LANGUAGE, savedLanguage)
+            check(edit.commit())
+            inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(savedLocales) }
+        }
+    }
+
+    private fun marker(inst: Instrumentation, stage: String, arabic: Boolean) {
+        inst.sendStatus(0, Bundle().apply {
+            putString("settings_compact_fixture", "$stage:${if (arabic) "ar" else "en"}")
+        })
+    }
+
+    private fun screenshot(inst: Instrumentation, stem: String, arabic: Boolean, dark: Boolean) {
+        if (InstrumentationRegistry.getArguments().getString("captureUiEvidence") != "true") return
+        inst.waitForIdleSync()
+        SystemClock.sleep(400)
+        val bitmap = checkNotNull(inst.uiAutomation.takeScreenshot())
+        try {
+            File(inst.targetContext.filesDir, "$stem-${if (arabic) "ar" else "en"}-${if (dark) "dark" else "light"}.png")
+                .outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally { bitmap.recycle() }
+    }
+
+    private data class Target(val node: AccessibilityNodeInfo, val bounds: Rect)
+
+    private fun matchesLabel(node: AccessibilityNodeInfo, label: String): Boolean =
+        listOf(node.text, node.contentDescription, node.hintText).any { value ->
+            value?.toString()?.let { text -> text.trim() == label || text.lineSequence().any { it.trim() == label } } == true
+        }
+
+    private fun bounds(node: AccessibilityNodeInfo): Rect = Rect().also { node.getBoundsInScreen(it) }
+
+    private fun nodes(root: AccessibilityNodeInfo, pkg: String): List<AccessibilityNodeInfo> {
+        val result = ArrayList<AccessibilityNodeInfo>()
+        val pending = ArrayDeque<AccessibilityNodeInfo>()
+        pending.add(root)
+        while (pending.isNotEmpty()) {
+            val node = pending.removeFirst()
+            if (node.packageName?.toString() == pkg && node.isVisibleToUser) result.add(node)
+            for (i in 0 until node.childCount) node.getChild(i)?.let(pending::add)
+        }
+        return result
+    }
+
+    private fun activeRoot(inst: Instrumentation, pkg: String): AccessibilityNodeInfo? =
+        inst.uiAutomation.rootInActiveWindow?.takeIf { it.packageName?.toString() == pkg }
+
+    private fun visibleLabel(inst: Instrumentation, pkg: String, label: String): AccessibilityNodeInfo? =
+        activeRoot(inst, pkg)?.let { root -> nodes(root, pkg).firstOrNull { matchesLabel(it, label) } }
+
+    private fun actionNode(node: AccessibilityNodeInfo, pkg: String): AccessibilityNodeInfo? =
+        generateSequence(node) { it.parent }.firstOrNull {
+            it.packageName?.toString() == pkg && it.isVisibleToUser &&
+                (it.isClickable || it.actionList.any { a -> a.id == AccessibilityNodeInfo.ACTION_CLICK } ||
+                    it.className?.toString() in setOf("android.widget.Button", "android.widget.Switch", "android.widget.CheckBox"))
+        }
+
+    private fun scroll(inst: Instrumentation, root: AccessibilityNodeInfo, pkg: String, direction: Int,
+                       near: AccessibilityNodeInfo? = null): Boolean {
+        val action = if (direction > 0) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        val candidates = generateSequence(near) { it.parent }.filter {
+            it.isVisibleToUser && it.packageName?.toString() == pkg && it.isScrollable
+        }.toList() + nodes(root, pkg).filter { it.isScrollable }
+            .sortedByDescending { bounds(it).let { r -> r.width().toLong() * r.height() } }
+        // LazyColumn/verticalScroll expose real scroll actions. Prefer the nearest
+        // scroll container instead of swiping over an unrelated slider or scrim.
+        for (node in candidates.distinctBy { bounds(it) }) {
+            if (node.actionList.any { it.id == action } && node.performAction(action)) return true
+        }
+        return false
+    }
+
+    private fun awaitLabel(inst: Instrumentation, pkg: String, label: String, direction: Int = 0): AccessibilityNodeInfo {
+        val deadline = SystemClock.uptimeMillis() + 25_000
+        var nextScroll = SystemClock.uptimeMillis() + 900
+        var reverse = false
+        var scrolls = 0
+        while (SystemClock.uptimeMillis() < deadline) {
+            val root = activeRoot(inst, pkg)
+            if (root != null) {
+                nodes(root, pkg).firstOrNull { matchesLabel(it, label) }?.let { return it }
+                if (direction != 0 && scrolls < 30 && SystemClock.uptimeMillis() >= nextScroll) {
+                    val moved = scroll(inst, root, pkg, if (reverse) -direction else direction)
+                    if (!moved) reverse = !reverse
+                    scrolls++
+                    nextScroll = SystemClock.uptimeMillis() + 500
+                }
+            }
+            SystemClock.sleep(150)
+        }
+        throw AssertionError("Exact visible label not found: $label")
+    }
+
+    private fun awaitTarget(inst: Instrumentation, pkg: String, label: String, density: Float,
+                            direction: Int = 0, enabled: Boolean = true): Target {
+        val deadline = SystemClock.uptimeMillis() + 30_000
+        val minimum = 48f * density - 1f
+        var stable: Rect? = null
+        var sameBoundsSince = 0L
+        var nextScroll = SystemClock.uptimeMillis() + 900
+        var reverse = false
+        var scrolls = 0
+        var observed = "none"
+        while (SystemClock.uptimeMillis() < deadline) {
+            val root = activeRoot(inst, pkg)
+            if (root != null) {
+                val candidates = nodes(root, pkg).filter { matchesLabel(it, label) }
+                    .mapNotNull { actionNode(it, pkg) }.distinctBy { bounds(it) }
+                val candidate = candidates.singleOrNull()
+                val r = candidate?.let { bounds(it) }
+                observed = if (r == null) "matches=${candidates.size}"
+                    else "bounds=$r enabled=${candidate?.isEnabled}"
+                if (candidate != null && r != null && candidate.isEnabled == enabled &&
+                    r.width() >= minimum && r.height() >= minimum) {
+                    if (stable == r) {
+                        if (SystemClock.uptimeMillis() - sameBoundsSince >= 450) return Target(candidate, r)
+                    } else {
+                        stable = r
+                        sameBoundsSince = SystemClock.uptimeMillis()
+                    }
+                } else {
+                    stable = null
+                    if (direction != 0 && (r == null || r.width() < minimum || r.height() < minimum) &&
+                        scrolls < 30 && SystemClock.uptimeMillis() >= nextScroll) {
+                        // A visible but clipped control must be scrolled into view;
+                        // 48dp measured after clipping is not its intrinsic target size.
+                        val viewport = candidate?.let { node ->
+                            generateSequence(node) { it.parent }.firstOrNull { it.isScrollable }?.let { bounds(it) }
+                        } ?: bounds(root)
+                        val toward = if (r != null && r.height() < minimum)
+                            (if (r.centerY() > viewport.centerY()) 1 else -1)
+                        else if (reverse) -direction else direction
+                        val moved = scroll(inst, root, pkg, toward, candidate)
+                        if (!moved) reverse = !reverse
+                        scrolls++
+                        nextScroll = SystemClock.uptimeMillis() + 500
+                    }
+                }
+            }
+            SystemClock.sleep(150)
+        }
+        throw AssertionError("No stable fully visible 48dp ${if (enabled) "enabled" else "disabled"} target: $label ($observed)")
+    }
+
+    private fun awaitEditable(inst: Instrumentation, pkg: String, label: String): AccessibilityNodeInfo {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val root = activeRoot(inst, pkg)
+            if (root != null) {
+                val all = nodes(root, pkg)
+                val named = all.filter { matchesLabel(it, label) }.mapNotNull { node ->
+                    generateSequence(node) { it.parent }.firstOrNull { it.isEditable }
+                }.distinctBy { bounds(it) }
+                if (named.size == 1) return named.single()
+                // The unfilled name field is first in dialog order and may expose
+                // its label as a separate merged semantic node.
+                val firstEditable = all.firstOrNull { it.isEditable && it.isEnabled }
+                if (firstEditable != null && all.any { matchesLabel(it, label) }) {
+                    val nameRect = all.first { matchesLabel(it, label) }.let { bounds(it) }
+                    if (Rect.intersects(bounds(firstEditable), nameRect)) return firstEditable
+                }
+            }
+            SystemClock.sleep(150)
+        }
+        throw AssertionError("Exact editable field not found: $label")
+    }
+
+    private fun awaitCondition(inst: Instrumentation, message: String, predicate: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            inst.waitForIdleSync()
+            if (predicate()) return
+            SystemClock.sleep(150)
+        }
+        throw AssertionError(message)
+    }
+
+    private fun tap(inst: Instrumentation, r: Rect) {
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, r.exactCenterX(), r.exactCenterY(), 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            try { check(inst.uiAutomation.injectInputEvent(event, true)) } finally { event.recycle() }
+            if (action == MotionEvent.ACTION_DOWN) SystemClock.sleep(70)
+        }
+    }
+
+    private fun clickTarget(inst: Instrumentation, pkg: String, label: String, density: Float, direction: Int = 0) {
+        val target = awaitTarget(inst, pkg, label, density, direction)
+        tap(inst, target.bounds)
+        inst.waitForIdleSync()
+    }
+}
