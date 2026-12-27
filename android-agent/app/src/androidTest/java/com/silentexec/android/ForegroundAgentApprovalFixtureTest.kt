@@ -2,7 +2,9 @@ package com.silentexec.android
 
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
@@ -18,6 +20,7 @@ import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.AgentTraceEvent
 import com.silentexec.android.exec.ScreenObservation
@@ -34,6 +37,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * Tests the real Activity, production event handler, shell and dialog against
@@ -52,9 +56,11 @@ class ForegroundAgentApprovalFixtureTest {
             "handleAgentEvent", AgentOrchestrator::class.java, String::class.java, AgentTraceEvent::class.java
         ).apply { isAccessible = true }
 
+        val captureEvidence = InstrumentationRegistry.getArguments().getString("captureUiEvidence") == "true"
         for (arabic in listOf(false, true)) {
             val lang = if (arabic) "ar" else "en"
-            withFixtureLocale(inst, lang) {
+            val theme = if (arabic) ThemeMode.DARK else ThemeMode.LIGHT
+            withFixtureLocaleAndEvidenceTheme(inst, lang, theme, captureEvidence) {
                 AppSettings(ctx).onboardingReadinessShown = true
                 val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
@@ -65,6 +71,7 @@ class ForegroundAgentApprovalFixtureTest {
                         vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
                         assertEquals(lang, activity.resources.configuration.locales[0].language)
                         assertEquals(arabic, vm.uiState.isArabic)
+                        if (captureEvidence) assertEquals(theme, vm.uiState.themeMode)
                     }
                     val title = if (arabic) "تأكيد أو تولي التحكم" else "Approve or Take Over"
                     val approve = if (arabic) "الموافقة على الإجراء" else "Approve action"
@@ -107,6 +114,21 @@ class ForegroundAgentApprovalFixtureTest {
                         inst.runOnMainSync { assertTrue("Showing a prompt must not decide it", responses.isEmpty()) }
 
                         if (kind == "approve") {
+                            if (captureEvidence) {
+                                // Capture only the isolated synthetic pending prompt before any decision.
+                                inst.waitForIdleSync()
+                                SystemClock.sleep(400)
+                                awaitLabel(inst, ctx.packageName, title)
+                                awaitLabel(inst, ctx.packageName, target, contains = true)
+                                action(inst, ctx.packageName, approve)
+                                action(inst, ctx.packageName, takeOver)
+                                action(inst, ctx.packageName, cancel)
+                                inst.runOnMainSync {
+                                    assertSame(pending, vm.uiState.activeTakeOverPrompt)
+                                    assertTrue(responses.isEmpty())
+                                }
+                                capturePendingApproval(inst, lang, if (arabic) "dark" else "light")
+                            }
                             shell(inst, "input keyevent KEYCODE_HOME")
                             waitState(inst, "Activity did not leave foreground") {
                                 !ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).contains(activity)
@@ -157,6 +179,42 @@ class ForegroundAgentApprovalFixtureTest {
                     inst.runOnMainSync { activity.finish() }
                 }
             }
+        }
+    }
+
+    private fun withFixtureLocaleAndEvidenceTheme(
+        inst: Instrumentation, lang: String, theme: ThemeMode, capture: Boolean, block: () -> Unit
+    ) {
+        if (!capture) {
+            withFixtureLocale(inst, lang, block)
+            return
+        }
+        val prefs = inst.targetContext.getSharedPreferences(AppSettings.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        val savedTheme = prefs.getString(AppSettings.KEY_THEME_MODE, null)
+        try {
+            assertTrue(prefs.edit().putString(AppSettings.KEY_THEME_MODE, theme.name).commit())
+            withFixtureLocale(inst, lang, block)
+        } finally {
+            val restore = prefs.edit()
+            if (savedTheme == null) restore.remove(AppSettings.KEY_THEME_MODE)
+            else restore.putString(AppSettings.KEY_THEME_MODE, savedTheme)
+            assertTrue(restore.commit())
+        }
+    }
+
+    private fun capturePendingApproval(inst: Instrumentation, lang: String, theme: String) {
+        val stem = "foreground-agent-approval-$lang-$theme"
+        val screenshot = checkNotNull(inst.uiAutomation.takeScreenshot()) { "No foreground approval screenshot" }
+        try {
+            check(screenshot.width == 480 && screenshot.height == 800) { "Unexpected emulator screenshot dimensions" }
+            val file = File(inst.targetContext.filesDir, "$stem.png")
+            file.outputStream().use { output ->
+                check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Foreground approval screenshot write failed" }
+            }
+            check(file.length() > 0)
+            inst.sendStatus(2, Bundle().apply { putString("foreground_approval_gallery", stem) })
+        } finally {
+            screenshot.recycle()
         }
     }
 

@@ -1,0 +1,423 @@
+name: Android Redesign Gallery Evidence
+
+on:
+  push:
+    branches: [test/android-redesign-gallery-3bab90c]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-final-gallery-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source and test-only delta
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^)" = 3bab90c4145eb30ae8d2f679d624ef34395d802c
+          test "$(git rev-parse 'HEAD^^{tree}')" = ebcace844c183cbb2429fa63d8e224ffe50cc13c
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' '.github/workflows/android-redesign-gallery.yml' 'android-agent/app/src/androidTest/java/com/silentexec/android/FinalAndroidGalleryUiTest.kt' 'android-agent/app/src/androidTest/java/com/silentexec/android/ForegroundAgentApprovalFixtureTest.kt' | sort)"
+          git diff --exit-code HEAD^ HEAD -- android-agent/app/src/main android-agent/app/build.gradle.kts android-agent/build.gradle.kts android-agent/gradle
+          test "$(git hash-object 'android-agent/app/src/androidTest/java/com/silentexec/android/FinalAndroidGalleryUiTest.kt')" = 048fec61b814d3286622b898b2a06215dae446b2
+          test "$(git hash-object 'android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt')" = d2e3b2f025397633e4fdc120571e21c4d641737f
+          test "$(git hash-object 'android-agent/app/src/androidTest/java/com/silentexec/android/SettingsCompactUiFixtureTest.kt')" = c8e6bb99e0b8f9714baab746ab3651d124133eac
+          test "$(git rev-parse HEAD^:android-agent/app/src/androidTest/java/com/silentexec/android/ForegroundAgentApprovalFixtureTest.kt)" = 64d4fbb261aa6c71a3ea0c665e1efaa4fe32d12e
+          test "$(git hash-object 'android-agent/app/src/androidTest/java/com/silentexec/android/ForegroundAgentApprovalFixtureTest.kt')" = 662737e50ea9f149d05eae14f5527f4dd9cc1e31
+          test "$(git rev-parse HEAD:android-agent/app/src/main)" = "$(git rev-parse HEAD^:android-agent/app/src/main)"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/android-v6.8-product-overhaul' }}
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-35;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/silentexec-apk-files.txt"; then
+            echo 'Unexpected release ABI in isolated emulator fixture'
+            exit 1
+          fi
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+      - name: Capture actual localized gallery on fresh offline emulator
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          emulator_log="$RUNNER_TEMP/silentexec-emulator.log"
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$emulator_log" 2>&1 &
+          emulator_pid=$!
+          cleanup() {
+            status=$?
+            if (( status != 0 )); then
+              "$adb_bin" devices -l || true
+              tail -n 60 "$emulator_log" || true
+            fi
+            kill "$emulator_pid" 2>/dev/null || true
+            return "$status"
+          }
+          trap cleanup EXIT
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          for attempt in $(seq 1 90); do
+            kill -0 "$emulator_pid" 2>/dev/null || { echo 'Emulator process exited before ADB connected'; exit 1; }
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null || true)" == device ]]; then break; fi
+            sleep 2
+          done
+          test "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null)" = device
+          echo 'Emulator connected to ADB; waiting for Android boot'
+          for attempt in $(seq 1 90); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == '1' ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          # Network state may be temporarily absent while Android services settle.
+          # Require successful disable commands plus three consecutive independent
+          # readbacks, never enabling a radio or accepting missing service output.
+          read_setting() {
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings get "$1" "$2" |
+              tr -d '\r'
+          }
+          verify_offline_once() {
+            local airplane wifi_setting wifi_status mobile default_state accessibility
+            local airplane_ok=false wifi_ok=false mobile_ok=false default_ok=false accessibility_ok=false
+            if airplane=$(read_setting global airplane_mode_on) && [[ "$airplane" == 1 ]]; then airplane_ok=true; fi
+            if wifi_setting=$(read_setting global wifi_on) && [[ "$wifi_setting" == 0 || "$wifi_setting" == 3 ]] &&
+               wifi_status=$(timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi status | tr -d '\r') &&
+               grep -Eixq 'Wi-?fi is disabled' <<< "$wifi_status"; then wifi_ok=true; fi
+            if mobile=$(read_setting global mobile_data) && [[ "$mobile" == 0 ]]; then mobile_ok=true; fi
+            if default_state=$(timeout 8 "$adb_bin" -s emulator-5554 shell dumpsys connectivity | tr -d '\r') &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$default_state" || true)" == 1 ]] &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$default_state" || true)" == 1 ]]; then default_ok=true; fi
+            if accessibility=$(read_setting secure enabled_accessibility_services) &&
+               [[ -n "$accessibility" && "$accessibility" != *com.silentexec.android.debug* ]]; then accessibility_ok=true; fi
+            printf 'OFFLINE_READBACK airplane=%s wifi=%s mobile=%s default_none=%s no_app_accessibility=%s\n' \
+              "$airplane_ok" "$wifi_ok" "$mobile_ok" "$default_ok" "$accessibility_ok"
+            [[ "$airplane_ok" == true && "$wifi_ok" == true && "$mobile_ok" == true &&
+               "$default_ok" == true && "$accessibility_ok" == true ]]
+          }
+          disable_radios_once() {
+            # Only disabling operations on this disposable emulator.
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings put global mobile_data 0 >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell svc data disable >/dev/null 2>&1
+          }
+          establish_offline() {
+            local consecutive=0 attempt reassert=true
+            # Android's boot/unlock and radio transitions may briefly undo an
+            # earlier disable. Reassert within the same bounded stabilization
+            # window after any failed reading. Do not disturb successful samples.
+            for attempt in $(seq 1 18); do
+              if [[ "$reassert" == true ]]; then
+                if disable_radios_once; then
+                  echo "OFFLINE_DISABLE_OK attempt=$attempt"
+                  reassert=false
+                  sleep 3
+                else
+                  echo "OFFLINE_DISABLE_WAIT attempt=$attempt"
+                  consecutive=0
+                  sleep 3
+                  continue
+                fi
+              fi
+              if verify_offline_once; then
+                consecutive=$((consecutive+1))
+                echo "OFFLINE_STABLE_SAMPLE consecutive=$consecutive attempt=$attempt"
+              else
+                consecutive=0
+                reassert=true
+                echo "OFFLINE_REASSERT_NEEDED attempt=$attempt"
+              fi
+              if (( consecutive >= 3 )); then echo 'OFFLINE_VERIFIED consecutive=3'; return 0; fi
+              sleep 2
+            done
+            echo 'OFFLINE_UNVERIFIED'; return 1
+          }
+          # Display setup and unlock can reset radio state during startup.
+          adb shell wm size 480x800
+          adb shell wm density 160
+          adb shell input keyevent 82
+          echo 'OFFLINE_PROOF_BEGIN post-unlock-before-install'
+          establish_offline
+          adb install --no-streaming "$SMOKE_APK"
+          adb install --no-streaming "$SMOKE_TEST_APK"
+          echo 'OFFLINE_PROOF_BEGIN post-install'
+          establish_offline
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '35'
+          adb shell getprop ro.product.cpu.abi | tr -d '\r' | grep -Fx 'x86_64'
+          instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
+          adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
+          gallery="$RUNNER_TEMP/silentexec-final-gallery"
+          mkdir -p "$gallery"
+          capture_root="$gallery"
+          prefix=com.silentexec.android
+          pkg="$prefix.debug"
+          reset() {
+            # Verify the preceding cohort did not enable a radio or app accessibility.
+            verify_offline_once
+            adb shell am force-stop "$pkg"
+            adb shell pm clear "$pkg" | tr -d '\r' | grep -Fx Success
+            establish_offline
+          }
+          run_fixture() {
+            report="$1"
+            count="$2"
+            shift 2
+            verify_offline_once
+            timeout 300 "$adb_bin" -s emulator-5554 shell am instrument -w -r "$@" "$instrumentation" \
+              | tr -d '\r' | tee "$report"
+            if [[ "$count" == 1 ]]; then
+              grep -Fx 'OK (1 test)' "$report"
+            else
+              grep -Fx "OK ($count tests)" "$report"
+            fi
+            grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then exit 1; fi
+            verify_offline_once
+          }
+          copy_png() {
+            source_file="$1"
+            dest_file="$2"
+            test ! -e "$capture_root/$dest_file"
+            timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as "$pkg" cat "files/$source_file" > "$capture_root/$dest_file"
+            test -s "$capture_root/$dest_file"
+          }
+          capture_settings() {
+            language="$1"
+            theme="$2"
+            scale="$3"
+            reset
+            if [[ "$scale" == 100 ]]; then
+              method="$prefix.SettingsCompactUiFixtureTest"
+              count=2
+              stems=(settings-advanced settings-diagnostics settings-permissions settings-skills settings-skill-create)
+              expected_scale=1.0
+            else
+              method="$prefix.SettingsCompactUiFixtureTest#skillsListAndCreateDialogKeepNamedTouchTargetsAccessible"
+              count=1
+              stems=(settings-skills settings-skill-create)
+              expected_scale=2.0
+            fi
+            report="$gallery/settings-$scale-$language-$theme.txt"
+            run_fixture "$report" "$count" -e captureUiEvidence true -e settingsTheme "$theme" \
+              -e settingsLocale "$language" -e expectFontScale "$expected_scale" -e class "$method"
+            grep -Fx "INSTRUMENTATION_STATUS: settings_compact_fixture=skills:$language" "$report"
+            if [[ "$scale" == 100 ]]; then
+              grep -Fx "INSTRUMENTATION_STATUS: settings_compact_fixture=settings:$language" "$report"
+            fi
+            for stem in "${stems[@]}"; do
+              copy_png "$stem-$language-$theme.png" "$scale-$language-$theme-$stem.png"
+            done
+          }
+          adb shell settings put system font_scale 1.0
+          test "$(adb shell settings get system font_scale | tr -d '\r')" = 1.0
+          for language in en ar; do
+            for theme in light dark; do
+              reset
+              report="$gallery/core-$language-$theme.txt"
+              run_fixture "$report" 1 -e finalGallery true -e galleryLanguage "$language" -e galleryTheme "$theme" \
+                -e class "$prefix.FinalAndroidGalleryUiTest#captureActualLocalizedProductGallery"
+              for screen in home chat history agent-draft models settings ota; do
+                test "$(grep -Ec "^INSTRUMENTATION_STATUS: gallery=$language-$theme-$screen mean=[0-9]+$" "$report")" = 1
+                copy_png "gallery-$language-$theme-$screen.png" "100-$language-$theme-$screen.png"
+              done
+              reset
+              report="$gallery/components-$language-$theme.txt"
+              run_fixture "$report" 1 -e finalGallery true -e galleryLanguage "$language" -e galleryTheme "$theme" \
+                -e class "$prefix.FinalAndroidGalleryUiTest#captureLocalizedVoiceAndMissionComponents"
+              for screen in voice-unavailable voice-transcript agent-preview-component; do
+                test "$(grep -Fxc "INSTRUMENTATION_STATUS: gallery_component=$language-$theme-$screen" "$report")" = 1
+                copy_png "gallery-$language-$theme-$screen.png" "100-$language-$theme-$screen.png"
+              done
+              capture_settings "$language" "$theme" 100
+            done
+          done
+          capture_composer() {
+            theme="$1"
+            scale="$2"
+            reset
+            report="$gallery/composer-$scale-$theme.txt"
+            run_fixture "$report" 1 -e captureUiEvidence true -e composerTheme "$theme" \
+              -e class "$prefix.ChatComposerImeUiTest#composerControlsStayAboveVisibleKeyboardAndDraftSurvivesDismissal"
+            suffix=""
+            if [[ "$theme" == dark ]]; then suffix="-dark"; fi
+            for language in en ar; do
+              for stem in composer-ime composer-restored; do
+                copy_png "$stem-$language$suffix.png" "$scale-$language-$theme-$stem.png"
+              done
+            done
+          }
+          capture_composer light 100
+          capture_composer dark 100
+          reset
+          report="$gallery/foreground-approval.txt"
+          run_fixture "$report" 1 -e captureUiEvidence true \
+            -e class "$prefix.ForegroundAgentApprovalFixtureTest#foregroundApprovalShowsAndResolvesExistingPromptExactlyOnce"
+          test "$(grep -Fxc 'INSTRUMENTATION_STATUS: foreground_approval_gallery=foreground-agent-approval-en-light' "$report")" = 1
+          test "$(grep -Fxc 'INSTRUMENTATION_STATUS: foreground_approval_gallery=foreground-agent-approval-ar-dark' "$report")" = 1
+          test "$(grep -c '^INSTRUMENTATION_STATUS: foreground_approval_gallery=' "$report")" = 2
+          copy_png foreground-agent-approval-en-light.png 100-en-light-foreground-agent-approval.png
+          copy_png foreground-agent-approval-ar-dark.png 100-ar-dark-foreground-agent-approval.png
+          adb shell settings put system font_scale 2.0
+          test "$(adb shell settings get system font_scale | tr -d '\r')" = 2.0
+          capture_settings en light 200
+          capture_settings ar dark 200
+          capture_composer dark 200
+          adb shell settings put system font_scale 1.0
+          aapt="$(find "$sdk_root/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          test -x "$aapt"
+          "$aapt" dump badging "$SMOKE_APK" > "$gallery/apk-package.txt"
+          export GALLERY_DIR="$gallery"
+          python - <<'PY'
+          import hashlib, json, os, re, struct, subprocess
+          from pathlib import Path
+          root = Path(os.environ["GALLERY_DIR"])
+          def git(*args):
+              return subprocess.check_output(["git", *args], text=True).strip()
+          source = git("rev-parse", "HEAD^")
+          child = git("rev-parse", "HEAD")
+          assert source == "3bab90c4145eb30ae8d2f679d624ef34395d802c"
+          assert git("rev-parse",source+"^{tree}") == "ebcace844c183cbb2429fa63d8e224ffe50cc13c"
+          badging = (root / "apk-package.txt").read_text()
+          m = re.match(r"package: name='com\.silentexec\.android\.debug' versionCode='(\d+)' versionName='([^']+)'", badging)
+          assert m and m.group(1) == "37" and m.group(2) == "6.8.3", "expected merged v6.8.3/code37"
+          gradle = subprocess.check_output(["git", "show", source+":android-agent/app/build.gradle.kts"], text=True)
+          assert re.search(r"versionCode\s*=\s*"+m.group(1)+r"\b", gradle)
+          assert re.search(r'versionName\s*=\s*"'+re.escape(m.group(2))+r'"', gradle)
+          normal = ("home", "chat", "history", "agent-draft", "models", "settings", "ota",
+                    "voice-unavailable", "voice-transcript", "agent-preview-component",
+                    "settings-advanced", "settings-diagnostics", "settings-permissions",
+                    "settings-skills", "settings-skill-create", "composer-ime", "composer-restored")
+          cases = [(100, lang, theme, screen) for lang in ("en","ar") for theme in ("light","dark") for screen in normal]
+          cases += [(100,lang,theme,"foreground-agent-approval") for lang,theme in (("en","light"),("ar","dark"))]
+          cases += [(200, lang, theme, screen) for lang,theme in (("en","light"),("ar","dark"))
+                    for screen in ("settings-skills","settings-skill-create")]
+          cases += [(200, lang, "dark", screen) for lang in ("en","ar") for screen in ("composer-ime","composer-restored")]
+          entries, seen = [], set()
+          for scale, lang, theme, screen in cases:
+              name = f"{scale}-{lang}-{theme}-{screen}.png"
+              data = (root / name).read_bytes()
+              assert data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR", name
+              assert struct.unpack(">II", data[16:24]) == (480,800), name
+              digest = hashlib.sha256(data).hexdigest()
+              assert digest not in seen, "duplicate image "+name
+              seen.add(digest)
+              if screen.startswith(("voice-","agent-preview-component")):
+                  scope = "actual component UI; synthetic display state, no speech or task inference"
+              elif screen == "foreground-agent-approval":
+                  scope = "actual foreground pending confirmation UI; isolated synthetic event, no model or action, no overlay/accessibility grants"
+              elif screen.startswith("settings-"):
+                  scope = "actual settings/skills/permissions UI; synthetic callbacks/state, no actual grants or persistence"
+              elif screen.startswith("composer-"):
+                  scope = "actual keyboard and navigation; synthetic unsent draft"
+              else:
+                  scope = "actual app UI, synthetic illustrative chat/draft; no model or update"
+              entries.append(dict(file=name,locale=lang,theme=theme,screen=screen,width=480,height=800,
+                                  density_dpi=160,font_scale=scale/100,sha256=digest,scope=scope))
+          assert len(entries) == len(list(root.glob("*.png"))) == 78
+          manifest = dict(source_sha=source,source_tree=git("rev-parse",source+"^{tree}"),test_sha=child,
+              test_fixture_blob=git("hash-object","android-agent/app/src/androidTest/java/com/silentexec/android/FinalAndroidGalleryUiTest.kt"),
+              foreground_fixture_blob=git("hash-object","android-agent/app/src/androidTest/java/com/silentexec/android/ForegroundAgentApprovalFixtureTest.kt"),
+              run_id=os.environ["GITHUB_RUN_ID"],run_attempt=os.environ["GITHUB_RUN_ATTEMPT"],
+              package="com.silentexec.android.debug",abi="x86_64",sdk=35,version_code=int(m.group(1)),
+              version_name=m.group(2),apk_sha256=hashlib.sha256(Path(os.environ["SMOKE_APK"]).read_bytes()).hexdigest(),
+              test_apk_sha256=hashlib.sha256(Path(os.environ["SMOKE_TEST_APK"]).read_bytes()).hexdigest(),
+              limitations="Actual offline debug emulator UI. Synthetic display state, no real model, speech, Agent execution, user data, signed APK, physical device or update behavior. Voice/Agent component pictures are illustrative, not actual task results. Manual visual review required before README.",
+              images=entries)
+          (root / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False)+"\n")
+          for p in root.glob("*.txt"): p.unlink()
+          PY
+          verify_offline_once
+      - name: Attach actual emulator gallery and provenance
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: silentexec-redesign-gallery-3bab90c
+          path: |
+            ${{ runner.temp }}/silentexec-final-gallery/*.png
+            ${{ runner.temp }}/silentexec-final-gallery/manifest.json
+          if-no-files-found: error
+          retention-days: 7
