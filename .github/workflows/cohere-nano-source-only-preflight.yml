@@ -1,0 +1,241 @@
+name: Cohere Nano Source-Only Native Build Preflight
+
+on:
+  push:
+    branches: [test/cohere-nano-source-only-preflight-20261227]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cohere-nano-source-only-preflight-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vad-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: project-src
+          persist-credentials: false
+          fetch-depth: 2
+          submodules: false
+          lfs: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/workflows/cohere-nano-source-only-preflight.yml
+            /scripts/cohere_nano_diagnostic.cpp
+      - name: Verify exact preflight-only project delta
+        shell: bash
+        run: |
+          test "$(git -C project-src rev-parse HEAD^)" = cbc4e91e35603aa1e60ed2e1a0e716d2bef0bc05
+          test "$(git -C project-src rev-parse 'HEAD^^{tree}')" = c8a57ddd8f8b872ec7ee86d910398703704d7732
+          test "$(git -C project-src diff --name-only HEAD^ HEAD)" = '.github/workflows/cohere-nano-source-only-preflight.yml'
+          test "$(git hash-object project-src/scripts/cohere_nano_diagnostic.cpp)" = 3cddb17090501ca3eb8e50eb82115ead50cd517f
+          test ! -e project-src/scripts/cohere_nano_pipeline_frozen_lock_public.json
+          test ! -e project-src/scripts/cohere_nano_pipeline_fetch.py
+          test ! -e project-src/scripts/cohere_nano_pipeline_eval.py
+      - name: Checkout exact MIT Whisper source closure
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: 2eeeba56e9edd762b4b38467bab96c2517163158
+          path: whisper-src
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /CMakeLists.txt
+            /LICENSE
+            /cmake/
+            /bindings/javascript/package-tmpl.json
+            /ggml/CMakeLists.txt
+            /ggml/cmake/
+            /ggml/include/
+            /ggml/src/
+            /include/
+            /src/
+            /examples/CMakeLists.txt
+            /examples/common.h
+            /examples/common.cpp
+            /examples/common-ggml.h
+            /examples/common-ggml.cpp
+            /examples/common-whisper.h
+            /examples/common-whisper.cpp
+            /examples/grammar-parser.h
+            /examples/grammar-parser.cpp
+            /examples/miniaudio.h
+            /examples/stb_vorbis.c
+            /examples/json.hpp
+            /examples/cli/CMakeLists.txt
+            /examples/cli/cli.cpp
+            /examples/bench/CMakeLists.txt
+            /examples/bench/bench.cpp
+            /examples/server/CMakeLists.txt
+            /examples/server/server.cpp
+            /examples/server/httplib.h
+            /examples/quantize/CMakeLists.txt
+            /examples/quantize/quantize.cpp
+            /examples/vad-speech-segments/CMakeLists.txt
+            /examples/vad-speech-segments/speech.cpp
+            /examples/deprecation-warning/CMakeLists.txt
+            /examples/deprecation-warning/deprecation-warning.cpp
+      - name: Verify exact source and license metadata, no model or audio payloads
+        shell: bash
+        run: |
+          test "$(git -C whisper-src rev-parse HEAD)" = 2eeeba56e9edd762b4b38467bab96c2517163158
+          test "$(git -C whisper-src rev-parse 'HEAD^{tree}')" = bf7b7a4e4069deee36b64787b76dc21750f3c898
+          test "$(git hash-object whisper-src/CMakeLists.txt)" = 06577bf1181537c9171386c23026ce84b43ae5a1
+          test "$(git hash-object whisper-src/LICENSE)" = acb96ce78e0486e9dc7602cdcdd2f491c34f335a
+          test "$(git hash-object whisper-src/bindings/javascript/package-tmpl.json)" = d8ba2106acf8cc61be46af0833b1d9a5ca2cce93
+          test "$(git hash-object whisper-src/examples/CMakeLists.txt)" = b202ca00b77668b3d9d64be0cf1c6831bca05f83
+          test "$(git hash-object whisper-src/examples/vad-speech-segments/CMakeLists.txt)" = 857b88c9a59739bd5e88ad83a54712746b079d00
+          test "$(git hash-object whisper-src/examples/vad-speech-segments/speech.cpp)" = a22425c4b8cee71092d93b1cf4c19f8315efdea7
+          test "$(git hash-object whisper-src/examples/common-whisper.cpp)" = 6218a882eb5b1dab8711d0282ec54f060bad5a56
+          test "$(git hash-object whisper-src/examples/miniaudio.h)" = c74bebeb3c725c898e4e3502e917a017799b0dca
+          test "$(git hash-object whisper-src/examples/stb_vorbis.c)" = 3e5c2504c08f76b9d04e4adfbce80818631e835e
+          grep -Fxq 'MIT License' whisper-src/LICENSE
+          grep -Fq 'Choice of public domain or MIT-0' whisper-src/examples/miniaudio.h
+          grep -Fq 'public domain' whisper-src/examples/stb_vorbis.c
+          test -z "$(find whisper-src -path '*/.git' -prune -o -type f \( -size +5M -o -iname '*.wav' -o -iname '*.mp3' -o -iname '*.flac' -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.aiff' -o -iname '*.pcm' -o -iname '*.raw' -o -iname '*.gguf' -o -iname '*.safetensors' -o -iname '*.onnx' -o -iname '*.pt' -o -iname '*.pth' -o -iname '*.ckpt' -o -iname '*.tflite' -o -iname '*.bin' -o -iname '*.npz' -o -iname '*.npy' -o -iname '*.parquet' -o -iname '*.arrow' -o -iname '*.zip' -o -iname '*.tar' -o -iname '*.gz' -o -iname '*.7z' \) -print -quit)"
+          echo WHISPER_SOURCE_ONLY_LICENSE_AND_TEMPLATE_VERIFIED
+      - name: Compile exact VAD executable in disconnected network namespace (never run)
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/whisper-source-preflight"
+          mkdir -p "$work/home"
+          trap 'rm -rf "$work"' EXIT
+          host_netns="$(readlink /proc/self/ns/net)"
+          timeout 900 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$work/home" LC_ALL=C.UTF-8 CCACHE_DISABLE=1 \
+            HOST_NETNS="$host_netns" SOURCE="$GITHUB_WORKSPACE/whisper-src" BUILD="$work/build" \
+            bash -euo pipefail -c '
+              test "$(readlink /proc/self/ns/net)" != "$HOST_NETNS"
+              cmake -S "$SOURCE" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DGGML_CUDA=OFF -DGGML_NATIVE=OFF -DGGML_CCACHE=OFF -DWHISPER_CURL=OFF
+              cmake --build "$BUILD" --target whisper-vad-speech-segments --parallel 4
+              test -x "$BUILD/bin/whisper-vad-speech-segments"
+              readelf -h "$BUILD/bin/whisper-vad-speech-segments" | grep -F "Advanced Micro Devices X86-64"
+              echo WHISPER_VAD_SOURCE_BUILD_ONLY_OK
+            '
+
+  nano-diagnostic-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: project-src
+          persist-credentials: false
+          fetch-depth: 2
+          submodules: false
+          lfs: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/workflows/cohere-nano-source-only-preflight.yml
+            /scripts/cohere_nano_diagnostic.cpp
+      - name: Verify exact preflight-only project delta
+        shell: bash
+        run: |
+          test "$(git -C project-src rev-parse HEAD^)" = cbc4e91e35603aa1e60ed2e1a0e716d2bef0bc05
+          test "$(git -C project-src rev-parse 'HEAD^^{tree}')" = c8a57ddd8f8b872ec7ee86d910398703704d7732
+          test "$(git -C project-src diff --name-only HEAD^ HEAD)" = '.github/workflows/cohere-nano-source-only-preflight.yml'
+          test "$(git hash-object project-src/scripts/cohere_nano_diagnostic.cpp)" = 3cddb17090501ca3eb8e50eb82115ead50cd517f
+          test ! -e project-src/scripts/cohere_nano_pipeline_frozen_lock_public.json
+          test ! -e project-src/scripts/cohere_nano_pipeline_fetch.py
+          test ! -e project-src/scripts/cohere_nano_pipeline_eval.py
+      - name: Checkout exact MIT transcribe.cpp source closure
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: handy-computer/transcribe.cpp
+          ref: fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+          path: asr-source
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /CMakeLists.txt
+            /LICENSE
+            /THIRD-PARTY-LICENSES.md
+            /cmake/
+            /include/
+            /src/
+            /ggml/CMakeLists.txt
+            /ggml/LICENSE
+            /ggml/UPSTREAM
+            /ggml/cmake/
+            /ggml/include/
+            /ggml/src/
+            /ggml/ggml.pc.in
+      - name: Verify source, vendor rights and no model/audio payloads
+        shell: bash
+        run: |
+          test "$(git -C asr-source rev-parse HEAD)" = fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+          test "$(git -C asr-source rev-parse 'HEAD^{tree}')" = d828a874ac95e0ee1f8cfb1c506f5d68437b03c0
+          test "$(git hash-object asr-source/CMakeLists.txt)" = 6df4c028260dd05813004bcb864ff9d19a1677f4
+          test "$(git hash-object asr-source/THIRD-PARTY-LICENSES.md)" = aaa95fb6cbf46cb12c76ddfb62997992bce81a8f
+          test "$(git hash-object asr-source/LICENSE)" = 38c7ccc72641f304eda0c7f44e3452bb0473edf8
+          test "$(git hash-object asr-source/ggml/LICENSE)" = e7dca554bcb802f98408383a864404e3aa4eacca
+          test "$(git hash-object asr-source/src/third_party/miniz/LICENSE)" = b6ff45a30fb56f0bbd9e398f4997b2d491e25ad3
+          test "$(git hash-object asr-source/src/third_party/silero_vad/LICENSE)" = 0bf5e90cac691b999d4a35044f97167d7bbbf0b9
+          test "$(git hash-object asr-source/ggml/UPSTREAM)" = bb23c2af5e30162396a00d4619813cc5314d8e14
+          grep -Fx 'sha:  2ca32666e16586ff4e8008b8c92f2e534b8e4f51' asr-source/ggml/UPSTREAM
+          for f in LICENSE ggml/LICENSE src/third_party/miniz/LICENSE src/third_party/silero_vad/LICENSE; do
+            grep -q 'Permission is hereby granted' "asr-source/$f"
+          done
+          grep -Fq 'No model or Python source is vendored here.' asr-source/src/third_party/silero_vad/UPSTREAM
+          test -z "$(find asr-source -path '*/.git' -prune -o -type f \( -size +5M -o -iname '*.wav' -o -iname '*.mp3' -o -iname '*.flac' -o -iname '*.ogg' -o -iname '*.opus' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.aiff' -o -iname '*.pcm' -o -iname '*.raw' -o -iname '*.gguf' -o -iname '*.safetensors' -o -iname '*.onnx' -o -iname '*.pt' -o -iname '*.pth' -o -iname '*.ckpt' -o -iname '*.tflite' -o -iname '*.bin' -o -iname '*.npz' -o -iname '*.npy' -o -iname '*.parquet' -o -iname '*.arrow' -o -iname '*.zip' -o -iname '*.tar' -o -iname '*.gz' -o -iname '*.7z' \) -print -quit)"
+          echo TRANSCRIBE_SOURCE_ONLY_VENDOR_LICENSES_VERIFIED
+      - name: Compile exact Nano diagnostic executable in disconnected namespace (never run)
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -qw avx2 /proc/cpuinfo
+          work="$RUNNER_TEMP/transcribe-source-preflight"
+          mkdir -p "$work/home" "$work/src"
+          trap 'rm -rf "$work"' EXIT
+          # Identical wrapper and static CPU options from the frozen replay.
+          # CCACHE is explicitly disabled; neither executable is run.
+          cat > "$work/src/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.22)
+          project(cohere_diagnostic LANGUAGES C CXX)
+          set(TRANSCRIBE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_BUILD_REAL_MODEL_TESTS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_USE_SYSTEM_BLAS OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_USE_OPENMP OFF CACHE BOOL "" FORCE)
+          set(TRANSCRIBE_GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
+          foreach(v METAL VULKAN CUDA HIP)
+            set(TRANSCRIBE_${v} OFF CACHE BOOL "" FORCE)
+          endforeach()
+          foreach(v NATIVE CPU_ALL_VARIANTS CPU_KLEIDIAI OPENMP OPENMP_FETCH BLAS BACKEND_DL RPC OPENCL SYCL WEBGPU VIRTGPU MUSA CUDA HIP VULKAN METAL AVX512 AVX512_VBMI AVX512_VNNI AVX512_BF16 AMX_TILE AMX_INT8 AMX_BF16 CCACHE)
+            set(GGML_${v} OFF CACHE BOOL "" FORCE)
+          endforeach()
+          set(GGML_AVX2 ON CACHE BOOL "" FORCE)
+          add_subdirectory("${ASR_SOURCE}" upstream EXCLUDE_FROM_ALL)
+          target_include_directories(transcribe PUBLIC "${ASR_SOURCE}/include")
+          add_executable(cohere-diagnostic "${DRIVER}")
+          target_compile_features(cohere-diagnostic PRIVATE cxx_std_17)
+          target_link_libraries(cohere-diagnostic PRIVATE transcribe)
+          CMAKE
+          host_netns="$(readlink /proc/self/ns/net)"
+          timeout 1200 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
+            env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$work/home" LC_ALL=C.UTF-8 CCACHE_DISABLE=1 \
+            HOST_NETNS="$host_netns" WORK="$work" ASR_SOURCE="$GITHUB_WORKSPACE/asr-source" \
+            DRIVER="$GITHUB_WORKSPACE/project-src/scripts/cohere_nano_diagnostic.cpp" \
+            bash -euo pipefail -c '
+              test "$(readlink /proc/self/ns/net)" != "$HOST_NETNS"
+              cmake -S "$WORK/src" -B "$WORK/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DASR_SOURCE="$ASR_SOURCE" -DDRIVER="$DRIVER"
+              cmake --build "$WORK/build" --target cohere-diagnostic -j4
+              test -x "$WORK/build/cohere-diagnostic"
+              readelf -h "$WORK/build/cohere-diagnostic" | grep -F "Advanced Micro Devices X86-64"
+              echo COHERE_NANO_DIAGNOSTIC_SOURCE_BUILD_ONLY_OK
+            '
