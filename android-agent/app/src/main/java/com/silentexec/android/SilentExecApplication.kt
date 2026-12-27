@@ -9,6 +9,7 @@ class SilentExecApplication : Application() {
         PerformanceMetrics.markAppOnCreate()
         super.onCreate()
         CrashDiagnosticStore.installUncaughtExceptionHandler(this)
+        CrashDiagnosticStore.registerProcessVersion(this, BuildConfig.VERSION_CODE)
         CrashDiagnosticStore.recordEvent("APP", "SilentExecApplication started (v${BuildConfig.VERSION_NAME})")
     }
 }

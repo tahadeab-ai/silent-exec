@@ -5,6 +5,7 @@ import android.app.Application
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
+import android.os.Process
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -165,9 +166,19 @@ object CrashDiagnosticStore {
         }
     }
 
+    /** API 30+ only; once during our main process startup. No task, user, or model data. */
+    fun registerProcessVersion(context: Context, versionCode: Int) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || versionCode <= 0) return
+        runCatching {
+            if (Application.getProcessName() != context.packageName) return@runCatching
+            val manager = context.getSystemService(ActivityManager::class.java) ?: return@runCatching
+            manager.setProcessStateSummary(ProcessVersionSummary.encode(versionCode))
+        }
+    }
+
     // Only our main process and an allowlisted reason. Never read the framework trace,
     // description, process name or memory dump into a user-shareable report.
-    private data class PreviousExit(val summary: String, val timestampMs: Long)
+    private data class PreviousExit(val summary: String, val timestampMs: Long, val versionCode: Int?)
 
     private fun previousProcessExit(context: Context?): PreviousExit? {
         if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
@@ -175,9 +186,11 @@ object CrashDiagnosticStore {
             val manager = context.getSystemService(ActivityManager::class.java) ?: return@runCatching null
             if (Application.getProcessName() != context.packageName) return@runCatching null
             val exit = manager.getHistoricalProcessExitReasons(context.packageName, 0, 8)
-                .filter { it.processName == context.packageName && it.timestamp > 0 }
+                .filter { it.processName == context.packageName && it.timestamp > 0 &&
+                    it.packageUid == Process.myUid() && it.realUid == Process.myUid() }
                 .maxByOrNull { it.timestamp } ?: return@runCatching null
-            PreviousExit(formatPreviousProcessExit(exit.reason, exit.status, exit.timestamp), exit.timestamp)
+            val version = runCatching { ProcessVersionSummary.decode(exit.processStateSummary) }.getOrNull()
+            PreviousExit(formatPreviousProcessExit(exit.reason, exit.status, exit.timestamp), exit.timestamp, version)
         }.getOrNull()
     }
 
@@ -217,7 +230,10 @@ object CrashDiagnosticStore {
             appendLine("Active Model: ${if (activeModel.isBlank()) snapshotActiveModel else modelState(activeModel)}")
             appendLine("Last Agent Step: $snapshotLastStep")
             val previousExit = previousProcessExit(context)
-            previousExit?.let { appendLine("Previous Android process exit: ${it.summary}") }
+            previousExit?.let {
+                appendLine("Previous Android process exit: ${it.summary}")
+                it.versionCode?.let { version -> appendLine("Previous Android process versionCode: $version") }
+            }
             AgentPhaseJournal.describe(context, previousExit?.timestampMs)?.let {
                 appendLine("Last durable Agent phase: $it")
             }
