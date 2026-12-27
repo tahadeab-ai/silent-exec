@@ -56,9 +56,12 @@ class NativeGenerationFailureContractTest {
             nativeReject >= 0 && agent.indexOf("throw IllegalStateException(rawOutput)", nativeReject) > nativeReject)
         val parsedAgent = kotlin.substringAfter("override fun inferActionCommand(")
             .substringBefore("fun inferPlanOrActionJson(")
+        val firstReject = parsedAgent.indexOf("failOnNativeActionError(rawOutput)")
+        val retrySelect = parsedAgent.indexOf("PromptFormatter.selectAgentNonThinkingRetryPrompt(")
+        val retryReject = parsedAgent.indexOf("failOnNativeActionError(rawOutput)", firstReject + 1)
+        val firstParse = parsedAgent.indexOf("PromptFormatter.parsePlanOrSingleAction(rawOutput)")
         assertTrue("Parsed agent must reject native error before attempting repair or parse",
-            parsedAgent.indexOf("failOnNativeActionError(rawOutput)") in 1 until
-                parsedAgent.indexOf("PromptFormatter.needsNonThinkingRetry(rawOutput)"))
+            firstReject >= 0 && retrySelect > firstReject && retryReject > retrySelect && firstParse > retryReject)
         assertTrue("Fallback must also reject native error before parse",
             parsedAgent.indexOf("failOnNativeActionError(fallbackOutput)") in 1 until
                 parsedAgent.indexOf("PromptFormatter.parsePlanOrSingleAction(fallbackOutput)"))
