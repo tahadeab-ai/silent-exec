@@ -244,6 +244,11 @@ class OnDeviceLlamaEngine(
     external fun nativeGetLastError(): String
     external fun nativeIsLoaded(): Boolean
     external fun nativeCancelGeneration()
+    // Debug JNI exports only; called exclusively by the opt-in native instrumentation fixture.
+    external fun nativeVerifyAbortStateForTest(): Boolean
+    external fun nativeArmPrefillAbortProbeForTest(): Boolean
+    external fun nativePrefillAbortProbeStateForTest(): Int
+    external fun nativeResetPrefillAbortProbeForTest(): Boolean
     private external fun nativeGetCancellationEpoch(): Long
     external fun nativeUnload()
     private external fun nativeGenerateJsonAtEpoch(

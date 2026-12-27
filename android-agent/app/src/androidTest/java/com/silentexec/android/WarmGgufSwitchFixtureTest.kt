@@ -62,6 +62,8 @@ class WarmGgufSwitchFixtureTest {
         }
 
         try {
+            assertTrue("Native abort epoch state contract", runtime.nativeVerifyAbortStateForTest())
+            evidence("native_abort_epoch_state_contract")
             prepare(a).getOrThrow()
             assertTrue(runtime.isLoadedFor(a) && runtime.nativeGetModelTrainCtx() > 0)
             evidence("native_a_loaded")
@@ -165,6 +167,7 @@ class WarmGgufSwitchFixtureTest {
             rejects(a, firstGeneration)
             evidence("replaced_model_generation_rejected")
             verifyCancellationBeforeNativeEntry(runtime, ::evidence)
+            verifyCancellationInsideNativePrefill(runtime, b, ::evidence)
         } finally {
             runtime.unload()
         }
@@ -294,6 +297,76 @@ class WarmGgufSwitchFixtureTest {
             worker.shutdown()
             assertTrue(worker.awaitTermination(20, TimeUnit.SECONDS))
         }
+    }
+
+
+    /**
+     * The debug probe is armed only here. Its entry is reported by llama.cpp's
+     * actual CPU callback during synchronous prefill, not a pre-JNI latch.
+     * Require native decode status 2 (aborted), then a fresh generation.
+     */
+    private fun verifyCancellationInsideNativePrefill(
+        runtime: OnDeviceLlamaEngine,
+        model: File,
+        evidence: (String) -> Unit
+    ) {
+        val probeEntered = 2
+        val probeDecodeAborted = 4
+        val worker = Executors.newSingleThreadExecutor()
+        val trace = mutableListOf<AgentTraceEvent>()
+        val agent = AgentOrchestrator(
+            settings = AppSettings().apply {
+                inferenceSource = InferenceSource.OFFLINE
+                executionMode = ExecutionMode.DRY_RUN
+            },
+            observer = ScreenObserver { ScreenObservation("isolated.fixture", emptyList()) },
+            verifiedPerformer = { _, _ -> error("Cancelled prefill must never perform an action") },
+            runtimeEngine = LlamaCppRuntime(runtime),
+            maxSteps = 1,
+            settleDelayMs = 0L
+        )
+        val generation = runtime.nativeGetLoadedModelGeneration(model.absolutePath)
+        val context = runtime.nativeGetActiveCtx()
+        assertTrue(generation > 0L && context in 1..4096)
+        try {
+            assertTrue("Arm native prefill abort probe", runtime.nativeArmPrefillAbortProbeForTest())
+            val done = worker.submit {
+                agent.run("Inspect the isolated fixture and report its distinct prefill result") { trace.add(it) }
+            }
+            val deadline = android.os.SystemClock.uptimeMillis() + 12_000L
+            while (runtime.nativePrefillAbortProbeStateForTest() != probeEntered &&
+                !done.isDone && android.os.SystemClock.uptimeMillis() < deadline) {
+                android.os.SystemClock.sleep(20L)
+            }
+            assertEquals("CPU callback must be inside native prefill", probeEntered,
+                runtime.nativePrefillAbortProbeStateForTest())
+            assertFalse("The actual synchronous inference worker still owns the request", done.isDone)
+            evidence("native_prefill_abort_callback_entered")
+            val stopStart = android.os.SystemClock.elapsedRealtime()
+            agent.cancel()
+            done.get(20, TimeUnit.SECONDS)
+            evidence("native_prefill_abort_drain_ms=${android.os.SystemClock.elapsedRealtime() - stopStart}")
+            assertEquals("Pinned llama_decode must return aborted status 2",
+                probeDecodeAborted, runtime.nativePrefillAbortProbeStateForTest())
+            assertTrue(trace.lastOrNull() is AgentTraceEvent.Cancelled)
+            assertTrue(trace.none { it is AgentTraceEvent.Failed || it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+            assertEquals(generation, runtime.nativeGetLoadedModelGeneration(model.absolutePath))
+            assertEquals(context, runtime.nativeGetActiveCtx())
+            assertTrue(runtime.isLoadedFor(model))
+            evidence("native_prefill_abort_callback_verified")
+        } finally {
+            agent.cancel()
+            worker.shutdown()
+            assertTrue("Actual native inference must drain", worker.awaitTermination(25, TimeUnit.SECONDS))
+            assertTrue("Clear debug probe only after drain", runtime.nativeResetPrefillAbortProbeForTest())
+        }
+        val expected = """{"action":"done","msg":"fresh after aborted prefill"}"""
+        val grammar = "root ::= \"" + expected.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        val fresh = String(runtime.nativeGenerateJson("Synthetic post-abort fixture", grammar, 96), Charsets.UTF_8)
+        assertTrue("Fresh native generation must succeed with clean KV after prefill abort", fresh == expected)
+        assertEquals(generation, runtime.nativeGetLoadedModelGeneration(model.absolutePath))
+        assertEquals(context, runtime.nativeGetActiveCtx())
+        evidence("fresh_generation_after_native_prefill_abort_succeeded")
     }
 
     private fun verifyLateNativePreparation(runtime: OnDeviceLlamaEngine, a: File, b: File) = runBlocking {
