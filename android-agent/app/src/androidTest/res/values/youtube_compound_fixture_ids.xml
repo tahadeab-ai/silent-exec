@@ -1,0 +1,14 @@
+<resources>
+    <item name="yt_fixture_search" type="id"/>
+    <item name="yt_fixture_query" type="id"/>
+    <item name="yt_fixture_submit" type="id"/>
+    <item name="yt_fixture_results" type="id"/>
+    <item name="yt_fixture_top" type="id"/>
+    <item name="yt_fixture_video" type="id"/>
+    <item name="yt_fixture_ad" type="id"/>
+    <item name="yt_fixture_unknown" type="id"/>
+    <item name="yt_fixture_player" type="id"/>
+    <item name="yt_fixture_title" type="id"/>
+    <item name="yt_fixture_home" type="id"/>
+    <item name="yt_fixture_player_ad" type="id"/>
+</resources>
