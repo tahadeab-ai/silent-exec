@@ -195,6 +195,61 @@ class AgentUiState {
         sessionPlanSteps[newSessionId]?.let { planSteps.addAll(it) }
     }
 
+    /** Main-thread only. Runtime trace callbacks belong to the session that admitted the run. */
+    internal fun ownsRunTrace(originSessionId: String): Boolean =
+        isRunning && runningSessionId == originSessionId
+
+    internal fun appendRunTrace(originSessionId: String, item: TraceItem) {
+        mutateRunTraces(originSessionId) { add(item) }
+    }
+
+    internal fun resolveRunConfirmation(originSessionId: String, id: String, approved: Boolean) {
+        mutateRunTraces(originSessionId) {
+            val index = indexOfFirst { it.id == id }
+            val item = getOrNull(index) as? TraceItem.Confirmation
+            if (item != null && !item.resolved) this[index] = item.copy(resolved = true, approved = approved)
+        }
+    }
+
+    /** Terminal events cannot leave an actionable confirmation on a retired run. */
+    internal fun dismissRunConfirmations(originSessionId: String) {
+        mutateRunTraces(originSessionId) {
+            for (index in indices) {
+                val item = this[index]
+                if (item is TraceItem.Confirmation && !item.resolved) {
+                    this[index] = item.copy(resolved = true, approved = false)
+                }
+            }
+        }
+    }
+
+    private fun mutateRunTraces(originSessionId: String, update: MutableList<TraceItem>.() -> Unit) {
+        if (!ownsRunTrace(originSessionId)) return
+        if (activeSessionId == originSessionId) {
+            traceItems.update()
+        } else {
+            // Switch stores the visible origin's snapshot before showing another
+            // conversation. Update only that saved origin, not the visible list.
+            val traces = sessionTraces[originSessionId].orEmpty().toMutableList()
+            traces.update()
+            sessionTraces[originSessionId] = traces.toList()
+        }
+    }
+
+    internal fun updateRunPlan(originSessionId: String, update: MutableList<PlanStep>.() -> Unit) {
+        if (!ownsRunTrace(originSessionId)) return
+        if (activeSessionId == originSessionId) {
+            planSteps.update()
+        } else {
+            val plan = sessionPlanSteps[originSessionId].orEmpty().toMutableList()
+            plan.update()
+            sessionPlanSteps[originSessionId] = plan.toList()
+        }
+    }
+
+    internal fun canDeleteTraceSession(sessionId: String): Boolean =
+        !ownsRunTrace(sessionId)
+
     fun clearSession(sessionId: String) {
         sessionTraces.remove(sessionId)
         sessionPlanSteps.remove(sessionId)

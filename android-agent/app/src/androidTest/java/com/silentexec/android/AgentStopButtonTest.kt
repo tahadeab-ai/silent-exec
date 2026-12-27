@@ -86,6 +86,10 @@ class AgentStopButtonTest {
                 vm.uiState.traceItems.clear()
                 vm.uiState.traceItems.add(TraceItem.UserGoal(text = "Isolated cancellation fixture"))
                 vm.activeEngine = agent
+                // This isolated fixture bypasses runAgentGoal; establish the
+                // same immutable origin ownership as a normal admitted run.
+                assertEquals(vm.chatState.activeSessionId, vm.uiState.activeSessionId)
+                vm.uiState.runningSessionId = vm.chatState.activeSessionId
                 vm.uiState.isRunning = true
             }
             val run = worker.submit { agent.run("Run the isolated fixture") { events.add(it) } }

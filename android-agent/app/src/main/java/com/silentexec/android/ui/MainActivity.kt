@@ -1030,12 +1030,13 @@ class MainActivity : AppCompatActivity() {
             return false
         }
 
+        val originSessionId = chatState.activeSessionId
         uiState.composerText = ""
         uiState.currentPhase = AgentPhase.PREPARING
         uiState.isRunning = true
-        uiState.runningSessionId = chatState.activeSessionId
-        uiState.planSteps.clear()
-        uiState.traceItems.add(TraceItem.UserGoal(text = clean))
+        uiState.runningSessionId = originSessionId
+        uiState.updateRunPlan(originSessionId) { clear() }
+        uiState.appendRunTrace(originSessionId, TraceItem.UserGoal(text = clean))
 
         val currentRuntime = if (usesDeterministic) null else activeRuntimeEngine()
         var phaseRecorder: AgentPhaseJournal.Recorder? = null
@@ -1081,7 +1082,7 @@ class MainActivity : AppCompatActivity() {
             phaseObserver = { phase ->
                 phaseRecorder?.mark(phase)
                 postOwned {
-                    if (activeEngine === engine && uiState.isRunning) uiState.currentPhase = phase
+                    if (activeEngine === engine && uiState.ownsRunTrace(originSessionId)) uiState.currentPhase = phase
                 }
             },
             youtubeSearchIntent = if (youtubeSearch) executor::dispatchExactYouTubeSearch else null
@@ -1108,7 +1109,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         "The local model could not be loaded. Choose a compatible model in Models."
                     }
-                    handleAgentEvent(engine, AgentTraceEvent.Failed(message))
+                    handleAgentEvent(engine, originSessionId, AgentTraceEvent.Failed(message))
                 }
             }
             try {
@@ -1130,7 +1131,7 @@ class MainActivity : AppCompatActivity() {
                     run = {
                         agentStarted = true
                         engine.run(clean) { event ->
-                            postOwned { handleAgentEvent(engine, event) }
+                            postOwned { handleAgentEvent(engine, originSessionId, event) }
                         }
                     }
                 )
@@ -1142,7 +1143,7 @@ class MainActivity : AppCompatActivity() {
                 // not uncaught exceptions on lifecycleScope's IO dispatcher.
                 CrashDiagnosticStore.recordEvent("AGENT_WORKER", failure.javaClass.simpleName)
                 postOwned {
-                    handleAgentEvent(engine, AgentTraceEvent.Failed(
+                    handleAgentEvent(engine, originSessionId, AgentTraceEvent.Failed(
                         if (uiState.isArabic) "توقّف تنفيذ الوكيل بسبب خطأ. راجع آخر إجراء قبل المحاولة مرة أخرى."
                         else "Agent execution was interrupted by an error. Review the last action before trying again."
                     ))
@@ -1192,10 +1193,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleAgentEvent(
         engine: AgentOrchestrator,
+        originSessionId: String,
         event: AgentTraceEvent
     ) {
         // Callbacks queued before Stop must not reopen prompts or finish a later run.
-        if (activeEngine !== engine) return
+        // The admitted engine keeps its originating conversation across UI navigation.
+        if (activeEngine !== engine || !uiState.ownsRunTrace(originSessionId)) return
         when (event) {
             is AgentTraceEvent.Started -> {
                 overlayController.updateStatus(
@@ -1204,7 +1207,7 @@ class MainActivity : AppCompatActivity() {
             }
             is AgentTraceEvent.Observed -> {
                 CrashDiagnosticStore.updateRuntimeSnapshot(lastStep = "Step ${event.step}: Observation complete (${event.elementCount} nodes)")
-                uiState.traceItems.add(
+                uiState.appendRunTrace(originSessionId,
                     TraceItem.Observation(
                         step = event.step,
                         packageName = event.packageName,
@@ -1226,7 +1229,7 @@ class MainActivity : AppCompatActivity() {
             is AgentTraceEvent.Reasoned -> {
                 stopThinkingTicker()
                 CrashDiagnosticStore.updateRuntimeSnapshot(lastStep = "Step ${event.step}: ${event.command.action.wireName}")
-                uiState.traceItems.add(
+                uiState.appendRunTrace(originSessionId,
                     TraceItem.Reasoning(
                         step = event.step,
                         thought = event.thought,
@@ -1247,12 +1250,10 @@ class MainActivity : AppCompatActivity() {
                 val resolvedOnce = java.util.concurrent.atomic.AtomicBoolean(false)
                 lateinit var confirmItem: TraceItem.Confirmation
                 val resolveDecision: (Boolean) -> Unit = { approved ->
-                    if (activeEngine === engine && resolvedOnce.compareAndSet(false, true)) {
+                    if (activeEngine === engine && uiState.ownsRunTrace(originSessionId) &&
+                        resolvedOnce.compareAndSet(false, true)) {
                         uiState.activeTakeOverPrompt = null
-                        val idx = uiState.traceItems.indexOfFirst { it.id == confirmItem.id }
-                        if (idx >= 0) {
-                            uiState.traceItems[idx] = confirmItem.copy(resolved = true, approved = approved)
-                        }
+                        uiState.resolveRunConfirmation(originSessionId, confirmItem.id, approved)
                         overlayController.hideConfirmation()
                         FloatingBubbleService.hideConfirmation()
                         event.respond(approved)
@@ -1264,14 +1265,14 @@ class MainActivity : AppCompatActivity() {
                     reason = event.reason,
                     onRespond = resolveDecision
                 )
-                uiState.traceItems.add(confirmItem)
+                uiState.appendRunTrace(originSessionId, confirmItem)
                 uiState.activeTakeOverPrompt = TakeOverPromptState(
                     step = event.step,
                     title = if (uiState.isArabic) "تأكيد أو تولي التحكم" else "Approve or Take Over",
                     reason = "${event.command.action.wireName}: ${event.command.target ?: event.reason}",
                     onApprove = { resolveDecision(true) },
                     onTakeOver = {
-                        if (activeEngine === engine) {
+                        if (activeEngine === engine && uiState.ownsRunTrace(originSessionId)) {
                             resolveDecision(false)
                             stopAgent()
                         }
@@ -1285,83 +1286,82 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             is AgentTraceEvent.Acted -> {
-                uiState.traceItems.add(
+                uiState.appendRunTrace(originSessionId,
                     TraceItem.ActionResult(
                         step = event.step,
                         success = event.result.success,
                         message = event.result.message
                     )
                 )
-                if (event.step == 0 && event.result.success && uiState.planSteps.isNotEmpty()) {
-                    uiState.planSteps[0] = uiState.planSteps[0].copy(status = com.silentexec.android.exec.PlanStepStatus.DONE)
-                    if (uiState.planSteps.size > 1 && uiState.planSteps[1].status == com.silentexec.android.exec.PlanStepStatus.PENDING) {
-                        uiState.planSteps[1] = uiState.planSteps[1].copy(status = com.silentexec.android.exec.PlanStepStatus.IN_PROGRESS)
+                if (event.step == 0 && event.result.success) {
+                    uiState.updateRunPlan(originSessionId) {
+                        if (isNotEmpty()) {
+                            this[0] = this[0].copy(status = com.silentexec.android.exec.PlanStepStatus.DONE)
+                            if (size > 1 && this[1].status == com.silentexec.android.exec.PlanStepStatus.PENDING) {
+                                this[1] = this[1].copy(status = com.silentexec.android.exec.PlanStepStatus.IN_PROGRESS)
+                            }
+                        }
                     }
                 }
             }
             is AgentTraceEvent.PlanStepUpdated -> {
-                for (i in uiState.planSteps.indices) {
-                    val newStatus = when {
-                        i < event.completedCount -> com.silentexec.android.exec.PlanStepStatus.DONE
-                        i == event.completedCount -> com.silentexec.android.exec.PlanStepStatus.IN_PROGRESS
-                        else -> com.silentexec.android.exec.PlanStepStatus.PENDING
-                    }
-                    if (uiState.planSteps[i].status != newStatus) {
-                        uiState.planSteps[i] = uiState.planSteps[i].copy(status = newStatus)
+                uiState.updateRunPlan(originSessionId) {
+                    for (i in indices) {
+                        val newStatus = when {
+                            i < event.completedCount -> com.silentexec.android.exec.PlanStepStatus.DONE
+                            i == event.completedCount -> com.silentexec.android.exec.PlanStepStatus.IN_PROGRESS
+                            else -> com.silentexec.android.exec.PlanStepStatus.PENDING
+                        }
+                        if (this[i].status != newStatus) this[i] = this[i].copy(status = newStatus)
                     }
                 }
             }
             is AgentTraceEvent.Finished -> {
-                activeEngine = null
-                stopThinkingTicker()
-                activeAgentJob = null
-                reloadInterruptedTask()
-                uiState.activeTakeOverPrompt = null
-                uiState.isRunning = false
-                uiState.currentPhase = null
-                uiState.runningSessionId = null
-                overlayController.updateStatus(event.source.displayLabel(uiState.isArabic))
-                overlayController.hide()
-                uiState.traceItems.add(
+                uiState.appendRunTrace(originSessionId,
                     TraceItem.Summary(text = event.summary, stepsTaken = event.stepsTaken, source = event.source)
                 )
+                finishAgentRun(originSessionId)
+                overlayController.updateStatus(event.source.displayLabel(uiState.isArabic))
+                overlayController.hide()
             }
             is AgentTraceEvent.Failed -> {
-                activeEngine = null
-                stopThinkingTicker()
-                activeAgentJob = null
-                reloadInterruptedTask()
-                uiState.activeTakeOverPrompt = null
-                uiState.isRunning = false
-                uiState.currentPhase = null
-                uiState.runningSessionId = null
                 CrashDiagnosticStore.recordEvent("AGENT_ERR", "Agent task failed")
-                overlayController.updateStatus(if (uiState.isArabic) "تعذّر إكمال المهمة" else "Agent task failed")
-                overlayController.hide()
                 val details = CrashDiagnosticStore.getEvents().takeLast(5).joinToString("\n") { it.formatLine() }
-                uiState.traceItems.add(
+                uiState.appendRunTrace(originSessionId,
                     TraceItem.Error(
                         message = event.message,
                         technicalDetails = details,
                         step = event.step
                     )
                 )
+                finishAgentRun(originSessionId)
+                overlayController.updateStatus(if (uiState.isArabic) "تعذّر إكمال المهمة" else "Agent task failed")
+                overlayController.hide()
             }
             AgentTraceEvent.Cancelled -> {
-                activeEngine = null
-                stopThinkingTicker()
-                activeAgentJob = null
-                reloadInterruptedTask()
-                uiState.activeTakeOverPrompt = null
-                uiState.isRunning = false
-                uiState.currentPhase = null
-                uiState.runningSessionId = null
-                overlayController.hide()
-                uiState.traceItems.add(
+                uiState.appendRunTrace(originSessionId,
                     TraceItem.Error(message = if (uiState.isArabic) "تم إيقاف المهمة" else "Task cancelled")
                 )
+                finishAgentRun(originSessionId)
+                overlayController.hide()
             }
         }
+    }
+
+    // Clear the exact live engine before late callbacks; route the terminal
+    // trace and close any confirmation while its origin is still owned.
+    private fun finishAgentRun(originSessionId: String) {
+        activeEngine = null
+        stopThinkingTicker()
+        activeAgentJob = null
+        reloadInterruptedTask()
+        uiState.dismissRunConfirmations(originSessionId)
+        uiState.activeTakeOverPrompt = null
+        uiState.isRunning = false
+        uiState.currentPhase = null
+        uiState.runningSessionId = null
+        overlayController.hideConfirmation()
+        FloatingBubbleService.hideConfirmation()
     }
 
     fun cancelAgentLoop() {
@@ -1380,6 +1380,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopAgent(reason: String? = null) {
         if (!sessionVm.hasRuntimeAdmission()) return
         val engine = activeEngine ?: return
+        val originSessionId = uiState.runningSessionId
         activeEngine = null
         // cancel() fences off subsequent checkpoint writes before taking the snapshot.
         engine.cancel()
@@ -1393,22 +1394,17 @@ class MainActivity : AppCompatActivity() {
         reloadInterruptedTask()
         llamaEngine.cancel()
         stopThinkingTicker()
+        originSessionId?.let {
+            uiState.dismissRunConfirmations(it)
+            uiState.appendRunTrace(it, TraceItem.Error(message = stopNotice + handoffWarning))
+        }
         uiState.activeTakeOverPrompt = null
         uiState.isRunning = false
         uiState.currentPhase = null
         uiState.runningSessionId = null
-        for (index in uiState.traceItems.indices) {
-            val item = uiState.traceItems[index]
-            if (item is TraceItem.Confirmation && !item.resolved) {
-                uiState.traceItems[index] = item.copy(resolved = true, approved = false)
-            }
-        }
         overlayController.hideConfirmation()
         FloatingBubbleService.hideConfirmation()
         overlayController.hide()
-        uiState.traceItems.add(
-            TraceItem.Error(message = stopNotice + handoffWarning)
-        )
     }
 
     private fun onVoiceButtonClicked() {
@@ -2194,6 +2190,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun deleteChatSession(sessionId: String) {
         if (!requireChatHistory()) return
+        // An active run must keep an origin to receive its final trace. Other
+        // conversations can still be deleted normally, including the visible one.
+        if (!uiState.canDeleteTraceSession(sessionId)) {
+            Toast.makeText(this, if (uiState.isArabic) "أوقف مهمة الوكيل قبل حذف محادثتها."
+                else "Stop the agent task before deleting its conversation.", Toast.LENGTH_SHORT).show()
+            return
+        }
         uiState.clearSession(sessionId)
         if (chatState.activeSessionId == sessionId) {
             stopChatStreaming()
