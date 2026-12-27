@@ -1,5 +1,7 @@
 name: Android v6.8.3 RC1 public verification
-on: workflow_dispatch
+on:
+  push:
+    branches: [test/android-v683-public-readonly-audit]
 permissions:
   contents: read
 jobs:
