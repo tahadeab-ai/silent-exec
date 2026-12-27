@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Android CI](https://github.com/tahadeab-ai/silent-exec/actions/workflows/android-ci.yml/badge.svg?branch=main)](https://github.com/tahadeab-ai/silent-exec/actions/workflows/android-ci.yml)
 [![Repository CI](https://github.com/tahadeab-ai/silent-exec/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/tahadeab-ai/silent-exec/actions/workflows/ci.yml)
-[![Android release candidate v6.8.3 RC1](https://img.shields.io/badge/Android-v6.8.3--rc1-6D5BD0?style=flat-square&logo=android)](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.8.3-android-rc1)
+[![Android release candidate v6.8.4 RC1](https://img.shields.io/badge/Android-v6.8.4--rc1-6D5BD0?style=flat-square&logo=android)](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.8.4-android-rc1)
 [![PC Release (Frozen)](https://img.shields.io/badge/PC_Release_%28Frozen%29-v5.0.0-475569.svg?style=flat-square)](https://github.com/tahadeab-ai/silent-exec/releases/tag/v5.0.0)
 
 [![Kotlin](https://img.shields.io/badge/Language-Kotlin-7F52FF?style=flat-square&logo=kotlin)](https://kotlinlang.org/)
@@ -28,7 +28,7 @@ SilentExec is a bilingual Android AI assistant for chat, supported documents, an
 
 ## Android screenshots
 
-Historical **SilentExec Android v6.8.3 (versionCode 37)** compact interface, captured from the merged v6.8.3 application source on an offline Android 15 (API 35), x86_64 GitHub Actions debug emulator at 480 × 800. The 78 unmodified captures include Arabic/English, light/dark, keyboard and 200% font cases, and all three navigation tabs. Fifteen representative views are shown below. These captures show the debug emulator build, not the separately published signed APK.
+Historical **SilentExec Android v6.8.3 (versionCode 37)** compact interface, captured from the merged v6.8.3 application source on an offline Android 15 (API 35), x86_64 GitHub Actions debug emulator at 480 × 800. The 78 unmodified captures include Arabic/English, light/dark, keyboard and 200% font cases, and all three navigation tabs. Fifteen representative views are shown below. These captures show the historical v6.8.3 debug emulator build, not the signed v6.8.4 RC1 APK.
 
 | Home · English / light | Chat · Arabic / dark | History · English / dark |
 | :---: | :---: | :---: |
@@ -78,9 +78,9 @@ Historical galleries: [v6.8.2 (36), 30 images](android-agent/docs/screenshots/v6
 Download the signed `arm64-v8a` APK and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/tahadeab-ai/silent-exec/releases):
 
 - **Latest stable:** [`v6.7.0-android`](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.7.0-android) — `silent-exec-android-arm64.apk` (`SHA-256: fed55aef369e14d510812c4ccf357a73f3d18644b4f88b31a9f089744662fb1a`)
-- **Pre-release candidate:** [`v6.8.3-android-rc1`](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.8.3-android-rc1) — `silent-exec-android-arm64.apk` and its [release-specific SHA256SUMS.txt](https://github.com/tahadeab-ai/silent-exec/releases/download/v6.8.3-android-rc1/SHA256SUMS.txt).
+- **Pre-release candidate:** [`v6.8.4-android-rc1`](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.8.4-android-rc1) — [signed ARM64 APK](https://github.com/tahadeab-ai/silent-exec/releases/download/v6.8.4-android-rc1/silent-exec-android-arm64.apk) and its [release-specific SHA256SUMS.txt](https://github.com/tahadeab-ai/silent-exec/releases/download/v6.8.4-android-rc1/SHA256SUMS.txt) (`SHA-256: 0fbd712fc5a3309ecaef1b5ff6bff6ab865a9f8c7dc9bfb63408890a294a636c`).
 
-The signed v6.8.3 RC1 (versionCode 37) was built from [release source `18e3478`](https://github.com/tahadeab-ai/silent-exec/commit/18e3478a0f8e41cc58e1f7d0240c707e64534700) for manual device testing. Later changes on `main` are not included merely because they share the same source version. The stable Android release remains v6.7.0-android; the in-app stable update channel does not advertise the prerelease. Verify the SHA-256 checksum from the same release before installing. Install over the existing signed app without uninstalling or clearing data; stop if Android rejects the update.
+The signed v6.8.4 RC1 (versionCode 38) was built from [release source `c4c3821`](https://github.com/tahadeab-ai/silent-exec/commit/c4c38218401eb0e22f4c54cdab14d5c8600fdfb0) for manual device testing. [Independent verification](https://github.com/tahadeab-ai/silent-exec/actions/runs/52154082637) matched the published APK, signer, version, checksums and release metadata; it did not install the APK on a physical phone. Later changes on `main` are not included merely because they share the same source version. The stable Android release remains v6.7.0-android; the in-app stable update channel does not advertise the prerelease. Verify the SHA-256 checksum from the same release before installing. Install over the existing signed app without uninstalling or clearing data; stop if Android rejects the update.
 
 ```bash
 # Linux / macOS
