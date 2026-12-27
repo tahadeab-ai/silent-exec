@@ -5,6 +5,12 @@ import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.explicitAppLaunchReviewCheckpoint
 import com.silentexec.android.core.EXPLICIT_APP_LAUNCH_REVIEW_GOAL
+import com.silentexec.android.core.ActionCommand
+import com.silentexec.android.nlp.InferenceEngine
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -40,6 +46,121 @@ class ExplicitLaunchCoreAdmissionTest {
                     else if (retireSucceeds) ExplicitLaunchCheckpointSettlement.RETIRED
                     else ExplicitLaunchCheckpointSettlement.CLEANUP_UNCERTAIN, result)
             }
+    }
+
+    @Test fun verifiedRetirementWinsStopBeforeQueuedFinishIsConsumed() {
+        val lock = Any()
+        val fence = ExplicitLaunchTerminalFence(lock)
+        val exact = AgentTraceEvent.Finished("Selected app is visible.", 1, AgentCompletionSource.APP_VISIBLE)
+        val committedBeforePublication = CountDownLatch(1)
+        val allowPublication = CountDownLatch(1)
+        var cancelled = false
+        var pending = true
+        val worker = FutureTask<AgentTraceEvent.Finished?> {
+            val event = synchronized(lock) {
+                val settlement = settleExplicitLaunchCheckpoint(true, cancelled, ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE) {
+                    assertTrue(pending)
+                    pending = false
+                    true
+                }
+                assertEquals(ExplicitLaunchCheckpointSettlement.RETIRED, settlement)
+                fence.recordVerifiedUnderLock(true, cancelled, ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE, settlement, exact)
+            }
+            // Model the real worker's gap between durable settlement and
+            // the queued UI callback, without sleeps or invented Android UI.
+            committedBeforePublication.countDown()
+            check(allowPublication.await(5, TimeUnit.SECONDS))
+            event
+        }
+        Thread(worker, "explicit-terminal-fixture").apply { isDaemon = true; start() }
+        try {
+            assertTrue(committedBeforePublication.await(5, TimeUnit.SECONDS))
+            val stopResult = synchronized(lock) {
+                assertFalse(pending)
+                fence.readUnderLock().also { if (it == null) cancelled = true }
+            }
+            assertSame(exact, stopResult)
+            assertFalse(cancelled)
+        } finally {
+            allowPublication.countDown()
+        }
+        assertSame(exact, worker.get(5, TimeUnit.SECONDS))
+    }
+
+    @Test fun stopWinningBeforeSettlementKeepsReviewOnlyCheckpointAndNeverCommitsSuccess() {
+        val lock = Any()
+        val fence = ExplicitLaunchTerminalFence(lock)
+        val finish = AgentTraceEvent.Finished("Selected app is visible.", 1, AgentCompletionSource.APP_VISIBLE)
+        var cancelled = false
+        var pending = true
+        synchronized(lock) {
+            assertNull(fence.readUnderLock())
+            cancelled = true
+        }
+        synchronized(lock) {
+            val settlement = settleExplicitLaunchCheckpoint(true, cancelled, ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE) {
+                pending = false
+                true
+            }
+            assertEquals(ExplicitLaunchCheckpointSettlement.REVIEW_ONLY, settlement)
+            assertNull(fence.recordVerifiedUnderLock(true, cancelled, ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE, settlement, finish))
+            assertNull(fence.readUnderLock())
+            assertTrue(pending)
+        }
+    }
+
+    @Test fun terminalFenceCommitsOnlyAcknowledgedVerifiedAcceptedUncancelledOutcome() {
+        val event = AgentTraceEvent.Finished("Selected app is visible.", 1, AgentCompletionSource.APP_VISIBLE)
+        for (admitted in listOf(false, true)) for (cancelled in listOf(false, true))
+            for (outcome in ExplicitAppLaunchDispatch.Outcome.entries) for (retired in listOf(false, true)) {
+                val lock = Any()
+                val fence = ExplicitLaunchTerminalFence(lock)
+                synchronized(lock) {
+                    val settlement = settleExplicitLaunchCheckpoint(admitted, cancelled, outcome) { retired }
+                    val expected = admitted && !cancelled && retired &&
+                        outcome == ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE
+                    val result = fence.recordVerifiedUnderLock(admitted, cancelled, outcome, settlement, event)
+                    if (expected) {
+                        assertSame(event, result)
+                        assertSame(event, fence.readUnderLock())
+                    } else {
+                        assertNull(result)
+                        assertNull(fence.readUnderLock())
+                    }
+                }
+            }
+    }
+
+    @Test fun genericMarkThenCancelRetainsExistingCancellationAndInferenceFence() {
+        class FakeInference : InferenceEngine {
+            var cancels = 0
+            override val engineName = "fixture"
+            override fun isLoaded() = false
+            override fun setModelFile(modelFile: File?, threads: Int) = error("No model change")
+            override fun loadModelAsync(modelFile: File, threads: Int, onComplete: (Result<Unit>) -> Unit) =
+                error("No model load")
+            override fun inferActionCommand(userQuery: String, grammarText: String, maxTokens: Int): Result<ActionCommand> =
+                error("No inference")
+            override fun cancel() { cancels++ }
+            override fun unload() = error("No unload")
+        }
+        for (readCommitted in listOf(false, true)) {
+            val inference = FakeInference()
+            val events = mutableListOf<AgentTraceEvent>()
+            val engine = AgentOrchestrator(settings = AppSettings(), inferenceEngine = inference,
+                observer = ScreenObserver { error("No observation after Stop") },
+                customDecider = { error("No model planning after Stop") })
+            if (readCommitted) {
+                assertNull(engine.markCancelledOrReadCommittedExplicitFinish())
+                assertEquals(0, inference.cancels)
+                engine.run("Inspect synthetic fixture") { events.add(it) }
+                assertTrue(events.isEmpty())
+            }
+            engine.cancel()
+            assertEquals(1, inference.cancels)
+            engine.run("Inspect synthetic fixture") { events.add(it) }
+            assertTrue(events.isEmpty())
+        }
     }
 
     @Test fun noContextOrReviewOnlyResumeCannotEnterModelOrAnyDriver() {

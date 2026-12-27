@@ -106,6 +106,36 @@ internal fun settleExplicitLaunchCheckpoint(
         else ExplicitLaunchCheckpointSettlement.CLEANUP_UNCERTAIN
 }
 
+/**
+ * Per-engine verified explicit launch result. Both readers and writers must
+ * hold the same checkpoint ownership lock used to settle/cancel the task.
+ * This stores only an immutable terminal event; no callback or UI work.
+ */
+internal class ExplicitLaunchTerminalFence(private val checkpointLock: Any) {
+    private var committed: AgentTraceEvent.Finished? = null
+
+    fun recordVerifiedUnderLock(
+        admitted: Boolean,
+        cancelledAtSettlement: Boolean,
+        outcome: ExplicitAppLaunchDispatch.Outcome,
+        settlement: ExplicitLaunchCheckpointSettlement,
+        finish: AgentTraceEvent.Finished
+    ): AgentTraceEvent.Finished? {
+        check(Thread.holdsLock(checkpointLock))
+        if (!admitted || cancelledAtSettlement ||
+            outcome != ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE ||
+            settlement != ExplicitLaunchCheckpointSettlement.RETIRED) return null
+        check(finish.source == AgentCompletionSource.APP_VISIBLE && committed == null)
+        committed = finish
+        return finish
+    }
+
+    fun readUnderLock(): AgentTraceEvent.Finished? {
+        check(Thread.holdsLock(checkpointLock))
+        return committed
+    }
+}
+
 data class AgentActionResult(
     val success: Boolean,
     val message: String
@@ -292,6 +322,22 @@ class AgentOrchestrator(
     }
 
     private val checkpointLock = Any()
+    private val explicitLaunchTerminal = ExplicitLaunchTerminalFence(checkpointLock)
+
+    /**
+     * UI Stop competes with durable explicit-launch completion. Once exact
+     * foreground verification and checkpoint retirement have committed, the
+     * originating UI may consume that same Finished instead of overwriting it
+     * with cancellation. Otherwise mark cancellation immediately, without
+     * invoking the runtime: the UI must detach ownership before calling the
+     * ordinary cancel() method to preserve its native cancellation ordering.
+     */
+    internal fun markCancelledOrReadCommittedExplicitFinish(): AgentTraceEvent.Finished? =
+        synchronized(checkpointLock) {
+            explicitLaunchTerminal.readUnderLock().also {
+                if (it == null) isCancelled = true
+            }
+        }
 
     fun cancel() {
         synchronized(checkpointLock) { isCancelled = true }
@@ -649,13 +695,22 @@ class AgentOrchestrator(
             }
         }, cancelled = ::stopped)
 
-        val settlement = synchronized(checkpointLock) {
+        val verifiedFinish = AgentTraceEvent.Finished(
+            if (settings.language == "en") "Selected app is visible." else "ظهر التطبيق المحدد.",
+            1, AgentCompletionSource.APP_VISIBLE)
+        val (settlement, committedFinish) = synchronized(checkpointLock) {
             if (outcome == ExplicitAppLaunchDispatch.Outcome.DISPATCH_ATTEMPT_UNCERTAIN ||
                 outcome == ExplicitAppLaunchDispatch.Outcome.DISPATCHED_UNVERIFIED)
                 explicitLaunchAdmittedOrUncertain = true
-            settleExplicitLaunchCheckpoint(claimed, stopped(), outcome) {
+            val cancelledAtSettlement = stopped()
+            val result = settleExplicitLaunchCheckpoint(claimed, cancelledAtSettlement, outcome) {
                 TaskStateStore.retireIfCurrent(ctx, pending)
             }
+            // Retirement and publication ownership are one linearization
+            // point. Main may process Stop before the queued Finished arrives.
+            val committed = explicitLaunchTerminal.recordVerifiedUnderLock(
+                claimed, cancelledAtSettlement, outcome, result, verifiedFinish)
+            result to committed
         }
         when (settlement) {
             ExplicitLaunchCheckpointSettlement.REVIEW_ONLY -> onEvent(AgentTraceEvent.Failed(explicitLaunchReviewNotice(), step = 1))
@@ -665,9 +720,7 @@ class AgentOrchestrator(
                 if (explicitLaunchAdmittedOrUncertain) explicitLaunchReviewNotice()
                 else "تعذّر التأكد من تنظيف نقطة المهمة. لم يُنفّذ أي إجراء؛ راجع المهمة المحفوظة.")
             ExplicitLaunchCheckpointSettlement.RETIRED -> when (outcome) {
-                ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE -> onEvent(AgentTraceEvent.Finished(
-                    if (settings.language == "en") "Selected app is visible." else "ظهر التطبيق المحدد.",
-                    1, AgentCompletionSource.APP_VISIBLE))
+                ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE -> onEvent(checkNotNull(committedFinish))
                 ExplicitAppLaunchDispatch.Outcome.CANCELLED_BEFORE_DISPATCH -> onEvent(AgentTraceEvent.Cancelled)
                 else -> fail("The exact app launch was unavailable or no longer confirmed. No action was dispatched.",
                     "فتح التطبيق المحدد غير متاح أو لم يعد مؤكدًا. لم يُنفّذ أي إجراء.")

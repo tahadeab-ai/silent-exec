@@ -148,6 +148,26 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
+private fun isUnknownExplicitLaunchShape(goal: String): Boolean =
+    ExplicitAppIdentitySelector.preflight(goal, offline = true, interactive = true,
+        fastEnabled = true, freshUserSend = true) == null
+
+/**
+ * New explicit launcher admission is a fresh-request policy only. An
+ * authenticated pre-existing ordinary checkpoint keeps its existing generic
+ * Resume path; review-only/model-free safeguards remain separate.
+ */
+internal fun shouldUseFreshExplicitLocalLaunchAdmission(
+    goal: String,
+    source: InferenceSource,
+    mode: ExecutionMode,
+    resumedTask: PersistedTaskState?,
+    existingTypedRoute: Boolean
+): Boolean =
+    resumedTask == null && source == InferenceSource.OFFLINE &&
+        mode != ExecutionMode.DRY_RUN && !existingTypedRoute &&
+        isUnknownExplicitLaunchShape(goal)
+
 class MainActivity : AppCompatActivity() {
 
     companion object {
@@ -1036,10 +1056,6 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    private fun isUnknownExplicitLaunchShape(goal: String): Boolean =
-        ExplicitAppIdentitySelector.preflight(goal, offline = true, interactive = true,
-            fastEnabled = true, freshUserSend = true) == null
-
     private fun submitAgentUiGoal(goal: String, freshComposerSend: Boolean): Boolean {
         // Keep Ara-Reason a chat-only model. A new explicit app launch must
         // never silently turn into a chat request/model fallback.
@@ -1560,10 +1576,11 @@ class MainActivity : AppCompatActivity() {
             return false
         }
         // A fresh explicit unknown-app launch never falls back to a generic
-        // local model on this self-window. Legacy remote/preview routes are unchanged.
-        val explicitLocalShape = inferenceSource == InferenceSource.OFFLINE &&
-            executionMode != ExecutionMode.DRY_RUN && fastIntent == null && !deterministicSearch &&
-            !youtubeSearch && isUnknownExplicitLaunchShape(clean)
+        // local model on this self-window. Authenticated ordinary Resume and
+        // remote/preview routes retain their earlier admission policy.
+        val explicitLocalShape = shouldUseFreshExplicitLocalLaunchAdmission(clean,
+            inferenceSource, executionMode, resumedTask,
+            existingTypedRoute = fastIntent != null || deterministicSearch || youtubeSearch)
         if (confirmedLaunch != null && (!explicitLocalShape || confirmedLaunch.exactGoal != clean ||
                 !confirmedLaunch.consentCurrent() || !freshComposerSend ||
                 !localLaunchScope().isEligible() || !hasWindowFocus() || resumedTask != null)) return false
@@ -1989,9 +2006,20 @@ class MainActivity : AppCompatActivity() {
         if (!sessionVm.hasRuntimeAdmission()) return
         val engine = activeEngine ?: return
         val originSessionId = uiState.runningSessionId
+        // A verified explicit-launch settlement may have won the core lock
+        // before its Finished event reached the main queue. Consume that exact
+        // owned result rather than overwrite it with a misleading cancellation.
+        val committed = engine.markCancelledOrReadCommittedExplicitFinish()
+        if (committed != null && originSessionId != null && activeEngine === engine &&
+            uiState.ownsRunTrace(originSessionId)) {
+            handleAgentEvent(engine, originSessionId, committed)
+            return
+        }
+        if (activeEngine !== engine) return
         activeEngine = null
-        // cancel() fences off subsequent checkpoint writes before taking the snapshot.
-        engine.cancel()
+        // Marking already fenced checkpoint writes; preserve the ordinary
+        // native cancellation ordering after retiring the active UI owner.
+        if (committed == null) engine.cancel()
         val stopNotice = reason ?: if (uiState.isArabic) "تم إيقاف المهمة" else "Task cancelled"
         val handoffWarning = if (engine.mayHaveDispatchedLanExecution()) {
             " " + com.silentexec.android.exec.lanExecutionUncertainNotice(uiState.isArabic)
@@ -2005,11 +2033,11 @@ class MainActivity : AppCompatActivity() {
         activeAgentJob?.cancel()
         activeAgentJob = null
         reloadInterruptedTask()
-        llamaEngine.cancel()
+        if (committed == null) llamaEngine.cancel()
         stopThinkingTicker()
         originSessionId?.let {
             uiState.dismissRunConfirmations(it)
-            uiState.appendRunTrace(it, TraceItem.Error(message = stopNotice + handoffWarning))
+            if (committed == null) uiState.appendRunTrace(it, TraceItem.Error(message = stopNotice + handoffWarning))
         }
         uiState.activeTakeOverPrompt = null
         uiState.isRunning = false
