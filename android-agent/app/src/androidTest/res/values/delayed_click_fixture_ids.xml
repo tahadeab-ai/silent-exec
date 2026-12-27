@@ -1,0 +1,4 @@
+<resources>
+    <item type="id" name="delayed_click_fixture_button" />
+    <item type="id" name="delayed_click_fixture_state" />
+</resources>
