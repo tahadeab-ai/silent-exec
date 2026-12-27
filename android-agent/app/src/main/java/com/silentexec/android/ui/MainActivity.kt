@@ -168,6 +168,23 @@ internal fun shouldUseFreshExplicitLocalLaunchAdmission(
         mode != ExecutionMode.DRY_RUN && !existingTypedRoute &&
         isUnknownExplicitLaunchShape(goal)
 
+/**
+ * A drained one-shot launch may have settled storage after Stop detached its
+ * UI owner. Read the current durable card only; never replay its terminal event.
+ * A configuration replacement can retain the same session owner.
+ */
+internal fun refreshExplicitLaunchCheckpointAfterDrain(
+    workerOwner: Any,
+    currentOwner: Any?,
+    currentActivityAdmitted: Boolean,
+    hasActiveRun: Boolean,
+    reloadCurrentStore: () -> Unit
+): Boolean {
+    if (workerOwner !== currentOwner || !currentActivityAdmitted || hasActiveRun) return false
+    reloadCurrentStore()
+    return true
+}
+
 class MainActivity : AppCompatActivity() {
 
     companion object {
@@ -1806,6 +1823,29 @@ class MainActivity : AppCompatActivity() {
             return false
         }
         activeAgentJob = agentJob
+        if (confirmedLaunch != null) {
+            val workerOwner = sessionVm
+            // Explicit dispatch/settlement is synchronous within engine.run.
+            // Register after tracking, before LAZY start: completion follows
+            // the real outer worker and its final settlement. Resolve the
+            // current Activity on Main, including a configuration recreation.
+            agentJob.invokeOnCompletion {
+                mainHandler.post {
+                    val current = activeInstance ?: return@post
+                    val admitted = current.ownedActivityInitialized &&
+                        !current.isDestroyed && !current.isFinishing &&
+                        current.sessionVm === workerOwner && current.sessionVm.hasRuntimeAdmission()
+                    refreshExplicitLaunchCheckpointAfterDrain(
+                        workerOwner = workerOwner,
+                        currentOwner = current.sessionVm,
+                        currentActivityAdmitted = admitted,
+                        hasActiveRun = current.activeEngine != null || current.uiState.isRunning ||
+                            current.activeAgentJob != null,
+                        reloadCurrentStore = current::reloadInterruptedTask
+                    )
+                }
+            }
+        }
         agentJob.start()
         return true
     }
