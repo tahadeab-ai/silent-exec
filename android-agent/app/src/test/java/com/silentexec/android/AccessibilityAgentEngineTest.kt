@@ -24,6 +24,68 @@ import org.junit.Test
 class AccessibilityAgentEngineTest {
 
     @Test
+    fun observerExceptionStopsWithSafeFailureWithoutDispatch() {
+        var dispatched = false
+        val events = mutableListOf<AgentTraceEvent>()
+        val engine = AccessibilityAgentEngine(
+            settings = AppSettings().apply { executionMode = ExecutionMode.INTERACTIVE },
+            observer = ScreenObserver { throw IllegalStateException("private synthetic text") },
+            performer = ActionPerformer { _, _ ->
+                dispatched = true
+                AgentActionResult(true, "unexpected")
+            },
+            customDecider = { error("Must not infer after observation failure") },
+            settleDelayMs = 0L
+        )
+        engine.run("Open YouTube and search llms") { events.add(it) }
+        assertFalse(dispatched)
+        assertEquals(1, events.filterIsInstance<AgentTraceEvent.Failed>().size)
+        assertTrue(events.none { it is AgentTraceEvent.Finished })
+        assertFalse(events.filterIsInstance<AgentTraceEvent.Failed>().single().message.contains("private synthetic text"))
+    }
+
+    @Test
+    fun dispatchExceptionStopsWithoutRetryOrFalseSuccess() {
+        var dispatchCount = 0
+        val events = mutableListOf<AgentTraceEvent>()
+        val engine = AccessibilityAgentEngine(
+            settings = AppSettings().apply {
+                executionMode = ExecutionMode.INTERACTIVE
+                fastRouterEnabled = false
+                inferenceSource = InferenceSource.OPENAI_COMPAT
+            },
+            observer = ScreenObserver { ScreenObservation("com.silentexec.android", emptyList()) },
+            performer = ActionPerformer { _, _ ->
+                dispatchCount++
+                throw SecurityException("private synthetic text")
+            },
+            customDecider = { """{"action":"open_android_app","target":"YouTube","platform":"android","confidence":0.99}""" },
+            settleDelayMs = 0L
+        )
+        engine.run("Open YouTube and search llms") { events.add(it) }
+        assertEquals(1, dispatchCount)
+        assertEquals(1, events.filterIsInstance<AgentTraceEvent.Failed>().size)
+        assertTrue(events.none { it is AgentTraceEvent.Finished })
+    }
+
+    @Test
+    fun cancellationWhileObservingNeverBecomesFailure() {
+        val events = mutableListOf<AgentTraceEvent>()
+        lateinit var engine: AccessibilityAgentEngine
+        engine = AccessibilityAgentEngine(
+            settings = AppSettings(),
+            observer = ScreenObserver {
+                engine.cancel()
+                throw java.util.concurrent.CancellationException()
+            },
+            customDecider = { error("Must not infer after cancellation") }
+        )
+        engine.run("Open YouTube and search llms") { events.add(it) }
+        assertEquals(1, events.count { it == AgentTraceEvent.Cancelled })
+        assertTrue(events.none { it is AgentTraceEvent.Failed || it is AgentTraceEvent.Finished })
+    }
+
+    @Test
     fun noLauncherOrHostBackForUnrelatedRequestEvenInsideBatch() {
         val proposals = listOf(
             """{"action":"ui_home","platform":"android","confidence":0.99}""",

@@ -31,6 +31,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +55,91 @@ class SilentExecSessionViewModel : ViewModel() {
     val uiState = AgentUiState()
     val chatState = ChatUiState()
     internal val pendingIncomingDraft = PendingIncomingDraft()
+
+    /** Retained load ownership prevents an old Activity callback from racing an explicit retry/reset. */
+    internal fun loadChatHistory(context: Context, retry: Boolean = false) {
+        if (!chatState.beginHistoryLoad(retry)) return
+        val app = context.applicationContext
+        val future = try { ChatHistoryStore.queueLoad(app) }
+            catch (_: Exception) { chatState.markHistoryLoadFailed(); return }
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { runCatching { future.get() } }
+            loaded.fold(
+                onSuccess = { publishLoadedHistory(app, it) },
+                onFailure = { chatState.markHistoryLoadFailed() }
+            )
+        }
+    }
+
+    internal fun preserveUnreadableHistoryAndStartFresh(context: Context) {
+        if (!chatState.beginHistoryRecovery()) return
+        val app = context.applicationContext
+        val future = try { ChatHistoryStore.queueRecovery(app) }
+            catch (_: Exception) { chatState.markHistoryRecoveryFailed(); return }
+        viewModelScope.launch {
+            val recovered = withContext(Dispatchers.IO) { runCatching { future.get() } }
+            recovered.fold(
+                onSuccess = {
+                    publishLoadedHistory(app, it.sessions)
+                    if (it.startedFresh) chatState.markHistoryRecoveredFresh()
+                },
+                onFailure = { chatState.markHistoryRecoveryFailed() }
+            )
+        }
+    }
+
+    private fun publishLoadedHistory(app: Context, history: List<ChatSession>) {
+        val previousChatId = chatState.activeSessionId
+        val pendingHistoryWrites = chatState.hydrateHistory(history,
+            allowRestore = !uiState.isRunning && uiState.traceItems.isEmpty())
+        if (previousChatId != chatState.activeSessionId) uiState.switchSession(chatState.activeSessionId)
+        if (pendingHistoryWrites) scheduleChatHistory(app)
+    }
+
+    /** Ordinary writes share the retained owner and receive an exact, generation-fenced result. */
+    internal fun scheduleChatHistory(context: Context) {
+        if (!chatState.historyLoaded) return
+        val app = context.applicationContext
+        val snapshot = chatState.sessions.toList()
+        val generation = chatState.beginHistorySave()
+        try {
+            ChatHistoryStore.saver(app).schedule(snapshot) { result ->
+                val failure = result.exceptionOrNull()?.let { error ->
+                    if (error is HistorySnapshotTooLargeException) HistorySaveFailure.TOO_LARGE
+                    else HistorySaveFailure.UNCONFIRMED
+                }
+                // Compose state belongs to the retained main-thread owner.
+                // A retired VM is cancelled; a newer write/clear fences old results.
+                viewModelScope.launch { chatState.finishHistorySave(generation, failure) }
+            }
+        } catch (_: Exception) {
+            chatState.finishHistorySave(generation, HistorySaveFailure.UNCONFIRMED)
+        }
+    }
+
+    /** Retained across Activity recreation; the path-owned writer also survives VM retirement. */
+    internal fun clearChatHistory(context: Context) {
+        if (!chatState.beginHistoryClear()) return
+        // Queue the exact deletion on main, before another owner can queue its load.
+        val deletion = try {
+            ChatHistoryStore.saver(context.applicationContext).writeNow(emptyList())
+        } catch (_: Exception) {
+            chatState.finishHistoryClear(success = false)
+            return
+        }
+        viewModelScope.launch {
+            val success = withContext(Dispatchers.IO) {
+                runCatching { deletion.get() }.isSuccess
+            }
+            // No reference to the requesting Activity. This retained owner
+            // publishes success only after the disk writer's verification.
+            chatState.finishHistoryClear(success)
+            if (success) {
+                uiState.clearAllSessions()
+                uiState.bindSession(chatState.activeSessionId)
+            }
+        }
+    }
     private var composerRestoreAttempted = false
 
     // A retained VM is authoritative during Activity recreation. A fresh VM

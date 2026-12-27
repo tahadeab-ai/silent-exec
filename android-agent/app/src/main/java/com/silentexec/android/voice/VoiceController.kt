@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.widget.Toast
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -24,6 +25,8 @@ enum class VoicePhase {
     SPEAKING
 }
 
+private data class VoiceError(val message: String, val recognitionLanguageSpecific: Boolean)
+
 class VoiceUiState {
     var isOverlayOpen by mutableStateOf(false)
     var phase by mutableStateOf(VoicePhase.IDLE)
@@ -32,7 +35,29 @@ class VoiceUiState {
     var autoSpeakEnabled by mutableStateOf(true)
     var speechRate by mutableStateOf(1.0f)
     var selectedVoiceName by mutableStateOf("")
-    var errorMessage by mutableStateOf<String?>(null)
+    private var voiceError by mutableStateOf<VoiceError?>(null)
+    var errorMessage: String?
+        get() = voiceError?.message
+        set(value) { voiceError = value?.let { VoiceError(it, false) } }
+    internal var recognitionAvailability by mutableStateOf<LocalRecognitionAvailability?>(null)
+    var requestedArabic by mutableStateOf<Boolean?>(null)
+        private set
+    val languageUnavailable: Boolean
+        get() = voiceError?.recognitionLanguageSpecific == true
+
+    internal fun recordRecognitionLanguageUnavailable(message: String) {
+        voiceError = VoiceError(message, true)
+    }
+
+    internal fun clearRecognitionLanguageError() {
+        if (languageUnavailable) voiceError = null
+    }
+
+    internal fun selectRecognitionLanguage(arabic: Boolean, preferArabic: Boolean) {
+        if (arabic == (requestedArabic ?: preferArabic)) return
+        requestedArabic = arabic
+        clearRecognitionLanguageError()
+    }
 }
 
 /**
@@ -74,15 +99,18 @@ class VoiceController(
         }
     }
 
+    /** Explicit language selection; discard any unfinished prior-language capture without starting another. */
+    fun selectRecognitionLanguage(arabic: Boolean, preferArabic: Boolean) {
+        if (arabic == (state.requestedArabic ?: preferArabic)) return
+        if (speechRecognizer != null) cancelListening()
+        state.selectRecognitionLanguage(arabic, preferArabic)
+    }
+
     fun startListening(preferArabic: Boolean) {
         stopSpeaking()
         cancelListening()
-        if (!LocalSpeechRuntime.isRecognitionAvailable(context)) {
-            state.phase = VoicePhase.IDLE
-            state.errorMessage = if (preferArabic) "التعرف الصوتي المحلي غير متاح. استخدم الكتابة أو فعّل محركًا محليًا متوافقًا."
-                else "On-device speech recognition is unavailable. Type or enable a compatible local recognizer."
-            return
-        }
+        state.clearRecognitionLanguageError()
+        if (!refreshRecognitionAvailability(preferArabic)) return
         state.errorMessage = null
         state.liveTranscript = ""
         state.rmsAmplitude = 0f
@@ -97,6 +125,35 @@ class VoiceController(
                     else "Could not start offline dictation. Check microphone permission and the local recognizer."
             },
         )
+    }
+
+    /** Explicit retry only: this probe never opens the microphone or uses a network recognizer. */
+    fun refreshRecognitionAvailability(preferArabic: Boolean): Boolean {
+        val availability = LocalSpeechRuntime.availability(context)
+        state.recognitionAvailability = availability
+        if (availability == LocalRecognitionAvailability.AVAILABLE) {
+            if (!state.languageUnavailable) state.errorMessage = null
+            return true
+        }
+        state.phase = VoicePhase.IDLE
+        state.errorMessage = when (availability) {
+            LocalRecognitionAvailability.UNSUPPORTED_ANDROID -> if (preferArabic)
+                "يتطلب التعرف الصوتي المحلي من النظام Android 12 أو أحدث. استخدم الكتابة." else
+                "System offline speech recognition requires Android 12 or newer. Type instead."
+            else -> if (preferArabic)
+                "لا يتوفر محرك تعرف محلي متوافق. راجع إعدادات الإدخال الصوتي وحزم اللغات ثم أعد التحقق. لن يُرسل الصوت إلى الإنترنت." else
+                "No compatible on-device recognizer is available. Check voice input and offline language packs, then recheck. Audio will not be sent online."
+        }
+        return false
+    }
+
+    /** The settings screen is opened only by a user's explicit tap; no permissions are changed. */
+    fun openVoiceInputSettings(preferArabic: Boolean) {
+        cancelListening()
+        val opened = runCatching { context.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) }.isSuccess
+        if (!opened) state.errorMessage = if (preferArabic)
+            "افتح إعدادات الهاتف وابحث عن الإدخال الصوتي وحزم اللغات المحلية." else
+            "Open phone Settings and look for voice input and offline language packs."
     }
 
     private fun startPlatformListening(preferArabic: Boolean, captureToken: Any) {
@@ -121,7 +178,9 @@ class VoiceController(
                 if (state.phase == VoicePhase.LISTENING) {
                     state.phase = VoicePhase.IDLE
                 }
-                state.errorMessage = when (error) {
+                val languageUnavailable = error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                    error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+                val message = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH -> if (preferArabic) "لم يتم التعرف على كلام" else "No speech match"
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> if (preferArabic) "انتهى وقت الاستماع" else "Speech timeout"
                     SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
@@ -129,6 +188,8 @@ class VoiceController(
                         else "This language is unavailable offline. Install its language pack or type."
                     else -> if (preferArabic) "خطأ في التعرف الصوتي المحلي ($error)" else "Local speech error ($error)"
                 }
+                if (languageUnavailable) state.recordRecognitionLanguageUnavailable(message)
+                else state.errorMessage = message
             }
 
             override fun onResults(results: Bundle?) {
@@ -155,7 +216,7 @@ class VoiceController(
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
 
-        val targetLang = if (preferArabic) "ar-SA" else "en-US"
+        val targetLang = if (state.requestedArabic ?: preferArabic) "ar-SA" else "en-US"
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, targetLang)

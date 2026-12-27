@@ -1,6 +1,9 @@
 package com.silentexec.android.ui.screens
 
 import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.UnreadableTaskRecovery
+import com.silentexec.android.core.UnreadableTaskKind
+import com.silentexec.android.exec.YouTubeSearchHarness
 
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -69,7 +72,9 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerValue
@@ -163,6 +168,31 @@ internal fun submitAgentComposerDraft(state: ChatUiState, submit: (String) -> Bo
     }
 }
 
+@Composable
+private fun HistoryRecoveryActions(ar: Boolean, onRetry: () -> Unit, onPreserve: () -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        TextButton(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
+            Text(if (ar) "إعادة محاولة تحميل السجل" else "Retry history load")
+        }
+        TextButton(onClick = onPreserve, modifier = Modifier.fillMaxWidth()) {
+            Text(if (ar) "حفظ السجل وبدء جديد" else "Start fresh, preserve history")
+        }
+    }
+}
+
+@Composable
+private fun HistorySaveNotice(ar: Boolean, chatState: ChatUiState, onRetry: () -> Unit) {
+    if (!chatState.historyLoaded || (!chatState.historySavePending && chatState.historySaveFailure == null)) return
+    Text(chatState.historySaveStatusLabel(ar), style = MaterialTheme.typography.bodySmall,
+        color = if (chatState.historySaveFailure != null) MaterialTheme.colorScheme.error
+        else MaterialTheme.colorScheme.onSurfaceVariant)
+    if (chatState.historySaveFailure != null && !chatState.historySavePending) {
+        TextButton(onClick = onRetry, enabled = chatState.canRetryHistorySave) {
+            Text(if (ar) "إعادة محاولة الحفظ" else "Retry history save")
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -178,6 +208,8 @@ fun ChatScreen(
     onSelectSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit = {},
     onClearSessions: () -> Unit,
+    onRetryHistory: () -> Unit = {},
+    onPreserveUnreadableHistory: () -> Unit = {},
     onCopyText: (String) -> Unit,
     onVoiceClick: () -> Unit = {},
     onAttachDocument: (Uri) -> Unit = {},
@@ -194,6 +226,7 @@ fun ChatScreen(
     onStopAgent: () -> Unit = {},
     onReadAloud: (String) -> Unit = {},
     checkpointCleanupRetryId: String? = null,
+    onIsolateUnreadableCheckpoint: (String) -> Unit = {},
     onRetryCheckpointCleanup: (String) -> Unit = {},
     onResumeInterruptedTask: (PersistedTaskState) -> Unit = {},
     onDismissResumableTask: (PersistedTaskState) -> Unit = {},
@@ -315,7 +348,7 @@ fun ChatScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
-                        if (chatState.sessions.isNotEmpty()) {
+                        if (chatState.canClearHistory && (chatState.sessions.isNotEmpty() || chatState.historyClearFailed)) {
                             IconButton(
                                 onClick = {
                                     scope.launch { drawerState.close() }
@@ -338,6 +371,7 @@ fun ChatScreen(
                             scope.launch { drawerState.close() }
                             onNewChat()
                         },
+                        enabled = chatState.historyLoaded,
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -381,7 +415,17 @@ fun ChatScreen(
                         else -> null
                     }
 
-                    if (filteredSessions == null) {
+                    if (!chatState.historyLoaded) {
+                        Text(chatState.historyStatusLabel(ar), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (chatState.historyRecoveryAvailable) {
+                            HistoryRecoveryActions(ar, onRetryHistory, onPreserveUnreadableHistory)
+                        }
+                    }
+                    HistorySaveNotice(ar, chatState, onRetryHistory)
+                    if (!chatState.historyLoaded && !chatState.historyClearBlocked) {
+                        // Hydration is still pending; no loaded sessions to display.
+                    } else if (filteredSessions == null) {
                         Text(
                             text = if (ar) "جارٍ البحث في المحادثات…" else "Searching chats…",
                             style = MaterialTheme.typography.bodySmall,
@@ -421,7 +465,7 @@ fun ChatScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
+                                            .clickable(enabled = chatState.historyLoaded) {
                                                 scope.launch { drawerState.close() }
                                                 onSelectSession(session.id)
                                             }
@@ -448,6 +492,7 @@ fun ChatScreen(
                                             }
                                             IconButton(
                                                 onClick = { onDeleteSession(session.id) },
+                                                enabled = chatState.historyLoaded,
                                                 modifier = Modifier.size(48.dp)
                                             ) {
                                                 Icon(
@@ -605,6 +650,7 @@ fun ChatScreen(
 
         // Resumable Interrupted Task Banner
         val resumable = agentState.resumableTask
+        val unreadable = agentState.unreadableCheckpoint
         if (checkpointCleanupRetryId != null && !agentState.isRunning) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -630,7 +676,10 @@ fun ChatScreen(
                     }
                 }
             }
+        } else if (unreadable != null && !agentState.isRunning) {
+            UnreadableCheckpointControls(unreadable, ar, onIsolateUnreadableCheckpoint)
         } else if (resumable != null && !agentState.isRunning) {
+            val oneShot = YouTubeSearchHarness.isNonReplayableCheckpoint(resumable.goal, resumable.modelFree)
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -640,7 +689,9 @@ fun ChatScreen(
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Column {
-                    modelFreeResumeNotice(resumable.modelFree, ar)?.let { notice ->
+                    val notice = if (oneShot) oneShotCheckpointNotice(ar)
+                        else modelFreeResumeNotice(resumable.modelFree, ar)
+                    notice?.let { notice ->
                         Text(
                             text = notice,
                             style = MaterialTheme.typography.bodySmall,
@@ -655,7 +706,9 @@ fun ChatScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
+                                text = if (oneShot) {
+                                    if (ar) "راجع مهمة البحث السابقة" else "Review interrupted search"
+                                } else if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -671,7 +724,8 @@ fun ChatScreen(
                         InterruptedTaskControls(
                             isArabic = ar,
                             onResume = { onResumeInterruptedTask(resumable) },
-                            onDismiss = { onDismissResumableTask(resumable) }
+                            onDismiss = { onDismissResumableTask(resumable) },
+                            reviewOnly = oneShot
                         )
                     }
                 }
@@ -703,6 +757,33 @@ fun ChatScreen(
             )
         }
 
+        if (!chatState.historyLoaded && (!chatState.isAgentMode || chatState.historyInteractionBlocked)) {
+            Text(chatState.historyStatusLabel(ar), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
+            if (chatState.historyRecoveryAvailable) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    HistoryRecoveryActions(ar, onRetryHistory, onPreserveUnreadableHistory)
+                }
+            }
+        }
+        if (chatState.historyLoaded && (chatState.historySavePending || chatState.historySaveFailure != null)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                HistorySaveNotice(ar, chatState, onRetryHistory)
+            }
+        }
+        if (chatState.historyRecoveredFresh) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Text(if (ar) "حُفظ السجل غير المقروء في مساحة خاصة. يمكنك بدء محادثة جديدة."
+                    else "Unreadable history was preserved privately. You can start a new chat.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = chatState::dismissHistoryRecoveredNotice) {
+                    Text(if (ar) "تم" else "Dismiss")
+                }
+            }
+        }
+
         // Message Stream or 4-Card Empty Starter Grid
         Box(modifier = Modifier.weight(1f)) {
             val isRunningForThisSession = agentState.isRunning &&
@@ -713,7 +794,8 @@ fun ChatScreen(
                     isArabic = ar,
                     modifier = Modifier.align(Alignment.TopCenter),
                     onPickStarter = { prompt ->
-                        if (!chatState.isStreaming && !agentState.isRunning) {
+                        if (!chatState.isStreaming && !agentState.isRunning &&
+                            (!chatState.historyInteractionBlocked && (chatState.isAgentMode || chatState.historyLoaded))) {
                             if (chatState.isAgentMode) onSendAgentGoal(prompt) else onSendMessage(prompt)
                         }
                     }
@@ -973,7 +1055,8 @@ fun ChatScreen(
                                     val text = chatState.composerText.trim()
                                     val busy = chatState.isStreaming || agentState.isRunning
                                     if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) &&
-                                        !busy && !attachmentsBlockAgent && !chatState.requiresComposerModeReview
+                                        !busy && !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
+                                        (!chatState.historyInteractionBlocked && (chatState.isAgentMode || chatState.historyLoaded))
                                     ) {
                                         if (chatState.isAgentMode) {
                                             submitAgentComposerDraft(chatState, onSendAgentGoal)
@@ -1125,6 +1208,7 @@ fun ChatScreen(
                             }
 
                             val canSend = !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
+                                (!chatState.historyInteractionBlocked && (chatState.isAgentMode || chatState.historyLoaded)) &&
                                 (chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty())
                             val isBusy = chatState.isStreaming || agentState.isRunning
                             if (isBusy) {
@@ -1243,8 +1327,92 @@ internal fun modelFreeResumeNotice(modelFree: Boolean, isArabic: Boolean): Strin
     else if (isArabic) "قد تكون الإجراءات السابقة نُفّذت بالفعل. راجع الحالة الفعلية قبل الاستئناف."
     else "Previous actions may already have taken effect. Review the current state before resuming."
 
+internal fun oneShotCheckpointNotice(isArabic: Boolean): String =
+    if (isArabic) "قد يكون طلب البحث السابق قد أُرسل. راجع يوتيوب ثم احذف نقطة المهمة فقط؛ الحذف لا يتراجع عن الإجراء ولا يستأنفه."
+    else "The previous search may have been dispatched. Check YouTube, then dismiss the checkpoint only; this neither undoes nor resumes the action."
+
 @Composable
-internal fun InterruptedTaskControls(isArabic: Boolean, onResume: () -> Unit, onDismiss: () -> Unit) {
+internal fun UnreadableCheckpointControls(
+    recovery: UnreadableTaskRecovery,
+    isArabic: Boolean,
+    onConfirmIsolation: (String) -> Unit
+) {
+    val ar = isArabic
+    var confirm by remember(recovery.handleId) { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(
+                if (recovery.kind == UnreadableTaskKind.UNCERTAIN) {
+                    if (ar) "حالة نقطة المهمة غير مؤكدة" else "Checkpoint storage uncertain"
+                } else {
+                    if (ar) "تعذّرت قراءة نقطة المهمة" else "Saved checkpoint unreadable"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Text(
+                when (recovery.kind) {
+                    UnreadableTaskKind.ISOLATABLE ->
+                        if (ar) "لم تُستبدل النقطة. راجع آثار المهمة السابقة، ثم اختر استردادها أو ابحث يدويًا في يوتيوب."
+                        else "It has not been replaced. Review prior effects, then choose recovery or search manually in YouTube."
+                    UnreadableTaskKind.PRESERVE_ONLY ->
+                        if (ar) "قد تكون نقطة المهمة كبيرة جدًا أو غير مدعومة للعزل الآمن هنا؛ ستبقى محفوظة. ابحث يدويًا في يوتيوب ولا تمسح بيانات التطبيق."
+                        else "This saved checkpoint may be too large or unsupported for safe isolation here; it remains preserved. Search manually in YouTube; do not clear app data."
+                    UnreadableTaskKind.UNCERTAIN ->
+                        if (ar) "لم تُؤكّد حالة التخزين. أعد فتح التطبيق للتحقق؛ لا استئناف تلقائي. يمكنك البحث يدويًا في يوتيوب."
+                        else "Storage state is unconfirmed. Restart the app to recheck; no automatic replay. Search manually in YouTube."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            if (recovery.kind == UnreadableTaskKind.ISOLATABLE && recovery.handleId != null) {
+                OutlinedButton(onClick = { confirm = true }, modifier = Modifier.heightIn(min = ChatActionSize)) {
+                    Text(if (ar) "مراجعة الاسترداد" else "Review recovery")
+                }
+            }
+        }
+    }
+    val shownId = recovery.handleId
+    if (confirm && recovery.kind == UnreadableTaskKind.ISOLATABLE && shownId != null) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text(if (ar) "عزل نقطة المهمة المحفوظة؟" else "Isolate the saved checkpoint?") },
+            text = {
+                Text(if (ar)
+                    "سيحتفظ التطبيق بنسخة محلية خاصة من البيانات المتعذّر قراءتها ثم يعزل النقطة من قائمة الاستئناف. لن تُلغى آثار المهمة السابقة ولن تُستأنف تلقائيًا. راجع الهاتف قبل بدء مهمة جديدة."
+                    else "A private local copy of the unreadable data will be retained, then the checkpoint isolated from recovery. Prior effects are not undone and the task will not replay. Check the phone before starting a new task.")
+            },
+            confirmButton = {
+                TextButton(onClick = { confirm = false; onConfirmIsolation(shownId) }) {
+                    Text(if (ar) "عزل النقطة" else "Isolate checkpoint")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirm = false }) {
+                    Text(if (ar) "إبقاء البيانات" else "Keep data")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+internal fun InterruptedTaskControls(isArabic: Boolean, onResume: () -> Unit, onDismiss: () -> Unit,
+    reviewOnly: Boolean = false) {
+    if (reviewOnly) {
+        OutlinedButton(onClick = onDismiss,
+            modifier = Modifier.heightIn(min = ChatActionSize),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+            Text(if (isArabic) "حذف النقطة" else "Dismiss checkpoint", style = MaterialTheme.typography.labelSmall)
+        }
+        return
+    }
     OutlinedButton(
         onClick = onResume,
         modifier = Modifier.heightIn(min = ChatActionSize),

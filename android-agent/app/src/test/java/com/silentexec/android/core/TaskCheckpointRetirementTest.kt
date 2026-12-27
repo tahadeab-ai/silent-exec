@@ -181,6 +181,10 @@ class TaskCheckpointRetirementTest {
             assertEquals(replaced, prefs.all)
             assertNull(TaskStateStore.loadFromPreferences(prefs))
         } finally {
+            // Restore the fixture's known raw snapshot explicitly. A normal
+            // save must not overwrite the foreign malformed value.
+            assertFalse(TaskStateStore.saveToPreferences(prefs, owned))
+            assertTrue(prefs.edit().putString(original.keys.single(), original.values.single() as String).commit())
             assertTrue(TaskStateStore.saveToPreferences(prefs, owned))
             assertTrue(TaskStateStore.retireFromPreferences(prefs, owned))
         }
@@ -251,6 +255,7 @@ class TaskCheckpointRetirementTest {
         })
         val retry = checkNotNull(TaskStateStore.cleanupRetryFromPreferences(prefs))
         val slot = prefs.all.keys.single()
+        val knownRaw = prefs.getString(slot, null)
         assertTrue(prefs.edit().putString(slot, "foreign").commit())
         val foreign = prefs.all
         assertEquals(TaskCleanupResult.CHANGED, TaskStateStore.retryCleanupFromPreferences(prefs, retry))
@@ -259,6 +264,11 @@ class TaskCheckpointRetirementTest {
         assertNull(TaskStateStore.loadFromPreferences(prefs))
         assertEquals(foreign, prefs.all)
         val newer = checkpoint("acknowledged", false)
+        // Both unsuccessful and otherwise successful saves must preserve
+        // unknown state. Restore the test fixture's known raw value explicitly.
+        assertFalse(TaskStateStore.saveToPreferences(prefs, newer))
+        assertEquals(foreign, prefs.all)
+        assertTrue(prefs.edit().putString(slot, knownRaw).commit())
         assertTrue(TaskStateStore.saveToPreferences(prefs, newer))
         assertEquals(TaskCleanupResult.CHANGED, TaskStateStore.retryCleanupFromPreferences(prefs, retry))
         assertEquals(newer, TaskStateStore.loadFromPreferences(prefs))

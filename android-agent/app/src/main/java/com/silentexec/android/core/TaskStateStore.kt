@@ -2,6 +2,10 @@ package com.silentexec.android.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.system.Os
+import android.system.OsConstants
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -21,6 +25,10 @@ data class PersistedTaskState(
 
 internal data class TaskCleanupRetry(val id: String)
 internal enum class TaskCleanupResult { CLEARED, UNCERTAIN, CHANGED }
+internal enum class EmptyTaskSaveResult { SAVED, OCCUPIED, UNREADABLE, UNCERTAIN }
+internal enum class UnreadableTaskKind { ISOLATABLE, PRESERVE_ONLY, UNCERTAIN }
+internal data class UnreadableTaskRecovery(val kind: UnreadableTaskKind, val handleId: String? = null)
+internal enum class TaskQuarantineResult { ISOLATED, UNCERTAIN, CHANGED, PRESERVATION_FAILED }
 
 /**
  * Resumable Task Persistence (inspired by ForrestGump618/mobile-agent MIT).
@@ -35,6 +43,18 @@ object TaskStateStore {
     // be visible in their known key, even if the user keeps app data.
     private const val KEY_LOCAL_TASK_V1 = "active_model_free_task_v1_json"
     private const val KEY_CLEANUP_ACK = "task_cleanup_ack_v1"
+    private const val KEY_QUARANTINE_RAW = "unreadable_task_quarantine_raw_v1"
+    private const val KEY_QUARANTINE_SLOT = "unreadable_task_quarantine_slot_v1"
+    private const val KEY_QUARANTINE_HASH = "unreadable_task_quarantine_sha256_v1"
+    private const val MAX_QUARANTINE_CHARS = 65_536
+    // Only a single opaque legacy String above the shared-preference move budget
+    // may be preserved in a bounded no-backup file. This is not a parser limit.
+    internal const val MAX_FILE_QUARANTINE_CHARS = 8 * 1024 * 1024
+    private const val KEY_QUARANTINE_FILE = "unreadable_task_quarantine_file_v2"
+    // A separate encoded UTF-16 code-unit budget for decoding and saving.
+    // Keep the smaller quarantine-copy limit unchanged. A maximum-length
+    // goal can appear twice in JSON and escaped code units take six chars.
+    internal const val MAX_CHECKPOINT_ENCODED_CHARS = 2 * 1024 * 1024
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -64,6 +84,216 @@ object TaskStateStore {
         val raw: String?
     )
     private var pendingCleanup: PendingCleanup? = null
+
+    // Single bounded immutable quarantine. A handle is a process-local version
+    // tied to an exact raw slot and code-unit fingerprint. Never expose raw
+    // checkpoint content, fingerprint or slot metadata through the UI.
+    private data class PendingUnreadable(
+        val handleId: String, val prefs: SharedPreferences, val slot: String,
+        val raw: String, val fingerprint: String?
+    )
+    private var pendingUnreadable: PendingUnreadable? = null
+    private var uncertainQuarantinePrefs: SharedPreferences? = null
+    private var archiveInFlight: PendingUnreadable? = null
+    private val recoveryRevision = MutableStateFlow(0L)
+    internal val checkpointRecoveryRevision: StateFlow<Long> get() = recoveryRevision
+
+    private fun hasArchiveInFlight(prefs: SharedPreferences): Boolean = archiveInFlight?.prefs === prefs
+
+    private fun activeSlots(entries: Map<String, *>): List<String> =
+        listOf(KEY_ACTIVE_TASK, KEY_LOCAL_TASK_V1).filter(entries::containsKey)
+
+    private fun unreadableSlots(entries: Map<String, *>): List<String> = activeSlots(entries).filter { slot ->
+        val state = decode(entries[slot] as? String)
+        state == null || (slot == KEY_LOCAL_TASK_V1 && !state.modelFree)
+    }
+
+    private fun hasQuarantine(entries: Map<String, *>): Boolean =
+        listOf(KEY_QUARANTINE_RAW, KEY_QUARANTINE_SLOT, KEY_QUARANTINE_HASH, KEY_QUARANTINE_FILE).any(entries::containsKey)
+
+    private fun fingerprint(slot: String, raw: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(slot.toByteArray(Charsets.UTF_8))
+        digest.update(0.toByte())
+        // Hash exact UTF-16 code units, including unpaired surrogates.
+        raw.forEach { ch ->
+            digest.update((ch.code ushr 8).toByte())
+            digest.update(ch.code.toByte())
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    @Synchronized
+    internal fun unreadableRecovery(context: Context): UnreadableTaskRecovery? = runCatching {
+        unreadableRecoveryFromPreferences(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+    }.getOrElse { UnreadableTaskRecovery(UnreadableTaskKind.UNCERTAIN) }
+
+    @Synchronized
+    internal fun unreadableRecoveryFromPreferences(prefs: SharedPreferences): UnreadableTaskRecovery? =
+        runCatching {
+            // Existing exact cleanup handles retain their separate explicit UI.
+            if (pendingCleanup?.prefs === prefs) return null
+            if (hasArchiveInFlight(prefs) || uncertainQuarantinePrefs === prefs || failedSavePreferences === prefs || failedLocalPersistence) {
+                pendingUnreadable = null
+                return UnreadableTaskRecovery(UnreadableTaskKind.UNCERTAIN)
+            }
+            val entries = prefs.all
+            val unknown = unreadableSlots(entries)
+            if (unknown.isEmpty()) {
+                pendingUnreadable = null
+                return null
+            }
+            val slot = unknown.singleOrNull()
+            val raw = slot?.let { entries[it] as? String }
+            if (slot == null || raw == null || raw.length > MAX_FILE_QUARANTINE_CHARS ||
+                activeSlots(entries).size != 1 || hasQuarantine(entries)) {
+                pendingUnreadable = null
+                return UnreadableTaskRecovery(UnreadableTaskKind.PRESERVE_ONLY)
+            }
+            val existing = pendingUnreadable?.takeIf {
+                it.prefs === prefs && it.slot == slot && it.raw == raw
+            }
+            val pending = existing ?: PendingUnreadable(
+                java.util.UUID.randomUUID().toString(), prefs, slot, raw,
+                if (raw.length <= MAX_QUARANTINE_CHARS) fingerprint(slot, raw) else null
+            )
+            pendingUnreadable = pending
+            UnreadableTaskRecovery(UnreadableTaskKind.ISOLATABLE, pending.handleId)
+        }.getOrElse {
+            pendingUnreadable = null
+            UnreadableTaskRecovery(UnreadableTaskKind.UNCERTAIN)
+        }
+
+    internal fun quarantineUnreadable(context: Context, handleId: String): TaskQuarantineResult {
+        // Caller performs this explicit, potentially blocking storage operation
+        // on an IO worker. No large raw-value hash or file write on the UI thread.
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (synchronized(this) {
+                    pendingUnreadable?.let { it.prefs === prefs && it.handleId == handleId && it.fingerprint == null } == true
+                }) {
+                quarantineLargeUnreadableFromPreferences(prefs, handleId, stageArchive = { slot, raw ->
+                    LegacyCheckpointArchive.preserve(context.noBackupFilesDir, slot, raw) { directory ->
+                        val fd = Os.open(directory.absolutePath, OsConstants.O_RDONLY, 0)
+                        try { Os.fsync(fd) } finally { Os.close(fd) }
+                    }
+                })
+            } else quarantineUnreadableFromPreferences(prefs, handleId)
+        } catch (_: Exception) {
+            TaskQuarantineResult.UNCERTAIN
+        } finally {
+            // A replacement Activity may outlive the triggering Activity's IO job.
+            synchronized(this) { recoveryRevision.value = recoveryRevision.value + 1 }
+        }
+    }
+
+    @Synchronized
+    internal fun quarantineUnreadableFromPreferences(
+        prefs: SharedPreferences, handleId: String,
+        commitMove: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): TaskQuarantineResult = runCatching {
+        val pending = pendingUnreadable?.takeIf { it.prefs === prefs && it.handleId == handleId }
+            ?: return TaskQuarantineResult.CHANGED
+        // Consume version once, including stale/failed confirmations.
+        pendingUnreadable = null
+        if (hasArchiveInFlight(prefs) || pendingCleanup?.prefs === prefs || failedSavePreferences === prefs ||
+            failedLocalPersistence || uncertainQuarantinePrefs === prefs) return TaskQuarantineResult.UNCERTAIN
+        if (pending.fingerprint == null) return TaskQuarantineResult.CHANGED
+        val entries = prefs.all
+        if (activeSlots(entries) != listOf(pending.slot) || hasQuarantine(entries) ||
+            entries[pending.slot] != pending.raw ||
+            unreadableSlots(entries) != listOf(pending.slot) ||
+            fingerprint(pending.slot, pending.raw) != pending.fingerprint) return TaskQuarantineResult.CHANGED
+
+        // Preserve the exact String and context in the same durable preference
+        // transaction that retires the active slot. A failed acknowledgement
+        // can mutate the process map; fence all new writes until restart.
+        uncertainQuarantinePrefs = prefs
+        val acknowledged = commitMove(prefs.edit()
+            .putString(KEY_QUARANTINE_RAW, pending.raw)
+            .putString(KEY_QUARANTINE_SLOT, pending.slot)
+            .putString(KEY_QUARANTINE_HASH, pending.fingerprint)
+            .remove(pending.slot)) && prefs.all.let {
+            activeSlots(it).isEmpty() &&
+                it[KEY_QUARANTINE_RAW] == pending.raw &&
+                it[KEY_QUARANTINE_SLOT] == pending.slot &&
+                it[KEY_QUARANTINE_HASH] == pending.fingerprint
+        }
+        if (!acknowledged) return TaskQuarantineResult.UNCERTAIN
+        uncertainQuarantinePrefs = null
+        TaskQuarantineResult.ISOLATED
+    }.getOrDefault(TaskQuarantineResult.UNCERTAIN)
+
+
+    /**
+     * A large legacy checkpoint is never copied into the preference store.
+     * Stage and verify a bounded exact private file off the store monitor,
+     * while every other active-slot mutation remains fenced. Only a confirmed
+     * file may authorize the subsequent small acknowledged retirement.
+     */
+    internal fun quarantineLargeUnreadableFromPreferences(
+        prefs: SharedPreferences, handleId: String,
+        stageArchive: (String, String) -> Boolean,
+        commitMove: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): TaskQuarantineResult {
+        val pending = synchronized(this) {
+            val candidate = pendingUnreadable?.takeIf { it.prefs === prefs && it.handleId == handleId }
+                ?: return TaskQuarantineResult.CHANGED
+            pendingUnreadable = null
+            if (archiveInFlight != null || pendingCleanup?.prefs === prefs ||
+                failedSavePreferences === prefs || failedLocalPersistence || uncertainQuarantinePrefs === prefs) {
+                return TaskQuarantineResult.UNCERTAIN
+            }
+            if (candidate.fingerprint != null || candidate.raw.length <= MAX_QUARANTINE_CHARS ||
+                candidate.raw.length > MAX_FILE_QUARANTINE_CHARS) return TaskQuarantineResult.CHANGED
+            val entries = runCatching { prefs.all }.getOrElse { return TaskQuarantineResult.UNCERTAIN }
+            if (activeSlots(entries) != listOf(candidate.slot) || hasQuarantine(entries) ||
+                entries[candidate.slot] != candidate.raw || unreadableSlots(entries) != listOf(candidate.slot)) {
+                return TaskQuarantineResult.CHANGED
+            }
+            archiveInFlight = candidate
+            candidate
+        }
+
+        return try {
+            // No monitor held during file copying, hashing, or read-back.
+            if (!stageArchive(pending.slot, pending.raw)) return TaskQuarantineResult.PRESERVATION_FAILED
+            val hash = fingerprint(pending.slot, pending.raw)
+            synchronized(this) {
+                if (archiveInFlight !== pending || pendingCleanup?.prefs === prefs ||
+                    failedSavePreferences === prefs || failedLocalPersistence || uncertainQuarantinePrefs === prefs) {
+                    return TaskQuarantineResult.UNCERTAIN
+                }
+                val entries = prefs.all
+                if (activeSlots(entries) != listOf(pending.slot) || hasQuarantine(entries) ||
+                    entries[pending.slot] != pending.raw) return TaskQuarantineResult.CHANGED
+
+                // The exact private file is already synced and verified. Store
+                // only its fixed identifier, slot and digest; unknown commit
+                // results conservatively fence this process until restart.
+                uncertainQuarantinePrefs = prefs
+                val acknowledged = commitMove(prefs.edit()
+                    .putString(KEY_QUARANTINE_FILE, LegacyCheckpointArchive.FILE_NAME)
+                    .putString(KEY_QUARANTINE_SLOT, pending.slot)
+                    .putString(KEY_QUARANTINE_HASH, hash)
+                    .remove(pending.slot)) && prefs.all.let {
+                    activeSlots(it).isEmpty() && !it.containsKey(KEY_QUARANTINE_RAW) &&
+                        it[KEY_QUARANTINE_FILE] == LegacyCheckpointArchive.FILE_NAME &&
+                        it[KEY_QUARANTINE_SLOT] == pending.slot && it[KEY_QUARANTINE_HASH] == hash
+                }
+                if (!acknowledged) return TaskQuarantineResult.UNCERTAIN
+                uncertainQuarantinePrefs = null
+                TaskQuarantineResult.ISOLATED
+            }
+        } catch (_: Exception) {
+            synchronized(this) {
+                if (uncertainQuarantinePrefs === prefs) TaskQuarantineResult.UNCERTAIN
+                else TaskQuarantineResult.PRESERVATION_FAILED
+            }
+        } finally {
+            synchronized(this) { if (archiveInFlight === pending) archiveInFlight = null }
+        }
+    }
 
     @Synchronized
     internal fun cleanupRetry(context: Context): TaskCleanupRetry? = runCatching {
@@ -114,7 +344,7 @@ object TaskStateStore {
     /** Only an acknowledged save is allowed to authorize the next step. */
     @Synchronized
     fun save(context: Context?, state: PersistedTaskState): Boolean {
-        val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return false
+        val encoded = encode(state) ?: return false
         if (context == null) {
             inMemoryFallback = encoded
             return true
@@ -124,13 +354,59 @@ object TaskStateStore {
         }.getOrDefault(false)
     }
 
+    /**
+     * Fresh one-shot admission must never replace a saved or uncertain task.
+     * Check raw slots and persistence fences under the same monitor as save,
+     * retirement and cleanup; load() alone can hide malformed/fenced data or
+     * migrate old slots. No editor is created for occupied/uncertain state.
+     */
+    @Synchronized
+    internal fun saveIfEmpty(context: Context, state: PersistedTaskState): EmptyTaskSaveResult =
+        runCatching {
+            saveIfEmptyToPreferences(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), state)
+        }.getOrDefault(EmptyTaskSaveResult.UNCERTAIN)
+
+    @Synchronized
+    internal fun saveIfEmptyToPreferences(
+        prefs: SharedPreferences,
+        state: PersistedTaskState,
+        commitSave: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): EmptyTaskSaveResult = runCatching {
+        if (hasArchiveInFlight(prefs) || pendingCleanup?.prefs === prefs || failedSavePreferences === prefs ||
+            failedLocalPersistence || uncertainQuarantinePrefs === prefs) return EmptyTaskSaveResult.UNCERTAIN
+        val entries = prefs.all
+        if (unreadableSlots(entries).isNotEmpty()) return EmptyTaskSaveResult.UNREADABLE
+        if (entries.containsKey(KEY_ACTIVE_TASK) || entries.containsKey(KEY_LOCAL_TASK_V1))
+            return EmptyTaskSaveResult.OCCUPIED
+        val encoded = encode(state) ?: return EmptyTaskSaveResult.UNCERTAIN
+        if (saveEncoded(prefs, state.modelFree, encoded, commitSave)) EmptyTaskSaveResult.SAVED
+        else EmptyTaskSaveResult.UNCERTAIN
+    }.getOrDefault(EmptyTaskSaveResult.UNCERTAIN)
+
+    /** Non-mutating ownership check and logical handoff claim in one monitor. */
+    @Synchronized
+    internal fun claimIfCurrent(context: Context, expected: PersistedTaskState, claim: () -> Unit): Boolean =
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (hasArchiveInFlight(prefs) || pendingCleanup?.prefs === prefs || failedSavePreferences === prefs ||
+                failedLocalPersistence || uncertainQuarantinePrefs === prefs) return false
+            val slot = if (expected.modelFree) KEY_LOCAL_TASK_V1 else KEY_ACTIVE_TASK
+            val other = if (expected.modelFree) KEY_ACTIVE_TASK else KEY_LOCAL_TASK_V1
+            val entries = prefs.all
+            if (entries.containsKey(other)) return false
+            val current = decode(entries[slot] as? String) ?: return false
+            if (current != expected) return false
+            claim()
+            true
+        }.getOrDefault(false)
+
     @Synchronized
     internal fun saveToPreferences(
         prefs: SharedPreferences,
         state: PersistedTaskState,
         commitSave: (SharedPreferences.Editor) -> Boolean = { it.commit() }
     ): Boolean {
-        val encoded = runCatching { json.encodeToString(state) }.getOrNull() ?: return false
+        val encoded = encode(state) ?: return false
         return saveEncoded(prefs, state.modelFree, encoded, commitSave)
     }
 
@@ -139,15 +415,22 @@ object TaskStateStore {
         prefs: SharedPreferences, modelFree: Boolean, encoded: String,
         commitSave: (SharedPreferences.Editor) -> Boolean
     ): Boolean {
+        // Reject before reading old slots, issuing an editor, or changing any
+        // cleanup/persistence fence. The earlier acknowledged raw stays intact.
+        if (encoded.length > MAX_CHECKPOINT_ENCODED_CHARS) return false
         val slot = if (modelFree) KEY_LOCAL_TASK_V1 else KEY_ACTIVE_TASK
         val other = if (modelFree) KEY_ACTIVE_TASK else KEY_LOCAL_TASK_V1
-        val before = runCatching { prefs.all.filterKeys { it == slot || it == other } }.getOrNull()
+        if (hasArchiveInFlight(prefs)) return false
+        val rawEntries = runCatching { prefs.all }.getOrNull() ?: return false
+        if (uncertainQuarantinePrefs === prefs || unreadableSlots(rawEntries).isNotEmpty()) return false
+        pendingUnreadable = null
+        val before = rawEntries.filterKeys { it == slot || it == other }
         // A failed write may mutate either slot in the process map. Invalidate
         // the previous retry token before attempting a replacement, and fence
         // both modes until an acknowledged save or explicit cleanup.
         val previousCleanup = pendingCleanup?.takeIf { it.prefs === prefs }
         val wasFenced = failedSavePreferences === prefs || previousCleanup != null
-        val priorRecognized = !wasFenced || (previousCleanup != null && before != null &&
+        val priorRecognized = !wasFenced || (previousCleanup != null &&
             !before.containsKey(previousCleanup.other) &&
             (!before.containsKey(previousCleanup.slot) || before[previousCleanup.slot] == previousCleanup.raw))
         failedSavePreferences = prefs
@@ -169,7 +452,7 @@ object TaskStateStore {
         // discard: the exact attempted value, or the unchanged prior snapshot.
         // A foreign/malformed mutation remains fenced without deletion authority.
         val after = runCatching { prefs.all.filterKeys { it == slot || it == other } }.getOrNull()
-        if (after != null && (after == mapOf(slot to encoded) || (priorRecognized && before != null && after == before))) {
+        if (after != null && (after == mapOf(slot to encoded) || (priorRecognized && after == before))) {
             val entry = after.entries.singleOrNull()
             val raw = entry?.value as? String
             if (after.isEmpty() || (raw != null && decode(raw) != null && after.size == 1)) {
@@ -184,8 +467,13 @@ object TaskStateStore {
         return false
     }
 
+    private fun encode(state: PersistedTaskState): String? =
+        runCatching { json.encodeToString(state) }.getOrNull()
+            ?.takeIf { it.length <= MAX_CHECKPOINT_ENCODED_CHARS }
+
     private fun decode(raw: String?): PersistedTaskState? =
-        raw?.let { runCatching { json.decodeFromString<PersistedTaskState>(it) }.getOrNull() }
+        raw?.takeIf { it.length <= MAX_CHECKPOINT_ENCODED_CHARS }
+            ?.let { runCatching { json.decodeFromString<PersistedTaskState>(it) }.getOrNull() }
 
     @Synchronized
     fun load(context: Context?): PersistedTaskState? {
@@ -203,9 +491,12 @@ object TaskStateStore {
         return runCatching {
             // A failed terminal removal is a cleanup-only state, including
             // when the affected checkpoint was in the ordinary slot.
-            if (pendingCleanup?.prefs === prefs || failedSavePreferences === prefs) return null
+            if (hasArchiveInFlight(prefs) || pendingCleanup?.prefs === prefs || failedSavePreferences === prefs ||
+                uncertainQuarantinePrefs === prefs) return null
             // Read an atomic snapshot, rather than two independently timed reads.
             val entries = prefs.all
+            // Never migrate/retire an unknown raw slot as a side effect of read.
+            if (unreadableSlots(entries).isNotEmpty()) return null
             val legacyRaw = entries[KEY_ACTIVE_TASK] as? String
             val localRaw = entries[KEY_LOCAL_TASK_V1] as? String
             if (entries.containsKey(KEY_ACTIVE_TASK)) {
@@ -261,6 +552,7 @@ object TaskStateStore {
     ): Boolean = runCatching {
         val slot = if (expected.modelFree) KEY_LOCAL_TASK_V1 else KEY_ACTIVE_TASK
         val other = if (expected.modelFree) KEY_ACTIVE_TASK else KEY_LOCAL_TASK_V1
+        if (hasArchiveInFlight(prefs) || uncertainQuarantinePrefs === prefs) return false
         val entries = prefs.all
         if (entries.containsKey(other)) return false
         val raw = entries[slot] as? String ?: return false
@@ -301,6 +593,8 @@ object TaskStateStore {
         }
         return runCatching {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (hasArchiveInFlight(prefs) || uncertainQuarantinePrefs === prefs || unreadableSlots(prefs.all).isNotEmpty()) return false
+            pendingUnreadable = null
             prefs.edit()
                 .remove(KEY_ACTIVE_TASK)
                 .remove(KEY_LOCAL_TASK_V1)

@@ -62,6 +62,9 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.AttachmentExtractor
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.CrashDiagnosticStore
+import com.silentexec.android.core.AgentPhase
+import com.silentexec.android.core.AgentPhaseJournal
+import com.silentexec.android.core.AgentRuntimeKind
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.exec.ActionExecutionResult
@@ -72,6 +75,7 @@ import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.TaskCleanupRetry
 import com.silentexec.android.core.TaskCleanupResult
+import com.silentexec.android.core.TaskQuarantineResult
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.core.TokenBatcher
 import com.silentexec.android.ui.components.EngineSwitcherSheet
@@ -82,6 +86,7 @@ import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.FastIntentRouter
 import com.silentexec.android.exec.WhatsAppSearchPlanner
+import com.silentexec.android.exec.YouTubeSearchHarness
 import com.silentexec.android.exec.ScreenObserver
 import com.silentexec.android.exec.ScreenObservation
 import com.silentexec.android.exec.AgentTraceEvent
@@ -125,6 +130,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -143,6 +149,7 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_COMPOSER_AGENT_MODE = "silentexec.composer_agent_mode"
         private const val STATE_COMPOSER_MODE_REVIEW = "silentexec.composer_mode_review"
         private const val STATE_NAVIGATION_TAB = "silentexec.navigation_tab"
+        private const val STATE_ACTIVE_CHAT_ID = "silentexec.active_chat_id"
 
         @Volatile
         var activeInstance: MainActivity? = null
@@ -175,6 +182,7 @@ class MainActivity : AppCompatActivity() {
     private var voiceController: VoiceController? = null
     private var cloudAttachmentConfirmation: AlertDialog? = null
     private var incomingReviewDialog: AlertDialog? = null
+    private var historyRecoveryConfirmation: AlertDialog? = null
     private var incomingReviewForeground = false
 
     private fun activeRuntimeEngine(): ModelRuntimeEngine {
@@ -192,6 +200,7 @@ class MainActivity : AppCompatActivity() {
 
     private val uiState: AgentUiState get() = sessionVm.uiState
     private var checkpointCleanupRetry by mutableStateOf<TaskCleanupRetry?>(null)
+    private var checkpointIsolationJob: Job? = null
     private val chatState: ChatUiState get() = sessionVm.chatState
     private var activeEngine: AgentOrchestrator?
         get() = sessionVm.activeEngine
@@ -274,9 +283,7 @@ class MainActivity : AppCompatActivity() {
     internal var legacyMigrationCoordinator: Job? = null
         private set
     private val sessionSaver by lazy {
-        DebouncedSessionSaver<List<ChatSession>>(debounceMs = 450L) { snapshot ->
-            ChatHistoryStore.saveSessions(applicationContext, snapshot)
-        }
+        ChatHistoryStore.saver(applicationContext)
     }
 
     private val shizukuPermissionListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -338,6 +345,7 @@ class MainActivity : AppCompatActivity() {
         settings.applyTheme()
         // Restore the editable composer before reading the launch payload. Draft
         // delivery is local UI state, independent of process-wide runtime admission.
+        chatState.prepareHistoryRestore(savedInstanceState?.getString(STATE_ACTIVE_CHAT_ID))
         sessionVm.restoreComposerOnce(
             savedInstanceState?.getString(STATE_COMPOSER_DRAFT),
             savedInstanceState?.get(STATE_COMPOSER_AGENT_MODE) as? Boolean,
@@ -405,7 +413,18 @@ class MainActivity : AppCompatActivity() {
         voiceController = VoiceController(this, onFinalTranscript = ::acceptVoiceTranscript)
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
 
+        val initialRecoveryRevision = TaskStateStore.checkpointRecoveryRevision.value
         syncStateFromSettings()
+        lifecycleScope.launch {
+            var observedRevision = initialRecoveryRevision
+            TaskStateStore.checkpointRecoveryRevision.collect { revision ->
+                if (revision != observedRevision && ownedActivityInitialized && activeInstance === this@MainActivity &&
+                    !isDestroyed && sessionVm.hasRuntimeAdmission() && !uiState.isRunning) {
+                    reloadInterruptedTask()
+                }
+                observedRevision = revision
+            }
+        }
         uiState.bindSession(chatState.activeSessionId)
         observeRetainedModelImport()
         scheduleLegacyModelMigration()
@@ -500,6 +519,8 @@ class MainActivity : AppCompatActivity() {
                     onSelectChatSession = { id -> selectChatSession(id) },
                     onDeleteChatSession = { id -> deleteChatSession(id) },
                     onClearChatSessions = { clearChatSessions() },
+                    onRetryChatHistory = { retryChatHistoryLoad() },
+                    onPreserveUnreadableHistory = { confirmHistoryRecovery() },
                     onCopyText = {
                         Toast.makeText(
                             this,
@@ -540,6 +561,27 @@ class MainActivity : AppCompatActivity() {
                         }
                     },
                     checkpointCleanupRetryId = checkpointCleanupRetry?.id,
+                    onIsolateUnreadableCheckpoint = { shownId ->
+                        if (ownedActivityInitialized && activeInstance === this && !isDestroyed &&
+                            sessionVm.hasRuntimeAdmission() && !uiState.isRunning &&
+                            checkpointIsolationJob?.isCompleted != false) {
+                            checkpointIsolationJob = lifecycleScope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    TaskStateStore.quarantineUnreadable(applicationContext, shownId)
+                                }
+                                if (activeInstance !== this@MainActivity || isDestroyed ||
+                                    !sessionVm.hasRuntimeAdmission() || uiState.isRunning) return@launch
+                                reloadInterruptedTask()
+                                val notice = when (result) {
+                                    TaskQuarantineResult.ISOLATED -> if (uiState.isArabic) "عُزلت نقطة المهمة مع الاحتفاظ بنسخة محلية خاصة. راجع آثار المهمة السابقة قبل بدء مهمة جديدة." else "Checkpoint isolated; a private local copy was retained. Review prior effects before starting a new task."
+                                    TaskQuarantineResult.CHANGED -> if (uiState.isArabic) "تغيّرت نقطة المهمة؛ لم يُحذف شيء. راجع الحالة الحالية." else "Checkpoint changed; nothing was removed. Review the current state."
+                                    TaskQuarantineResult.UNCERTAIN -> if (uiState.isArabic) "لم يُؤكّد العزل. لا تبدأ مهمة جديدة؛ أعد فتح التطبيق للتحقق من الحالة." else "Isolation was not confirmed. Do not start a new task; restart the app to recheck."
+                                    TaskQuarantineResult.PRESERVATION_FAILED -> if (uiState.isArabic) "تعذّر حفظ النسخة الخاصة؛ لم تُزل نقطة المهمة. تحقّق من مساحة التخزين أو نفّذ المهمة يدويًا." else "The private copy could not be preserved; the checkpoint was not removed. Check storage or perform the task manually."
+                                }
+                                Toast.makeText(this@MainActivity, notice, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
                     onRetryCheckpointCleanup = { shownId ->
                         if (!uiState.isRunning) {
                             val result = TaskStateStore.retryCleanup(this, TaskCleanupRetry(shownId))
@@ -603,11 +645,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Defer disk/asset initialization off the pre-first-frame path onto Dispatchers.IO
+        // The retained owner queues history once; a recreating Activity cannot
+        // publish an older load over a retry or a confirmed preservation.
+        sessionVm.loadChatHistory(applicationContext)
+        // Defer independent diagnostics and inventory initialization off main.
         val startupInventoryRevision = sessionVm.modelInventoryRevision
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { SkillRegistry.init(applicationContext) }
-            val loaded = ChatHistoryStore.loadSessions(applicationContext)
             val hasCrash = CrashDiagnosticStore.hasCrashLog(applicationContext)
             val diagPreview = CrashDiagnosticStore.buildDiagnosticReport(
                 context = applicationContext,
@@ -618,15 +662,6 @@ class MainActivity : AppCompatActivity() {
             val localFiles = modelDownloader.listDownloadedModels()
             postOwned {
                 if (activeInstance !== this@MainActivity || isDestroyed) return@postOwned
-                if (chatState.sessions.isEmpty() && loaded.isNotEmpty()) {
-                    chatState.sessions.clear()
-                    chatState.sessions.addAll(loaded)
-                    if (chatState.messages.isEmpty()) {
-                        val first = loaded.first()
-                        chatState.activeSessionId = first.id
-                        chatState.messages.addAll(first.messages)
-                    }
-                }
                 uiState.hasCrashLogBanner = hasCrash
                 uiState.diagnosticReportPreview = diagPreview
                 if (startupInventoryRevision == sessionVm.modelInventoryRevision) applyModelsList(localFiles)
@@ -713,6 +748,7 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(STATE_COMPOSER_AGENT_MODE, chatState.isAgentMode)
         outState.putBoolean(STATE_COMPOSER_MODE_REVIEW, chatState.requiresComposerModeReview)
         outState.putString(STATE_NAVIGATION_TAB, uiState.activeTab.name)
+        outState.putString(STATE_ACTIVE_CHAT_ID, chatState.activeSessionId)
     }
 
     override fun onStop() {
@@ -723,6 +759,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         incomingReviewForeground = false
         incomingReviewDialog?.dismiss()
+        historyRecoveryConfirmation?.dismiss()
         appUpdateConsent?.dismiss()
         appUpdateJob?.cancel()
         cloudAttachmentConfirmation?.dismiss()
@@ -901,6 +938,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun runAgentGoal(goal: String, resumedTask: PersistedTaskState? = null): Boolean {
         if (!sessionVm.hasRuntimeAdmission()) return false
+        if (chatState.historyInteractionBlocked && !requireChatHistory()) return false
         if (resumedTask == null && chatState.requiresComposerModeReview) {
             Toast.makeText(this, composerModeReviewMessage(), Toast.LENGTH_LONG).show()
             return false
@@ -909,6 +947,14 @@ class MainActivity : AppCompatActivity() {
         // composed goal. Revalidate its full snapshot and exact goal before
         // exempting legacy persisted tasks from the new composer budget.
         if (resumedTask != null && !isCurrentResumeGoal(goal, resumedTask, TaskStateStore.load(this))) {
+            return false
+        }
+        if (resumedTask != null && YouTubeSearchHarness.isNonReplayableCheckpoint(
+                resumedTask.goal, resumedTask.modelFree)) {
+            Toast.makeText(this, if (uiState.isArabic)
+                "راجع يوتيوب؛ قد يكون طلب البحث السابق قد أُرسل. احذف نقطة المهمة فقط، ولا تستأنفها."
+                else "Check YouTube for the previous search request. Dismiss the checkpoint only; it cannot be resumed.",
+                Toast.LENGTH_LONG).show()
             return false
         }
         if (resumedTask == null && goal.length > MAX_COMPOSER_CHARS) {
@@ -949,19 +995,33 @@ class MainActivity : AppCompatActivity() {
                 "Agent is already running. Stop it first or wait for the current task to finish."
             }
             uiState.traceItems.add(TraceItem.Error(message = busyMsg))
-            if (chatState.isAgentMode) {
+            if (chatState.isAgentMode && chatState.historyLoaded) {
                 chatState.messages.add(ChatMessage(role = ChatRole.ASSISTANT, content = busyMsg))
             }
             Toast.makeText(this, busyMsg, Toast.LENGTH_SHORT).show()
             return false
         }
 
+        // An unreadable slot stays preserved rather than being overwritten by
+        // a differently routed Agent task. Keep the current editable draft.
+        reloadInterruptedTask()
+        if (uiState.unreadableCheckpoint != null) {
+            Toast.makeText(this, if (uiState.isArabic)
+                "تعذّر التحقق من نقطة المهمة المحفوظة. راجع خيارات الاسترداد أو نفّذ المهمة يدويًا."
+                else "The saved checkpoint cannot be verified. Review recovery or perform the task manually.",
+                Toast.LENGTH_LONG).show()
+            return false
+        }
         val modelFreeResume = resumedTask?.modelFree == true
         val localFastEnabled = settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE
         val ordinaryResume = resumedTask != null && !modelFreeResume
         val fastIntent = FastIntentRouter.select(clean, localFastEnabled, ordinaryResume)
         val deterministicSearch = WhatsAppSearchPlanner.parse(clean, localFastEnabled, ordinaryResume) != null
-        val usesDeterministic = fastIntent != null || deterministicSearch
+        val youtubeSearch = YouTubeSearchHarness.parse(
+            clean, localFastEnabled && settings.executionMode == ExecutionMode.INTERACTIVE,
+            resumedTask != null
+        ) != null
+        val usesDeterministic = fastIntent != null || deterministicSearch || youtubeSearch
         if (modelFreeResume && !usesDeterministic) {
             val notice = if (uiState.isArabic) {
                 "هذه المهمة محلية دون نموذج. فعّل المسار السريع ووضع عدم الاتصال لاستئنافها."
@@ -977,6 +1037,13 @@ class MainActivity : AppCompatActivity() {
         uiState.traceItems.add(TraceItem.UserGoal(text = clean))
 
         val currentRuntime = if (usesDeterministic) null else activeRuntimeEngine()
+        var phaseRecorder: AgentPhaseJournal.Recorder? = null
+        val phaseRuntime = when {
+            usesDeterministic -> AgentRuntimeKind.DETERMINISTIC
+            settings.inferenceSource != InferenceSource.OFFLINE -> AgentRuntimeKind.REMOTE
+            currentRuntime?.runtimeType == ModelRuntimeType.LITERT_LM -> AgentRuntimeKind.LITERT
+            else -> AgentRuntimeKind.GGUF
+        }
         val engine = AgentOrchestrator(
             settings = settings,
             observer = when {
@@ -984,7 +1051,7 @@ class MainActivity : AppCompatActivity() {
                     SilentExecAccessibilityService.get()?.observeDeterministicSearch()
                         ?: ScreenObservation("", emptyList())
                 }
-                fastIntent != null -> ScreenObserver {
+                fastIntent != null || youtubeSearch -> ScreenObserver {
                     SilentExecAccessibilityService.get()?.observeFastLaunchForeground()
                         ?: ScreenObservation("", emptyList())
                 }
@@ -1008,7 +1075,9 @@ class MainActivity : AppCompatActivity() {
             fastLaunchForeground = {
                 SilentExecAccessibilityService.get()?.verifyFastLaunchActivePackage().orEmpty()
             },
-            deterministicSearchEnabled = deterministicSearch
+            deterministicSearchEnabled = deterministicSearch,
+            phaseObserver = { phaseRecorder?.mark(it) },
+            youtubeSearchIntent = if (youtubeSearch) executor::dispatchExactYouTubeSearch else null
         )
         activeEngine = engine
         overlayController.show(
@@ -1020,6 +1089,9 @@ class MainActivity : AppCompatActivity() {
         val agentJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             var agentStarted = false
             var preparation = LocalModelPreparation.READY
+            // The waiter can time out while its native preparation still owns
+            // the runtime. Retire only after both actual worker and outer job end.
+            val phaseRetirement = AgentPhaseRetirement { phaseRecorder?.retire() }
             val reportUnavailable = {
                 postOwned {
                     val message = if (preparation == LocalModelPreparation.TIMED_OUT) {
@@ -1033,10 +1105,16 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             try {
+                phaseRecorder = AgentPhaseJournal.begin(applicationContext, phaseRuntime)
                 val ran = runAgentWhenModelIsReady(
                     prepare = {
                         if (usesLocalModel) {
-                            preparation = awaitTrackedLocalModelPreparation(modelLoadExecutor, sessionVm.agentModelWork) {
+                            phaseRetirement.beginPreparation()
+                            preparation = awaitTrackedLocalModelPreparation(
+                                modelLoadExecutor,
+                                sessionVm.agentModelWork,
+                                onPreparationDrained = phaseRetirement::preparationDrained
+                            ) {
                                 ensureLocalModelLoadedBlocking(publishChatUi = false)
                             }
                         }
@@ -1050,17 +1128,41 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
                 if (!ran) reportUnavailable()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // Preparation/execution failures are recoverable task failures,
+                // not uncaught exceptions on lifecycleScope's IO dispatcher.
+                CrashDiagnosticStore.recordEvent("AGENT_WORKER", failure.javaClass.simpleName)
+                postOwned {
+                    handleAgentEvent(engine, AgentTraceEvent.Failed(
+                        if (uiState.isArabic) "توقّف تنفيذ الوكيل بسبب خطأ. راجع آخر إجراء قبل المحاولة مرة أخرى."
+                        else "Agent execution was interrupted by an error. Review the last action before trying again."
+                    ))
+                }
             } finally {
-                if (usesLocalModel && agentStarted && currentRuntime?.runtimeType == ModelRuntimeType.LLAMA_CPP) {
-                    val restoredChatContext = llamaEngine.restoreChatContextAfterAgent()
-                    postOwned {
-                        if (activeEngine == null || activeEngine === engine) {
-                            chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
-                            if (!restoredChatContext) chatState.contextWarning = if (uiState.isArabic) {
-                                "تعذر استعادة سياق المحادثة؛ ستتم إعادة المحاولة عند إرسال رسالة."
-                            } else "Chat context could not be restored; it will be retried on the next message."
+                try {
+                    if (usesLocalModel && agentStarted && currentRuntime?.runtimeType == ModelRuntimeType.LLAMA_CPP) {
+                        phaseRecorder?.mark(AgentPhase.RESTORING)
+                        val restoredChatContext = try {
+                            llamaEngine.restoreChatContextAfterAgent()
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            CrashDiagnosticStore.recordEvent("AGENT_RESTORE", failure.javaClass.simpleName)
+                            false
+                        }
+                        postOwned {
+                            if (activeEngine == null || activeEngine === engine) {
+                                chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
+                                if (!restoredChatContext) chatState.contextWarning = if (uiState.isArabic) {
+                                    "تعذر استعادة سياق المحادثة؛ ستتم إعادة المحاولة عند إرسال رسالة."
+                                } else "Chat context could not be restored; it will be retried on the next message."
+                            }
                         }
                     }
+                } finally {
+                    phaseRetirement.outerFinished()
                 }
             }
         }
@@ -1261,6 +1363,7 @@ class MainActivity : AppCompatActivity() {
     private fun reloadInterruptedTask() {
         uiState.resumableTask = TaskStateStore.load(this)
         checkpointCleanupRetry = TaskStateStore.cleanupRetry(this)
+        uiState.unreadableCheckpoint = TaskStateStore.unreadableRecovery(this)
     }
 
     private fun stopAgent(reason: String? = null) {
@@ -1269,6 +1372,11 @@ class MainActivity : AppCompatActivity() {
         activeEngine = null
         // cancel() fences off subsequent checkpoint writes before taking the snapshot.
         engine.cancel()
+        val stopNotice = reason ?: if (uiState.isArabic) "تم إيقاف المهمة" else "Task cancelled"
+        val handoffWarning = if (engine.mayHaveDispatchedYouTubeSearch()) {
+            if (uiState.isArabic) " قد يكون طلب بحث يوتيوب قد أُرسل. راجع التطبيق قبل إعادة المحاولة."
+            else " YouTube search may have been dispatched. Check the app before retrying."
+        } else ""
         activeAgentJob?.cancel()
         activeAgentJob = null
         reloadInterruptedTask()
@@ -1287,7 +1395,7 @@ class MainActivity : AppCompatActivity() {
         FloatingBubbleService.hideConfirmation()
         overlayController.hide()
         uiState.traceItems.add(
-            TraceItem.Error(message = reason ?: if (uiState.isArabic) "تم إيقاف المهمة" else "Task cancelled")
+            TraceItem.Error(message = stopNotice + handoffWarning)
         )
     }
 
@@ -1884,7 +1992,7 @@ class MainActivity : AppCompatActivity() {
 
     @androidx.annotation.MainThread
     internal fun runModelSpeedTest() {
-        if (warnIfRuntimeBusy()) return
+        if (!requireChatHistory() || warnIfRuntimeBusy()) return
         // A diagnostic must not send a user's unrelated draft or attachments.
         if (chatState.pendingAttachments.isNotEmpty() || chatState.composerText.isNotBlank()) {
             Toast.makeText(
@@ -1982,19 +2090,56 @@ class MainActivity : AppCompatActivity() {
         ).show()
     }
 
-    private fun loadPersistedChatSessions() {
-        val loaded = ChatHistoryStore.loadSessions(this)
-        chatState.sessions.clear()
-        chatState.sessions.addAll(loaded)
-        val first = loaded.firstOrNull()
-        if (first != null) {
-            chatState.activeSessionId = first.id
-            chatState.messages.clear()
-            chatState.messages.addAll(first.messages)
+    private fun ownsHistoryRecovery(): Boolean =
+        ownedActivityInitialized && sessionVm.hasRuntimeAdmission() && activeInstance === this &&
+            !isDestroyed && !isFinishing && chatState.historyRecoveryAvailable
+
+    private fun retryChatHistoryLoad() {
+        if (ownsHistoryRecovery()) {
+            sessionVm.loadChatHistory(applicationContext, retry = true)
+            return
+        }
+        if (ownedActivityInitialized && sessionVm.hasRuntimeAdmission() && activeInstance === this &&
+            !isDestroyed && !isFinishing && chatState.canRetryHistorySave) {
+            sessionVm.scheduleChatHistory(applicationContext)
         }
     }
 
+    private fun confirmHistoryRecovery() {
+        if (!ownsHistoryRecovery() || historyRecoveryConfirmation?.isShowing == true) return
+        if (uiState.isRunning || chatState.isStreaming || chatState.isModelLoading) {
+            Toast.makeText(this, if (uiState.isArabic) "أوقف المهمة قبل استرداد سجل المحادثات."
+                else "Stop the current task before recovering chat history.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val ar = uiState.isArabic
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (ar) "بدء سجل جديد مع حفظ السجل السابق؟" else "Start fresh and preserve unreadable history?")
+            .setMessage(if (ar)
+                "سنحاول القراءة أولاً. إن تعذرت أو كان السجل كبيراً جداً، يلزم وجود مساحة كافية بالتطبيق لحفظ الملفات الأصلية والتحقق منها قبل بدء سجل جديد. لن يُتلف السجل دون نسخة محفوظة متحققة. لا تُصدَّر تلقائياً، ويؤدي حذف التطبيق إلى فقدها. تبقى مسودتك."
+                else "We will retry reading first. If history is still unreadable or too large to load, enough private app storage is required to copy and verify the original files before starting fresh. No original bytes are discarded without a verified copy. The copy is not automatically exported and uninstalling removes it. Your draft stays.")
+            .setNegativeButton(if (ar) "إلغاء" else "Cancel", null)
+            .setPositiveButton(if (ar) "حفظ السجل وبدء جديد" else "Preserve and start fresh") { _, _ ->
+                if (ownsHistoryRecovery() && !uiState.isRunning && !chatState.isStreaming && !chatState.isModelLoading) {
+                    sessionVm.preserveUnreadableHistoryAndStartFresh(applicationContext)
+                }
+            }
+            .create()
+        historyRecoveryConfirmation = dialog
+        dialog.setOnDismissListener { if (historyRecoveryConfirmation === dialog) historyRecoveryConfirmation = null }
+        dialog.show()
+    }
+
+    private fun requireChatHistory(): Boolean {
+        if (!ownedActivityInitialized || !sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return false
+        if (chatState.historyLoaded) return true
+        Toast.makeText(this, chatState.historyStatusLabel(uiState.isArabic), Toast.LENGTH_SHORT).show()
+        return false
+    }
+
     private fun persistCurrentChatSession() {
+        if (!ownedActivityInitialized || !sessionVm.hasRuntimeAdmission() ||
+            activeInstance !== this || !chatState.historyLoaded) return
         val currentMsgs = chatState.messages.toList()
         if (currentMsgs.isEmpty()) return
         val title = currentMsgs.firstOrNull { it.role == ChatRole.USER }?.content?.take(42)?.trim()
@@ -2011,10 +2156,11 @@ class MainActivity : AppCompatActivity() {
         } else {
             chatState.sessions.add(0, updated)
         }
-        sessionSaver.schedule(chatState.sessions.toList())
+        if (chatState.historyLoaded) sessionVm.scheduleChatHistory(applicationContext)
     }
 
     private fun newChatSession() {
+        if (!requireChatHistory()) return
         stopChatStreaming()
         persistCurrentChatSession()
         val newId = UUID.randomUUID().toString()
@@ -2024,6 +2170,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectChatSession(sessionId: String) {
+        if (!requireChatHistory()) return
         stopChatStreaming()
         persistCurrentChatSession()
         val target = chatState.sessions.firstOrNull { it.id == sessionId } ?: return
@@ -2034,6 +2181,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deleteChatSession(sessionId: String) {
+        if (!requireChatHistory()) return
         uiState.clearSession(sessionId)
         if (chatState.activeSessionId == sessionId) {
             stopChatStreaming()
@@ -2043,18 +2191,23 @@ class MainActivity : AppCompatActivity() {
             uiState.switchSession(newId)
         }
         chatState.sessions.removeAll { it.id == sessionId }
-        sessionSaver.schedule(chatState.sessions.toList())
+        if (chatState.historyLoaded) sessionVm.scheduleChatHistory(applicationContext)
     }
 
     private fun clearChatSessions() {
+        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
+        // Failure permits explicit retry but not unrelated history mutations.
+        if (!chatState.canClearHistory) {
+            requireChatHistory()
+            return
+        }
+        if (uiState.isRunning || chatState.isModelLoading) {
+            Toast.makeText(this, if (uiState.isArabic) "انتظر تحميل النموذج أو أوقف مهمة الوكيل قبل مسح السجل."
+                else "Wait for model loading or stop the agent task before clearing history.", Toast.LENGTH_SHORT).show()
+            return
+        }
         stopChatStreaming()
-        chatState.sessions.clear()
-        chatState.messages.clear()
-        uiState.clearAllSessions()
-        val newId = UUID.randomUUID().toString()
-        chatState.activeSessionId = newId
-        uiState.bindSession(newId)
-        ChatHistoryStore.saveSessions(this, emptyList())
+        sessionVm.clearChatHistory(applicationContext)
     }
 
     internal fun stopChatStreaming() {
@@ -2210,6 +2363,7 @@ class MainActivity : AppCompatActivity() {
     @androidx.annotation.MainThread
     internal fun regenerateChatMessage(assistantMsgId: String) {
         if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
+        if (!requireChatHistory()) return
         if (chatState.isStreaming || sessionVm.chatModelWork.hasOutstandingWork() ||
             sessionVm.agentModelWork.blocksDiagnostic(uiState.isRunning)) return
         val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
@@ -2247,6 +2401,12 @@ class MainActivity : AppCompatActivity() {
         }
         val clean = userText.trim()
         if (clean.isEmpty() && chatState.pendingAttachments.isEmpty()) return
+        // A callback racing the first frame must retain its editable draft;
+        // no message, attachment consumption or model work before hydration.
+        if (!requireChatHistory()) {
+            if (chatState.composerText.isBlank()) chatState.composerText = userText
+            return
+        }
         if (chatState.isAgentMode) {
             if (isAraReasonChatSelected()) {
                 // A chat-only model cannot execute Agent input. Keep the draft
@@ -2371,7 +2531,7 @@ class MainActivity : AppCompatActivity() {
         usedSkills: List<String> = emptyList(),
         activeRuntime: ModelRuntimeEngine = activeRuntimeEngine()
     ) {
-        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
+        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed || !chatState.historyLoaded) return
         val requestCancelled = AtomicBoolean(false)
         chatCancelled = requestCancelled
         val assistantMsgId = UUID.randomUUID().toString()
@@ -2715,6 +2875,8 @@ private fun SilentExecApp(
     onSelectChatSession: (String) -> Unit,
     onDeleteChatSession: (String) -> Unit,
     onClearChatSessions: () -> Unit,
+    onRetryChatHistory: () -> Unit = {},
+    onPreserveUnreadableHistory: () -> Unit = {},
     onCopyText: (String) -> Unit,
     onAttachDocument: (Uri) -> Unit,
     onAttachImage: (Uri) -> Unit,
@@ -2733,6 +2895,7 @@ private fun SilentExecApp(
     onRequestNotifications: () -> Unit,
     onRequestMicrophone: () -> Unit,
     checkpointCleanupRetryId: String?,
+    onIsolateUnreadableCheckpoint: (String) -> Unit,
     onRetryCheckpointCleanup: (String) -> Unit,
     onResumeInterruptedTask: (PersistedTaskState) -> Unit,
     onDismissResumableTask: (PersistedTaskState) -> Unit,
@@ -2814,6 +2977,8 @@ private fun SilentExecApp(
                     onSelectSession = onSelectChatSession,
                     onDeleteSession = onDeleteChatSession,
                     onClearSessions = onClearChatSessions,
+                    onRetryHistory = onRetryChatHistory,
+                    onPreserveUnreadableHistory = onPreserveUnreadableHistory,
                     onVoiceClick = onVoiceClick,
                     onCopyText = onCopyText,
                     onAttachDocument = onAttachDocument,
@@ -2833,6 +2998,7 @@ private fun SilentExecApp(
                     onStopAgent = onStop,
                     onReadAloud = onReadAloud,
                     checkpointCleanupRetryId = checkpointCleanupRetryId,
+                    onIsolateUnreadableCheckpoint = onIsolateUnreadableCheckpoint,
                     onRetryCheckpointCleanup = onRetryCheckpointCleanup,
                     onResumeInterruptedTask = onResumeInterruptedTask,
                     onDismissResumableTask = onDismissResumableTask,
