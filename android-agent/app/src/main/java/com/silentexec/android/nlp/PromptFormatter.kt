@@ -38,11 +38,31 @@ sealed class PlanOrAction {
     data class Action(val actionCommand: ActionCommand) : PlanOrAction()
 }
 
+/** One already-compressed UI record. Never split labels on whitespace. */
+internal data class CompactAgentUiRecord(val id: Int?, val text: String) {
+    companion object {
+        private val prefix = Regex("""^(?:([1-9][0-9]*):|\[([1-9][0-9]*)])""")
+        fun fromObservation(record: String): CompactAgentUiRecord {
+            val id = prefix.find(record)?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.toIntOrNull()
+            return CompactAgentUiRecord(id, record)
+        }
+    }
+}
+
+/** Exact numeric IDs admitted by the prompt actually presented to the model. */
+internal data class CompactAgentTargetAdmission(
+    val visibleIds: Set<Int>,
+    val clickableIds: Set<Int>,
+    val editableIds: Set<Int>
+)
+
 /** Structured, internally constructed local Agent request; serialize exactly once. */
 internal data class PreparedCompactAgentPrompt(
     val systemPrompt: String,
     val userQuery: String,
-    val jsonPrefill: Boolean
+    val jsonPrefill: Boolean,
+    val targetAdmission: CompactAgentTargetAdmission? = null,
+    private val repairApplied: Boolean = false
 ) {
     fun render(): String = PromptFormatter.buildChatMLPrompt(
         systemPrompt = systemPrompt,
@@ -53,8 +73,9 @@ internal data class PreparedCompactAgentPrompt(
 
     // Keep the exact screen-specific policy, goal and UI. Never embed malformed
     // model output or an already serialized prompt in another role block.
-    fun repair(): PreparedCompactAgentPrompt = copy(
-        userQuery = "$userQuery\nPrevious output was invalid. Respond ONLY with one valid ActionCommand JSON."
+    fun repair(): PreparedCompactAgentPrompt = if (repairApplied) this else copy(
+        userQuery = "$userQuery\nPrevious output was invalid. Respond ONLY with one valid ActionCommand JSON.",
+        repairApplied = true
     )
 }
 
@@ -445,21 +466,7 @@ object PromptFormatter {
         maxTotalChars: Int = 2400,
         clickableElementIds: Set<Int>? = null
     ): PreparedCompactAgentPrompt {
-        val historyLines = when {
-            recentHistory.isNotEmpty() -> recentHistory.takeLast(3).map { it.trim().take(160) }.filter { it.isNotEmpty() }
-            !lastHistoryLine.isNullOrBlank() -> listOf(lastHistoryLine.trim().take(160))
-            else -> emptyList()
-        }
-        val header = buildString {
-            append("Goal: ").append(userGoal.trim().take(240)).append('\n')
-            append("Foreground: ").append(foregroundPkg.ifBlank { "unknown" }.take(80))
-            if (historyLines.isNotEmpty()) {
-                append('\n').append("Prev:\n").append(historyLines.joinToString("\n"))
-            }
-            if (!guardNote.isNullOrBlank()) {
-                append('\n').append("Note: ").append(guardNote.trim().take(200))
-            }
-        }
+        val header = compactAgentHeader(userGoal, foregroundPkg, lastHistoryLine, recentHistory, guardNote)
         val currentActionRule = clickableElementIds?.asSequence()?.filter { it > 0 }
             ?.sorted()?.take(40)?.joinToString(", ")?.let { ids ->
                 if (ids.isEmpty()) {
@@ -474,6 +481,82 @@ object PromptFormatter {
         val uiText = compactScreen.trim().ifBlank { "none" }.take(uiBudget)
         val userQuery = "$header\nUI: $uiText"
         return PreparedCompactAgentPrompt(systemPrompt, userQuery, jsonPrefill)
+    }
+
+    private fun compactAgentHeader(
+        userGoal: String,
+        foregroundPkg: String,
+        lastHistoryLine: String?,
+        recentHistory: List<String>,
+        guardNote: String?
+    ): String {
+        val historyLines = when {
+            recentHistory.isNotEmpty() -> recentHistory.takeLast(3).map { it.trim().take(160) }.filter { it.isNotEmpty() }
+            !lastHistoryLine.isNullOrBlank() -> listOf(lastHistoryLine.trim().take(160))
+            else -> emptyList()
+        }
+        return buildString {
+            append("Goal: ").append(userGoal.trim().take(240)).append('\n')
+            append("Foreground: ").append(foregroundPkg.ifBlank { "unknown" }.take(80))
+            if (historyLines.isNotEmpty()) {
+                append('\n').append("Prev:\n").append(historyLines.joinToString("\n"))
+            }
+            if (!guardNote.isNullOrBlank()) {
+                append('\n').append("Note: ").append(guardNote.trim().take(200))
+            }
+        }
+    }
+
+    /**
+     * Production indexed path: select complete records, derive allowable role IDs
+     * from exactly those records, and reserve room for the one repair prompt.
+     * This is a character bound on the serialized request, not a tokenizer claim.
+     */
+    internal fun prepareCompactAgentPrompt(
+        userGoal: String,
+        foregroundPkg: String,
+        screenRecords: List<CompactAgentUiRecord>,
+        indexedTargets: Set<Int>,
+        clickableElementIds: Set<Int>,
+        editableElementIds: Set<Int>,
+        recentHistory: List<String> = emptyList(),
+        guardNote: String? = null,
+        jsonPrefill: Boolean = true,
+        maxTotalChars: Int = 2400
+    ): PreparedCompactAgentPrompt {
+        val header = compactAgentHeader(userGoal, foregroundPkg, null, recentHistory, guardNote)
+        val uniqueIds = screenRecords.mapNotNull { it.id }.groupingBy { it }.eachCount()
+            .filterValues { it == 1 }.keys
+        fun packed(records: List<CompactAgentUiRecord>): PreparedCompactAgentPrompt {
+            val visible = records.mapNotNull { it.id }.toSet().intersect(indexedTargets).intersect(uniqueIds)
+            val clicks = visible.intersect(clickableElementIds)
+            val edits = visible.intersect(editableElementIds)
+            val clickRule = if (clicks.isEmpty()) {
+                "\nNo offered clickable IDs. Do not tap by ID. If the requested answer is visible, reply with that answer."
+            } else {
+                "\nCurrent clickable IDs: ${clicks.sorted().joinToString(", ")}. Tap only an ID from this list; other UI text is read-only for taps."
+            }
+            val editRule = if (edits.isEmpty()) "\nNo offered editable IDs. Do not type by ID."
+                else "\nCurrent editable IDs: ${edits.sorted().joinToString(", ")}. Type only an ID from this list."
+            val ui = records.joinToString(" ") { it.text }.ifBlank { "none" }
+            return PreparedCompactAgentPrompt(
+                COMPACT_AGENT_SYSTEM_PROMPT + clickRule + editRule,
+                "$header\nUI: $ui",
+                jsonPrefill,
+                CompactAgentTargetAdmission(visible, clicks, edits)
+            )
+        }
+        val selected = mutableListOf<CompactAgentUiRecord>()
+        var result = packed(selected)
+        require(result.repair().render().length <= maxTotalChars) { "Agent prompt policy exceeds character budget" }
+        for (record in screenRecords.take(40)) {
+            if (record.text.isBlank()) continue
+            val candidate = packed(selected + record)
+            if (candidate.repair().render().length > maxTotalChars) break
+            selected += record
+            result = candidate
+        }
+        return result
     }
 
     /**
