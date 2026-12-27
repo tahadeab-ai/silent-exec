@@ -1,6 +1,7 @@
 package com.silentexec.android
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.exec.ActionExecutionResult
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.AgentTraceEvent
@@ -155,5 +156,66 @@ class AgentScreenControlAdmissionTest {
         assertTrue(failure.message.contains("Cannot safely verify the active screen"))
         assertTrue(failure.message.contains("No action was dispatched."))
         assertTrue(events.none { it is AgentTraceEvent.Thinking || it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+    }
+
+    @Test fun everyRealModelFreeRouteRequiresLiveServiceBeforeObservation() {
+        for (language in listOf("en", "ar")) {
+            for (mode in listOf(ExecutionMode.INTERACTIVE, ExecutionMode.SILENT)) {
+                for ((goal, direct, whatsapp) in listOf(
+                    Triple("Open Settings", FastIntent.ANDROID_SETTINGS, false),
+                    Triple("Open WhatsApp and search for Fixture", null, true)
+                )) {
+                    var probes = 0
+                    var observations = 0
+                    var calls = 0
+                    var dispatches = 0
+                    val events = mutableListOf<AgentTraceEvent>()
+                    AgentOrchestrator(settings = settings(language, mode).apply {
+                        inferenceSource = InferenceSource.OFFLINE
+                        fastRouterEnabled = true
+                    },
+                        fastIntent = direct,
+                        deterministicSearchEnabled = whatsapp,
+                        screenControlAvailable = { probes++; false },
+                        observer = ScreenObserver { observations++; error("Must not observe") },
+                        customDecider = { calls++; error("Must not infer") },
+                        verifiedPerformer = { _, _ -> dispatches++; error("Must not dispatch") }
+                    ).run(goal) { events.add(it) }
+                    assertEquals(1, probes)
+                    assertEquals(0, observations)
+                    assertEquals(0, calls)
+                    assertEquals(0, dispatches)
+                    val failure = events.last() as AgentTraceEvent.Failed
+                    assertTrue(failure.message.contains(if (language == "en") "Manage permissions" else "إدارة الأذونات"))
+                    assertTrue(events.none { it is AgentTraceEvent.Thinking || it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+                }
+            }
+        }
+    }
+
+    @Test fun oneShotYouTubeRequiresLiveServiceBeforeObservationOrHandoff() {
+        for (language in listOf("en", "ar")) {
+            var probes = 0
+            var observations = 0
+            var calls = 0
+            var dispatches = 0
+            val events = mutableListOf<AgentTraceEvent>()
+            AgentOrchestrator(settings = settings(language).apply {
+                inferenceSource = InferenceSource.OFFLINE
+                fastRouterEnabled = true
+            },
+                youtubeSearchIntent = { _, _, _ -> dispatches++; error("Must not dispatch") },
+                screenControlAvailable = { probes++; false },
+                observer = ScreenObserver { observations++; error("Must not observe") },
+                customDecider = { calls++; error("Must not infer") }
+            ).run("open YouTube and search for llms and open First video") { events.add(it) }
+            assertEquals(1, probes)
+            assertEquals(0, observations)
+            assertEquals(0, calls)
+            assertEquals(0, dispatches)
+            val failure = events.last() as AgentTraceEvent.Failed
+            assertTrue(failure.message.contains(if (language == "en") "Manage permissions" else "إدارة الأذونات"))
+            assertTrue(events.none { it is AgentTraceEvent.Thinking || it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+        }
     }
 }

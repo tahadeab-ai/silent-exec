@@ -1120,8 +1120,8 @@ class MainActivity : AppCompatActivity() {
             fastIntent != null -> AgentAdmissionDiagnostics.Route.EXACT_LAUNCH
             else -> AgentAdmissionDiagnostics.Route.GENERIC
         })
-        // Unstructured real device-control tasks require a live service.
-        val requiresScreenControl = !usesDeterministic && executionMode != ExecutionMode.DRY_RUN
+        // Model-free routes still require live screen control for real device actions.
+        val requiresScreenControl = executionMode != ExecutionMode.DRY_RUN
         val connectedScreenControl = { SilentExecAccessibilityService.get() != null }
         val screenControlUnavailable = if (uiState.isArabic)
             "التحكم بالشاشة غير متصل. فعّل خدمة SilentExec من إدارة الأذونات ثم أعد المحاولة يدوياً. للمحادثة أو المحاكاة لا تحتاج إلى هذه الصلاحية."
