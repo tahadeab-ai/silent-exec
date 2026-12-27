@@ -1,6 +1,5 @@
 package com.silentexec.android.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -32,18 +32,15 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -57,8 +54,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.ui.graphics.Shape
 import com.silentexec.android.BuildConfig
 import com.silentexec.android.R
 import com.silentexec.android.core.AppSettings
@@ -71,7 +72,6 @@ import com.silentexec.android.ui.components.LtrCodeBlock
 import com.silentexec.android.ui.components.LtrTechnicalBanner
 import com.silentexec.android.ui.components.formatCompactTokens
 import com.silentexec.android.ui.theme.DesignTokens
-import com.silentexec.android.ui.theme.SilentExecColors
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -122,38 +122,35 @@ fun SettingsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(DesignTokens.ScreenHorizontalPadding),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
             Text(
                 text = if (ar) "الإعدادات" else "Settings",
-                style = MaterialTheme.typography.headlineSmall
+                style = MaterialTheme.typography.titleLarge
             )
             Spacer(Modifier.height(8.dp))
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 tierLabels.forEachIndexed { idx, label ->
-                    SegmentedButton(
+                    SettingsChoiceChip(
                         selected = selectedTier == idx,
                         onClick = { selectedTier = idx },
-                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = tierLabels.size),
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text(label)
-                    }
+                        label = { Text(label) }
+                    )
                 }
             }
         }
 
         if (selectedTier != 2) {
             item {
-                Card(
-                    shape = DesignTokens.CardShape,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                SettingsGroup {
                     Column(
-                        modifier = Modifier.padding(16.dp).selectableGroup(),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).selectableGroup(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
@@ -173,7 +170,7 @@ fun SettingsScreen(
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)
                                     .selectable(
                                         selected = state.executionMode == mode,
                                         enabled = !state.isRunning,
@@ -187,7 +184,7 @@ fun SettingsScreen(
                                     enabled = !state.isRunning,
                                     onClick = null
                                 )
-                                Column(modifier = Modifier.weight(1f).padding(start = 10.dp)) {
+                                Column(modifier = Modifier.weight(1f).padding(start = 8.dp)) {
                                     Text(stringResource(label), style = MaterialTheme.typography.bodyMedium)
                                     Text(
                                         stringResource(description),
@@ -213,10 +210,7 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Switch(
-                                checked = state.safeModeEnabled,
-                                onCheckedChange = onSetSafeMode
-                            )
+                            SettingsSwitch(checked = state.safeModeEnabled, onCheckedChange = onSetSafeMode, label = stringResource(R.string.agent_safe_mode_title))
                         }
                     }
                 }
@@ -225,14 +219,9 @@ fun SettingsScreen(
 
         if (selectedTier == 0) {
             item {
-                Card(
-                    shape = DesignTokens.CardShape,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                SettingsGroup {
                     Column(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
@@ -255,13 +244,13 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            SettingsChoiceChip(
                                 selected = contextWindowSize == 4096,
                                 onClick = { onSetContextWindow(4096) },
                                 label = { Text(if (ar) "السرعة (4K)" else "Speed (4K)") }
                             )
-                            FilterChip(
+                            SettingsChoiceChip(
                                 selected = contextWindowSize == 8192,
                                 onClick = { onSetContextWindow(8192) },
                                 label = { Text(if (ar) "سياق أوسع (8K)" else "Larger context (8K)") }
@@ -275,42 +264,32 @@ fun SettingsScreen(
         if (selectedTier == 0) {
         item { SettingsPermissionsCard(ar, onOpenPermissionsHub) }
 
-        // 0.5. Skills Manager Card
+        // Skills Manager
         item {
             val allSkills = SkillRegistry.listSkills()
             val activeSkills = allSkills.count { it.enabled }
-            Card(
-                shape = DesignTokens.CardShape,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+            SettingsGroup {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.Extension, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (ar) "مدير المهارات ($activeSkills/${allSkills.size} نشط)"
-                            else "Skills Manager ($activeSkills/${allSkills.size} Active)",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = if (ar) "تفعيل/تعطيل المهارات المدمجة أو إنشاء مهارة مخصصة"
-                            else "Toggle built-in skills or create custom model tools",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Extension, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(DesignTokens.HeaderIconSize))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (ar) "مدير المهارات ($activeSkills/${allSkills.size} نشط)"
+                                else "Skills Manager ($activeSkills/${allSkills.size} Active)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = if (ar) "تفعيل/تعطيل المهارات المدمجة أو إنشاء مهارة مخصصة"
+                                else "Toggle built-in skills or create custom model tools",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onOpenSkillsManager,
-                        shape = DesignTokens.CompactButtonShape,
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
+                    SettingsOutlinedButton(onClick = onOpenSkillsManager) {
                         Text(if (ar) "إدارة" else "Manage")
                     }
                 }
@@ -319,37 +298,32 @@ fun SettingsScreen(
         } // end Simple permissions & skills
 
         if (selectedTier == 1) {
-        // 1. Execution Engine & Thinking Mode Card
+        // 1. Execution Engine & Thinking Mode
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+            SettingsGroup {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Default.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(DesignTokens.HeaderIconSize))
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = if (ar) "محركات التشغيل النشطة" else "Active Runtime Engines",
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf("llama.cpp ✓", "LiteRT-LM ✓", "Cloud / LAN ✓").forEach { badge ->
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                                color = MaterialTheme.colorScheme.surfaceVariant
                             ) {
                                 Text(
                                     text = badge,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
                         }
@@ -372,12 +346,9 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Switch(
-                            checked = state.thinkingModeEnabled,
-                            onCheckedChange = onSetThinkingMode
-                        )
+                        SettingsSwitch(checked = state.thinkingModeEnabled, onCheckedChange = onSetThinkingMode, label = if (ar) "وضع التفكير العميق" else "Thinking Mode")
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
@@ -394,10 +365,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Switch(
-                            checked = state.strictGbnfGrammar,
-                            onCheckedChange = onSetStrictGbnfGrammar
-                        )
+                        SettingsSwitch(checked = state.strictGbnfGrammar, onCheckedChange = onSetStrictGbnfGrammar, label = if (ar) "قواعد GBNF الصارمة" else "Strict GBNF Grammar")
                     }
                     Spacer(Modifier.height(12.dp))
                     val ctxPresets = AppSettings.CONTEXT_PRESETS
@@ -412,7 +380,8 @@ fun SettingsScreen(
                         Text(
                             text = if (ar) "نافذة السياق المطلوبة" else "Requested context window",
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
                         )
                         Text(
                             text = formatCompactTokens(contextWindowSize),
@@ -431,7 +400,7 @@ fun SettingsScreen(
                         steps = (ctxPresets.size - 2).coerceAtLeast(0)
                     )
 
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     val outPresets = AppSettings.MAX_OUTPUT_PRESETS
                     val outIdx = outPresets.indexOf(maxOutputTokens).let { if (it >= 0) it else 2 }
                     val outVal = outPresets[outIdx]
@@ -443,7 +412,8 @@ fun SettingsScreen(
                         Text(
                             text = if (ar) "الحد الأقصى للإخراج (Max Output)" else "Max Output Tokens",
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
                         )
                         Text(
                             text = if (outVal == 0) (if (ar) "غير محدود" else "Unlimited") else outVal.toString(),
@@ -461,16 +431,16 @@ fun SettingsScreen(
                         valueRange = 0f..outPresets.lastIndex.toFloat(),
                         steps = (outPresets.size - 2).coerceAtLeast(0)
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         text = if (ar) "تكميم ذاكرة KV (llama.cpp)" else "KV Cache Quantization (llama.cpp)",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.height(4.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         AppSettings.KV_QUANT_PRESETS.forEach { quant ->
-                            FilterChip(
+                            SettingsChoiceChip(
                                 selected = kvCacheQuant.equals(quant, ignoreCase = true),
                                 onClick = { onSetKvCacheQuant(quant) },
                                 label = { Text(quant) }
@@ -481,26 +451,22 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Accessibility, Overlay & Shizuku Fallback Card
+        // 3. Accessibility, Overlay & Shizuku Fallback
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+            SettingsGroup {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.AccessibilityNew, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Default.AccessibilityNew, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(DesignTokens.HeaderIconSize))
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = if (ar) "أذونات النظام و Shizuku" else "System Permissions & Shizuku",
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onOpenAccessibilitySettings, modifier = Modifier.weight(1f)) {
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SettingsOutlinedButton(onClick = onOpenAccessibilitySettings) {
                             Text(
                                 if (state.accessibilityEnabled) {
                                     if (ar) "إمكانية الوصول ✓" else "A11y ✓"
@@ -509,7 +475,7 @@ fun SettingsScreen(
                                 }
                             )
                         }
-                        OutlinedButton(onClick = onOpenOverlaySettings, modifier = Modifier.weight(1f)) {
+                        SettingsOutlinedButton(onClick = onOpenOverlaySettings) {
                             Text(
                                 if (state.overlayEnabled) {
                                     if (ar) "العرض العلوي ✓" else "Overlay ✓"
@@ -520,22 +486,20 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Terminal, contentDescription = null, tint = SilentExecColors.Warning)
-                        Text(
-                            text = if (state.shizukuAuthorized) {
-                                if (ar) "Shizuku مفعّل (بديل بدون روت)" else "Shizuku Authorized"
-                            } else {
-                                if (ar) "Shizuku غير مصرح" else "Shizuku Not Authorized"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(onClick = onRequestShizuku) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(DesignTokens.HeaderIconSize))
+                            Text(
+                                text = if (state.shizukuAuthorized) {
+                                    if (ar) "Shizuku مفعّل (بديل بدون روت)" else "Shizuku Authorized"
+                                } else {
+                                    if (ar) "Shizuku غير مصرح" else "Shizuku Not Authorized"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        SettingsOutlinedButton(onClick = onRequestShizuku) {
                             Text(if (ar) "تصريح" else "Authorize")
                         }
                     }
@@ -543,38 +507,36 @@ fun SettingsScreen(
             }
         }
 
-        // 4. Desktop LAN Bridge Pairing Card
+        // 4. Desktop LAN Bridge Pairing
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+            SettingsGroup {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(DesignTokens.HeaderIconSize))
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = if (ar) "اقتران جسر الحاسوب (LAN Bridge)" else "Desktop LAN Bridge Pairing",
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = state.bridgeHost,
                             onValueChange = { state.bridgeHost = it },
-                            label = { Text("Host IP") },
+                            label = { Text(if (ar) "عنوان المضيف IP" else "Host IP") },
                             singleLine = true,
-                            modifier = Modifier.weight(2f)
+                            shape = DesignTokens.PrimaryButtonShape,
+                            modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = state.bridgePort,
                             onValueChange = { state.bridgePort = it },
-                            label = { Text("Port") },
+                            label = { Text(if (ar) "المنفذ" else "Port") },
                             singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            shape = DesignTokens.PrimaryButtonShape,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                     Spacer(Modifier.height(8.dp))
@@ -583,10 +545,11 @@ fun SettingsScreen(
                         onValueChange = { state.bridgeToken = it },
                         label = { Text(if (ar) "رمز الاقتران" else "Pairing Token") },
                         singleLine = true,
+                        shape = DesignTokens.PrimaryButtonShape,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(Modifier.height(10.dp))
-                    Button(onClick = onSaveBridgeConfig, modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(8.dp))
+                    SettingsButton(onClick = onSaveBridgeConfig) {
                         Text(if (ar) "حفظ إعدادات الجسر" else "Save Bridge Pairing")
                     }
                 }
@@ -595,46 +558,39 @@ fun SettingsScreen(
 
         } // end Advanced tier
         if (selectedTier == 0) {
-        // 5. Language, Theme & Updates Card
+        // 5. Language, Theme & Updates
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+            SettingsGroup {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Text(
                         text = if (ar) "اللغة والمظهر والتحديثات" else "Language, Theme & Updates",
                         style = MaterialTheme.typography.titleMedium
                     )
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = ar, onClick = { onSetLanguage(true) }, label = { Text("العربية (RTL)") })
-                        FilterChip(selected = !ar, onClick = { onSetLanguage(false) }, label = { Text("English (LTR)") })
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SettingsChoiceChip(selected = ar, onClick = { onSetLanguage(true) }, label = { Text("العربية (RTL)") })
+                        SettingsChoiceChip(selected = !ar, onClick = { onSetLanguage(false) }, label = { Text("English (LTR)") })
                     }
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = state.themeMode == ThemeMode.DARK, onClick = { onSetTheme(ThemeMode.DARK) }, label = { Text(if (ar) "داكن" else "Dark") })
-                        FilterChip(selected = state.themeMode == ThemeMode.LIGHT, onClick = { onSetTheme(ThemeMode.LIGHT) }, label = { Text(if (ar) "فاتح" else "Light") })
-                        FilterChip(selected = state.themeMode == ThemeMode.SYSTEM, onClick = { onSetTheme(ThemeMode.SYSTEM) }, label = { Text(if (ar) "النظام" else "System") })
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SettingsChoiceChip(selected = state.themeMode == ThemeMode.DARK, onClick = { onSetTheme(ThemeMode.DARK) }, label = { Text(if (ar) "داكن" else "Dark") })
+                        SettingsChoiceChip(selected = state.themeMode == ThemeMode.LIGHT, onClick = { onSetTheme(ThemeMode.LIGHT) }, label = { Text(if (ar) "فاتح" else "Light") })
+                        SettingsChoiceChip(selected = state.themeMode == ThemeMode.SYSTEM, onClick = { onSetTheme(ThemeMode.SYSTEM) }, label = { Text(if (ar) "النظام" else "System") })
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        LtrTechnicalBanner(text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                        Spacer(Modifier.weight(1f))
-                        OutlinedButton(onClick = onCheckForUpdate, enabled = !state.isCheckingUpdate && state.updateDownloadProgress == null && !state.updateReady && !state.updateCleanupRequired) {
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(DesignTokens.HeaderIconSize))
+                            LtrTechnicalBanner(text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                        }
+                        SettingsOutlinedButton(onClick = onCheckForUpdate, enabled = !state.isCheckingUpdate && state.updateDownloadProgress == null && !state.updateReady && !state.updateCleanupRequired) {
                             Text(if (ar) "فحص التحديث" else "Check Update")
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Text(if (ar) "فحص تلقائي على Wi-Fi غير محدود (مرة يومياً عند فتح التطبيق)" else "Automatic check on unmetered Wi-Fi (daily when app opens)",
                             style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                        Switch(checked = state.autoUpdateDiscovery, onCheckedChange = onToggleAutoUpdateDiscovery)
+                        SettingsSwitch(checked = state.autoUpdateDiscovery, onCheckedChange = onToggleAutoUpdateDiscovery, label = if (ar) "فحص التحديث تلقائياً" else "Automatic update check")
                     }
                     state.updateMessage?.let { msg ->
                         Spacer(Modifier.height(8.dp))
@@ -645,26 +601,23 @@ fun SettingsScreen(
                         LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth())
                     }
                     if (state.isCheckingUpdate || state.updateDownloadProgress != null || state.updateReady || state.updateCleanupRequired) {
-                        OutlinedButton(onClick = onCancelUpdate) { Text(if (state.updateCleanupRequired) (if (ar) "إعادة محاولة التنظيف" else "Retry cleanup") else (if (ar) "إلغاء التحديث" else "Cancel update")) }
+                        SettingsOutlinedButton(onClick = onCancelUpdate) { Text(if (state.updateCleanupRequired) (if (ar) "إعادة محاولة التنظيف" else "Retry cleanup") else (if (ar) "إلغاء التحديث" else "Cancel update")) }
                     }
                     if ((state.availableRelease != null || state.updateReady) && !state.isCheckingUpdate && state.updateDownloadProgress == null) {
                         Spacer(Modifier.height(8.dp))
-                        Button(onClick = onInstallUpdate, modifier = Modifier.fillMaxWidth()) {
+                        SettingsButton(onClick = onInstallUpdate) {
                             Text(if (state.updateReady) (if (ar) "تثبيت التحديث" else "Install Update")
                             else (if (ar) "تنزيل التحديث" else "Download Update"))
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = if (ar) "تراكب تصحيح الأخطاء" else "Developer Debug Overlay",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f)
                         )
-                        Switch(
-                            checked = state.developerDebugOverlay,
-                            onCheckedChange = onToggleDeveloperDebugOverlay
-                        )
+                        SettingsSwitch(checked = state.developerDebugOverlay, onCheckedChange = onToggleDeveloperDebugOverlay, label = if (ar) "تراكب تصحيح الأخطاء" else "Developer Debug Overlay")
                     }
                 }
             }
@@ -672,16 +625,11 @@ fun SettingsScreen(
 
         } // end Simple Language/Theme/Updates
         if (selectedTier == 2) {
-        // 4-Metric Performance Dashboard Card
+        // 4-Metric Performance Dashboard
         item {
-            Card(
-                shape = DesignTokens.CardShape,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            SettingsGroup {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
@@ -698,31 +646,26 @@ fun SettingsScreen(
             }
         }
 
-        // 6. Diagnostics & Crash Logs Card
+        // 6. Diagnostics & Crash Logs
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+            SettingsGroup {
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.BugReport, contentDescription = null, tint = SilentExecColors.Warning)
+                        Icon(Icons.Default.BugReport, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(DesignTokens.HeaderIconSize))
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = if (ar) "التشخيص وسجلات الأعطال" else "Diagnostics & Crash Logs",
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f)
                         )
-                        OutlinedButton(
+                        IconButton(
                             onClick = onRefreshDiagnostics,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            modifier = Modifier.size(DesignTokens.MinimumTouchTarget)
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.width(16.dp))
+                            Icon(Icons.Default.Refresh, contentDescription = if (ar) "تحديث التشخيص" else "Refresh diagnostics", modifier = Modifier.size(DesignTokens.HeaderIconSize))
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -735,53 +678,50 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SettingsOutlinedButton(
                             onClick = onRunModelSpeedTest,
                             shape = DesignTokens.PrimaryButtonShape,
                             modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
+                                .heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(if (ar) "اختبار سرعة النموذج" else "Run Model Speed Test")
                         }
-                        OutlinedButton(
+                        SettingsOutlinedButton(
                             onClick = onRunAgentJsonTest,
-                            shape = DesignTokens.PrimaryButtonShape,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
+                                .heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(if (ar) "اختبار JSON للوكيل" else "Run Agent JSON Test")
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SettingsButton(
                             onClick = onCopyDiagnosticReport,
                             modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp),
-                            shape = DesignTokens.PrimaryButtonShape
+                                .heightIn(min = DesignTokens.MinimumTouchTarget),
+                            shape = RoundedCornerShape(12.dp)
                         ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.width(16.dp))
-                            Spacer(Modifier.width(6.dp))
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(DesignTokens.HeaderIconSize))
+                            Spacer(Modifier.width(4.dp))
                             Text(if (ar) "نسخ تقرير التشخيص" else "Copy Diagnostic Report")
                         }
                         if (state.hasCrashLogBanner) {
-                            OutlinedButton(
+                            SettingsOutlinedButton(
                                 onClick = onClearCrashLog,
                                 shape = RoundedCornerShape(12.dp)
                             ) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.width(16.dp))
+                                Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(DesignTokens.HeaderIconSize))
                                 Spacer(Modifier.width(4.dp))
                                 Text(if (ar) "مسح" else "Clear")
                             }
                         }
                     }
                     if (state.diagnosticReportPreview.isNotBlank()) {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         LtrCodeBlock(text = state.diagnosticReportPreview.takeLast(2000))
                     }
                 }
@@ -794,21 +734,16 @@ fun SettingsScreen(
 @Composable
 internal fun SettingsPermissionsCard(isArabic: Boolean, onOpen: () -> Unit) {
     val openLabel = if (isArabic) "إدارة الأذونات" else "Manage permissions"
-    Card(
-        shape = DesignTokens.CardShape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    SettingsGroup {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(DesignTokens.HeaderIconSize))
                 Text(
                     text = if (isArabic) "أذونات الميزات" else "Feature permissions",
                     style = MaterialTheme.typography.titleMedium
@@ -823,13 +758,78 @@ internal fun SettingsPermissionsCard(isArabic: Boolean, onOpen: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Button(
+            SettingsOutlinedButton(
                 onClick = onOpen,
-                shape = DesignTokens.PrimaryButtonShape,
-                modifier = Modifier.heightIn(min = 48.dp)
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
             ) {
                 Text(openLabel)
             }
         }
     }
+}
+
+/** Flat settings sections with one quiet visual separator; touch size remains independent of padding. */
+@Composable
+private fun SettingsGroup(content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        content()
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+@Composable
+private fun SettingsChoiceChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: @Composable () -> Unit
+) {
+    FilterChip(
+        selected = selected, onClick = onClick, label = label,
+        shape = RoundedCornerShape(10.dp)
+    )
+}
+
+@Composable
+private fun SettingsButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    shape: Shape = DesignTokens.PrimaryButtonShape,
+    content: @Composable RowScope.() -> Unit
+) {
+    Button(
+        onClick = onClick, enabled = enabled, shape = shape,
+        modifier = modifier.heightIn(min = DesignTokens.MinimumTouchTarget),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        content = content
+    )
+}
+
+@Composable
+private fun SettingsOutlinedButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    shape: Shape = RoundedCornerShape(12.dp),
+    content: @Composable RowScope.() -> Unit
+) {
+    OutlinedButton(
+        onClick = onClick, enabled = enabled, shape = shape,
+        modifier = modifier.heightIn(min = DesignTokens.MinimumTouchTarget),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        content = content
+    )
+}
+
+@Composable
+private fun SettingsSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, label: String) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget).semantics { contentDescription = label }
+    )
 }

@@ -1,8 +1,9 @@
 package com.silentexec.android.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessibilityNew
@@ -22,14 +22,13 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -41,7 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.R
 import com.silentexec.android.ui.AgentUiState
-import com.silentexec.android.ui.theme.SilentExecColors
+import com.silentexec.android.ui.theme.DesignTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,24 +66,25 @@ fun PermissionsHubSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = DesignTokens.ScreenHorizontalPadding)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Shield,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(DesignTokens.HeaderIconSize)
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.perm_hub_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         text = stringResource(R.string.perm_hub_subtitle),
@@ -94,16 +94,17 @@ fun PermissionsHubSheet(
                 }
             }
 
-            OutlinedButton(
+            TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                shape = RoundedCornerShape(14.dp)
+                modifier = Modifier.align(Alignment.End).heightIn(min = DesignTokens.MinimumTouchTarget),
+                shape = DesignTokens.PrimaryButtonShape,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                Text(stringResource(R.string.perm_hub_dismiss), fontWeight = FontWeight.SemiBold)
+                Text(stringResource(R.string.perm_hub_dismiss))
             }
 
             // 1. Accessibility Service
-            PermissionRowCard(
+            PermissionListRow(
                 icon = Icons.Default.AccessibilityNew,
                 title = stringResource(R.string.perm_hub_a11y_title),
                 subtitle = stringResource(R.string.perm_hub_a11y_subtitle),
@@ -114,7 +115,7 @@ fun PermissionsHubSheet(
             )
 
             // 2. Display Over Other Apps
-            PermissionRowCard(
+            PermissionListRow(
                 icon = Icons.Default.Layers,
                 title = stringResource(R.string.perm_hub_overlay_title),
                 subtitle = stringResource(R.string.perm_hub_overlay_subtitle),
@@ -125,7 +126,7 @@ fun PermissionsHubSheet(
             )
 
             // 3. Battery Optimization Unrestricted + Samsung One UI Tip
-            PermissionRowCard(
+            PermissionListRow(
                 icon = Icons.Default.BatteryChargingFull,
                 title = stringResource(R.string.perm_hub_battery_title),
                 subtitle = stringResource(R.string.perm_hub_battery_subtitle),
@@ -136,7 +137,7 @@ fun PermissionsHubSheet(
             )
 
             // 4. Notifications
-            PermissionRowCard(
+            PermissionListRow(
                 icon = Icons.Default.Notifications,
                 title = stringResource(R.string.perm_hub_notif_title),
                 subtitle = stringResource(R.string.perm_hub_notif_subtitle),
@@ -147,7 +148,7 @@ fun PermissionsHubSheet(
             )
 
             // 5. Microphone
-            PermissionRowCard(
+            PermissionListRow(
                 icon = Icons.Default.Mic,
                 title = stringResource(R.string.perm_hub_mic_title),
                 subtitle = stringResource(R.string.perm_hub_mic_subtitle),
@@ -157,7 +158,7 @@ fun PermissionsHubSheet(
                 onAction = onRequestMicrophone
             )
 
-            // 6. Shizuku Smart 3-State Card
+            // 6. Shizuku Smart 3-State
             val shizukuActionText = when {
                 state.shizukuAuthorized -> stringResource(R.string.perm_hub_shizuku_connected)
                 !state.shizukuInstalled -> stringResource(R.string.perm_hub_shizuku_install)
@@ -170,7 +171,7 @@ fun PermissionsHubSheet(
                 !state.shizukuRunning -> stringResource(R.string.perm_hub_shizuku_sub_open)
                 else -> stringResource(R.string.perm_hub_shizuku_sub_authorize)
             }
-            PermissionRowCard(
+            PermissionListRow(
                 icon = Icons.Default.Terminal,
                 title = stringResource(R.string.perm_hub_shizuku_title),
                 subtitle = shizukuSubtitle,
@@ -179,14 +180,13 @@ fun PermissionsHubSheet(
                 actionLabel = shizukuActionText,
                 onAction = onShizukuAction
             )
-
-
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PermissionRowCard(
+private fun PermissionListRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
@@ -195,10 +195,11 @@ private fun PermissionRowCard(
     actionLabel: String,
     onAction: () -> Unit
 ) {
+    // Text as well as color describes each permission state.
     val badgeColor = when {
-        granted -> SilentExecColors.Success
-        required -> SilentExecColors.Error
-        else -> SilentExecColors.Warning
+        granted -> MaterialTheme.colorScheme.primary
+        required -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val badgeText = when {
         granted -> stringResource(R.string.perm_hub_action_granted)
@@ -206,55 +207,59 @@ private fun PermissionRowCard(
         else -> stringResource(R.string.perm_hub_badge_optional)
     }
 
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
-        border = BorderStroke(1.dp, if (granted) SilentExecColors.Success.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outline),
-        modifier = Modifier.fillMaxWidth()
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = if (granted) Icons.Default.CheckCircle else icon,
-                    contentDescription = null,
-                    tint = if (granted) SilentExecColors.Success else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-                Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            }
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = badgeColor.copy(alpha = 0.12f)
-            ) {
-                Text(
-                    text = badgeText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            Icon(
+                imageVector = if (granted) Icons.Default.CheckCircle else icon,
+                contentDescription = null,
+                tint = if (granted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(DesignTokens.HeaderIconSize)
             )
-            val actionModifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)
-            val actionPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-            if (required && !granted) {
-                Button(onClick = onAction, modifier = actionModifier, contentPadding = actionPadding) {
-                    Text(actionLabel)
-                }
-            } else {
-                OutlinedButton(onClick = onAction, modifier = actionModifier, contentPadding = actionPadding) {
-                    Text(actionLabel)
-                }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = badgeText,
+                style = MaterialTheme.typography.labelMedium,
+                color = badgeColor,
+                modifier = Modifier.align(Alignment.CenterVertically)
+            )
+            val actionModifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+            val actionPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            if (required && !granted) {
+                Button(
+                    onClick = onAction,
+                    modifier = actionModifier,
+                    shape = DesignTokens.PrimaryButtonShape,
+                    contentPadding = actionPadding
+                ) { Text(actionLabel) }
+            } else {
+                OutlinedButton(
+                    onClick = onAction,
+                    modifier = actionModifier,
+                    shape = DesignTokens.PrimaryButtonShape,
+                    contentPadding = actionPadding
+                ) { Text(actionLabel) }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }

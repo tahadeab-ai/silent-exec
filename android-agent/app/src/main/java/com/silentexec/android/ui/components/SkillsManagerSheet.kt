@@ -2,31 +2,40 @@ package com.silentexec.android.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AccessibilityNew
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,9 +46,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.core.SkillManifest
+import com.silentexec.android.ui.theme.DesignTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,123 +67,111 @@ fun SkillsManagerSheet(
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        // Header and list share the same scroll container so neither disappears at large font sizes.
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp),
+            contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = if (isArabic) "المهارات المثبتة (${skills.count { it.enabled }}/${skills.size})"
                         else "Installed Skills (${skills.count { it.enabled }}/${skills.size})",
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         text = if (isArabic) "مهارات ذكية مثبتة تلقائياً وجاهزة للاستدعاء"
                         else "Auto-installed model-callable capabilities",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-                FilledTonalButton(
-                    onClick = { showCreateDialog = true },
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(4.dp))
-                    Text(if (isArabic) "إضافة" else "Create")
+                    OutlinedButton(
+                        onClick = { showCreateDialog = true },
+                        modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget),
+                        shape = DesignTokens.PrimaryButtonShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(DesignTokens.HeaderIconSize))
+                        Spacer(Modifier.size(4.dp))
+                        Text(if (isArabic) "إضافة" else "Create")
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(skills, key = { it.id }) { skill ->
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                        ),
-                        modifier = Modifier.fillMaxWidth()
+            items(skills, key = { it.id }) { skill ->
+                val name = if (isArabic && skill.nameAr.isNotBlank()) skill.nameAr else skill.name
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        if (skill.isBuiltIn) {
+                            Icon(
+                                imageVector = builtInSkillIcon(skill.id),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
+                            )
+                        } else {
+                            Text(
+                                skill.icon,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.widthIn(max = 48.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = skill.enabled,
+                            onCheckedChange = { onToggleSkill(skill.id, it) },
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget).semantics {
+                                contentDescription = if (isArabic) "تفعيل $name" else "Enable $name"
+                            }
+                        )
+                    }
+                    Text(
+                        text = skill.toolName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = if (isArabic && skill.descriptionAr.isNotBlank()) skill.descriptionAr else skill.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!skill.isBuiltIn) {
+                        IconButton(
+                            onClick = { onDeleteCustomSkill(skill.id) },
+                            modifier = Modifier.align(Alignment.End).size(DesignTokens.MinimumTouchTarget)
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Text(skill.icon, style = MaterialTheme.typography.titleMedium)
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = if (isArabic && skill.nameAr.isNotBlank()) skill.nameAr else skill.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.secondaryContainer
-                                    ) {
-                                        Text(
-                                            text = skill.toolName,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = if (isArabic && skill.descriptionAr.isNotBlank()) skill.descriptionAr else skill.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (!skill.isBuiltIn) {
-                                IconButton(
-                                    onClick = { onDeleteCustomSkill(skill.id) },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.DeleteOutline,
-                                        contentDescription = "Delete",
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                            }
-                            Switch(
-                                checked = skill.enabled,
-                                onCheckedChange = { onToggleSkill(skill.id, it) }
+                            Icon(
+                                Icons.Default.DeleteOutline,
+                                contentDescription = if (isArabic) "حذف $name" else "Delete $name",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
                             )
                         }
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
-            Spacer(Modifier.height(12.dp))
         }
     }
 
@@ -184,18 +186,23 @@ fun SkillsManagerSheet(
                 Text(if (isArabic) "إنشاء مهارة مخصصة" else "Create Custom Skill")
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
                         label = { Text(if (isArabic) "اسم المهارة" else "Skill Name") },
                         singleLine = true,
+                        shape = DesignTokens.PrimaryButtonShape,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = desc,
                         onValueChange = { desc = it },
                         label = { Text(if (isArabic) "الوصف" else "Description") },
+                        shape = DesignTokens.PrimaryButtonShape,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
@@ -203,6 +210,7 @@ fun SkillsManagerSheet(
                         onValueChange = { instructions = it },
                         label = { Text(if (isArabic) "التعليمات للنموذج" else "Instructions") },
                         minLines = 2,
+                        shape = DesignTokens.PrimaryButtonShape,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -214,16 +222,36 @@ fun SkillsManagerSheet(
                             onCreateCustomSkill(name, desc, instructions)
                             showCreateDialog = false
                         }
-                    }
+                    },
+                    enabled = name.isNotBlank(),
+                    shape = DesignTokens.PrimaryButtonShape,
+                    modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(if (isArabic) "حفظ" else "Save")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
+                TextButton(
+                    onClick = { showCreateDialog = false },
+                    modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+                ) {
                     Text(if (isArabic) "إلغاء" else "Cancel")
                 }
             }
         )
     }
+}
+
+/** Consistent vector icon weights for built-in tools; custom manifest icons are preserved. */
+private fun builtInSkillIcon(id: String): ImageVector = when (id) {
+    "ui_navigator" -> Icons.Default.AccessibilityNew
+    "web_search" -> Icons.Default.Search
+    "doc_analyst" -> Icons.Default.Description
+    "vision_ocr" -> Icons.Default.Image
+    "device_control" -> Icons.Default.Settings
+    "math_evaluator" -> Icons.Default.Calculate
+    "memory_notes" -> Icons.Default.Psychology
+    "task_planner" -> Icons.Default.Checklist
+    else -> Icons.Rounded.Extension
 }
