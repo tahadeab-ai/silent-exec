@@ -1,14 +1,14 @@
-name: Qwen3-ASR cancellation source-only preflight
+name: Qwen3-ASR cancellation source-only CMake-root preflight
 
 on:
   push:
-    branches: [test/qwen-asr-cancel-source-only-20261227]
+    branches: [test/qwen-asr-cancel-source-only-cmake-root-20261227]
 
 permissions:
   contents: read
 
 concurrency:
-  group: qwen-asr-cancel-source-only-${{ github.ref }}
+  group: qwen-asr-cancel-source-only-cmake-root-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -20,7 +20,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/test/qwen-asr-cancel-source-only-20261227
+          test "$GITHUB_REF" = refs/heads/test/qwen-asr-cancel-source-only-cmake-root-20261227
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_RUN_ATTEMPT" = 1
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -39,9 +39,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C project-src rev-parse HEAD^)" = 18e3478a0f8e41cc58e1f7d0240c707e64534700
-          test "$(git -C project-src rev-parse 'HEAD^^{tree}')" = dd5c302f403225f5be8016503496814081c4c863
-          test "$(git -C project-src diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' '.github/workflows/qwen-asr-cancel-source-only.yml' 'scripts/voice-research/check_qwen3_asr_cancel_source.py' 'scripts/voice-research/qwen3-asr-cancel-single-shot.patch' | LC_ALL=C sort)"
+          test "$(git -C project-src rev-parse HEAD^)" = 42eba1c848c953a79ad6c96694d0cccabab6133a
+          test "$(git -C project-src rev-parse 'HEAD^^{tree}')" = bbbb89bd017dcb4ab6811b9e3e851497a964d8e6
+          test "$(git -C project-src diff --name-only HEAD^ HEAD)" = '.github/workflows/qwen-asr-cancel-source-only.yml'
           test "$(git hash-object project-src/scripts/voice-research/qwen3-asr-cancel-single-shot.patch)" = 57102b533bc4df4d524be155f8a8abadfd2c909e
           test "$(git hash-object project-src/scripts/voice-research/check_qwen3_asr_cancel_source.py)" = ccb5e9e4d01c25d335108cbc5eb4cccef4c7187c
           echo '328d1cb3301ed7fb7233b31cd623206d0780ae316465c097513fcb76d56e2ecf  project-src/scripts/voice-research/qwen3-asr-cancel-single-shot.patch' | sha256sum -c -
@@ -81,6 +81,8 @@ jobs:
           test "$(git -C asr-source rev-parse HEAD)" = fcdf11ce393741db1bf7a84c9d3b6d74c6684866
           test "$(git -C asr-source rev-parse 'HEAD^{tree}')" = d828a874ac95e0ee1f8cfb1c506f5d68437b03c0
           test "$(git hash-object asr-source/CMakeLists.txt)" = 6df4c028260dd05813004bcb864ff9d19a1677f4
+          test "$(git hash-object asr-source/src/CMakeLists.txt)" = 1cd188481d12611a59e8eb9c3c796d087edd3ff2
+          grep -Fq '${CMAKE_SOURCE_DIR}/include' asr-source/src/CMakeLists.txt
           test "$(git hash-object asr-source/THIRD-PARTY-LICENSES.md)" = aaa95fb6cbf46cb12c76ddfb62997992bce81a8f
           test "$(git hash-object asr-source/LICENSE)" = 38c7ccc72641f304eda0c7f44e3452bb0473edf8
           test "$(git hash-object asr-source/ggml/LICENSE)" = e7dca554bcb802f98408383a864404e3aa4eacca
@@ -112,30 +114,11 @@ jobs:
           set -euo pipefail
           grep -qw avx2 /proc/cpuinfo
           work="$RUNNER_TEMP/qwen-cancel-source-preflight"
-          mkdir -p "$work/home" "$work/src"
+          mkdir -p "$work/home"
           trap 'rm -rf "$work"' EXIT
-          # Same verified static CPU source closure and build settings as
-          # prior preflight. No new executable, fixture, test or download.
-          cat > "$work/src/CMakeLists.txt" <<'CMAKE'
-          cmake_minimum_required(VERSION 3.22)
-          project(qwen_cancel_source_only LANGUAGES C CXX)
-          set(TRANSCRIBE_BUILD_SHARED OFF CACHE BOOL "" FORCE)
-          set(TRANSCRIBE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-          set(TRANSCRIBE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-          set(TRANSCRIBE_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-          set(TRANSCRIBE_BUILD_REAL_MODEL_TESTS OFF CACHE BOOL "" FORCE)
-          set(TRANSCRIBE_USE_SYSTEM_BLAS OFF CACHE BOOL "" FORCE)
-          set(TRANSCRIBE_USE_OPENMP OFF CACHE BOOL "" FORCE)
-          set(TRANSCRIBE_GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
-          foreach(v METAL VULKAN CUDA HIP)
-            set(TRANSCRIBE_${v} OFF CACHE BOOL "" FORCE)
-          endforeach()
-          foreach(v NATIVE CPU_ALL_VARIANTS CPU_KLEIDIAI OPENMP OPENMP_FETCH BLAS BACKEND_DL RPC OPENCL SYCL WEBGPU VIRTGPU MUSA CUDA HIP VULKAN METAL AVX512 AVX512_VBMI AVX512_VNNI AVX512_BF16 AMX_TILE AMX_INT8 AMX_BF16 CCACHE)
-            set(GGML_${v} OFF CACHE BOOL "" FORCE)
-          endforeach()
-          set(GGML_AVX2 ON CACHE BOOL "" FORCE)
-          add_subdirectory("${ASR_SOURCE}" upstream EXCLUDE_FROM_ALL)
-          CMAKE
+          # Configure pinned upstream as the root: src/CMakeLists.txt uses
+          # CMAKE_SOURCE_DIR/include, not CMAKE_CURRENT_SOURCE_DIR.
+          # Preserve the previous static CPU switches; no install or tests.
           resolve_executable() {
             local selected resolved
             selected="$(command -v "$1")"
@@ -148,22 +131,37 @@ jobs:
           cxx_bin="$(resolve_executable c++)"
           readelf_bin="$(resolve_executable readelf)"
           ninja_bin="$(resolve_executable ninja)"
+          jq_bin="$(resolve_executable jq)"
           "$cmake_bin" --version
           "$cc_bin" --version
           "$cxx_bin" --version
           "$readelf_bin" --version
           "$ninja_bin" --version
-          printf 'HOST_TOOLS_RESOLVED cmake=%s ninja=%s cc=%s cxx=%s readelf=%s\n' "$cmake_bin" "$ninja_bin" "$cc_bin" "$cxx_bin" "$readelf_bin"
+          "$jq_bin" --version
+          printf 'HOST_TOOLS_RESOLVED cmake=%s ninja=%s cc=%s cxx=%s readelf=%s jq=%s\n' "$cmake_bin" "$ninja_bin" "$cc_bin" "$cxx_bin" "$readelf_bin" "$jq_bin"
           host_netns="$(readlink /proc/self/ns/net)"
           timeout 1200 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
             env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$work/home" LC_ALL=C.UTF-8 CCACHE_DISABLE=1 \
             HOST_NETNS="$host_netns" WORK="$work" ASR_SOURCE="$GITHUB_WORKSPACE/asr-source" \
-            CMAKE_BIN="$cmake_bin" NINJA_BIN="$ninja_bin" CC_BIN="$cc_bin" CXX_BIN="$cxx_bin" READELF_BIN="$readelf_bin" \
+            CMAKE_BIN="$cmake_bin" NINJA_BIN="$ninja_bin" CC_BIN="$cc_bin" CXX_BIN="$cxx_bin" READELF_BIN="$readelf_bin" JQ_BIN="$jq_bin" \
             bash -euo pipefail -c '
               test "$(readlink /proc/self/ns/net)" != "$HOST_NETNS"
               "$CMAKE_BIN" --version
               "$NINJA_BIN" --version
-              "$CMAKE_BIN" -S "$WORK/src" -B "$WORK/build" -G Ninja -DCMAKE_MAKE_PROGRAM="$NINJA_BIN" -DCMAKE_C_COMPILER="$CC_BIN" -DCMAKE_CXX_COMPILER="$CXX_BIN" -DCMAKE_BUILD_TYPE=Release -DASR_SOURCE="$ASR_SOURCE"
+              flags=(-DTRANSCRIBE_BUILD_SHARED=OFF -DTRANSCRIBE_BUILD_TESTS=OFF -DTRANSCRIBE_BUILD_EXAMPLES=OFF -DTRANSCRIBE_BUILD_TOOLS=OFF -DTRANSCRIBE_BUILD_REAL_MODEL_TESTS=OFF -DTRANSCRIBE_USE_SYSTEM_BLAS=OFF -DTRANSCRIBE_USE_OPENMP=OFF -DTRANSCRIBE_GGML_BACKEND_DL=OFF -DTRANSCRIBE_INSTALL=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON)
+              for v in METAL VULKAN CUDA HIP; do
+                flags+=("-DTRANSCRIBE_${v}=OFF")
+              done
+              for v in NATIVE CPU_ALL_VARIANTS CPU_KLEIDIAI OPENMP OPENMP_FETCH BLAS BACKEND_DL RPC OPENCL SYCL WEBGPU VIRTGPU MUSA CUDA HIP VULKAN METAL AVX512 AVX512_VBMI AVX512_VNNI AVX512_BF16 AMX_TILE AMX_INT8 AMX_BF16 CCACHE; do
+                flags+=("-DGGML_${v}=OFF")
+              done
+              flags+=(-DGGML_AVX2=ON)
+              "$CMAKE_BIN" -S "$ASR_SOURCE" -B "$WORK/build" -G Ninja -DCMAKE_MAKE_PROGRAM="$NINJA_BIN" -DCMAKE_C_COMPILER="$CC_BIN" -DCMAKE_CXX_COMPILER="$CXX_BIN" -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
+              test -s "$WORK/build/compile_commands.json"
+              for file in "$ASR_SOURCE/src/transcribe.cpp" "$ASR_SOURCE/src/arch/qwen3_asr/model.cpp"; do
+                "$JQ_BIN" -e --arg file "$file" --arg inc "-I$ASR_SOURCE/include" --arg wrong "-I$WORK/src/include" "any(.[]; .file == \$file and (.command | contains(\$inc)) and ((.command | contains(\$wrong)) | not))" "$WORK/build/compile_commands.json" >/dev/null
+              done
+              echo QWEN_CANCEL_CMAKE_ROOT_INCLUDE_GUARD_OK
               "$CMAKE_BIN" --build "$WORK/build" --target transcribe -j4
               mapfile -t objects < <(find "$WORK/build" -type f -path "*/src/arch/qwen3_asr/model.cpp.o")
               test "${#objects[@]}" -eq 1
