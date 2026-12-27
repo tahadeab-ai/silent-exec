@@ -1,0 +1,435 @@
+package com.silentexec.android
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Application
+import android.app.UiAutomation
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.Rect
+import android.net.ConnectivityManager
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.util.Xml
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.CrashDiagnosticStore
+import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.TaskStateStore
+import com.silentexec.android.exec.AgentCompletionSource
+import com.silentexec.android.exec.SilentExecAccessibilityService
+import com.silentexec.android.nlp.OnDeviceLlamaEngine
+import com.silentexec.android.ui.AgentTab
+import com.silentexec.android.ui.MainActivity
+import com.silentexec.android.ui.SilentExecSessionViewModel
+import com.silentexec.android.ui.TraceItem
+import java.io.StringReader
+import org.xmlpull.v1.XmlPullParser
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Actual MainActivity review and separate test-APK launch, disposable offline emulator only. */
+class ExplicitLocalLauncherActualFixtureTest {
+    @Test fun exactFixturePackageReviewRequiresFreshOpenAndStartsExactlyOnce() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        assertEquals("true", InstrumentationRegistry.getArguments().getString("explicitLocalLauncherFixture"))
+        val ctx = inst.targetContext
+        val host = ctx.packageName
+        val fixture = inst.context.packageName
+        assertEquals("com.silentexec.android.debug", host)
+        assertEquals("com.silentexec.android.debug.test", fixture)
+        assertEquals(host, Application.getProcessName())
+        val component = ComponentName(fixture, "com.silentexec.android.ExplicitAppLaunchSyntheticActivity")
+        val label = "Fixture Atlas"
+        val goal = "open $fixture"
+        val title = "Open this app?"
+        val statement = "Only this app will be opened. No other actions will be attempted."
+        val disconnectedNotice = "Screen control is not connected. Enable SilentExec in Manage permissions and send this draft manually."
+        val ui = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val originalFlags = ui.serviceInfo.flags
+        val service = ComponentName(ctx, SilentExecAccessibilityService::class.java)
+        val manager = checkNotNull(ctx.getSystemService(AccessibilityManager::class.java))
+        val cm = checkNotNull(ctx.getSystemService(ConnectivityManager::class.java))
+        val settings = AppSettings(ctx)
+        val originalSource = settings.inferenceSource
+        val originalMode = settings.executionMode
+        val originalModel = settings.activeModelFile
+        val originalFast = settings.fastRouterEnabled
+        val originalReadiness = settings.onboardingReadinessShown
+        val model = "ci-missing-explicit-launcher-" + java.util.UUID.randomUUID() + ".gguf"
+        val modelFile = OnDeviceLlamaEngine.resolveCanonicalModelFile(ctx, model)
+        assertFalse(modelFile.exists())
+        var activity: MainActivity? = null
+        lateinit var vm: SilentExecSessionViewModel
+        var modifiedService = false
+
+        fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
+            ui.executeShellCommand(command)).bufferedReader().use { it.readText().trim() }
+        fun mark(value: String) = inst.sendStatus(2, Bundle().apply { putString("explicit_local_launcher_fixture", value) })
+        fun await(message: String, timeout: Long = 15_000, condition: () -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + timeout
+            while (SystemClock.uptimeMillis() < deadline) {
+                if (condition()) return
+                SystemClock.sleep(100)
+            }
+            error(message)
+        }
+        fun assertOffline() {
+            assertNull(cm.activeNetwork)
+            assertEquals("1", shell("settings get global airplane_mode_on"))
+            assertEquals("0", shell("settings get global mobile_data"))
+            assertTrue(Regex("(?im)^\\s*Wi-?Fi is disabled\\s*$").containsMatchIn(shell("cmd wifi status")))
+            assertTrue(Regex("(?im)^\\s*Active default network:\\s*(?:none|null)\\s*$").containsMatchIn(shell("dumpsys connectivity")))
+        }
+        fun topResumed(expected: String): Boolean =
+            shell("dumpsys activity activities").lineSequence().any { line ->
+                (line.contains("topResumedActivity") || line.contains("mResumedActivity")) &&
+                    line.contains("$expected/")
+            }
+        fun activeRoot(expected: String): AccessibilityNodeInfo? {
+            val root = ui.rootInActiveWindow ?: return null
+            if (root.packageName?.toString() != expected) return null
+            val window = ui.windows.filter { it.isActive && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .singleOrNull() ?: return null
+            val windowRoot = window.root ?: return null
+            return root.takeIf {
+                it.windowId == window.id && windowRoot.windowId == window.id &&
+                    windowRoot.packageName?.toString() == expected
+            }
+        }
+        fun nodes(expected: String): List<AccessibilityNodeInfo> {
+            val root = activeRoot(expected) ?: return emptyList()
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            val visible = mutableListOf<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visits = 0
+            while (queue.isNotEmpty()) {
+                check(++visits <= 512) { "Fixture own-window traversal exceeded bound" }
+                val node = queue.removeFirst()
+                if (node.packageName?.toString() != expected || node.windowId != root.windowId || node.isPassword)
+                    return emptyList()
+                if (node.isVisibleToUser) visible.add(node)
+                for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+            }
+            return visible
+        }
+        fun hasText(text: String, exact: Boolean = true): Boolean =
+            nodes(host).any { node ->
+                listOf(node.text?.toString().orEmpty(), node.contentDescription?.toString().orEmpty()).any {
+                    if (exact) it == text else it.contains(text)
+                }
+            }
+        fun exactButton(label: String): AccessibilityNodeInfo {
+            var found: AccessibilityNodeInfo? = null
+            await("Expected unique accessible fixture button") {
+                val matches = nodes(host).filter {
+                    it.text?.toString() == label || it.contentDescription?.toString() == label
+                }.mapNotNull { named ->
+                    generateSequence(named) { it.parent }.firstOrNull {
+                        it.packageName?.toString() == host && it.windowId == named.windowId &&
+                            it.isVisibleToUser && it.isEnabled && it.isClickable
+                    }
+                }.distinct()
+                found = matches.singleOrNull()
+                found != null
+            }
+            return checkNotNull(found)
+        }
+        fun tap(node: AccessibilityNodeInfo, sync: Boolean = true) {
+            val root = checkNotNull(activeRoot(host)) { "Fixture host window unavailable before tap" }
+            check(node.refresh() && node.isVisibleToUser && node.isClickable && node.isEnabled)
+            check(node.windowId == root.windowId && node.packageName?.toString() == host)
+            val bounds = Rect().also(node::getBoundsInScreen)
+            check(!bounds.isEmpty)
+            val down = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                try {
+                    event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                    check(ui.injectInputEvent(event, sync))
+                } finally { event.recycle() }
+            }
+        }
+        fun editableDraft(): AccessibilityNodeInfo? =
+            nodes(host).filter { it.isEditable && it.isEnabled && it.text?.toString() == goal }.singleOrNull()
+        fun enterDraftThroughUi() {
+            var editor: AccessibilityNodeInfo? = null
+            await("Actual Agent composer is unavailable") {
+                editor = nodes(host).filter { it.isEditable && it.isEnabled }.singleOrNull()
+                editor != null
+            }
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, goal)
+            }
+            assertTrue("Actual editable composer rejected set-text",
+                checkNotNull(editor).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+            await("Actual draft not visible") { editableDraft() != null }
+            // A real input method may appear after set-text. Dismiss it only
+            // when independently observed; never use Back blindly on the app.
+            SystemClock.sleep(300)
+            if (ui.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && it.root?.isVisibleToUser == true }) {
+                inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            }
+            await("Host composer did not return to active window") { topResumed(host) && editableDraft() != null }
+            inst.runOnMainSync { assertEquals(goal, vm.chatState.composerText) }
+        }
+        fun counter(): Pair<Int, Int> {
+            // Only the exact synthetic test-APK-owned counter is read. Never
+            // inspect other app files. Absence must be explicitly returned by
+            // run-as; an inaccessible file is not evidence of zero launches.
+            val value = shell("run-as $fixture sh -c 'if test -f shared_prefs/explicit_launcher_fixture.xml; then cat shared_prefs/explicit_launcher_fixture.xml; else printf ABSENT; fi'")
+            if (value == "ABSENT") return 0 to 0
+            val parser = Xml.newPullParser()
+            parser.setInput(StringReader(value))
+            val values = mutableMapOf<String, Int>()
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && parser.name == "int") {
+                    val name = parser.getAttributeValue(null, "name")
+                    val count = parser.getAttributeValue(null, "value")?.toIntOrNull()
+                    check(name != null && name in setOf("starts", "invalid") && count != null && count >= 0)
+                    check(values.put(checkNotNull(name), checkNotNull(count)) == null)
+                }
+                event = parser.next()
+            }
+            check(values.keys == setOf("starts", "invalid")) { "Exact synthetic counter unavailable" }
+            return checkNotNull(values["starts"]) to checkNotNull(values["invalid"])
+        }
+        fun noModelWork() {
+            assertFalse(vm.llamaEngine.isLoaded())
+            assertFalse(vm.liteRtLmRuntime.isLoaded())
+            assertFalse(vm.agentModelWork.hasOutstandingWork())
+            assertFalse(modelFile.exists())
+            val forbidden = setOf("LLAMA_LOAD", "LLAMA_AGENT_CTX", "LLAMA_INFER", "AGENT_OUTPUT")
+            assertTrue(CrashDiagnosticStore.getEvents().none { it.category in forbidden })
+        }
+        fun owner(excluding: MainActivity? = null): MainActivity {
+            var result: MainActivity? = null
+            await("Actual resumed/focused MainActivity owner unavailable") {
+                inst.runOnMainSync {
+                    val candidate = MainActivity.activeInstance
+                    if (candidate != null && candidate !== excluding && !candidate.isDestroyed &&
+                        !candidate.isFinishing && candidate.hasWindowFocus() &&
+                        ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).contains(candidate) &&
+                        ViewModelProvider(candidate)[SilentExecSessionViewModel::class.java].hasRuntimeAdmission()) result = candidate
+                }
+                result != null
+            }
+            return checkNotNull(result)
+        }
+        val originalServices = shell("settings get secure enabled_accessibility_services")
+        val originalEnabled = shell("settings get secure accessibility_enabled")
+        try {
+            assertOffline()
+            assertTrue(originalServices in listOf("", "null"))
+            assertTrue(originalEnabled in listOf("", "null", "0", "1"))
+            assertNull(SilentExecAccessibilityService.get())
+            assertNull(TaskStateStore.load(ctx))
+            assertEquals(0 to 0, counter())
+            val serviceInfo = ctx.packageManager.getServiceInfo(service, 0)
+            assertEquals(host, serviceInfo.processName)
+            assertEquals("android.permission.BIND_ACCESSIBILITY_SERVICE", serviceInfo.permission)
+            ui.serviceInfo = ui.serviceInfo.apply {
+                flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
+            // The test APK exposes one ordinary launcher component, scoped to
+            // this package only. No broad app-list query and no fixture prelaunch.
+            val launchers = ctx.packageManager.queryIntentActivities(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(fixture), 0)
+            val launcher = checkNotNull(launchers.single().activityInfo)
+            assertEquals(component, ComponentName(launcher.packageName, launcher.name))
+            assertTrue(launcher.exported && launcher.enabled && launcher.permission.isNullOrBlank())
+            assertEquals(label, launcher.loadLabel(ctx.packageManager).toString())
+            mark("fixture_manifest_scope_no_prelaunch_offline")
+            withFixtureLocale(inst, "en") {
+                settings.onboardingReadinessShown = true
+                settings.inferenceSource = InferenceSource.OFFLINE
+                settings.activeModelFile = model
+                settings.fastRouterEnabled = true
+                settings.executionMode = ExecutionMode.INTERACTIVE
+                val initialActivity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+                activity = initialActivity
+                awaitUiFixtureOwner(inst, initialActivity)
+                inst.runOnMainSync {
+                    vm = ViewModelProvider(initialActivity)[SilentExecSessionViewModel::class.java]
+                    vm.uiState.showPermissionsHub = false
+                    vm.uiState.activeTab = AgentTab.AGENT
+                    vm.chatState.isAgentMode = true
+                    assertEquals("en", initialActivity.resources.configuration.locales[0].language)
+                    assertTrue(vm.uiState.fastRouterEnabled)
+                    assertEquals(ExecutionMode.INTERACTIVE, vm.uiState.executionMode)
+                }
+                await("Chat history not ready") {
+                    var ready = false
+                    inst.runOnMainSync { ready = vm.chatState.historyLoaded && !vm.chatState.requiresComposerModeReview }
+                    ready
+                }
+                owner()
+                enterDraftThroughUi()
+                lateinit var initialTrace: List<TraceItem>
+                var initialPhase: com.silentexec.android.core.AgentPhase? = null
+                inst.runOnMainSync {
+                    initialTrace = vm.uiState.traceItems.toList()
+                    assertTrue(initialTrace.isEmpty())
+                    initialPhase = vm.uiState.currentPhase
+                    CrashDiagnosticStore.clearEvents()
+                    noModelWork()
+                }
+
+                fun noLaunchYet() {
+                    inst.runOnMainSync {
+                        assertEquals(goal, vm.chatState.composerText)
+                        assertEquals(initialTrace, vm.uiState.traceItems.toList())
+                        assertEquals(initialPhase, vm.uiState.currentPhase)
+                        assertFalse(vm.uiState.isRunning)
+                        assertNull(vm.activeEngine)
+                        noModelWork()
+                    }
+                    assertNull(TaskStateStore.load(ctx))
+                    assertEquals(0 to 0, counter())
+                    assertTrue(topResumed(host))
+                }
+                fun awaitDraftWithoutReview() {
+                    await("Review did not dismiss to the unchanged editable draft") {
+                        editableDraft() != null && !hasText(title)
+                    }
+                    noLaunchYet()
+                }
+                fun openReview() {
+                    owner()
+                    assertTrue(editableDraft() != null)
+                    tap(exactButton("Send"))
+                    await("Actual exact app review unavailable") {
+                        hasText(title) && hasText(label, false) &&
+                            hasText(fixture, false) && hasText(component.className, false) &&
+                            hasText(statement, false)
+                    }
+                    noLaunchYet()
+                }
+
+                val sendDisconnected = exactButton("Send")
+                val toast = ui.executeAndWaitForEvent(
+                    { tap(sendDisconnected, sync = false) },
+                    { event -> event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+                        event.text.any { it.toString() == disconnectedNotice } }, 5_000)
+                toast.recycle()
+                awaitDraftWithoutReview()
+                assertNull(SilentExecAccessibilityService.get())
+                mark("disconnected_real_send_draft_retained_zero_launch")
+
+                // Enable only the production service, after instrumentation and
+                // non-suppressing UiAutomation are already running.
+                modifiedService = true
+                shell("settings put secure enabled_accessibility_services ${service.flattenToString()}")
+                shell("settings put secure accessibility_enabled 1")
+                assertEquals(service, ComponentName.unflattenFromString(shell("settings get secure enabled_accessibility_services")))
+                assertEquals("1", shell("settings get secure accessibility_enabled"))
+                await("Production service did not bind in instrumentation process", 30_000) {
+                    SilentExecAccessibilityService.get() != null &&
+                        manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
+                            it.resolveInfo?.serviceInfo?.let { info -> ComponentName(info.packageName, info.name) } == service
+                        }
+                }
+                awaitDraftWithoutReview()
+                assertOffline()
+                mark("service_bound_after_instrumentation_no_auto_execution")
+
+                openReview()
+                tap(exactButton("Cancel"))
+                awaitDraftWithoutReview()
+                mark("review_cancel_zero_launch")
+
+                openReview()
+                inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                awaitDraftWithoutReview()
+                mark("review_back_zero_launch")
+
+                openReview()
+                val old = checkNotNull(activity)
+                inst.runOnMainSync { old.recreate() }
+                val replacement = owner(excluding = old)
+                activity = replacement
+                inst.runOnMainSync {
+                    vm = ViewModelProvider(replacement)[SilentExecSessionViewModel::class.java]
+                }
+                awaitDraftWithoutReview()
+                mark("review_recreated_zero_launch")
+
+                openReview()
+                tap(exactButton("Open"))
+                await("Exact separate fixture is not independently foreground") {
+                    topResumed(fixture) && activeRoot(fixture) != null
+                }
+                val markerId = inst.context.resources.getResourceName(
+                    inst.context.resources.getIdentifier("explicit_launcher_fixture_marker", "id", fixture).also { check(it != 0) })
+                await("Actual fixture launcher marker missing") {
+                    nodes(fixture).singleOrNull {
+                        it.viewIdResourceName == markerId && it.text?.toString() == "Fixture starts=1 invalid=0"
+                    } != null
+                }
+                assertEquals(1 to 0, counter())
+                await("Actual Agent task did not terminate") {
+                    var done = false
+                    inst.runOnMainSync { done = !vm.uiState.isRunning && !vm.agentModelWork.hasOutstandingWork() && vm.activeEngine == null }
+                    done
+                }
+                inst.runOnMainSync {
+                    val trace = vm.uiState.traceItems.toList()
+                    assertTrue(trace.filterIsInstance<TraceItem.Error>().isEmpty())
+                    assertEquals(1, trace.filterIsInstance<TraceItem.UserGoal>().count { it.text == goal })
+                    val summary = trace.filterIsInstance<TraceItem.Summary>().single()
+                    assertEquals(AgentCompletionSource.APP_VISIBLE, summary.source)
+                    assertEquals(1, summary.stepsTaken)
+                    assertTrue(vm.chatState.composerText.isEmpty())
+                    noModelWork()
+                }
+                assertNull(TaskStateStore.load(ctx))
+                assertOffline()
+                assertTrue(topResumed(fixture))
+                mark("explicit_open_verified_one_exact_intent_no_model")
+                // Return only to our host. Never prelaunch or touch the target's
+                // UI from the test harness; its saved counter is independent.
+                shell("am start -W --activity-reorder-to-front -n $host/com.silentexec.android.ui.MainActivity")
+                val returned = owner()
+                activity = returned
+                inst.runOnMainSync { vm = ViewModelProvider(returned)[SilentExecSessionViewModel::class.java] }
+                await("Host did not return") { topResumed(host) && activeRoot(host) != null }
+                SystemClock.sleep(1_000)
+                assertEquals(1 to 0, counter())
+                assertNull(TaskStateStore.load(ctx))
+                assertOffline()
+                mark("host_return_checkpoint_retired_starts_remain_one")
+                inst.runOnMainSync { returned.finish() }
+                activity = null
+            }
+        } finally {
+            if (modifiedService) {
+                if (originalServices in listOf("", "null")) shell("settings delete secure enabled_accessibility_services")
+                else shell("settings put secure enabled_accessibility_services $originalServices")
+                if (originalEnabled in listOf("0", "1")) shell("settings put secure accessibility_enabled $originalEnabled")
+                else shell("settings delete secure accessibility_enabled")
+            }
+            ui.serviceInfo = ui.serviceInfo.apply { flags = originalFlags }
+            inst.runOnMainSync { activity?.finish() }
+            settings.inferenceSource = originalSource
+            settings.executionMode = originalMode
+            settings.activeModelFile = originalModel
+            settings.fastRouterEnabled = originalFast
+            settings.onboardingReadinessShown = originalReadiness
+            assertTrue(shell("settings get secure enabled_accessibility_services") in listOf("", "null"))
+            assertOffline()
+        }
+    }
+}
