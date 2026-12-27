@@ -126,8 +126,9 @@ class AgentStopBoundaryTest {
         val actions = mutableListOf<ActionType>()
         val events = mutableListOf<AgentTraceEvent>()
         var decisions = 0
+        var recoveryPrompt: String? = null
         AgentOrchestrator(
-            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            settings = AppSettings().apply { language = "en"; executionMode = ExecutionMode.DRY_RUN },
             observer = ScreenObserver {
                 ScreenObservation("fixture", listOf("2:Current target(btn)"), indexedTargets = setOf(2))
             },
@@ -139,7 +140,9 @@ class AgentStopBoundaryTest {
                 when (++decisions) {
                     1 -> """{"action":"tap","id":7}"""
                     2 -> {
-                        assertTrue(prompt.contains("That element ID is not in the current observation"))
+                        // Capture instead of asserting inside the callback:
+                        // the runtime treats callback exceptions as inference failure.
+                        recoveryPrompt = prompt
                         """{"action":"reply","target":"fixture recovered"}"""
                     }
                     else -> error("Unexpected extra planning step")
@@ -148,8 +151,16 @@ class AgentStopBoundaryTest {
             maxSteps = 2,
             settleDelayMs = 0L
         ).run("Inspect the current test screen") { events.add(it) }
+        // The absent target was also never offered in the grounded prompt.
+        // A different, safe non-UI reply remains an allowed recovery.
+        assertEquals(2, decisions)
+        assertTrue(checkNotNull(recoveryPrompt).contains("That element ID was not offered in the model prompt."))
         assertEquals(listOf(ActionType.REPLY), actions)
-        assertTrue(events.last() is AgentTraceEvent.Finished)
+        assertEquals(listOf(ActionType.REPLY), events.filterIsInstance<AgentTraceEvent.Acted>().map { it.command.action })
+        assertTrue(events.none { it is AgentTraceEvent.Failed || it == AgentTraceEvent.Cancelled })
+        val terminal = events.last() as AgentTraceEvent.Finished
+        assertEquals(AgentCompletionSource.SIMULATED_REPLY, terminal.source)
+        assertEquals("fixture recovered", terminal.summary)
     }
 
     @Test

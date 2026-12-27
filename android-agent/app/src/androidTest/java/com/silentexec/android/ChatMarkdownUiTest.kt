@@ -576,6 +576,7 @@ class ChatMarkdownUiTest {
         val settings = AppSettings(context)
         val oldSource = settings.inferenceSource
         val oldModel = settings.activeModelFile
+        val oldExecutionMode = settings.executionMode
         val oldTask = TaskStateStore.load(context)
         val goal = "Synthetic interrupted task"
         val saved = PersistedTaskState(goal, AgentWorkingMemory(goal), stepHistory = listOf("synthetic step"))
@@ -583,6 +584,7 @@ class ChatMarkdownUiTest {
         var activity: MainActivity? = null
         try {
             settings.inferenceSource = InferenceSource.OFFLINE
+            settings.executionMode = com.silentexec.android.core.ExecutionMode.INTERACTIVE
             settings.activeModelFile = missingModel
             TaskStateStore.save(context, saved)
             assertEquals("Fixture must be saved before launching", saved, TaskStateStore.load(context))
@@ -597,11 +599,64 @@ class ChatMarkdownUiTest {
                 vm.uiState.activeTab = AgentTab.CHAT
                 vm.uiState.isArabic = false
                 vm.chatState.isAgentMode = false
+                vm.uiState.executionMode = com.silentexec.android.core.ExecutionMode.INTERACTIVE
                 assertEquals("MainActivity must load the saved checkpoint", saved, vm.uiState.resumableTask)
                 assertTrue("The agent must be idle before Resume", !vm.uiState.isRunning)
             }
             awaitText(inst, context.packageName, goal, waitForIdle = false)
-            tap(inst, awaitTextButton(inst, context.packageName, "Resume"), sync = false)
+            val draft = "Synthetic editable draft"
+            lateinit var originalTrace: List<com.silentexec.android.ui.TraceItem>
+            var originalPhase: com.silentexec.android.core.AgentPhase? = null
+            inst.runOnMainSync {
+                originalTrace = vm.uiState.traceItems.toList()
+                originalPhase = vm.uiState.currentPhase
+                assertTrue("Fixture must not enable real screen control",
+                    com.silentexec.android.exec.SilentExecAccessibilityService.get() == null)
+                assertEquals(com.silentexec.android.core.ExecutionMode.INTERACTIVE, settings.executionMode)
+                assertTrue(!vm.agentModelWork.hasOutstandingWork())
+                vm.uiState.composerText = draft
+                // A stale UI capability cache must not bypass the live service check.
+                // No accessibility service is enabled or replaced by this fixture.
+                vm.uiState.accessibilityEnabled = true
+            }
+            val permissionNotice = "Screen control is not connected. Enable SilentExec in Manage permissions, then retry manually. Chat and simulation do not need this permission."
+            val interactiveResume = awaitTextButton(inst, context.packageName, "Resume")
+            val toast = inst.uiAutomation.executeAndWaitForEvent(
+                { tap(inst, interactiveResume, sync = false) },
+                { event ->
+                    event.eventType == android.view.accessibility.AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+                        event.text.any { it.toString() == permissionNotice }
+                },
+                5_000
+            )
+            toast.recycle()
+            val permissionDeadline = SystemClock.uptimeMillis() + 5_000
+            var livePermissionRechecked = false
+            while (!livePermissionRechecked && SystemClock.uptimeMillis() < permissionDeadline) {
+                inst.runOnMainSync {
+                    livePermissionRechecked = !vm.uiState.accessibilityEnabled
+                }
+                if (!livePermissionRechecked) SystemClock.sleep(100)
+            }
+            assertTrue("Resume must refresh stale screen-control capability", livePermissionRechecked)
+            inst.runOnMainSync {
+                assertTrue("Permission rejection must not start an Agent run", !vm.uiState.isRunning)
+                assertTrue("Permission rejection must not begin model preparation", !vm.agentModelWork.hasOutstandingWork())
+                assertEquals(originalTrace, vm.uiState.traceItems.toList())
+                assertEquals(originalPhase, vm.uiState.currentPhase)
+                assertEquals(draft, vm.uiState.composerText)
+                assertEquals(saved, vm.uiState.resumableTask)
+                assertEquals(saved, TaskStateStore.load(context))
+                assertTrue(com.silentexec.android.exec.SilentExecAccessibilityService.get() == null)
+                // Simulation does not require screen control. Explicitly select it
+                // before a second user Resume, exercising real missing-model handling.
+                settings.executionMode = com.silentexec.android.core.ExecutionMode.DRY_RUN
+                vm.uiState.executionMode = com.silentexec.android.core.ExecutionMode.DRY_RUN
+                assertEquals(com.silentexec.android.core.ExecutionMode.DRY_RUN, settings.executionMode)
+                assertEquals(com.silentexec.android.core.ExecutionMode.DRY_RUN, vm.uiState.executionMode)
+            }
+            inst.waitForIdleSync()
+            tap(inst, awaitTextButton(inst, context.packageName, "Resume"), sync = true)
             val deadline = SystemClock.uptimeMillis() + 10_000
             var sawMissingModel = false
             while (!sawMissingModel && SystemClock.uptimeMillis() < deadline) {
@@ -637,6 +692,7 @@ class ChatMarkdownUiTest {
             inst.runOnMainSync { activity?.finish() }
             settings.inferenceSource = oldSource
             settings.activeModelFile = oldModel
+            settings.executionMode = oldExecutionMode
             if (oldTask == null) TaskStateStore.clear(context) else TaskStateStore.save(context, oldTask)
         }
     }
