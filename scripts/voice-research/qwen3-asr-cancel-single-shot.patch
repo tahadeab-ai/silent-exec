@@ -1,0 +1,234 @@
+# Test-only source patch proposal for SilentExec; no product wiring or inference.
+# Upstream: handy-computer/transcribe.cpp fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+# Original model.cpp blob: e3fdb65c1b465937f9f85ac109f9f74d1be037dd
+# Expected patched blob: 9083f929c99fb2b7d86482e30f7f6d91cd4bf518
+# Modification generated with AI assistance for review; not submitted upstream.
+# Upstream LICENSE (MIT), exact copyright and permission preserved:
+# MIT License
+# 
+# Copyright (c) 2026 The transcribe.cpp authors
+# 
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+# 
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+# 
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# 
+
+--- a/src/arch/qwen3_asr/model.cpp
++++ b/src/arch/qwen3_asr/model.cpp
+@@ -636,9 +636,20 @@
+         return TRANSCRIBE_ERR_INVALID_ARG;
+     }
+ 
+-    // Pre-run abort check (Qwen3-ASR is single-shot, so this is the only
+-    // observation point).
+-    if (cc->poll_abort()) {
++    // Cooperatively cancel only at safe host/graph boundaries. A graph
++    // already executing must finish; never free its scheduler or KV in flight.
++    // run_one_inner cleared any previous result before entering this hook.
++    // Cancellation never publishes a partial transcript (including raw text).
++    const auto abort_requested = [&]() {
++        if (!cc->poll_abort()) {
++            return false;
++        }
++        cc->clear_result();
++        cc->was_truncated = false;
++        cc->stopped_on_repetition = false;
++        return true;  // poll_abort() preserves was_aborted for public ABI.
++    };
++    if (abort_requested()) {
+         return TRANSCRIBE_ERR_ABORTED;
+     }
+ 
+@@ -659,6 +670,9 @@
+     transcribe::debug::init();
+ 
+     // Mel front-end.
++    if (abort_requested()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
+     if (!cm->mel.has_value()) {
+         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: model has no MelFrontend");
+         return TRANSCRIBE_ERR_INVALID_ARG;
+@@ -674,6 +688,9 @@
+         return mst;
+     }
+     cc->t_mel_us = ggml_time_us() - t_mel_start;
++    if (abort_requested()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
+ 
+     // Dump the post-frontend mel in the reference's contract shape
+     // [n_mels, T_mel]. The batched graph input is a reshaped view of
+@@ -757,11 +774,17 @@
+         std::vector<float> mel_batched;
+         pack_mel_chunks(cc->mel_buf.data(), mel_n_mels, mel_n_frames, timing, mel_batched);
+         const int64_t t_sub0 = ggml_time_us();
++        if (abort_requested()) {
++            return TRANSCRIBE_ERR_ABORTED;
++        }
+         if (const transcribe_status st = run_subsample(cc, cm, mel_batched.data(), timing.n_chunks, subsample_host);
+             st != TRANSCRIBE_OK) {
+             return st;
+         }
+         t_subsample_us = ggml_time_us() - t_sub0;
++        if (abort_requested()) {
++            return TRANSCRIBE_ERR_ABORTED;
++        }
+     }
+ 
+     // Build encoder graph.
+@@ -790,11 +813,17 @@
+ 
+     const int64_t t_enc_start = ggml_time_us();
+     t_enc_build_us            = t_enc_start - t_enc_build_start - t_subsample_us;
++    if (abort_requested()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
+     if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, eb.graph); gs != GGML_STATUS_SUCCESS) {
+         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: encoder graph compute failed (%d)", static_cast<int>(gs));
+         return TRANSCRIBE_ERR_BACKEND;
+     }
+     cc->t_encode_us = ggml_time_us() - t_enc_start + t_subsample_us;
++    if (abort_requested()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
+ 
+     // Dump encoder intermediates.
+     auto try_dump = [](const char * name, ggml_tensor * t, const char * stage) {
+@@ -823,6 +852,9 @@
+     const int64_t t_d2h_start = ggml_time_us();
+     ggml_backend_tensor_get(eb.out, cc->enc_host.data(), 0, cc->enc_host.size() * sizeof(float));
+     t_enc_d2h_us = ggml_time_us() - t_d2h_start;
++    if (abort_requested()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
+ 
+     // Decode phase begins. t_dec_start covers prompt + KV init + prefill
+     // build/compute + step loop (prefill is part of "decode" to users).
+@@ -949,11 +981,17 @@
+ 
+     const int64_t t_prefill_compute_start = ggml_time_us();
+     t_prefill_build_us                    = t_prefill_compute_start - t_prefill_build_start;
++    if (abort_requested()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
+     if (const ggml_status gs = ggml_backend_sched_graph_compute(cc->sched, pb.graph); gs != GGML_STATUS_SUCCESS) {
+         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "qwen3_asr run: prefill graph compute failed (%d)", static_cast<int>(gs));
+         return TRANSCRIBE_ERR_BACKEND;
+     }
+     t_prefill_compute_us = ggml_time_us() - t_prefill_compute_start;
++    if (abort_requested()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
+ 
+     cc->kv_cache.n    = T_prompt;
+     cc->kv_cache.head = T_prompt;
+@@ -992,6 +1030,9 @@
+     int32_t              next_tok = argmax(logits);
+     generated_ids.push_back(next_tok);
+     t_prefill_logits_us = ggml_time_us() - t_prefill_logits_start;
++    if (abort_requested()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
+ 
+     // Step loop.
+     const int32_t eos_id   = cm->hparams.eos_token_id;
+@@ -1053,6 +1094,9 @@
+     const int64_t t_step_loop_start = ggml_time_us();
+     bool          repeating         = false;
+     while (next_tok != eos_id && static_cast<int32_t>(generated_ids.size()) < max_new && cur_past + 1 <= max_n_kv) {
++        if (abort_requested()) {
++            return TRANSCRIBE_ERR_ABORTED;
++        }
+         const int64_t t_set0 = ggml_time_us();
+ 
+         ggml_backend_tensor_set(sb.input_id_in, &next_tok, 0, sizeof(int32_t));
+@@ -1079,6 +1123,9 @@
+             return TRANSCRIBE_ERR_BACKEND;
+         }
+         const int64_t t_comp1 = ggml_time_us();
++        if (abort_requested()) {
++            return TRANSCRIBE_ERR_ABORTED;
++        }
+         t_step_comp_us += t_comp1 - t_set1;
+ 
+         int32_t argmax_tok = 0;
+@@ -1089,6 +1136,9 @@
+         cc->kv_cache.n    = cur_past + 1;
+         cc->kv_cache.head = cur_past + 1;
+         t_step_get_us += ggml_time_us() - t_comp1;
++        if (abort_requested()) {
++            return TRANSCRIBE_ERR_ABORTED;
++        }
+         if (next_tok != eos_id && transcribe::stop_on_repetition(generated_ids, "qwen3_asr run")) {
+             cc->mark_repetition_stop();
+             repeating = true;
+@@ -1097,6 +1147,9 @@
+     }
+     t_step_loop_us = ggml_time_us() - t_step_loop_start;
+     n_steps        = static_cast<int>(generated_ids.size()) - 1;
++    if (abort_requested()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
+ 
+     // Decode stopped at EOS (complete) or the generation budget / context width
+     // (truncated). Surface the latter via transcribe_was_truncated() + WARN; a
+@@ -1126,7 +1179,7 @@
+     // Decode generated ids to text (Tokenizer::decode handles the "gpt2"
+     // byte-level inversion natively).
+     std::string raw_text = cm->tok.decode(generated_ids.data(), static_cast<int>(generated_ids.size()));
+-    cc->raw_text         = raw_text;  // pre-envelope text, via transcribe_raw_text
++    std::string detected_language;
+ 
+     // Parse Qwen3-ASR output: auto-detect emits "language X<asr_text>text"
+     // (strip prefix); forced emits "text" (we already seeded the prefix). The
+@@ -1148,7 +1201,7 @@
+                 }
+                 for (const auto & e : k_qwen3_asr_language_names) {
+                     if (name == e.pub_name) {
+-                        cc->detected_language = e.bcp47;
++                        detected_language = e.bcp47;
+                         break;
+                     }
+                 }
+@@ -1197,6 +1250,12 @@
+                 (n_steps > 0) ? (t_step_get_us * ms / n_steps) : 0.0, sum_ms);
+     }
+ 
++    if (abort_requested()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
++
++    cc->raw_text = std::move(raw_text);
++    cc->detected_language = std::move(detected_language);
+     cc->full_text   = transcript_text;
+     cc->result_kind = TRANSCRIBE_TIMESTAMPS_NONE;
+     cc->has_result  = true;
+@@ -1206,6 +1265,13 @@
+     seg.t1_ms = static_cast<int64_t>(n_samples) * 1000 / static_cast<int64_t>(cm->hparams.fe_sample_rate);
+     cc->segments.push_back(std::move(seg));
+ 
++    // No concurrent caller may read session accessors while this run is in
++    // flight. A cancellation arriving during result assembly still clears
++    // all published fields before returning to the caller.
++    if (abort_requested()) {
++        return TRANSCRIBE_ERR_ABORTED;
++    }
++
+     // A truncated decode returns OUTPUT_TRUNCATED; the partial transcript above
+     // stays readable (like an aborted run).
+     return cc->truncation_status();
