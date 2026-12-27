@@ -373,7 +373,14 @@ class Phase0CriticalFixesTest {
         // Malformed initial call + repair + three distinct recovery choices.
         assertEquals(5, deciderPrompts.size)
         assertEquals(listOf("#9", "#10", "#11", "#12"), attemptedTargets)
-        assertTrue("Repair prompt must be issued on malformed JSON", deciderPrompts[1].contains("Fix malformed JSON"))
+        val repairNote = "\nPrevious output was invalid. Respond ONLY with one valid ActionCommand JSON."
+        val assistantBoundary = "<|im_end|>\n<|im_start|>assistant"
+        assertTrue("Repair must append the fixed instruction inside the user role",
+            deciderPrompts[1].contains(repairNote + assistantBoundary))
+        assertEquals("Repair must preserve the original prompt and offered target IDs",
+            deciderPrompts[0], deciderPrompts[1].replaceFirst(repairNote + assistantBoundary, assistantBoundary))
+        assertFalse("Repair must not inject malformed model output",
+            deciderPrompts[1].contains("{bad json without closing"))
         for (retry in 1..3) assertTrue(deciderPrompts[retry + 1].contains("Recovery $retry"))
         assertTrue(events.none { it is AgentTraceEvent.Finished })
         val failure = events.filterIsInstance<AgentTraceEvent.Failed>().single()
