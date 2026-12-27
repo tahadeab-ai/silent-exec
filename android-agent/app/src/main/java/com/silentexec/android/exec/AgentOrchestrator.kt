@@ -135,6 +135,42 @@ internal fun settleYouTubeCheckpoint(
     return if (retire()) YouTubeCheckpointSettlement.RETIRED else YouTubeCheckpointSettlement.CLEANUP_UNCERTAIN
 }
 
+/** One monotonic wait budget for a logical inference step, including JSON repair.
+ * Native cancellation/draining may outlive this deadline; no new model request
+ * is admitted with an expired budget. */
+internal class AgentInferenceStepDeadline(
+    budgetMs: Long,
+    private val nowNanos: () -> Long
+) {
+    private val startedAt = nowNanos()
+    private val budgetNanos = TimeUnit.MILLISECONDS.toNanos(budgetMs.also { require(it > 0L) })
+
+    private fun remainingNanos(): Long {
+        val elapsed = (nowNanos() - startedAt).coerceAtLeast(0L)
+        return (budgetNanos - elapsed).coerceAtLeast(0L)
+    }
+
+    // Floor sub-millisecond remainder rather than extending the original deadline.
+    fun remainingMillis(): Long = TimeUnit.NANOSECONDS.toMillis(remainingNanos())
+    fun isExpired(): Boolean = remainingNanos() == 0L
+}
+
+/** The LAN endpoint executes, rather than merely plans. Distinguish local
+ * admission from remote delivery/side effects, which cannot be proven here. */
+internal fun lanExecutionUncertainNotice(isArabic: Boolean): String =
+    if (isArabic) "ربما وصل طلب LAN إلى الكمبيوتر ونُفّذت إجراءات. راجع الكمبيوتر وأي مهمة محفوظة قبل المحاولة؛ لن يُعاد إرسال الطلب تلقائياً."
+    else "The LAN request may have reached the PC and actions may have taken effect. Check the PC and any saved task before retrying; the request will not be automatically replayed."
+
+/** Testable wait boundary: submission/queue delay never grants a fresh timeout. */
+internal fun <T> awaitInferenceRemaining(
+    deadline: AgentInferenceStepDeadline,
+    await: (Long) -> T
+): T {
+    val remaining = deadline.remainingMillis()
+    if (remaining <= 0L) throw TimeoutException()
+    return await(remaining)
+}
+
 typealias AccessibilityAgentEngine = AgentOrchestrator
 
 /**
@@ -175,7 +211,10 @@ class AgentOrchestrator(
     private val youtubeSearchIntent: ((ActionCommand, Boolean, () -> Boolean) -> Boolean)? = null,
     // Production supplies the live service probe. Injected synthetic adapters
     // may supply their own capability rather than use Android services.
-    private val screenControlAvailable: (() -> Boolean)? = null
+    private val screenControlAvailable: (() -> Boolean)? = null,
+    private val inferenceClockNanos: () -> Long = System::nanoTime,
+    // Test seam only: production retains the existing LAN client.
+    private val lanExecuteOverride: ((String, Boolean) -> Result<String>)? = null
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -183,8 +222,22 @@ class AgentOrchestrator(
     private var isCancelled: Boolean = false
 
     @Volatile private var youtubeHandoffAdmitted = false
+    @Volatile private var lanHandoffAdmitted = false
+    private var lanHandoffClosed = false
 
     internal fun mayHaveDispatchedYouTubeSearch(): Boolean = youtubeHandoffAdmitted
+    internal fun mayHaveDispatchedLanExecution(): Boolean = lanHandoffAdmitted
+
+    private fun closeLanAdmission(): Boolean = synchronized(checkpointLock) {
+        lanHandoffClosed = true
+        lanHandoffAdmitted
+    }
+
+    private fun claimLanAdmission(requestCancelled: () -> Boolean): Boolean = synchronized(checkpointLock) {
+        if (lanHandoffClosed || lanHandoffAdmitted || isCancelled || requestCancelled()) return@synchronized false
+        lanHandoffAdmitted = true
+        true
+    }
 
     private val checkpointLock = Any()
 
@@ -230,7 +283,8 @@ class AgentOrchestrator(
             // No exception text, screen content or model output in diagnostics.
             CrashDiagnosticStore.recordEvent("AGENT_BOUNDARY", failure.javaClass.simpleName)
             if (!terminalReported) {
-                report(if (cancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
+                report(if (lanHandoffAdmitted) AgentTraceEvent.Failed(lanExecutionUncertainNotice(settings.language != "en"))
+                else if (cancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
                     if (settings.language == "en")
                         "Agent execution was interrupted by an error. Review the last action before trying again."
                     else "توقّف تنفيذ الوكيل بسبب خطأ. راجع آخر إجراء قبل المحاولة مرة أخرى."
@@ -486,7 +540,11 @@ class AgentOrchestrator(
             settings.executionMode != ExecutionMode.DRY_RUN && screenControlAvailable != null
         fun screenAdmission(step: Int = 0, observation: ScreenObservation? = null): Boolean {
             if (!requireLiveScreen) return true
-            if (isCancelled) { onEvent(AgentTraceEvent.Cancelled); return false }
+            if (isCancelled) {
+                onEvent(if (lanHandoffAdmitted) AgentTraceEvent.Failed(lanExecutionUncertainNotice(settings.language != "en"), step = step)
+                    else AgentTraceEvent.Cancelled)
+                return false
+            }
             val connected = runCatching { screenControlAvailable?.invoke() == true }.getOrDefault(false)
             if (connected && (observation == null || observation.packageName.isNotBlank())) return true
             val en = settings.language == "en"
@@ -499,7 +557,8 @@ class AgentOrchestrator(
             }
             val suffix = if (en) " No further action was dispatched. Review the phone and any saved task before retrying."
                 else " لم يُنفّذ إجراء إضافي. راجع الهاتف وأي مهمة محفوظة قبل المحاولة."
-            onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(reason + suffix, step = step))
+            onEvent(if (lanHandoffAdmitted) AgentTraceEvent.Failed(lanExecutionUncertainNotice(settings.language != "en"), step = step)
+                else if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(reason + suffix, step = step))
             return false
         }
         if (!screenAdmission()) return
@@ -527,7 +586,8 @@ class AgentOrchestrator(
             // outcome and the persisted checkpoint cannot disagree.
             val terminalEvent = synchronized(checkpointLock) {
                 if (isCancelled) {
-                    AgentTraceEvent.Cancelled
+                    if (lanHandoffAdmitted) AgentTraceEvent.Failed(lanExecutionUncertainNotice(settings.language != "en"), step = event.stepsTaken)
+                    else AgentTraceEvent.Cancelled
                 } else {
                     val retired = ownedCheckpoint?.let { TaskStateStore.retireIfCurrent(context, it) } ?: true
                     if (!retired && context != null) {
@@ -535,7 +595,8 @@ class AgentOrchestrator(
                         // Do not claim unqualified completion or clear a newer task.
                         val verified = event.source == AgentCompletionSource.APP_VISIBLE ||
                             event.source == AgentCompletionSource.SEARCH_ENTERED
-                        val message = if (settings.language == "en") {
+                        val message = if (lanHandoffAdmitted) lanExecutionUncertainNotice(settings.language != "en")
+                        else if (settings.language == "en") {
                             if (verified) "The requested screen state was verified, but checkpoint cleanup is uncertain. Review the task before resuming."
                             else "The task ended, but checkpoint cleanup is uncertain. Review the task before resuming."
                         } else {
@@ -688,6 +749,7 @@ class AgentOrchestrator(
             val inferStartMs: Long
             val rawOutput: String
             val proposed: ActionCommand
+            var admittedLanDryRun: Boolean? = null
             if (direct == null && whatsappOnly && beforeObs.packageName == "com.whatsapp" && settings.executionMode != ExecutionMode.DRY_RUN) {
                 finish(AgentTraceEvent.Finished("WhatsApp", step - 1, AgentCompletionSource.APP_VISIBLE))
                 return
@@ -732,18 +794,57 @@ class AgentOrchestrator(
                 inferStartMs = System.currentTimeMillis()
                 phaseObserver(AgentPhase.INFERENCE)
                 if (!screenAdmission(step)) return
-                val initialRaw = try {
-                    decideNextJsonWithTimeout(inferenceWorker, prompt, stepTimeoutMs, preparedPrompt)
-                } catch (t: Throwable) {
-                    if (isCancelled) onEvent(AgentTraceEvent.Cancelled)
-                    else onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
+                val deadline = AgentInferenceStepDeadline(stepTimeoutMs, inferenceClockNanos)
+                val stepInferenceSource = settings.inferenceSource
+                val lanRoute = stepInferenceSource == InferenceSource.LAN_BRIDGE && customDecider == null
+                val lanDryRun = settings.executionMode == ExecutionMode.DRY_RUN
+                fun reportLanStop(): Boolean {
+                    if (!lanRoute) return false
+                    // Once closed, a queued worker cannot claim after the caller
+                    // reports whether a request may have been sent.
+                    val admitted = closeLanAdmission()
+                    val event = if (admitted) {
+                        AgentTraceEvent.Failed(lanExecutionUncertainNotice(settings.language != "en"), step = step)
+                    } else if (isCancelled || Thread.currentThread().isInterrupted) {
+                        AgentTraceEvent.Cancelled
+                    } else AgentTraceEvent.Failed(if (settings.language == "en")
+                        "The LAN request was not admitted. No PC execution request was sent."
+                        else "لم يُسمح بطلب LAN. لم يُرسل طلب تنفيذ إلى الكمبيوتر.", step = step)
+                    onEvent(event)
+                    return true
+                }
+                fun reportInferenceDeadline() {
+                    if (reportLanStop()) return
+                    onEvent(if (isCancelled || Thread.currentThread().isInterrupted) AgentTraceEvent.Cancelled
+                    else AgentTraceEvent.Failed(
+                        if (settings.language == "en")
+                            "The inference time budget expired. No further action was dispatched. Review the phone before retrying."
+                        else "انتهت مهلة الاستدلال. لم يُنفّذ إجراء إضافي. راجع الهاتف قبل المحاولة.",
+                        step = step
+                    ))
+                }
+                val initialTimeoutMs = deadline.remainingMillis()
+                if (initialTimeoutMs <= 0L) {
+                    reportInferenceDeadline()
                     return
                 }
-                if (isCancelled) {
-                    onEvent(AgentTraceEvent.Cancelled)
+                val initialRaw = try {
+                    decideNextJsonWithTimeout(inferenceWorker, prompt, deadline, preparedPrompt, stepInferenceSource, lanDryRun)
+                } catch (t: Throwable) {
+                    if (isCancelled || Thread.currentThread().isInterrupted || deadline.remainingMillis() <= 0L) {
+                        reportInferenceDeadline()
+                    } else if (!reportLanStop()) onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
+                    return
+                }
+                if (isCancelled || Thread.currentThread().isInterrupted) {
+                    if (!reportLanStop()) onEvent(AgentTraceEvent.Cancelled)
                     return
                 }
                 if (!screenAdmission(step)) return
+                if (deadline.isExpired()) {
+                    reportInferenceDeadline()
+                    return
+                }
                 CrashDiagnosticStore.recordEvent("AGENT_OUTPUT", "Step $step output received")
 
                 val firstParsed = runCatching { PromptFormatter.parsePlanOrSingleAction(initialRaw) }
@@ -751,21 +852,32 @@ class AgentOrchestrator(
                     rawOutput = initialRaw
                     firstParsed.getOrThrow()
                 } else {
+                    // A response from the execute endpoint is not a malformed
+                    // planner action to repair by replaying the remote request.
+                    if (reportLanStop()) return
                     // Stop may arrive while parsing a completed first result;
                     // do not start repair after cancellation.
-                    if (isCancelled) {
+                    if (isCancelled || Thread.currentThread().isInterrupted) {
                         onEvent(AgentTraceEvent.Cancelled)
                         return
                     }
                     // 1 in-loop JSON repair retry before failing
-                    val repairPrompt = preparedPrompt?.repair()?.render()
+                    val preparedRepair = preparedPrompt?.repair()
+                    val repairPrompt = preparedRepair?.render()
                         ?: "Fix malformed JSON and reply ONLY 1 valid ActionCommand JSON. $prompt"
                     if (!screenAdmission(step)) return
+                    // JSON repair consumes only the original step's unspent time.
+                    val repairTimeoutMs = deadline.remainingMillis()
+                    if (repairTimeoutMs <= 0L) {
+                        reportInferenceDeadline()
+                        return
+                    }
                     val repairedRaw = try {
-                        decideNextJsonWithTimeout(inferenceWorker, repairPrompt, stepTimeoutMs, preparedPrompt?.repair())
+                        decideNextJsonWithTimeout(inferenceWorker, repairPrompt, deadline, preparedRepair, stepInferenceSource, lanDryRun)
                     } catch (t: Throwable) {
-                        if (isCancelled) onEvent(AgentTraceEvent.Cancelled)
-                        else onEvent(
+                        if (isCancelled || Thread.currentThread().isInterrupted || deadline.remainingMillis() <= 0L) {
+                            reportInferenceDeadline()
+                        } else onEvent(
                             AgentTraceEvent.Failed(
                                 message = "Invalid action JSON at Step $step: ${firstParsed.exceptionOrNull()?.message}",
                                 rawOutput = initialRaw,
@@ -776,6 +888,10 @@ class AgentOrchestrator(
                     }
                     if (isCancelled) {
                         onEvent(AgentTraceEvent.Cancelled)
+                        return
+                    }
+                    if (deadline.isExpired()) {
+                        reportInferenceDeadline()
                         return
                     }
                     rawOutput = repairedRaw
@@ -794,9 +910,25 @@ class AgentOrchestrator(
                     }
                 }
 
-                if (isCancelled) {
-                    onEvent(AgentTraceEvent.Cancelled)
+                // Parsing is part of this logical inference step too. A valid
+                // result must not become an admitted proposal after its deadline.
+                if (isCancelled || Thread.currentThread().isInterrupted || deadline.isExpired()) {
+                    reportInferenceDeadline()
                     return
+                }
+                if (lanRoute) {
+                    val reply = (parsed as? PlanOrAction.Action)?.actionCommand
+                    val text = reply?.target?.trim()
+                    if (reply?.action != ActionType.REPLY || text.isNullOrEmpty() || isReplyPlaceholder(text) ||
+                        settings.inferenceSource != stepInferenceSource ||
+                        (settings.executionMode == ExecutionMode.DRY_RUN) != lanDryRun) {
+                        reportLanStop()
+                        return
+                    }
+                    // A valid, on-time server response keeps the existing local
+                    // REPLY behavior. No new remote request may follow this one.
+                    closeLanAdmission()
+                    admittedLanDryRun = lanDryRun
                 }
                 proposed = when (parsed) {
                     is PlanOrAction.Action -> parsed.actionCommand
@@ -837,7 +969,8 @@ class AgentOrchestrator(
                         ActionCommand(ActionType.UI_TYPE, target = searchName, platform = Platform.ANDROID, confidence = proposed.confidence,
                             args = kotlinx.serialization.json.JsonObject(mapOf("field" to kotlinx.serialization.json.JsonPrimitive("whatsapp:search-only"))))
                     else -> {
-                        onEvent(AgentTraceEvent.Failed("WhatsApp task stopped: suggested step does not match the requested operation.", step = step))
+                        onEvent(AgentTraceEvent.Failed(if (lanHandoffAdmitted) lanExecutionUncertainNotice(settings.language != "en")
+                            else "WhatsApp task stopped: suggested step does not match the requested operation.", step = step))
                         return
                     }
                 }
@@ -851,11 +984,18 @@ class AgentOrchestrator(
             val thought = cmd.thought?.takeIf { it.isNotBlank() } ?: "Step $step: ${cmd.action.wireName}"
             onEvent(AgentTraceEvent.Reasoned(step, thought, cmd, rawJson = rawOutput))
             if (isCancelled) {
-                onEvent(AgentTraceEvent.Cancelled)
+                onEvent(if (lanHandoffAdmitted) AgentTraceEvent.Failed(lanExecutionUncertainNotice(settings.language != "en"), step = step)
+                    else AgentTraceEvent.Cancelled)
                 return
             }
 
             if (!screenAdmission(step)) return
+            if (admittedLanDryRun != null &&
+                (settings.inferenceSource != InferenceSource.LAN_BRIDGE ||
+                    (settings.executionMode == ExecutionMode.DRY_RUN) != admittedLanDryRun)) {
+                onEvent(AgentTraceEvent.Failed(lanExecutionUncertainNotice(settings.language != "en"), step = step))
+                return
+            }
             // Done and Reply carry model claims, not proof that an action achieved its goal.
             if (cmd.action == ActionType.DONE) {
                 if (isReplyPlaceholder(cmd.target)) {
@@ -884,12 +1024,14 @@ class AgentOrchestrator(
                 val legacyRes = res.toAgentActionResult()
                 onEvent(AgentTraceEvent.Acted(step, cmd, legacyRes))
                 when {
+                    lanHandoffAdmitted && (isCancelled || res !is ActionExecutionResult.Success || !res.verified) ->
+                        onEvent(AgentTraceEvent.Failed(lanExecutionUncertainNotice(settings.language != "en"), step = step))
                     isCancelled -> onEvent(AgentTraceEvent.Cancelled)
                     res is ActionExecutionResult.Success && res.verified -> {
                         // Executor success confirms delivery, not the truth of the reply.
                         // Compressed observations can contain truncated labels and resource IDs;
                         // string equality alone is not proof that the user's goal was met.
-                        val source = if (settings.executionMode == ExecutionMode.DRY_RUN) {
+                        val source = if (admittedLanDryRun ?: (settings.executionMode == ExecutionMode.DRY_RUN)) {
                             AgentCompletionSource.SIMULATED_REPLY
                         } else {
                             AgentCompletionSource.MODEL_REPORTED
@@ -1478,25 +1620,39 @@ class AgentOrchestrator(
     private fun decideNextJsonWithTimeout(
         inferenceWorker: ExecutorService,
         prompt: String,
-        timeoutMs: Long,
-        preparedPrompt: PreparedCompactAgentPrompt?
+        deadline: AgentInferenceStepDeadline,
+        preparedPrompt: PreparedCompactAgentPrompt?,
+        stepInferenceSource: InferenceSource,
+        lanDryRun: Boolean
     ): String {
-        if (isCancelled) throw CancellationException("Agent cancelled")
+        // Recheck immediately before submission: prompt construction, parsing
+        // and caller scheduling all consume the one shared logical deadline.
+        if (isCancelled || Thread.currentThread().isInterrupted) throw CancellationException("Agent cancelled")
+        if (deadline.remainingMillis() <= 0L) throw IllegalStateException("Inference step deadline reached")
+        if (isCancelled || Thread.currentThread().isInterrupted) throw CancellationException("Agent cancelled")
         customDecider?.let { return it(prompt) }
         val stepAborted = AtomicBoolean(false)
-        val requestCancelled = { isCancelled || stepAborted.get() }
-        val future = inferenceWorker.submit<String> {
-            // Carry this logical request's cancellation through native admission and retries.
-            if (requestCancelled()) throw CancellationException("Agent cancelled")
-            decideNextJson(prompt, requestCancelled, preparedPrompt)
+        val requestCancelled = {
+            isCancelled || stepAborted.get() || Thread.currentThread().isInterrupted || deadline.isExpired()
         }
+        val future = inferenceWorker.submit<String> {
+            // Queue delay and internal native retry admission use the same absolute
+            // deadline, independently of when the outer waiter notices timeout.
+            if (requestCancelled()) throw CancellationException("Inference request no longer admitted")
+            decideNextJson(prompt, requestCancelled, preparedPrompt, stepInferenceSource, lanDryRun)
+        }
+        var waitMs = 0L
         return try {
-            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+            // Submission itself can consume time. Never grant a new full wait.
+            awaitInferenceRemaining(deadline) { remaining ->
+                waitMs = remaining
+                future.get(remaining, TimeUnit.MILLISECONDS)
+            }
         } catch (_: TimeoutException) {
             stepAborted.set(true)
             cancelInference()
             future.cancel(false)
-            throw IllegalStateException("Step timed out after ${timeoutMs / 1000}s")
+            throw IllegalStateException("Step timed out after ${waitMs / 1000}s")
         } catch (interrupted: InterruptedException) {
             stepAborted.set(true)
             cancelInference()
@@ -1509,31 +1665,49 @@ class AgentOrchestrator(
     private fun decideNextJson(
         prompt: String,
         requestCancelled: () -> Boolean,
-        preparedPrompt: PreparedCompactAgentPrompt?
+        preparedPrompt: PreparedCompactAgentPrompt?,
+        stepInferenceSource: InferenceSource,
+        lanDryRun: Boolean
     ): String {
+        fun routeChanged() = settings.inferenceSource != stepInferenceSource ||
+            (stepInferenceSource == InferenceSource.LAN_BRIDGE &&
+                (settings.executionMode == ExecutionMode.DRY_RUN) != lanDryRun)
+        fun requireRequestActive() {
+            if (requestCancelled()) throw CancellationException("Inference request no longer admitted")
+            if (routeChanged()) throw CancellationException("Inference route changed")
+        }
+        requireRequestActive()
         customDecider?.let { return it(prompt) }
 
-        if (settings.inferenceSource == InferenceSource.OPENAI_COMPAT) {
+        // Use the immutable route captured by the caller for this entire step,
+        // including repair. A changed setting must never redirect a request.
+        if (stepInferenceSource == InferenceSource.OPENAI_COMPAT) {
             val client = cloudApiClient ?: CloudApiClient(
                 baseUrl = settings.openAiApiBase,
                 model = settings.openAiApiModel,
                 apiKey = settings.openAiApiKey
             )
+            requireRequestActive()
             return client.generateCompletion(
                 systemPrompt = PromptFormatter.DEFAULT_SYSTEM_PROMPT,
                 userPrompt = prompt,
-                useToolCalling = true
+                useToolCalling = true,
+                isCancelled = requestCancelled
             ).getOrThrow()
         }
 
-        if (settings.inferenceSource == InferenceSource.LAN_BRIDGE) {
+        if (stepInferenceSource == InferenceSource.LAN_BRIDGE) {
             val client = bridgeClient ?: LanBridgeClient()
-            val res = client.executeRemote(
+            requireRequestActive()
+            if (!claimLanAdmission { requestCancelled() || routeChanged() })
+                throw CancellationException("LAN request not admitted")
+            requireRequestActive()
+            val res = lanExecuteOverride?.invoke(prompt, lanDryRun) ?: client.executeRemote(
                 host = settings.bridgeHost,
                 port = settings.bridgePort,
                 token = settings.bridgeToken,
                 prompt = prompt,
-                dryRun = settings.executionMode == ExecutionMode.DRY_RUN
+                dryRun = lanDryRun
             )
             return ActionJson.toJson(
                 ActionCommand(
@@ -1546,6 +1720,7 @@ class AgentOrchestrator(
         }
 
         if (runtimeEngine != null && runtimeEngine.isLoaded()) {
+            requireRequestActive()
             if (runtimeEngine is LlamaCppRuntime) {
                 return runtimeEngine.generatePreparedActionJsonCancellable(
                     prepared = checkNotNull(preparedPrompt) { "Missing local Agent prompt" },
@@ -1564,6 +1739,7 @@ class AgentOrchestrator(
 
         val engine = inferenceEngine ?: llamaEngine
             ?: throw IllegalStateException("Local GGUF engine not initialized")
+        requireRequestActive()
         if (engine is OnDeviceLlamaEngine) {
             return engine.inferPlanOrActionJsonCancellable(
                 userQuery = checkNotNull(preparedPrompt) { "Missing local Agent prompt" }.render(),
