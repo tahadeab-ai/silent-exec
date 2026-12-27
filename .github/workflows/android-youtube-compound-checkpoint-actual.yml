@@ -1,0 +1,307 @@
+name: Android compound YouTube synthetic UI and no-progress checkpoint
+on:
+  push:
+    branches:
+      - test/android-youtube-compound-checkpoint-actual
+permissions:
+  contents: read
+jobs:
+  launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source and test-only delta
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^)" = 435cb2578769cfe76a92989e87eacca1881fc567
+          test "$(git rev-parse 'HEAD^^{tree}')" = c8603d6dd415e7b5335017ef034fea539f152392
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' '.github/workflows/android-youtube-compound-checkpoint-actual.yml' 'android-agent/app/src/androidTest/AndroidManifest.xml' 'android-agent/app/src/androidTest/res/values/youtube_compound_fixture_ids.xml' 'android-agent/app/src/androidTest/java/com/silentexec/android/YouTubeCompoundSyntheticActivity.kt' 'android-agent/app/src/androidTest/java/com/silentexec/android/YouTubeCompoundSyntheticUiTest.kt' 'android-agent/app/src/androidTest/java/com/silentexec/android/exec/NoProgressCheckpointFixtureTest.kt' | sort)"
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/AndroidManifest.xml)" = 83b7dc1084b772c20301ad63eb2060b4346250ac
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/res/values/youtube_compound_fixture_ids.xml)" = 769c8e8d1fc07ffd965399a7746610958a8b15bc
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/YouTubeCompoundSyntheticActivity.kt)" = 1f913d74ffb36a63419fdbabd039ac8189bf1a6c
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/YouTubeCompoundSyntheticUiTest.kt)" = 50c7895b0e31230bae1cb18f9606281240e78332
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/exec/NoProgressCheckpointFixtureTest.kt)" = f443ba2160cbda083cd7b14f0d80175849be253c
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/YouTubeSearchHarness.kt)" = da07a711158f417a25d633cf526cf291c6491ad7
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/YouTubeSearchDispatch.kt)" = 07892ea55a5194b35b4d6fd6893fd66b7d3df0f9
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/AgentOrchestrator.kt)" = 11e601f2c77434a3297d7f7ca2a910349cb2b4fe
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt)" = 834c5d166112faaf296fbb9491b4a1b8aa55b297
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/YouTubeFirstVideoPlanner.kt)" = 08ebd275d9c8b01327da9fce98e56aec83c3ac21
+          echo 'COMPOUND_CHECKPOINT_EXACT_SOURCE_OK 435cb2578769cfe76a92989e87eacca1881fc567'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          cache-read-only: true
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-35;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble isolated x86 debug APK and test APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/silentexec-apk-files.txt"; then
+            echo 'Unexpected release ABI in isolated emulator fixture'
+            exit 1
+          fi
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+          echo 'COMPOUND_CHECKPOINT_DEBUG_ASSEMBLY_OK'
+      - name: Run independent actual offline synthetic GUI and checkpoint fixtures
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          emulator_log="$RUNNER_TEMP/silentexec-emulator.log"
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$emulator_log" 2>&1 &
+          emulator_pid=$!
+          cleanup() {
+            status=$?
+            if (( status != 0 )); then
+              "$adb_bin" devices -l || true
+              tail -n 60 "$emulator_log" || true
+            fi
+            kill "$emulator_pid" 2>/dev/null || true
+            return "$status"
+          }
+          trap cleanup EXIT
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          for attempt in $(seq 1 90); do
+            kill -0 "$emulator_pid" 2>/dev/null || { echo 'Emulator process exited before ADB connected'; exit 1; }
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null || true)" == device ]]; then break; fi
+            sleep 2
+          done
+          test "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null)" = device
+          echo 'Emulator connected to ADB; waiting for Android boot'
+          for attempt in $(seq 1 90); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == '1' ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          # Network state may be temporarily absent while Android services settle.
+          # Require successful disable commands plus three consecutive independent
+          # readbacks, never enabling a radio or accepting missing service output.
+          read_setting() {
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings get "$1" "$2" |
+              tr -d '\r'
+          }
+          verify_offline_once() {
+            local airplane wifi_setting wifi_status mobile default_state accessibility
+            local airplane_ok=false wifi_ok=false mobile_ok=false default_ok=false accessibility_ok=false
+            if airplane=$(read_setting global airplane_mode_on) && [[ "$airplane" == 1 ]]; then airplane_ok=true; fi
+            if wifi_setting=$(read_setting global wifi_on) && [[ "$wifi_setting" == 0 || "$wifi_setting" == 3 ]] &&
+               wifi_status=$(timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi status | tr -d '\r') &&
+               grep -Eixq 'Wi-?fi is disabled' <<< "$wifi_status"; then wifi_ok=true; fi
+            if mobile=$(read_setting global mobile_data) && [[ "$mobile" == 0 ]]; then mobile_ok=true; fi
+            if default_state=$(timeout 8 "$adb_bin" -s emulator-5554 shell dumpsys connectivity | tr -d '\r') &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$default_state" || true)" == 1 ]] &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$default_state" || true)" == 1 ]]; then default_ok=true; fi
+            if accessibility=$(read_setting secure enabled_accessibility_services) &&
+               [[ -n "$accessibility" && "$accessibility" != *com.silentexec.android.debug* ]]; then accessibility_ok=true; fi
+            printf 'OFFLINE_READBACK airplane=%s wifi=%s mobile=%s default_none=%s no_app_accessibility=%s\n' \
+              "$airplane_ok" "$wifi_ok" "$mobile_ok" "$default_ok" "$accessibility_ok"
+            [[ "$airplane_ok" == true && "$wifi_ok" == true && "$mobile_ok" == true &&
+               "$default_ok" == true && "$accessibility_ok" == true ]]
+          }
+          disable_radios_once() {
+            # Only disabling operations on this disposable emulator.
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings put global mobile_data 0 >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell svc data disable >/dev/null 2>&1
+          }
+          establish_offline() {
+            local consecutive=0 attempt reassert=true
+            # Android's boot/unlock and radio transitions may briefly undo an
+            # earlier disable. Reassert within the same bounded stabilization
+            # window after any failed reading. Do not disturb successful samples.
+            for attempt in $(seq 1 18); do
+              if [[ "$reassert" == true ]]; then
+                if disable_radios_once; then
+                  echo "OFFLINE_DISABLE_OK attempt=$attempt"
+                  reassert=false
+                  sleep 3
+                else
+                  echo "OFFLINE_DISABLE_WAIT attempt=$attempt"
+                  consecutive=0
+                  sleep 3
+                  continue
+                fi
+              fi
+              if verify_offline_once; then
+                consecutive=$((consecutive+1))
+                echo "OFFLINE_STABLE_SAMPLE consecutive=$consecutive attempt=$attempt"
+              else
+                consecutive=0
+                reassert=true
+                echo "OFFLINE_REASSERT_NEEDED attempt=$attempt"
+              fi
+              if (( consecutive >= 3 )); then echo 'OFFLINE_VERIFIED consecutive=3'; return 0; fi
+              sleep 2
+            done
+            echo 'OFFLINE_UNVERIFIED'; return 1
+          }
+          # Display size/density and unlock may cause Android services to settle.
+          # No app has been installed, so establish verified offline state only
+          # after those setup operations, not during the boot transition.
+          adb shell wm size 480x800
+          adb shell wm density 160
+          adb shell input keyevent 82
+          echo 'OFFLINE_PROOF_BEGIN post-unlock-before-install'
+          establish_offline
+          adb install --no-streaming "$SMOKE_APK"
+          adb install --no-streaming "$SMOKE_TEST_APK"
+          echo 'OFFLINE_PROOF_BEGIN post-install'
+          establish_offline
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '35'
+          adb shell getprop ro.product.cpu.abi | tr -d '\r' | grep -Fx 'x86_64'
+          instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
+          adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
+          target_pkg=com.silentexec.android.debug
+          fixture_pkg=com.silentexec.android.debug.test
+          sha256sum "$SMOKE_APK" "$SMOKE_TEST_APK" > "$RUNNER_TEMP/compound-checkpoint-apks.sha256"
+          fresh() {
+            adb shell am force-stop "$fixture_pkg" || return 1
+            adb shell am force-stop "$target_pkg" || return 1
+            adb shell pm clear "$target_pkg" | tr -d '\r' | grep -Fx Success || return 1
+            adb shell pm clear "$fixture_pkg" | tr -d '\r' | grep -Fx Success || return 1
+            establish_offline || return 1
+          }
+          run_tests() {
+            local report="$1" limit="$2" count="$3"
+            shift 3
+            timeout "$limit" "$adb_bin" -s emulator-5554 shell am instrument -w -r "$@" "$instrumentation" | tr -d '\r' | tee "$report" || return 1
+            if [[ "$count" == 1 ]]; then grep -Fx 'OK (1 test)' "$report" || return 1; else grep -Fx "OK ($count tests)" "$report" || return 1; fi
+            grep -Fx 'INSTRUMENTATION_CODE: -1' "$report" || return 1
+            test "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 1' "$report")" = "$count" || return 1
+            test "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 0' "$report")" = "$count" || return 1
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:|INSTRUMENTATION_STATUS_CODE: -[1-9]|No tests found|OK \(0 tests\)' "$report"; then return 1; fi
+            return 0
+          }
+          youtube_stage() {
+            local report="$RUNNER_TEMP/youtube-synthetic-ui-report.txt"
+            local class=com.silentexec.android.YouTubeCompoundSyntheticUiTest
+            local method=actualSyntheticResultsAndFirstVideoSemanticEvidence
+            run_tests "$report" 180 1 -e class "$class#$method" || return 1
+            test "$(grep -Fxc "INSTRUMENTATION_STATUS: class=$class" "$report")" = 2 || return 1
+            test "$(grep -Fxc "INSTRUMENTATION_STATUS: test=$method" "$report")" = 2 || return 1
+            test "$(grep -Fxc 'INSTRUMENTATION_STATUS: youtube_compound_ui=synthetic_semantic_results_playback_and_fail_closed_verified' "$report")" = 1 || return 1
+            test "$(grep -c '^INSTRUMENTATION_STATUS: youtube_compound_ui=' "$report")" = 1 || return 1
+          }
+          checkpoint_stage() {
+            local report="$RUNNER_TEMP/no-progress-checkpoint-report.txt"
+            local markers="$RUNNER_TEMP/no-progress-checkpoint-markers.txt"
+            local class=com.silentexec.android.exec.NoProgressCheckpointFixtureTest
+            adb logcat -c || return 1
+            run_tests "$report" 180 3 -e noProgressFixture true -e class "$class" || return 1
+            test "$(grep -Fxc "INSTRUMENTATION_STATUS: class=$class" "$report")" = 6 || return 1
+            for method in verifiedPartialHistoryRetiresExactCheckpointOnCleanTerminalRepeat uncertainDispatchPreservesExactOwnedCheckpointWithoutReplay resumedAmbiguousOriginalCheckpointNeverReplacedByRejectedTargetLoop; do
+              test "$(grep -Fxc "INSTRUMENTATION_STATUS: test=$method" "$report")" = 2 || return 1
+            done
+            timeout 15 "$adb_bin" -s emulator-5554 logcat -d -v raw -s NoProgressQA:I |
+              tr -d '\r' | grep -E '^NO_PROGRESS_' > "$markers" || return 1
+            for marker in NO_PROGRESS_CLEAN_PARTIAL_TERMINAL_RETIRED NO_PROGRESS_AMBIGUOUS_DISPATCH_RETAINED NO_PROGRESS_RESUMED_ORIGINAL_RETAINED; do
+              test "$(grep -Fxc "$marker" "$markers")" = 1 || return 1
+            done
+            test "$(wc -l < "$markers")" = 3 || return 1
+            cat "$markers" || return 1
+          }
+          # Independent stages share identical compiled APK bytes, not app or fixture data.
+          # Always retain the other stage's evidence on a failure, but never allow a
+          # failed/unknown stage or offline gate to turn the overall job green.
+          adb shell settings put system font_scale 1.0
+          stage_failed=0
+          fresh
+          echo 'COMPOUND_SYNTHETIC_UI_STAGE_BEGIN'
+          if youtube_stage; then
+            echo 'COMPOUND_SYNTHETIC_UI_STAGE_OK'
+          else
+            echo 'COMPOUND_SYNTHETIC_UI_STAGE_FAILED'
+            stage_failed=1
+          fi
+          establish_offline
+          fresh
+          echo 'NO_PROGRESS_CHECKPOINT_STAGE_BEGIN'
+          if checkpoint_stage; then
+            echo 'NO_PROGRESS_CHECKPOINT_STAGE_OK'
+          else
+            echo 'NO_PROGRESS_CHECKPOINT_STAGE_FAILED'
+            stage_failed=1
+          fi
+          establish_offline
+          sha256sum -c "$RUNNER_TEMP/compound-checkpoint-apks.sha256" >/dev/null
+          test "$stage_failed" = 0
+          echo 'COMPOUND_CHECKPOINT_OFFLINE_ACTUAL_FIXTURES_OK synthetic native UI and on-device checkpoint store only'
