@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="overlay_open_console">Open SilentExec assistant</string>
+    <string name="overlay_close_console">Minimize assistant</string>
+    <string name="overlay_voice">Open voice mode</string>
+    <string name="overlay_stop">Stop agent task</string>
+    <string name="overlay_allow">Allow</string>
+    <string name="overlay_deny">Deny</string>
+    <string name="overlay_mode_format">%1$s · %2$s</string>
+    <string name="overlay_mode_silent">Silent</string>
+    <string name="overlay_mode_interactive">Interactive</string>
+    <string name="overlay_mode_dry_run">Dry run</string>
+    <string name="overlay_source_offline">Local</string>
+    <string name="overlay_source_lan">LAN bridge</string>
+    <string name="overlay_source_cloud">API provider</string>
+    <string name="overlay_channel">SilentExec floating assistant</string>
+    <string name="overlay_channel_description">Keeps the floating assistant and status visible.</string>
+    <string name="overlay_notification_active">Floating assistant active</string>
+    <string name="overlay_tile_subtitle">Voice mode</string>
+</resources>

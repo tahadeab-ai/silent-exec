@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="overlay_appearance_key" />
+    <!-- Dedicated View palette mirrors the app's restrained indigo Compose theme. -->
+    <color name="overlay_surface">#FFFFFF</color>
+    <color name="overlay_variant">#EBEDF3</color>
+    <color name="overlay_outline">#CCD1DC</color>
+    <color name="overlay_text">#0F172A</color>
+    <color name="overlay_secondary">#475569</color>
+    <color name="overlay_primary">#4F46BD</color>
+    <color name="overlay_on_primary">#FFFFFF</color>
+    <color name="overlay_primary_container">#EAE8FA</color>
+    <color name="overlay_on_primary_container">#29235E</color>
+    <color name="overlay_error">#B3261E</color>
+
+    <style name="Theme.SilentExec.FloatingOverlay" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/overlay_primary</item>
+        <item name="colorOnPrimary">@color/overlay_on_primary</item>
+        <item name="colorPrimaryContainer">@color/overlay_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/overlay_on_primary_container</item>
+        <item name="colorSurface">@color/overlay_surface</item>
+        <item name="colorOnSurface">@color/overlay_text</item>
+        <item name="colorSurfaceVariant">@color/overlay_variant</item>
+        <item name="colorOnSurfaceVariant">@color/overlay_secondary</item>
+        <item name="colorOutline">@color/overlay_outline</item>
+        <item name="colorError">@color/overlay_error</item>
+    </style>
+</resources>

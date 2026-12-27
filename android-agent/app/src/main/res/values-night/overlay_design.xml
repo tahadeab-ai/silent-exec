@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="overlay_surface">#10131C</color>
+    <color name="overlay_variant">#161B28</color>
+    <color name="overlay_outline">#343A4D</color>
+    <color name="overlay_text">#F8FAFC</color>
+    <color name="overlay_secondary">#B8C2D1</color>
+    <color name="overlay_primary">#B1B5FA</color>
+    <color name="overlay_on_primary">#12182D</color>
+    <color name="overlay_primary_container">#252746</color>
+    <color name="overlay_on_primary_container">#E0E7FF</color>
+    <color name="overlay_error">#FFB4AB</color>
+</resources>

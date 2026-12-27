@@ -2,9 +2,11 @@ package com.silentexec.android.ui
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import com.silentexec.android.R
 
 class SilentExecTileService : TileService() {
 
@@ -12,7 +14,12 @@ class SilentExecTileService : TileService() {
         super.onStartListening()
         qsTile?.apply {
             state = Tile.STATE_ACTIVE
-            label = "SilentExec"
+            val appearance = OverlayPresentation.visualContext(this@SilentExecTileService)
+            label = appearance.getString(R.string.app_name)
+            icon = Icon.createWithResource(this@SilentExecTileService, R.drawable.ic_overlay_mic)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                subtitle = appearance.getString(R.string.overlay_tile_subtitle)
+            }
             updateTile()
         }
     }

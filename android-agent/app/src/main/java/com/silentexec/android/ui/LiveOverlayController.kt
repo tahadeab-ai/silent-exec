@@ -17,7 +17,6 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.TextView
-import androidx.core.text.BidiFormatter
 import com.silentexec.android.R
 import com.silentexec.android.exec.SilentExecAccessibilityService
 import kotlin.math.abs
@@ -65,6 +64,7 @@ class LiveOverlayController(private val context: Context) {
     fun setAppForeground(inForeground: Boolean) {
         isAppInForeground = inForeground
         mainHandler.post {
+            pillView?.let { refreshAppearance(it) }
             pillView?.visibility = if (inForeground) View.GONE else View.VISIBLE
         }
     }
@@ -130,7 +130,7 @@ class LiveOverlayController(private val context: Context) {
                     context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
                 }
 
-                val inflater = LayoutInflater.from(a11yService ?: context)
+                val inflater = LayoutInflater.from(OverlayPresentation.visualContext(a11yService ?: context))
                 val view = inflater.inflate(R.layout.layout_floating_pill, null)
                 statusDotView = view.findViewById(R.id.vPillStatusDot)
                 tvPillStatus = view.findViewById(R.id.tvPillStatus)
@@ -138,6 +138,7 @@ class LiveOverlayController(private val context: Context) {
                 btnPillAllow = view.findViewById(R.id.btnPillAllow)
                 btnPillDeny = view.findViewById(R.id.btnPillDeny)
                 val btnStop = view.findViewById<Button>(R.id.btnPillStop)
+                OverlayPresentation.refresh(view, context)
 
                 btnStop.setOnClickListener {
                     onConfirmDecisionCallback?.invoke(false)
@@ -171,7 +172,7 @@ class LiveOverlayController(private val context: Context) {
 
                 val density = context.resources.displayMetrics.density
                 val params = WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    OverlayPresentation.panelWidthPx(context, 280),
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     layoutType,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -199,10 +200,10 @@ class LiveOverlayController(private val context: Context) {
                             false
                         }
                         MotionEvent.ACTION_MOVE -> {
-                            val dx = (event.rawX - touchX).toInt()
+                            val dx = OverlayPresentation.horizontalDelta((event.rawX - touchX).toInt(), view.layoutDirection == View.LAYOUT_DIRECTION_RTL)
                             val dy = (event.rawY - touchY).toInt()
                             if (abs(dx) > 6 || abs(dy) > 6) {
-                                params.x = initX + dx
+                                params.x = OverlayPresentation.clampStartOffset(initX + dx, context.resources.displayMetrics.widthPixels, view.width, 0)
                                 params.y = (initY + dy).coerceAtLeast(computeSafeTopOffsetPx())
                                 try {
                                     activeWindowManager.updateViewLayout(view, params)
@@ -214,9 +215,10 @@ class LiveOverlayController(private val context: Context) {
                         }
                         MotionEvent.ACTION_UP -> {
                             val screenW = context.resources.displayMetrics.widthPixels
-                            val w = view.width.takeIf { it > 0 } ?: (220 * density).toInt()
+                            val w = view.width.takeIf { it > 0 } ?: OverlayPresentation.panelWidthPx(context, 280)
                             val margin = (12f * density).toInt()
-                            val snapX = if (params.x + w / 2 > screenW / 2) screenW - w - margin else margin
+                            val edge = if (params.x + w / 2 > screenW / 2) screenW - w else 0
+                            val snapX = OverlayPresentation.clampStartOffset(edge, screenW, w, margin)
                             ValueAnimator.ofInt(params.x, snapX).apply {
                                 duration = 180
                                 addUpdateListener { anim ->
@@ -246,7 +248,24 @@ class LiveOverlayController(private val context: Context) {
             }
 
             pillView?.visibility = if (isSelfForeground()) View.GONE else View.VISIBLE
-            tvPillStatus?.text = BidiFormatter.getInstance().unicodeWrap(initialText)
+            pillView?.let { refreshAppearance(it) }
+            OverlayPresentation.showStatus(tvPillStatus, context, initialText, confirmation = false)
+        }
+    }
+
+    private fun refreshAppearance(view: View) {
+        OverlayPresentation.refresh(view, context)
+        val params = pillParams ?: return
+        val metrics = context.resources.displayMetrics
+        val width = OverlayPresentation.panelWidthPx(context, 280)
+        if (params.width != width) {
+            params.width = width
+            params.x = OverlayPresentation.clampStartOffset(
+                params.x, metrics.widthPixels, width, OverlayPresentation.dp(12, metrics.density)
+            )
+            try {
+                activeWindowManager.updateViewLayout(view, params)
+            } catch (_: Exception) {}
         }
     }
 
@@ -268,7 +287,8 @@ class LiveOverlayController(private val context: Context) {
                 llPillConfirmActions?.visibility = View.GONE
                 onConfirmDecisionCallback = null
                 view.visibility = if (isSelfForeground()) View.GONE else View.VISIBLE
-                tvPillStatus?.text = BidiFormatter.getInstance().unicodeWrap(stepText)
+                refreshAppearance(view)
+                OverlayPresentation.showStatus(tvPillStatus, context, stepText, confirmation = false)
             } else {
                 fallbackNotifier?.invoke(stepText)
             }
@@ -291,7 +311,8 @@ class LiveOverlayController(private val context: Context) {
             mainHandler.post {
                 onConfirmDecisionCallback = onDecision
                 pillView?.visibility = if (isSelfForeground()) View.GONE else View.VISIBLE
-                tvPillStatus?.text = BidiFormatter.getInstance().unicodeWrap(actionSummary)
+                pillView?.let { refreshAppearance(it) }
+                OverlayPresentation.showStatus(tvPillStatus, context, actionSummary, confirmation = true)
                 llPillConfirmActions?.visibility = View.VISIBLE
             }
         }
