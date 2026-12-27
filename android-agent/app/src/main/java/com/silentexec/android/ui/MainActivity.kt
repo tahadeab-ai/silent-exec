@@ -1429,7 +1429,9 @@ class MainActivity : AppCompatActivity() {
         // cancel() fences off subsequent checkpoint writes before taking the snapshot.
         engine.cancel()
         val stopNotice = reason ?: if (uiState.isArabic) "تم إيقاف المهمة" else "Task cancelled"
-        val handoffWarning = if (engine.mayHaveDispatchedYouTubeSearch()) {
+        val handoffWarning = if (engine.mayHaveDispatchedLanExecution()) {
+            " " + com.silentexec.android.exec.lanExecutionUncertainNotice(uiState.isArabic)
+        } else if (engine.mayHaveDispatchedYouTubeSearch()) {
             if (uiState.isArabic) " قد يكون طلب بحث يوتيوب قد أُرسل. راجع التطبيق قبل إعادة المحاولة."
             else " YouTube search may have been dispatched. Check the app before retrying."
         } else ""

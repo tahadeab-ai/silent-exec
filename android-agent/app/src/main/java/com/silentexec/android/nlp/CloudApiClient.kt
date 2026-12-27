@@ -4,6 +4,7 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.util.concurrent.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -32,44 +33,85 @@ class CloudApiClient(
     fun generateCompletion(
         systemPrompt: String,
         userPrompt: String,
-        useToolCalling: Boolean = true
+        useToolCalling: Boolean = true,
+        isCancelled: () -> Boolean = { false }
+    ): Result<String> = generateCompletionWithTransport(
+        systemPrompt, userPrompt, useToolCalling, isCancelled, ::openProviderConnection
+    )
+
+    /** Internal transport seam for deterministic tests; production always uses
+     * the validated provider connection with redirect following disabled. */
+    internal fun generateCompletionWithTransport(
+        systemPrompt: String,
+        userPrompt: String,
+        useToolCalling: Boolean,
+        isCancelled: () -> Boolean,
+        openConnection: (String) -> HttpURLConnection
     ): Result<String> = runCatching {
-        val endpoint = buildChatCompletionsUrl(baseUrl)
-        val conn = openProviderConnection(endpoint)
-        conn.requestMethod = "POST"
-        conn.connectTimeout = connectTimeoutMs
-        conn.readTimeout = readTimeoutMs
-
-        conn.setRequestProperty("Content-Type", "application/json")
-
-        if (apiKey.isNotBlank()) {
-            conn.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
-        }
-
-        val body = buildRequestBody(
-            model = model,
-            systemPrompt = systemPrompt,
-            userPrompt = userPrompt,
-            useToolCalling = useToolCalling
-        )
-
-        conn.doOutput = true
-        OutputStreamWriter(conn.outputStream).use { writer ->
-            writer.write(body.toString())
-            writer.flush()
-        }
-
-        val responseCode = conn.responseCode
-        if (responseCode !in 200..299) {
-            val errorBody = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
-            if (useToolCalling && responseCode in 400..422) {
-                return generateCompletion(systemPrompt, userPrompt, useToolCalling = false)
+        fun requireActive() {
+            if (Thread.currentThread().isInterrupted || isCancelled()) {
+                throw CancellationException("Cloud inference request no longer admitted")
             }
-            throw IllegalStateException("Cloud API error HTTP $responseCode: $errorBody")
         }
 
-        val responseText = conn.inputStream.bufferedReader().use { it.readText() }
-        extractResponseContent(responseText)
+        requireActive()
+        val endpoint = buildChatCompletionsUrl(baseUrl)
+        // A null result indicates only the existing HTTP 400..422 tool-calling
+        // compatibility fallback, never a successful or cancelled completion.
+        fun attempt(withTools: Boolean): String? {
+            requireActive()
+            val conn = openConnection(endpoint)
+            try {
+                conn.requestMethod = "POST"
+                conn.connectTimeout = connectTimeoutMs
+                conn.readTimeout = readTimeoutMs
+                conn.setRequestProperty("Content-Type", "application/json")
+                if (apiKey.isNotBlank()) {
+                    conn.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+                }
+                val body = buildRequestBody(
+                    model = model,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    useToolCalling = withTools
+                )
+                conn.doOutput = true
+
+                // Opening the output stream can initiate the POST. Recheck
+                // after local setup as well as before opening the connection.
+                requireActive()
+                OutputStreamWriter(conn.outputStream).use { writer ->
+                    requireActive()
+                    writer.write(body.toString())
+                    writer.flush()
+                }
+
+                requireActive()
+                val responseCode = conn.responseCode
+                requireActive()
+                if (responseCode !in 200..299) {
+                    val errorBody = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                    requireActive()
+                    if (withTools && responseCode in 400..422) return null
+                    throw IllegalStateException("Cloud API error HTTP $responseCode: $errorBody")
+                }
+
+                val responseText = conn.inputStream.bufferedReader().use { it.readText() }
+                requireActive()
+                val content = extractResponseContent(responseText)
+                requireActive()
+                return content
+            } finally {
+                // Retire this attempt before any compatibility POST. Disconnect
+                // does not guarantee an already-issued blocking read ends early.
+                runCatching { conn.disconnect() }
+            }
+        }
+
+        val first = attempt(useToolCalling)
+        val result = first ?: checkNotNull(attempt(withTools = false))
+        requireActive()
+        result
     }
 
     /**

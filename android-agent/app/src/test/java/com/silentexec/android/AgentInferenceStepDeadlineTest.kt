@@ -4,11 +4,13 @@ import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.nlp.InferenceEngine
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -333,4 +335,213 @@ class AgentInferenceStepDeadlineTest {
         assertEquals(AgentOrchestrator.MAX_RECOVERY_RETRIES, terminal.step)
         assertTrue(terminal.message.contains("no invalid action was dispatched"))
     }
+
+    @Test fun postSubmissionWaitUsesOnlyRemainingOriginalBudget() {
+        var now = 0L
+        val deadline = AgentInferenceStepDeadline(90_000L) { now }
+        // Model submission/queueing already consumed one minute.
+        now = nanos(60_000)
+        var waits = 0
+        assertEquals("fixture result", awaitInferenceRemaining(deadline) { remaining ->
+            waits++
+            assertEquals(30_000L, remaining)
+            "fixture result"
+        })
+        now = nanos(90_000)
+        assertTrue(runCatching {
+            awaitInferenceRemaining(deadline) { waits++; "must not wait" }
+        }.exceptionOrNull() is TimeoutException)
+        assertEquals(1, waits)
+    }
+
+    private data class LanResult(
+        val calls: Int,
+        val actions: List<ActionType>,
+        val events: List<AgentTraceEvent>,
+        val admitted: Boolean
+    )
+
+    private fun exerciseLan(
+        language: String = "en",
+        expireBeforeWorkerAdmission: Boolean = false,
+        cancelOnReasoned: Boolean = false,
+        goal: String = "Read synthetic fixture status",
+        changeRouteOnReasoned: Boolean = false,
+        remote: (AgentOrchestrator, AtomicLong) -> kotlin.Result<String>
+    ): LanResult {
+        val clock = AtomicLong(0L)
+        val calls = AtomicInteger(0)
+        val actions = mutableListOf<ActionType>()
+        val events = mutableListOf<AgentTraceEvent>()
+        lateinit var runner: AgentOrchestrator
+        val settings = AppSettings().apply {
+            this.language = language
+            executionMode = ExecutionMode.INTERACTIVE
+            inferenceSource = InferenceSource.LAN_BRIDGE
+        }
+        runner = AgentOrchestrator(
+            settings = settings,
+            observer = ScreenObserver { ScreenObservation("fixture.smoke", listOf("2:Result ready(txt)")) },
+            verifiedPerformer = { action, _ ->
+                actions.add(action.action)
+                ActionExecutionResult.Success("synthetic local reply", verified = true)
+            },
+            maxSteps = 1,
+            settleDelayMs = 0L,
+            inferenceClockNanos = {
+                if (expireBeforeWorkerAdmission && Thread.currentThread().name == "agent-infer") {
+                    clock.set(nanos(90_000))
+                }
+                clock.get()
+            },
+            lanExecuteOverride = { _, dryRun ->
+                assertFalse(dryRun)
+                calls.incrementAndGet()
+                remote(runner, clock)
+            }
+        )
+        runner.run(goal) { event ->
+            events.add(event)
+            if (cancelOnReasoned && event is AgentTraceEvent.Reasoned) runner.cancel()
+            if (changeRouteOnReasoned && event is AgentTraceEvent.Reasoned)
+                settings.executionMode = ExecutionMode.DRY_RUN
+        }
+        return LanResult(calls.get(), actions, events, runner.mayHaveDispatchedLanExecution())
+    }
+
+    @Test fun lanExpiredBeforeWorkerAdmissionCannotSendAndReportsNotAdmitted() {
+        val result = exerciseLan(expireBeforeWorkerAdmission = true) { _, _ ->
+            error("Expired LAN call reached fake transport")
+        }
+        assertEquals(0, result.calls)
+        assertFalse(result.admitted)
+        assertTrue(result.actions.isEmpty())
+        val failure = result.events.last() as AgentTraceEvent.Failed
+        assertTrue(failure.message.contains("No PC execution request was sent"))
+        assertFalse(failure.message.contains("may have reached"))
+    }
+
+    @Test fun admittedLateLanResponseRequiresPcReviewAndNeverRepairsOrDispatches() {
+        for (language in listOf("en", "ar")) {
+            val result = exerciseLan(language) { _, clock ->
+                clock.set(nanos(90_000))
+                kotlin.Result.success("Synthetic PC response")
+            }
+            assertEquals(1, result.calls)
+            assertTrue(result.admitted)
+            assertTrue(result.actions.isEmpty())
+            assertTrue(result.events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+            assertEquals(lanExecutionUncertainNotice(language != "en"), (result.events.last() as AgentTraceEvent.Failed).message)
+        }
+    }
+
+    @Test fun admittedLanFailureBlankReplyOrCancellationDoesNotSendAgain() {
+        val results = listOf(
+            exerciseLan { _, _ -> kotlin.Result.failure(IllegalStateException("SYNTHETIC_PRIVATE_PC_PAYLOAD")) },
+            exerciseLan { _, _ -> kotlin.Result.success("") },
+            exerciseLan { runner, _ -> runner.cancel(); kotlin.Result.success("Synthetic PC result") },
+            exerciseLan(cancelOnReasoned = true) { _, _ -> kotlin.Result.success("Synthetic PC result") },
+            exerciseLan(changeRouteOnReasoned = true) { _, _ -> kotlin.Result.success("Synthetic PC result") }
+        )
+        for (result in results) {
+            assertEquals(1, result.calls)
+            assertTrue(result.admitted)
+            assertTrue(result.actions.isEmpty())
+            assertTrue(result.events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+            assertEquals(lanExecutionUncertainNotice(false), (result.events.last() as AgentTraceEvent.Failed).message)
+            assertFalse(result.events.any { it is AgentTraceEvent.Failed && it.message.contains("SYNTHETIC_PRIVATE_PC_PAYLOAD") })
+        }
+    }
+
+    @Test fun onTimeValidLanResponseRetainsExistingLocalReplyBehavior() {
+        val result = exerciseLan { _, _ -> kotlin.Result.success("Synthetic PC result") }
+        assertEquals(1, result.calls)
+        assertTrue(result.admitted)
+        assertEquals(listOf(ActionType.REPLY), result.actions)
+        val finished = result.events.last() as AgentTraceEvent.Finished
+        assertEquals("Synthetic PC result", finished.summary)
+        assertEquals(AgentCompletionSource.MODEL_REPORTED, finished.source)
+    }
+    @Test fun mutableSourceOrDryRunCannotRedirectCapturedRoute() {
+        // Inject at concrete worker admission checks, not a real transport.
+        // Read 3 is the final preflight before execution; for LAN read 4
+        // is the lock-protected logical admission itself.
+        for (initial in listOf(InferenceSource.OFFLINE, InferenceSource.LAN_BRIDGE)) {
+            for (flipAt in if (initial == InferenceSource.LAN_BRIDGE) listOf(1, 2, 3, 4) else listOf(1, 2, 3)) {
+                for (flipMode in if (initial == InferenceSource.LAN_BRIDGE) listOf(false, true) else listOf(false)) {
+                    val settings = AppSettings().apply {
+                        language = "en"
+                        executionMode = ExecutionMode.INTERACTIVE
+                        inferenceSource = initial
+                    }
+                    val workerReads = AtomicInteger(0)
+                    val nativeCalls = AtomicInteger(0)
+                    val lanCalls = AtomicInteger(0)
+                    val localActions = AtomicInteger(0)
+                    val events = mutableListOf<AgentTraceEvent>()
+                    val engine = object : InferenceEngine {
+                        override val engineName = "fixture-no-model"
+                        override fun isLoaded() = true
+                        override fun setModelFile(modelFile: File?, threads: Int) = Unit
+                        override fun loadModelAsync(modelFile: File, threads: Int, onComplete: (kotlin.Result<Unit>) -> Unit): Unit =
+                            error("No function test model may load")
+                        override fun inferActionCommand(userQuery: String, grammarText: String, maxTokens: Int): kotlin.Result<ActionCommand> {
+                            nativeCalls.incrementAndGet()
+                            return kotlin.Result.failure(IllegalStateException("Unexpected local inference"))
+                        }
+                        override fun unload() = Unit
+                    }
+                    val runner = AgentOrchestrator(
+                        settings = settings,
+                        observer = ScreenObserver { ScreenObservation("fixture.smoke", listOf("2:Result ready(txt)")) },
+                        verifiedPerformer = { _, _ ->
+                            localActions.incrementAndGet()
+                            ActionExecutionResult.Success("synthetic", verified = true)
+                        },
+                        inferenceEngine = engine,
+                        maxSteps = 1,
+                        settleDelayMs = 0L,
+                        inferenceClockNanos = {
+                            if (Thread.currentThread().name == "agent-infer" &&
+                                workerReads.incrementAndGet() == flipAt) {
+                                if (flipMode) settings.executionMode = ExecutionMode.DRY_RUN
+                                else settings.inferenceSource =
+                                    if (initial == InferenceSource.OFFLINE) InferenceSource.LAN_BRIDGE else InferenceSource.OFFLINE
+                            }
+                            0L
+                        },
+                        lanExecuteOverride = { _, _ ->
+                            lanCalls.incrementAndGet()
+                            kotlin.Result.success("Unexpected PC result")
+                        }
+                    )
+                    runner.run("Read synthetic fixture status") { events.add(it) }
+                    assertTrue("Worker reached injection", workerReads.get() >= flipAt)
+                    assertEquals(0, nativeCalls.get())
+                    assertEquals(0, lanCalls.get())
+                    assertEquals(0, localActions.get())
+                    assertFalse(runner.mayHaveDispatchedLanExecution())
+                    assertTrue(events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+                    val failure = events.last() as AgentTraceEvent.Failed
+                    if (initial == InferenceSource.LAN_BRIDGE)
+                        assertTrue(failure.message.contains("No PC execution request was sent"))
+                    else assertFalse(failure.message.contains("may have reached"))
+                }
+            }
+        }
+    }
+
+    @Test fun admittedWhatsAppLaneSanitizerRejectionRequiresPcReview() {
+        for ((language, goal) in listOf("en" to "open WhatsApp", "ar" to "افتح واتساب")) {
+            val result = exerciseLan(language = language, goal = goal) { _, _ ->
+                kotlin.Result.success("Synthetic PC result")
+            }
+            assertEquals(1, result.calls)
+            assertTrue(result.admitted)
+            assertTrue(result.actions.isEmpty())
+            assertTrue(result.events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+            assertEquals(lanExecutionUncertainNotice(language != "en"), (result.events.last() as AgentTraceEvent.Failed).message)
+        }
+    }
+
 }
