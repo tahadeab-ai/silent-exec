@@ -6,6 +6,7 @@ import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import android.os.Process
+import com.silentexec.android.exec.AgentAdmissionDiagnostics
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -215,6 +216,21 @@ object CrashDiagnosticStore {
         appVersion: String,
         activeModel: String,
         inferenceSource: String
+    ): String = renderDiagnosticReport(context, appVersion, activeModel, inferenceSource, null)
+
+    internal fun buildDiagnosticReport(
+        context: Context?,
+        appVersion: String,
+        activeModel: String,
+        agentConfiguration: AgentAdmissionDiagnostics.Configuration
+    ): String = renderDiagnosticReport(context, appVersion, activeModel, agentConfiguration.source.name, agentConfiguration)
+
+    private fun renderDiagnosticReport(
+        context: Context?,
+        appVersion: String,
+        activeModel: String,
+        inferenceSource: String,
+        agentConfiguration: AgentAdmissionDiagnostics.Configuration?
     ): String {
         val ram = getDeviceRamInfo(context)
         val ramStr = if (ram != null) "${ram.first} MB free / ${ram.second} MB total" else "unknown"
@@ -227,6 +243,7 @@ object CrashDiagnosticStore {
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})")
             appendLine("RAM: $ramStr")
             appendLine("Inference Source: $inferenceSource")
+            agentConfiguration?.let { appendLine(AgentAdmissionDiagnostics.current(it)) }
             appendLine("Active Model: ${if (activeModel.isBlank()) snapshotActiveModel else modelState(activeModel)}")
             appendLine("Last Agent Step: $snapshotLastStep")
             val previousExit = previousProcessExit(context)

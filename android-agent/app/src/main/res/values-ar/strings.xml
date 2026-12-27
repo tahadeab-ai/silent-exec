@@ -91,7 +91,8 @@
     <string name="engine_offline">محلي (على الجهاز دون إنترنت)</string>
     <string name="engine_bridge">جسر الشبكة المحلية (الكمبيوتر)</string>
     <string name="engine_cloud">سحابي (OpenAI / Gemini API)</string>
-    <string name="settings_fast_router">الموجّه السريع (&lt;15 ملي ثانية)</string>
+    <string name="settings_fast_router">المسار السريع</string>
+    <string name="settings_fast_router_description">استخدم المسارات المحلية المدعومة دون استدلال النموذج. تغيير هذا الإعداد لا يرسل مهمة ولا يستأنفها.</string>
     <string name="settings_bridge_config_title">إعدادات جسر الشبكة المحلية</string>
     <string name="host_hint">عنوان IP للكمبيوتر (مثال: 192.168.1.100)</string>
     <string name="port_hint">المنفذ (مثال: 8765)</string>

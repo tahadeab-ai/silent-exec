@@ -329,6 +329,11 @@ class AgentOrchestrator(
             settings.executionMode == ExecutionMode.INTERACTIVE
         fun fail(en: String, ar: String) =
             onEvent(AgentTraceEvent.Failed(if (settings.language == "en") en else ar, step = 1))
+        // Real one-shot search has its own admission path and live-service
+        // probe. The optional seam remains null in synthetic callers.
+        fun connected() = screenControlAvailable?.let { probe ->
+            runCatching { probe() }.getOrDefault(false)
+        } ?: true
         val request = YouTubeSearchHarness.parseTask(goal, enabled(), resumedCheckpoint != null)
         if (request == null) {
             fail("The one-shot YouTube search is not available for this task.",
@@ -336,6 +341,13 @@ class AgentOrchestrator(
             return
         }
         if (isCancelled) { onEvent(AgentTraceEvent.Cancelled); return }
+        if (!connected()) {
+            CrashDiagnosticStore.recordEvent("AGENT_ADMISSION",
+                AgentAdmissionDiagnostics.denied(AgentAdmissionDiagnostics.Denial.SERVICE_DISCONNECTED))
+            fail("Screen control is not connected. Enable SilentExec in Manage permissions. No action was dispatched.",
+                "التحكم بالشاشة غير متصل. فعّل خدمة SilentExec من إدارة الأذونات. لم يُنفّذ أي إجراء.")
+            return
+        }
         phaseObserver(AgentPhase.OBSERVING)
         val before = observer.observe()
         if (isCancelled || Thread.currentThread().isInterrupted) {
@@ -348,6 +360,8 @@ class AgentOrchestrator(
             platform = Platform.ANDROID, confidence = 1.0)
         if (before.packageName.isBlank() ||
             SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = before.elements) != null) {
+            if (before.packageName.isBlank()) CrashDiagnosticStore.recordEvent("AGENT_ADMISSION",
+                AgentAdmissionDiagnostics.denied(AgentAdmissionDiagnostics.Denial.OBSERVATION_UNAVAILABLE))
             fail("Cannot verify a safe active window; no search was dispatched.",
                 "تعذّر التحقق من النافذة النشطة الآمنة؛ لم يُرسل البحث.")
             return
@@ -387,7 +401,7 @@ class AgentOrchestrator(
         phaseObserver(AgentPhase.OBSERVING)
         val fresh = observer.observe()
         val decision = SafetyGate.evaluate(cmd)
-        val permitted = enabled() && fresh.packageName == before.packageName &&
+        val permitted = enabled() && connected() && fresh.packageName == before.packageName &&
             fresh.signatureHash == before.signatureHash && fresh.hasSamePlanningTargets(before) &&
             SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = fresh.elements) == null &&
             decision !is SafetyDecision.Block &&
@@ -408,8 +422,9 @@ class AgentOrchestrator(
                             dispatchWindow.signatureHash == fresh.signatureHash &&
                             dispatchWindow.hasSamePlanningTargets(fresh) &&
                             SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = dispatchWindow.elements) == null
+                        val serviceConnected = connected()
                         synchronized(checkpointLock) {
-                            val eligible = safeWindow && !isCancelled && !Thread.currentThread().isInterrupted &&
+                            val eligible = safeWindow && serviceConnected && !isCancelled && !Thread.currentThread().isInterrupted &&
                                 enabled() && !handoffClaimed
                             val claim = {
                                 handoffClaimed = true
@@ -538,15 +553,22 @@ class AgentOrchestrator(
 
         val requireLiveScreen = direct == null && deterministicName == null &&
             settings.executionMode != ExecutionMode.DRY_RUN && screenControlAvailable != null
+        // Deterministic routes retain their own exact foreground/target checks,
+        // and every real execution also requires a live service.
+        val requireDeterministicConnection = (direct != null || deterministicName != null) &&
+            settings.executionMode != ExecutionMode.DRY_RUN && screenControlAvailable != null
         fun screenAdmission(step: Int = 0, observation: ScreenObservation? = null): Boolean {
-            if (!requireLiveScreen) return true
+            if (!requireLiveScreen && !requireDeterministicConnection) return true
             if (isCancelled) {
                 onEvent(if (lanHandoffAdmitted) AgentTraceEvent.Failed(lanExecutionUncertainNotice(settings.language != "en"), step = step)
                     else AgentTraceEvent.Cancelled)
                 return false
             }
             val connected = runCatching { screenControlAvailable?.invoke() == true }.getOrDefault(false)
-            if (connected && (observation == null || observation.packageName.isNotBlank())) return true
+            if (connected && (!requireLiveScreen || observation == null || observation.packageName.isNotBlank())) return true
+            if (!isCancelled) CrashDiagnosticStore.recordEvent("AGENT_ADMISSION",
+                AgentAdmissionDiagnostics.denied(if (!connected) AgentAdmissionDiagnostics.Denial.SERVICE_DISCONNECTED
+                    else AgentAdmissionDiagnostics.Denial.OBSERVATION_UNAVAILABLE))
             val en = settings.language == "en"
             val reason = if (!connected) {
                 if (en) "Screen control is not connected. Enable SilentExec in Manage permissions."
@@ -690,7 +712,11 @@ class AgentOrchestrator(
             }
             if (!screenAdmission(step, beforeObs)) return
             if (direct != null && beforeObs.packageName.isBlank()) {
-                onEvent(AgentTraceEvent.Failed("Cannot verify current foreground; no direct launch dispatched.", step = step))
+                CrashDiagnosticStore.recordEvent("AGENT_ADMISSION",
+                    AgentAdmissionDiagnostics.denied(AgentAdmissionDiagnostics.Denial.OBSERVATION_UNAVAILABLE))
+                onEvent(AgentTraceEvent.Failed(if (settings.language == "en")
+                    "Cannot safely verify the active screen. Unlock the phone, leave any protected screen, and retry the app launch manually. No action was dispatched."
+                    else "تعذّر التحقق من الشاشة النشطة بأمان. افتح قفل الهاتف وغادر أي شاشة محمية ثم أعد محاولة فتح التطبيق يدوياً. لم يُنفّذ أي إجراء.", step = step))
                 return
             }
             val observeMs = System.currentTimeMillis() - obsStartMs

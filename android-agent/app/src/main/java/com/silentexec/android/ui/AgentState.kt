@@ -128,6 +128,7 @@ class AgentUiState {
     var isArabic by mutableStateOf(true)
     var themeMode by mutableStateOf(ThemeMode.SYSTEM)
     var executionMode by mutableStateOf(ExecutionMode.SILENT)
+    var fastRouterEnabled by mutableStateOf(true)
 
     var selectedPresetId by mutableStateOf("GEMINI")
     var activeProviderLabel by mutableStateOf("GEMINI · gemini-2.5-flash")

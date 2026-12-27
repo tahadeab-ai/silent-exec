@@ -1,5 +1,7 @@
 package com.silentexec.android.exec
 
+import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.InferenceSource
 import java.util.Locale
 
 /**
@@ -27,6 +29,55 @@ internal object YouTubeSearchHarness {
     private val alef = Regex("[أإآ]")
 
     data class LocalRequest(val query: String, val openFirstVideo: Boolean)
+
+    enum class CompoundBlocker { REVIEW_ONLY_RESUME, OFFLINE_REQUIRED, INTERACTIVE_REQUIRED, FAST_PATH_DISABLED }
+
+    data class CompoundAdmission(val request: LocalRequest, val blockers: List<CompoundBlocker>) {
+        val admitted: LocalRequest? get() = request.takeIf { blockers.isEmpty() }
+
+        // The requested task remains an editable draft. Never imply that
+        // changing a setting will automatically send it or replay a checkpoint.
+        fun notice(isArabic: Boolean): String? {
+            if (blockers.isEmpty()) return null
+            if (CompoundBlocker.REVIEW_ONLY_RESUME in blockers) {
+                return if (isArabic)
+                    "مهمة يوتيوب المحفوظة للمراجعة فقط. تحقّق من الهاتف يدويًا؛ لن تُعاد المهمة تلقائيًا."
+                else "This saved YouTube task is review-only. Check your phone manually; it will not be replayed."
+            }
+            val requirements = blockers.joinToString(" ") {
+                when (it) {
+                    CompoundBlocker.OFFLINE_REQUIRED -> if (isArabic)
+                        "اختر النموذج المحلي (دون اتصال)." else "Select Local/Offline mode."
+                    CompoundBlocker.INTERACTIVE_REQUIRED -> if (isArabic)
+                        "اختر التنفيذ التفاعلي من الإعدادات." else "Select Interactive execution in Settings."
+                    CompoundBlocker.FAST_PATH_DISABLED -> if (isArabic)
+                        "فعّل المسار السريع من الإعدادات." else "Enable Fast Path in Settings."
+                    CompoundBlocker.REVIEW_ONLY_RESUME -> error("Resume must be handled separately")
+                }
+            }
+            return if (isArabic) "لم يُرسل الطلب. $requirements ثم أرسل المسودة يدويًا."
+            else "No action was dispatched. $requirements Then send this draft manually."
+        }
+    }
+
+    /** A recognized compound request is either typed or explicitly blocked.
+     * No automatic setting mutation, generic model fallback, or task replay. */
+    fun compoundAdmission(
+        goal: String,
+        inferenceSource: InferenceSource,
+        executionMode: ExecutionMode,
+        fastPathEnabled: Boolean,
+        resumed: Boolean
+    ): CompoundAdmission? {
+        val request = parseCompound(goal, enabled = true, resumed = false) ?: return null
+        val blockers = buildList {
+            if (resumed) add(CompoundBlocker.REVIEW_ONLY_RESUME)
+            if (inferenceSource != InferenceSource.OFFLINE) add(CompoundBlocker.OFFLINE_REQUIRED)
+            if (executionMode != ExecutionMode.INTERACTIVE) add(CompoundBlocker.INTERACTIVE_REQUIRED)
+            if (!fastPathEnabled) add(CompoundBlocker.FAST_PATH_DISABLED)
+        }
+        return CompoundAdmission(request, blockers)
+    }
 
     fun parseCompound(goal: String, enabled: Boolean, resumed: Boolean): LocalRequest? {
         if (!enabled || resumed || goal.length > 200) return null

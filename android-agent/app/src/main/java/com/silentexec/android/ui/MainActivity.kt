@@ -83,6 +83,8 @@ import com.silentexec.android.ui.components.VoiceModeOverlay
 import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.FastIntentRouter
+import com.silentexec.android.exec.ExplicitLaunchBlock
+import com.silentexec.android.exec.AgentAdmissionDiagnostics
 import com.silentexec.android.exec.WhatsAppSearchPlanner
 import com.silentexec.android.exec.YouTubeSearchHarness
 import com.silentexec.android.exec.ScreenObserver
@@ -481,6 +483,11 @@ class MainActivity : AppCompatActivity() {
                         settings.executionMode = mode
                         uiState.executionMode = mode
                     },
+                    onSetFastRouterEnabled = onSetFastRouterEnabled@{ enabled ->
+                        if (warnIfRuntimeBusy()) return@onSetFastRouterEnabled
+                        settings.fastRouterEnabled = enabled
+                        uiState.fastRouterEnabled = settings.fastRouterEnabled
+                    },
                     onToggleDeveloperDebugOverlay = { enabled ->
                         settings.developerDebugOverlay = enabled
                         uiState.developerDebugOverlay = enabled
@@ -661,7 +668,7 @@ class MainActivity : AppCompatActivity() {
                 context = applicationContext,
                 appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                 activeModel = settings.activeModelFile,
-                inferenceSource = settings.inferenceSource.name
+                agentConfiguration = currentAgentDiagnosticConfiguration()
             )
             val localFiles = modelDownloader.listDownloadedModels()
             postOwned {
@@ -826,6 +833,7 @@ class MainActivity : AppCompatActivity() {
         uiState.isArabic = settings.language != "en"
         uiState.themeMode = settings.themeMode
         uiState.executionMode = settings.executionMode
+        uiState.fastRouterEnabled = settings.fastRouterEnabled
         uiState.selectedPresetId = ProviderCatalog.inferPresetId(settings)
         uiState.apiBaseUrl = settings.openAiApiBase
         uiState.apiModel = settings.openAiApiModel
@@ -1033,23 +1041,72 @@ class MainActivity : AppCompatActivity() {
             return false
         }
         val modelFreeResume = resumedTask?.modelFree == true
-        val localFastEnabled = settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE
+        val diagnosticConfig = currentAgentDiagnosticConfiguration()
+        val fastPathEnabled = diagnosticConfig.fastPath
+        val inferenceSource = diagnosticConfig.source
+        val executionMode = diagnosticConfig.mode
+        uiState.fastRouterEnabled = fastPathEnabled
+        val localFastEnabled = fastPathEnabled && inferenceSource == InferenceSource.OFFLINE
         val ordinaryResume = resumedTask != null && !modelFreeResume
+        fun recordRoute(route: AgentAdmissionDiagnostics.Route) = CrashDiagnosticStore.recordEvent(
+            "AGENT_ADMISSION", AgentAdmissionDiagnostics.route(diagnosticConfig, route, resumedTask != null)
+        )
+        fun recordDenial(reason: AgentAdmissionDiagnostics.Denial) = CrashDiagnosticStore.recordEvent(
+            "AGENT_ADMISSION", AgentAdmissionDiagnostics.denied(reason)
+        )
+        val launchBlock = FastIntentRouter.explicitLaunchBlock(clean,
+            inferenceSource == InferenceSource.OFFLINE, executionMode == ExecutionMode.INTERACTIVE,
+            fastPathEnabled, resumedTask != null, diagnosticConfig.serviceConnected)
+        if (launchBlock != null) {
+            recordRoute(AgentAdmissionDiagnostics.Route.UNAVAILABLE)
+            val notice = when (launchBlock) {
+                ExplicitLaunchBlock.FAST_PATH_DISABLED -> {
+                    recordDenial(AgentAdmissionDiagnostics.Denial.FAST_PATH_DISABLED)
+                    if (uiState.isArabic)
+                        "المسار السريع متوقف. فعّله من الإعدادات لفتح التطبيق، أو افتحه يدويًا. تم حفظ مسودتك."
+                    else "Fast Path is off. Enable Fast Path in Settings to open this app, or open it manually. Your draft is preserved."
+                }
+                ExplicitLaunchBlock.SCREEN_CONTROL_UNAVAILABLE -> {
+                    recordDenial(AgentAdmissionDiagnostics.Denial.SERVICE_DISCONNECTED)
+                    uiState.accessibilityEnabled = SilentExecAccessibilityService.get() != null
+                    if (uiState.isArabic)
+                        "التحكم بالشاشة غير متصل. فعّل خدمة SilentExec من إدارة الأذونات وأرسل المسودة يدويًا."
+                    else "Screen control is not connected. Enable SilentExec in Manage permissions and send this draft manually."
+                }
+            }
+            Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
+            return false
+        }
         val fastIntent = FastIntentRouter.select(clean, localFastEnabled, ordinaryResume)
         val deterministicSearch = WhatsAppSearchPlanner.parse(clean, localFastEnabled, ordinaryResume) != null
-        val youtubeRequest = YouTubeSearchHarness.parseTask(
-            clean, localFastEnabled && settings.executionMode == ExecutionMode.INTERACTIVE,
-            resumedTask != null
-        )
+        val compoundAdmission = YouTubeSearchHarness.compoundAdmission(clean, inferenceSource,
+            executionMode, fastPathEnabled, resumedTask != null)
+        val youtubeRequest = if (compoundAdmission != null) compoundAdmission.admitted else
+            YouTubeSearchHarness.parseTask(clean, localFastEnabled && executionMode == ExecutionMode.INTERACTIVE,
+                resumedTask != null)
         val youtubeSearch = youtubeRequest != null
-        if (YouTubeSearchHarness.parseCompound(clean, true, false) != null && !youtubeSearch) {
-            Toast.makeText(this, if (uiState.isArabic)
-                "تتطلب مهمة يوتيوب هذه جلسة جديدة دون اتصال بالوضع التفاعلي والمسار السريع."
-                else "This YouTube task requires a fresh Offline Interactive Fast Path session.", Toast.LENGTH_LONG).show()
+        val compoundNotice = compoundAdmission?.notice(uiState.isArabic)
+        if (compoundAdmission != null && compoundNotice != null) {
+            recordRoute(AgentAdmissionDiagnostics.Route.UNAVAILABLE)
+            compoundAdmission.blockers.forEach { reason ->
+                recordDenial(when (reason) {
+                    YouTubeSearchHarness.CompoundBlocker.REVIEW_ONLY_RESUME -> AgentAdmissionDiagnostics.Denial.FRESH_TASK_REQUIRED
+                    YouTubeSearchHarness.CompoundBlocker.OFFLINE_REQUIRED -> AgentAdmissionDiagnostics.Denial.OFFLINE_REQUIRED
+                    YouTubeSearchHarness.CompoundBlocker.INTERACTIVE_REQUIRED -> AgentAdmissionDiagnostics.Denial.INTERACTIVE_REQUIRED
+                    YouTubeSearchHarness.CompoundBlocker.FAST_PATH_DISABLED -> AgentAdmissionDiagnostics.Denial.FAST_PATH_DISABLED
+                })
+            }
+            Toast.makeText(this, compoundNotice, Toast.LENGTH_LONG).show()
             return false
         }
         val usesDeterministic = fastIntent != null || deterministicSearch || youtubeSearch
         if (modelFreeResume && !usesDeterministic) {
+            recordRoute(AgentAdmissionDiagnostics.Route.UNAVAILABLE)
+            recordDenial(when {
+                inferenceSource != InferenceSource.OFFLINE -> AgentAdmissionDiagnostics.Denial.OFFLINE_REQUIRED
+                !fastPathEnabled -> AgentAdmissionDiagnostics.Denial.FAST_PATH_DISABLED
+                else -> AgentAdmissionDiagnostics.Denial.SAVED_TASK_REVIEW_REQUIRED
+            })
             val notice = if (uiState.isArabic) {
                 "هذه المهمة محلية دون نموذج. فعّل المسار السريع ووضع عدم الاتصال لاستئنافها."
             } else "This model-free task requires Offline mode and Fast Path to resume."
@@ -1057,14 +1114,21 @@ class MainActivity : AppCompatActivity() {
             return false
         }
 
-        // Unstructured real device-control tasks require a live service.
-        val requiresScreenControl = !usesDeterministic && settings.executionMode != ExecutionMode.DRY_RUN
+        recordRoute(when {
+            youtubeSearch -> AgentAdmissionDiagnostics.Route.ONE_SHOT_SEARCH
+            deterministicSearch -> AgentAdmissionDiagnostics.Route.DETERMINISTIC_SEARCH
+            fastIntent != null -> AgentAdmissionDiagnostics.Route.EXACT_LAUNCH
+            else -> AgentAdmissionDiagnostics.Route.GENERIC
+        })
+        // Model-free routes still require live screen control for real device actions.
+        val requiresScreenControl = executionMode != ExecutionMode.DRY_RUN
         val connectedScreenControl = { SilentExecAccessibilityService.get() != null }
         val screenControlUnavailable = if (uiState.isArabic)
             "التحكم بالشاشة غير متصل. فعّل خدمة SilentExec من إدارة الأذونات ثم أعد المحاولة يدوياً. للمحادثة أو المحاكاة لا تحتاج إلى هذه الصلاحية."
             else "Screen control is not connected. Enable SilentExec in Manage permissions, then retry manually. Chat and simulation do not need this permission."
         uiState.accessibilityEnabled = connectedScreenControl()
         if (requiresScreenControl && !uiState.accessibilityEnabled) {
+            recordDenial(AgentAdmissionDiagnostics.Denial.SERVICE_DISCONNECTED)
             Toast.makeText(this, screenControlUnavailable, Toast.LENGTH_LONG).show()
             return false
         }
@@ -1142,6 +1206,13 @@ class MainActivity : AppCompatActivity() {
             val phaseRetirement = AgentPhaseRetirement { phaseRecorder?.retire() }
             val reportUnavailable = {
                 postOwned {
+                    if (activeEngine === engine && uiState.ownsRunTrace(originSessionId)) {
+                        recordDenial(when {
+                            screenControlRejected.get() -> AgentAdmissionDiagnostics.Denial.SERVICE_DISCONNECTED
+                            preparation == LocalModelPreparation.TIMED_OUT -> AgentAdmissionDiagnostics.Denial.PREPARATION_TIMED_OUT
+                            else -> AgentAdmissionDiagnostics.Denial.PREPARATION_FAILED
+                        })
+                    }
                     val message = if (screenControlRejected.get()) {
                         uiState.accessibilityEnabled = connectedScreenControl()
                         screenControlUnavailable
@@ -2058,13 +2129,18 @@ class MainActivity : AppCompatActivity() {
         uiState.thinkingElapsedSeconds = null
     }
 
+    private fun currentAgentDiagnosticConfiguration() = AgentAdmissionDiagnostics.Configuration(
+        settings.inferenceSource, settings.executionMode, settings.fastRouterEnabled,
+        SilentExecAccessibilityService.get() != null
+    )
+
     private fun refreshDiagnostics() {
         uiState.hasCrashLogBanner = CrashDiagnosticStore.hasCrashLog(this)
         uiState.diagnosticReportPreview = CrashDiagnosticStore.buildDiagnosticReport(
             context = this,
             appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             activeModel = settings.activeModelFile,
-            inferenceSource = settings.inferenceSource.name
+            agentConfiguration = currentAgentDiagnosticConfiguration()
         )
     }
 
@@ -2950,6 +3026,7 @@ private fun SilentExecApp(
     onSetLanguage: (Boolean) -> Unit,
     onSetTheme: (ThemeMode) -> Unit,
     onSetExecutionMode: (com.silentexec.android.core.ExecutionMode) -> Unit,
+    onSetFastRouterEnabled: (Boolean) -> Unit,
     onToggleDeveloperDebugOverlay: (Boolean) -> Unit,
     onNewSession: () -> Unit,
     onSetExecutionEngine: (String) -> Unit,
@@ -3085,6 +3162,7 @@ private fun SilentExecApp(
                 onSetLanguage = onSetLanguage,
                 onSetTheme = onSetTheme,
                 onSetExecutionMode = onSetExecutionMode,
+                onSetFastRouterEnabled = onSetFastRouterEnabled,
                 onSetExecutionEngine = onSetExecutionEngine,
                 onSetThinkingMode = onSetThinkingMode,
                 onSetSafeMode = onSetSafeMode,
