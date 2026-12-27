@@ -471,7 +471,7 @@ fun ChatScreen(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(start = DesignTokens.SpacingSm, end = DesignTokens.SpacingXs, vertical = DesignTokens.SpacingXs),
+                                                .padding(start = DesignTokens.SpacingSm, end = DesignTokens.SpacingXs, top = DesignTokens.SpacingXs, bottom = DesignTokens.SpacingXs),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {

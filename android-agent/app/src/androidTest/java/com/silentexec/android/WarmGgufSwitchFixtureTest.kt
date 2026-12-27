@@ -65,6 +65,7 @@ class WarmGgufSwitchFixtureTest {
             prepare(a).getOrThrow()
             assertTrue(runtime.isLoadedFor(a) && runtime.nativeGetModelTrainCtx() > 0)
             evidence("native_a_loaded")
+            verifyGrammarSampler(runtime, ::evidence)
             val firstGeneration = runtime.nativeGetLoadedModelGeneration(a.absolutePath)
             assertTrue(firstGeneration > 0L)
             fun rejects(path: File, generation: Long) {
@@ -169,6 +170,34 @@ class WarmGgufSwitchFixtureTest {
         }
         assertFalse(runtime.isLoadedFor(b))
         assertNull(runtime.loadedKvRequest)
+    }
+
+    /** Actual JNI constrained generation. A token may only be accepted once. */
+    private fun verifyGrammarSampler(runtime: OnDeviceLlamaEngine, evidence: (String) -> Unit) {
+        val prompt = "Synthetic grammar sampler fixture."
+        val expected = """{"action":"done","msg":"native sampler verified"}"""
+        val literalGrammar = "root ::= \"" + expected.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        val invalidGrammar = "root ::= nonexistent-rule"
+        fun generate(grammar: String): String =
+            String(runtime.nativeGenerateJson(prompt, grammar, 96), Charsets.UTF_8)
+
+        assertEquals(expected, generate(literalGrammar))
+        // A malformed grammar must fail rather than silently sample freely.
+        assertEquals("""{"error":"Grammar initialization failed"}""", generate(invalidGrammar))
+        var attempts = 0
+        try {
+            runtime.strictGbnfGrammar = true
+            runtime.beforeGenerationForTest = { attempts++ }
+            val rejected = runtime.inferActionCommandCancellable(prompt, invalidGrammar, 64) { false }
+            assertTrue(rejected.isFailure)
+            assertEquals("Native error must not trigger an unconstrained repair attempt", 1, attempts)
+        } finally {
+            runtime.beforeGenerationForTest = null
+            runtime.strictGbnfGrammar = false
+        }
+        assertTrue(runtime.isLoaded())
+        assertEquals("Chain must remain reusable after malformed grammar", expected, generate(literalGrammar))
+        evidence("grammar_sampler_single_accept")
     }
 
     /** Real fixture model, no actual Android actions or provider requests. */
