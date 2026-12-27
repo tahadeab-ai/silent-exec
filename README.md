@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Android CI](https://github.com/tahadeab-ai/silent-exec/actions/workflows/android-ci.yml/badge.svg?branch=main)](https://github.com/tahadeab-ai/silent-exec/actions/workflows/android-ci.yml)
 [![Repository CI](https://github.com/tahadeab-ai/silent-exec/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/tahadeab-ai/silent-exec/actions/workflows/ci.yml)
-[![Android release candidate v6.8.1 RC2](https://img.shields.io/badge/Android-v6.8.1--rc2-6D5BD0?style=flat-square&logo=android)](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.8.1-android-rc2)
+[![Android release candidate v6.8.2 RC1](https://img.shields.io/badge/Android-v6.8.2--rc1-6D5BD0?style=flat-square&logo=android)](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.8.2-android-rc1)
 [![PC Release (Frozen)](https://img.shields.io/badge/PC_Release_%28Frozen%29-v5.0.0-475569.svg?style=flat-square)](https://github.com/tahadeab-ai/silent-exec/releases/tag/v5.0.0)
 
 [![Kotlin](https://img.shields.io/badge/Language-Kotlin-7F52FF?style=flat-square&logo=kotlin)](https://kotlinlang.org/)
@@ -28,25 +28,25 @@ SilentExec is a bilingual Android AI assistant for chat, supported documents, an
 
 ## Android screenshots
 
-Actual **SilentExec Android v6.8.2 (versionCode 36) development candidate** UI, captured from the merged source on an offline Android 15 (API 35), x86_64 GitHub Actions debug emulator at 480 × 800. This candidate is not yet a signed or published APK. The gallery contains 28 captures across seven screens in Arabic/English and light/dark modes, plus two dark-mode Agent phase captures. Fifteen representative, unmodified images are shown below.
+Actual **SilentExec Android v6.8.3 (prospective versionCode 37)** compact interface, captured from merged application source on an offline Android 15 (API 35), x86_64 GitHub Actions debug emulator at 480 × 800. The 78 unmodified captures include Arabic/English, light/dark, keyboard and 200% font cases, and all three navigation tabs. Fifteen representative views are shown below. This source candidate is not a signed or published APK.
 
 | Home · English / light | Chat · Arabic / dark | History · English / dark |
 | :---: | :---: | :---: |
-| ![English light fresh Chat home](android-agent/docs/screenshots/v6.8.2/gallery-en-light-home.png) | ![Arabic dark Chat with explicitly synthetic example](android-agent/docs/screenshots/v6.8.2/gallery-ar-dark-chat.png) | ![English dark history drawer retains synthetic conversation over a fresh home](android-agent/docs/screenshots/v6.8.2/gallery-en-dark-history.png) |
-| **Home · Arabic / dark** | **Chat · English / light** | **History · Arabic / light** |
-| ![Arabic RTL dark home](android-agent/docs/screenshots/v6.8.2/gallery-ar-dark-home.png) | ![English light illustrative conversation](android-agent/docs/screenshots/v6.8.2/gallery-en-light-chat.png) | ![Arabic RTL history drawer with synthetic conversation after New Chat](android-agent/docs/screenshots/v6.8.2/gallery-ar-light-history.png) |
-| **Agent draft · Arabic / light** | **Agent preview · English / dark** | **Agent observation · Arabic labels / dark** |
-| ![Arabic light idle Agent draft; screen control is off](android-agent/docs/screenshots/v6.8.2/gallery-ar-light-agent-draft.png) | ![Actual dry-run preview phase and Stop, worker held by isolated fixture](android-agent/docs/screenshots/v6.8.2/gallery-en-dark-phase-preview.png) | ![Actual dry-run observation phase and Stop; mixed-language helper text](android-agent/docs/screenshots/v6.8.2/gallery-ar-dark-phase-observing.png) |
-| **Models · English / light** | **Settings · Arabic / light** | **Updates · English / light** |
-| ![English model catalog and Ara-Reason Chat-only card](android-agent/docs/screenshots/v6.8.2/gallery-en-light-models.png) | ![Arabic Agent mode, Safe mode and model settings](android-agent/docs/screenshots/v6.8.2/gallery-ar-light-settings.png) | ![English update settings v6.8.2 code36, automatic check opt-in off](android-agent/docs/screenshots/v6.8.2/gallery-en-light-ota.png) |
-| **Models · Arabic / dark** | **Settings · English / dark** | **Updates · Arabic / dark** |
-| ![Arabic dark model catalog and Ara-Reason Chat-only card](android-agent/docs/screenshots/v6.8.2/gallery-ar-dark-models.png) | ![English dark settings and Safe mode](android-agent/docs/screenshots/v6.8.2/gallery-en-dark-settings.png) | ![Arabic update settings v6.8.2 code36, automatic check opt-in off](android-agent/docs/screenshots/v6.8.2/gallery-ar-dark-ota.png) |
+| ![Home · English / light](android-agent/docs/screenshots/v6.8.3/100-en-light-home.png) | ![Chat · Arabic / dark](android-agent/docs/screenshots/v6.8.3/100-ar-dark-chat.png) | ![History · English / dark](android-agent/docs/screenshots/v6.8.3/100-en-dark-history.png) |
+| **Agent draft · Arabic / light** | **Approval · English / light (fixture)** | **Approval · Arabic / dark (fixture)** |
+| ![Agent draft · Arabic / light](android-agent/docs/screenshots/v6.8.3/100-ar-light-agent-draft.png) | ![Approval · English / light (fixture)](android-agent/docs/screenshots/v6.8.3/100-en-light-foreground-agent-approval.png) | ![Approval · Arabic / dark (fixture)](android-agent/docs/screenshots/v6.8.3/100-ar-dark-foreground-agent-approval.png) |
+| **Keyboard · Arabic / dark** | **Models · English / light** | **Settings · Arabic / light** |
+| ![Keyboard · Arabic / dark](android-agent/docs/screenshots/v6.8.3/100-ar-dark-composer-ime.png) | ![Models · English / light](android-agent/docs/screenshots/v6.8.3/100-en-light-models.png) | ![Settings · Arabic / light](android-agent/docs/screenshots/v6.8.3/100-ar-light-settings.png) |
+| **Advanced settings · English / dark** | **Permissions · Arabic / light** | **Updates · English / dark** |
+| ![Advanced settings · English / dark](android-agent/docs/screenshots/v6.8.3/100-en-dark-settings-advanced.png) | ![Permissions · Arabic / light](android-agent/docs/screenshots/v6.8.3/100-ar-light-settings-permissions.png) | ![Updates · English / dark](android-agent/docs/screenshots/v6.8.3/100-en-dark-ota.png) |
+| **Skill editor · 200% font** | **Voice unavailable · Arabic / dark** | **Voice transcript · English / light (fixture)** |
+| ![Skill editor · 200% font](android-agent/docs/screenshots/v6.8.3/200-en-light-settings-skill-create.png) | ![Voice unavailable · Arabic / dark](android-agent/docs/screenshots/v6.8.3/100-ar-dark-voice-unavailable.png) | ![Voice transcript · English / light (fixture)](android-agent/docs/screenshots/v6.8.3/100-en-light-voice-transcript.png) |
 
-[30-image candidate gallery](android-agent/docs/screenshots/v6.8.2/) · [SHA-256 and capture provenance](android-agent/docs/screenshots/v6.8.2/manifest.json) · [Merged source commit](https://github.com/tahadeab-ai/silent-exec/commit/5712745765440049b1f23227514c79aa07250bbf) · [Capture workflow](https://github.com/tahadeab-ai/silent-exec/actions/runs/52048882001).
+[78-image gallery](android-agent/docs/screenshots/v6.8.3/) · [SHA-256 and capture provenance](android-agent/docs/screenshots/v6.8.3/manifest.json) · [Merged application source](https://github.com/tahadeab-ai/silent-exec/commit/3bab90c4145eb30ae8d2f679d624ef34395d802c) · [Capture run](https://github.com/tahadeab-ai/silent-exec/actions/runs/52098085852).
 
-The gallery uses synthetic, explicitly labeled conversation content and an idle unsent Agent draft. The history drawer shows preserved example messages after the actual New Chat action. The two Agent screenshots capture real phase callbacks in simulation-only mode with a test-only worker hold (no model loaded or external action dispatched). The Arabic phase screenshot retains an English simulation helper banner; its phase labels are translated, but full phase RTL localization was not asserted. No new voice screenshot is included: the earlier capture did not observe the expected offline-recognizer-unavailable anchor ([run](https://github.com/tahadeab-ai/silent-exec/actions/runs/52047559269)). Voice transcription quality, physical Samsung behavior, real YouTube outcomes, and update installation are not demonstrated by this gallery. No user data is used.
+The gallery uses synthetic chat content, unsent Agent drafts, and illustrative Agent/voice component states. Foreground approval is a real dialog driven by an isolated synthetic approval fixture; no external action was dispatched. The keyboard screenshots capture the emulator IME, not Samsung Keyboard. No real speech, model inference, task outcome, physical device, signed APK, or update installation is demonstrated. All 78 images were SHA-256 verified and visually inspected in contact sheets. At enlarged font sizes, scrollable surfaces can extend below the viewport; content is not claimed to fit entirely on one screen. No user data is used.
 
-Historical screenshots remain available: [v6.8.1 (35), 24-image gallery](android-agent/docs/screenshots/v6.8.1/) · [provenance](android-agent/docs/screenshots/v6.8.1/manifest.json) · [Capture workflow](https://github.com/tahadeab-ai/silent-exec/actions/runs/51946364221).
+Historical galleries: [v6.8.2 (36), 30 images](android-agent/docs/screenshots/v6.8.2/) · [v6.8.1 (35), 24 images](android-agent/docs/screenshots/v6.8.1/).
 
 ## Key capabilities
 
@@ -78,9 +78,9 @@ Historical screenshots remain available: [v6.8.1 (35), 24-image gallery](android
 Download the signed `arm64-v8a` APK and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/tahadeab-ai/silent-exec/releases):
 
 - **Latest stable:** [`v6.7.0-android`](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.7.0-android) — `silent-exec-android-arm64.apk` (`SHA-256: fed55aef369e14d510812c4ccf357a73f3d18644b4f88b31a9f089744662fb1a`)
-- **Pre-release candidate:** [`v6.8.1-android-rc2`](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.8.1-android-rc2) — `silent-exec-android-arm64.apk` (`SHA-256: 8bc3e36e206f70b9726144ed17a68a9f538c507e3788ca637655f02d5bba0fd8`)
+- **Pre-release candidate:** [`v6.8.2-android-rc1`](https://github.com/tahadeab-ai/silent-exec/releases/tag/v6.8.2-android-rc1) — `silent-exec-android-arm64.apk` (`SHA-256: fc67de70219963c0e5b2c24afc56dd6c3da8c62d3c21da64a101f5a54781f399`)
 
-Android v6.8.2 (proposed versionCode 36) is the development candidate shown above, not a released APK. The signed RC2 is a prerelease for manual testing; the stable Android release remains v6.7.0-android. Verify the SHA-256 checksum before installing:
+Android v6.8.3 (prospective versionCode 37) is the source candidate shown above, not a released APK. The signed v6.8.2 RC1 is a prerelease for manual testing; the stable Android release remains v6.7.0-android. Verify the SHA-256 checksum before installing:
 
 ```bash
 # Linux / macOS
