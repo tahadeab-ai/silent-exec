@@ -797,6 +797,15 @@ class OnDeviceLlamaEngine(
         return requestedGrammar.ifBlank { PromptFormatter.ACTION_COMMAND_GBNF }
     }
 
+    // A native failure (including invalid grammar) must not be parsed as an
+    // action or retried unconstrained by the JSON-repair fallback.
+    private fun failOnNativeActionError(rawOutput: String) {
+        if (rawOutput.trimStart().startsWith("{\"error\":")) {
+            val cancelled = rawOutput.contains("\"Generation cancelled\"")
+            throw IllegalStateException(if (cancelled) "تم إيقاف التوليد المحلي" else "Native Agent generation failed")
+        }
+    }
+
     private fun prependPrefilledBraceIfNeeded(prompt: String, rawOutput: String): String {
         if (!prompt.endsWith("{")) return rawOutput
         val trimmed = rawOutput.trimStart()
@@ -852,9 +861,7 @@ class OnDeviceLlamaEngine(
                     CrashDiagnosticStore.recordEvent("LLAMA_ERR", "nativeGenerateJson threw: ${t.message}")
                     throw IllegalStateException("فشل تشغيل النموذج المحلي: ${t.message ?: "Unknown error"}", t)
                 }
-                if (rawOutput.contains("\"Generation cancelled\"")) {
-                    throw IllegalStateException("تم إيقاف التوليد المحلي")
-                }
+                failOnNativeActionError(rawOutput)
                 if (PromptFormatter.needsNonThinkingRetry(rawOutput)) {
                     val retryPrompt = PromptFormatter.buildNonThinkingPrompt(userQuery, jsonPrefill = true)
                     rawOutput = try {
@@ -865,6 +872,7 @@ class OnDeviceLlamaEngine(
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل إعادة المحاولة للنموذج المحلي: ${t.message ?: "Unknown error"}", t)
                     }
+                    failOnNativeActionError(rawOutput)
                 }
                 val firstParse = runCatching { PromptFormatter.parsePlanOrSingleAction(rawOutput) }.getOrNull()
                 if (firstParse != null) {
@@ -878,9 +886,7 @@ class OnDeviceLlamaEngine(
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل تشغيل النموذج المحلي بدون GBNF: ${t.message ?: "Unknown error"}", t)
                     }
-                    if (fallbackOutput.contains("\"Generation cancelled\"")) {
-                        throw IllegalStateException("تم إيقاف التوليد المحلي")
-                    }
+                    failOnNativeActionError(fallbackOutput)
                     PromptFormatter.parsePlanOrSingleAction(fallbackOutput)
                 }
             }
