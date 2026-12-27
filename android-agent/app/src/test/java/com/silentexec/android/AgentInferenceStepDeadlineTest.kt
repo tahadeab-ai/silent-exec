@@ -286,11 +286,11 @@ class AgentInferenceStepDeadlineTest {
                 override val engineName = "fixture-no-model"
                 override fun isLoaded() = true
                 override fun setModelFile(modelFile: File?, threads: Int) = Unit
-                override fun loadModelAsync(modelFile: File, threads: Int, onComplete: (Result<Unit>) -> Unit) =
+                override fun loadModelAsync(modelFile: File, threads: Int, onComplete: (kotlin.Result<Unit>) -> Unit): Unit =
                     error("No function test model may load")
-                override fun inferActionCommand(userQuery: String, grammarText: String, maxTokens: Int): Result<ActionCommand> {
+                override fun inferActionCommand(userQuery: String, grammarText: String, maxTokens: Int): kotlin.Result<ActionCommand> {
                     engineCalls.incrementAndGet()
-                    return Result.failure(IllegalStateException("Expired request reached engine"))
+                    return kotlin.Result.failure(IllegalStateException("Expired request reached engine"))
                 }
                 override fun unload() = Unit
             }
