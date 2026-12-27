@@ -277,6 +277,7 @@ class AccessibilityAgentEngineTest {
     @Test
     fun test04_repeatActionBanInsideYouTubeAndHaltAfterTwoRecoveryTurns() {
         val settings = AppSettings().apply {
+            language = "en"
             fastRouterEnabled = false
             executionMode = ExecutionMode.SILENT
             inferenceSource = InferenceSource.OPENAI_COMPAT
@@ -314,12 +315,13 @@ class AccessibilityAgentEngineTest {
         engine.run("Open YouTube and search nlp") { events.add(it) }
 
         assertEquals(0, openAppExecutions)
-        assertEquals(4, promptsSeen.size)
+        assertEquals("One corrective proposal is sufficient when the model repeats the same blocked launch", 2, promptsSeen.size)
         assertTrue(promptsSeen[1].contains("Already inside com.google.android.youtube"))
-        assertTrue(events.none { it is AgentTraceEvent.Finished })
+        assertTrue(events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
         val failure = events.filterIsInstance<AgentTraceEvent.Failed>().single()
-        assertEquals(4, failure.step)
-        assertTrue(failure.message.contains("already inside"))
+        assertEquals(2, failure.step)
+        assertTrue(failure.message.contains("same action"))
+        assertTrue(failure.message.contains("No repeat action was dispatched"))
     }
 
     @Test

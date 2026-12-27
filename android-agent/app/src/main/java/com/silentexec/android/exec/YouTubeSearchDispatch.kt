@@ -20,7 +20,7 @@ internal object YouTubeSearchDispatch {
     // an exception during dispatch can mean the action took effect: never retry.
     fun run(goal: String, enabled: Boolean, resumed: Boolean,
         driver: Driver, beforeDispatch: () -> Unit = {}, cancelled: () -> Boolean): Outcome {
-        val query = YouTubeSearchHarness.parse(goal, enabled, resumed) ?: return Outcome.NOT_ELIGIBLE
+        val query = YouTubeSearchHarness.parseTask(goal, enabled, resumed)?.query ?: return Outcome.NOT_ELIGIBLE
         if (cancelled()) return Outcome.CANCELLED_BEFORE_DISPATCH
         // Recording the phase may synchronously block or deliver Stop.
         beforeDispatch()

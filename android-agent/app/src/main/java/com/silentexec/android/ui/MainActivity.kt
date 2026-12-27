@@ -1035,10 +1035,17 @@ class MainActivity : AppCompatActivity() {
         val ordinaryResume = resumedTask != null && !modelFreeResume
         val fastIntent = FastIntentRouter.select(clean, localFastEnabled, ordinaryResume)
         val deterministicSearch = WhatsAppSearchPlanner.parse(clean, localFastEnabled, ordinaryResume) != null
-        val youtubeSearch = YouTubeSearchHarness.parse(
+        val youtubeRequest = YouTubeSearchHarness.parseTask(
             clean, localFastEnabled && settings.executionMode == ExecutionMode.INTERACTIVE,
             resumedTask != null
-        ) != null
+        )
+        val youtubeSearch = youtubeRequest != null
+        if (YouTubeSearchHarness.parseCompound(clean, true, false) != null && !youtubeSearch) {
+            Toast.makeText(this, if (uiState.isArabic)
+                "تتطلب مهمة يوتيوب هذه جلسة جديدة دون اتصال بالوضع التفاعلي والمسار السريع."
+                else "This YouTube task requires a fresh Offline Interactive Fast Path session.", Toast.LENGTH_LONG).show()
+            return false
+        }
         val usesDeterministic = fastIntent != null || deterministicSearch || youtubeSearch
         if (modelFreeResume && !usesDeterministic) {
             val notice = if (uiState.isArabic) {

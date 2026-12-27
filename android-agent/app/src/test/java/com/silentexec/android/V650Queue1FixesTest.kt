@@ -83,7 +83,7 @@ class V650Queue1FixesTest {
         val events = mutableListOf<AgentTraceEvent>()
 
         val orchestrator = AgentOrchestrator(
-            settings = baseSettings(),
+            settings = baseSettings().apply { language = "en" },
             observer = ScreenObserver {
                 observeCalls++
                 ScreenObservation("com.example.app", listOf("[1] b:Settings", "[2] b:Search"),
@@ -113,11 +113,13 @@ class V650Queue1FixesTest {
         assertEquals("The first click is never replayed on the same screen", 1, clickCalls)
         assertEquals("No autonomous recovery scroll", 0, scrollCalls)
         assertEquals("No autonomous recovery Back", 0, backCalls)
-        assertTrue("Recovery is model-led and bounded", llmCalls in 3..6)
+        assertEquals("One corrective model proposal; identical unverified click is never replayed", 2, llmCalls)
         assertTrue("Recovery must observe a fresh screen before replanning", observeCalls > llmCalls)
         assertTrue(events.none { it is AgentTraceEvent.Finished })
         val failure = events.filterIsInstance<AgentTraceEvent.Failed>().single()
-        assertTrue(failure.message.contains("bounded recovery"))
+        assertEquals(2, failure.step)
+        assertTrue(failure.message.contains("same action"))
+        assertTrue(failure.message.contains("No repeat action was dispatched"))
     }
 
     @Test

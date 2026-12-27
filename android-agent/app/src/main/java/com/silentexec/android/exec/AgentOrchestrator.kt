@@ -248,8 +248,8 @@ class AgentOrchestrator(
             settings.executionMode == ExecutionMode.INTERACTIVE
         fun fail(en: String, ar: String) =
             onEvent(AgentTraceEvent.Failed(if (settings.language == "en") en else ar, step = 1))
-        val query = YouTubeSearchHarness.parse(goal, enabled(), resumedCheckpoint != null)
-        if (query == null) {
+        val request = YouTubeSearchHarness.parseTask(goal, enabled(), resumedCheckpoint != null)
+        if (request == null) {
             fail("The one-shot YouTube search is not available for this task.",
                 "مسار بحث يوتيوب المباشر غير متاح لهذه المهمة.")
             return
@@ -257,6 +257,7 @@ class AgentOrchestrator(
         if (isCancelled) { onEvent(AgentTraceEvent.Cancelled); return }
         phaseObserver(AgentPhase.OBSERVING)
         val before = observer.observe()
+        val query = request.query
         val cmd = ActionCommand(ActionType.OPEN_ANDROID_APP, target = YouTubeSearchHarness.PACKAGE,
             args = JsonObject(mapOf("query" to JsonPrimitive(query))),
             platform = Platform.ANDROID, confidence = 1.0)
@@ -376,7 +377,12 @@ class AgentOrchestrator(
                 "إرسال البحث غير مؤكد. راجع يوتيوب قبل إعادة المحاولة.")
             YouTubeSearchDispatch.Outcome.DISPATCHED_UNVERIFIED -> fail("Search dispatched; foreground and results were not verified. Check the phone.",
                 "أُرسل طلب البحث؛ لم يتم التحقق من التطبيق النشط أو النتائج. راجع الهاتف.")
-            YouTubeSearchDispatch.Outcome.DISPATCHED_APP_VISIBLE -> fail("Search dispatched and YouTube is visible. Search results were not verified.",
+            YouTubeSearchDispatch.Outcome.DISPATCHED_APP_VISIBLE -> if (request.openFirstVideo) {
+                // No reviewed YouTube results/player profile on this device.
+                // Do not fall back to model guesses or cross the consent boundary.
+                fail("Search request dispatched and YouTube is visible. Search results and the first video could not be verified; open the first video manually.",
+                    "أُرسل طلب البحث وظهر يوتيوب. تعذّر التحقق من النتائج والفيديو الأول؛ افتح الفيديو الأول يدوياً.")
+            } else fail("Search dispatched and YouTube is visible. Search results were not verified.",
                 "أُرسل طلب البحث وظهر يوتيوب. لم يتم التحقق من نتائج البحث.")
         }
     }
@@ -389,6 +395,14 @@ class AgentOrchestrator(
         onEvent(AgentTraceEvent.Started(cleanGoal))
         if (youtubeSearchIntent != null) {
             runYouTubeSearch(cleanGoal, youtubeSearchIntent, onEvent)
+            return
+        }
+        // Supported explicit compound request is fresh-only, local and bounded.
+        // Missing adapter/settings must never send it into the generic model loop.
+        if (YouTubeSearchHarness.parseCompound(cleanGoal, true, false) != null) {
+            onEvent(AgentTraceEvent.Failed(if (settings.language == "en")
+                "This YouTube task requires a fresh Offline Interactive Fast Path session. No action was dispatched."
+                else "تتطلب مهمة يوتيوب هذه جلسة جديدة دون اتصال بالوضع التفاعلي والمسار السريع. لم يُرسل أي إجراء."))
             return
         }
 
@@ -482,7 +496,10 @@ class AgentOrchestrator(
         }
 
         val stepHistory = mutableListOf<String>()
-        val actionHistory = mutableListOf<StepRecord>()
+        val noProgress = NoProgressGuard()
+        // A resumed task or unverified dispatch may have earlier effects.
+        // Preserve its recovery record rather than claiming clean retirement.
+        var uncertainEffects = resumedCheckpoint != null
         val pendingPlanQueue = ArrayDeque<ActionCommand>()
         var queuedPlanObservation: ScreenObservation? = null
         val journal = ScreenJournal()
@@ -494,6 +511,38 @@ class AgentOrchestrator(
         var consecutiveRecoveryTurns = 0
         var totalInferMs = 0L
         var inferCount = 0
+
+        fun stopWithoutProgress(step: Int, en: String, ar: String) {
+            val terminal = synchronized(checkpointLock) {
+                if (isCancelled) AgentTraceEvent.Cancelled
+                else {
+                    val languageEn = settings.language == "en"
+                    val reason = if (languageEn) en else ar
+                    if (uncertainEffects) {
+                        AgentTraceEvent.Failed(
+                            reason + if (languageEn)
+                                " An earlier action may have taken effect. Review the phone and saved task before choosing recovery; nothing was automatically replayed."
+                            else " ربما نُفّذ إجراء سابق. راجع الهاتف والمهمة المحفوظة قبل اختيار الاسترداد؛ لم تُعد أي خطوة تلقائياً.",
+                            step = step
+                        )
+                    } else {
+                        val retired = ownedCheckpoint?.let { TaskStateStore.retireIfCurrent(context, it) } ?: true
+                        if (retired) ownedCheckpoint = null
+                        AgentTraceEvent.Failed(
+                            reason + if (!retired && context != null) {
+                                if (languageEn) " Checkpoint cleanup is uncertain. Review the saved task before resuming."
+                                else " حذف نقطة الاستئناف غير مؤكد. راجع المهمة المحفوظة قبل الاستئناف."
+                            } else {
+                                if (languageEn) " Review the phone before starting a new task."
+                                else " راجع الهاتف قبل بدء مهمة جديدة."
+                            },
+                            step = step
+                        )
+                    }
+                }
+            }
+            onEvent(terminal)
+        }
 
         fun buildHonestStopSummary(reason: String): String {
             val succeeded = stepHistory.filter { it.contains("-> ok") }
@@ -527,6 +576,7 @@ class AgentOrchestrator(
                 return
             }
             val observeMs = System.currentTimeMillis() - obsStartMs
+            noProgress.observe(beforeObs)
             journal.recordCurrentScreen(beforeObs.packageName, beforeObs.elements)
             if (recoveryDirective == null && journal.stuckWarning() != null) {
                 recoveryDirective = journal.stuckWarning()
@@ -793,53 +843,28 @@ class AgentOrchestrator(
                 return
             }
 
-            val checkpointSaved = context?.let { ctx ->
-                workingMemory.scratchpad["last_step"] = "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""})"
-                synchronized(checkpointLock) {
-                    if (isCancelled) return@synchronized false
-                    val checkpoint = PersistedTaskState(
-                        goal = cleanGoal,
-                        workingMemory = workingMemory,
-                        stepHistory = stepHistory.toList(),
-                        checkpointId = java.util.UUID.randomUUID().toString(),
-                        modelFree = direct != null || deterministicName != null
-                    )
-                    TaskStateStore.save(ctx, checkpoint).also { saved ->
-                        if (saved) ownedCheckpoint = checkpoint
-                    }
-                }
-            } ?: true
-            if (!checkpointSaved) {
-                val message = if (settings.language == "en")
-                    "Could not durably save the task checkpoint. No further action was dispatched. Review previous effects before retrying."
-                else "تعذّر حفظ نقطة الاستئناف بأمان. لم يُنفّذ إجراء إضافي. راجع الخطوات السابقة قبل المحاولة."
-                onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(message, step = step))
+            // A repeated action that was already rejected or failed to make
+            // verified progress on this exact observation is not another
+            // dispatch/recovery opportunity. Stop before saving or acting.
+            if (direct == null && deterministicAdvance == null && noProgress.hasRejected(cmd)) {
+                pendingPlanQueue.clear()
+                stopWithoutProgress(step,
+                    "Stopped: the same action was proposed again on an unchanged screen without verified progress. No repeat action was dispatched.",
+                    "توقفت المهمة: تكرر اقتراح الإجراء نفسه على شاشة لم تتغير دون تقدم مؤكد. لم يُنفّذ الإجراء مرة أخرى.")
                 return
             }
 
-            // Universal Action Fingerprint Loop-Breaker (last 3 steps across ALL actions)
-            val normTarget = normalizeTarget(cmd.target)
             val isNavAction = cmd.action in NAV_REPEAT_GUARD_ACTIONS
             val alreadyInsideTarget = isNavAction && packageMatchesTarget(beforeObs.packageName, cmd)
-            val sameFingerprintInLast3 = lastScreenChanged == false &&
-                actionHistory.takeLast(3).any {
-                    !it.wasExecutionFailure &&
-                        it.action == cmd.action &&
-                        it.normalizedTarget == normTarget &&
-                        it.currentPackage == beforeObs.packageName
-                }
 
             if (direct == null && alreadyInsideTarget) {
                 pendingPlanQueue.clear()
+                noProgress.recordRejected(cmd)
                 consecutiveRecoveryTurns++
                 if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
-                    val pkgLabel = beforeObs.packageName.ifBlank { "current screen" }
-                    onEvent(
-                        AgentTraceEvent.Failed(
-                            "Stopped cleanly: already inside $pkgLabel after $MAX_RECOVERY_RETRIES attempts.",
-                            step = step
-                        )
-                    )
+                    stopWithoutProgress(step,
+                        "Stopped: already inside the requested app and no safe next action was verified.",
+                        "توقفت المهمة: التطبيق المطلوب مفتوح بالفعل ولم يتم التحقق من إجراء تالٍ آمن.")
                     return
                 }
                 val pkgDisplay = beforeObs.packageName.ifBlank { "current app" }
@@ -861,21 +886,21 @@ class AgentOrchestrator(
                 (cmd.action != ActionType.UI_BACK || !EXPLICIT_BACK_GOAL.matches(cleanGoal))
             val navigationDuringRecovery = recoveryDirective != null &&
                 proposedActions.any { it == ActionType.UI_BACK || it == ActionType.UI_HOME }
-            if (sameFingerprintInLast3 || navigationDuringRecovery || homeWithoutRequest || backWouldLeaveHost) {
+            if (navigationDuringRecovery || homeWithoutRequest || backWouldLeaveHost) {
                 pendingPlanQueue.clear()
                 consecutiveRecoveryTurns++
                 val reason = when {
                     homeWithoutRequest -> "The user did not explicitly request the home screen."
                     backWouldLeaveHost -> "Back from SilentExec could exit the task."
                     navigationDuringRecovery -> "Back or Home was proposed during recovery."
-                    else -> "The previous action already ran on the unchanged screen."
+                    else -> "Unsafe recovery proposal."
                 }
+                noProgress.recordRejected(cmd)
                 stepHistory.add("Step $step: blocked unsafe recovery proposal")
                 if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
-                    onEvent(AgentTraceEvent.Failed(
-                        buildHonestStopSummary("Stopped after bounded recovery without a safe next action."),
-                        step = step
-                    ))
+                    stopWithoutProgress(step,
+                        "Stopped after bounded recovery without a safe next action.",
+                        "توقفت المهمة بعد محاولات استرداد محدودة دون إجراء تالٍ آمن.")
                     return
                 }
                 recoveryDirective = "$reason Use a fresh semantic target or stop; do not use Back or Home."
@@ -902,27 +927,32 @@ class AgentOrchestrator(
                 else -> null
             }
             val indexedTarget = indexedValue?.trim()?.let { OBSERVATION_ELEMENT_ID.matchEntire(it) }
+            // Invalid IDs/roles are already known from the planning observation.
+            // Reject before writing a new checkpoint: an explicit Resume of an
+            // ambiguous earlier action must keep its original recovery record
+            // if no new dispatch is even admissible.
             if (indexedTarget != null) {
-                val dispatchObs = observer.observe()
-                if (isCancelled) {
-                    onEvent(AgentTraceEvent.Cancelled)
-                    return
-                }
                 val id = indexedTarget.groupValues[1].toIntOrNull()
-                val screenChanged = !dispatchObs.hasSamePlanningTargets(beforeObs)
                 val isUnknownId = id == null || beforeObs.indexedTargets?.contains(id) == false
                 val isReadOnlyTarget = id != null && cmd.action == ActionType.UI_CLICK &&
                     beforeObs.clickableTargets?.contains(id) == false
                 val isNonEditableTarget = id != null && cmd.action == ActionType.UI_TYPE &&
                     beforeObs.editableTargets?.contains(id) == false
-                if (screenChanged || isUnknownId || isReadOnlyTarget || isNonEditableTarget) {
+                if (isUnknownId || isReadOnlyTarget || isNonEditableTarget) {
+                    val fresh = observer.observe()
+                    if (isCancelled) {
+                        onEvent(AgentTraceEvent.Cancelled)
+                        return
+                    }
                     if (deterministicAdvance != null) {
                         onEvent(AgentTraceEvent.Failed("Search target changed before dispatch; no stale action executed.", step = step))
                         return
                     }
+                    val screenChanged = !fresh.hasSamePlanningTargets(beforeObs)
                     pendingPlanQueue.clear()
                     consecutiveRecoveryTurns++
                     lastScreenChanged = screenChanged
+                    if (!screenChanged) noProgress.recordRejected(cmd)
                     val reason = when {
                         screenChanged -> "The screen changed before dispatch."
                         isUnknownId -> "That element ID is not in the current observation."
@@ -932,7 +962,61 @@ class AgentOrchestrator(
                     recoveryDirective = "$reason Choose a fresh target from the latest UI."
                     stepHistory.add("Step $step: discarded invalid UI target before dispatch")
                     if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
-                        onEvent(AgentTraceEvent.Failed("No current UI target could be safely used; no invalid action was dispatched.", step = step))
+                        stopWithoutProgress(step,
+                            "No current UI target could be safely used; no invalid action was dispatched.",
+                            "تعذر استخدام هدف حالي آمن؛ لم يُنفّذ إجراء غير صالح.")
+                        return
+                    }
+                    continue
+                }
+            }
+
+            val checkpointSaved = context?.let { ctx ->
+                workingMemory.scratchpad["last_step"] = "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""})"
+                synchronized(checkpointLock) {
+                    if (isCancelled) return@synchronized false
+                    val checkpoint = PersistedTaskState(
+                        goal = cleanGoal,
+                        workingMemory = workingMemory,
+                        stepHistory = stepHistory.toList(),
+                        checkpointId = java.util.UUID.randomUUID().toString(),
+                        modelFree = direct != null || deterministicName != null
+                    )
+                    TaskStateStore.save(ctx, checkpoint).also { saved ->
+                        if (saved) ownedCheckpoint = checkpoint
+                    }
+                }
+            } ?: true
+            if (!checkpointSaved) {
+                val message = if (settings.language == "en")
+                    "Could not durably save the task checkpoint. No further action was dispatched. Review previous effects before retrying."
+                else "تعذّر حفظ نقطة الاستئناف بأمان. لم يُنفّذ إجراء إضافي. راجع الخطوات السابقة قبل المحاولة."
+                onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(message, step = step))
+                return
+            }
+
+            // After the durable checkpoint, re-read numeric planning targets
+            // immediately before dispatch; do not admit a stale ID.
+            if (indexedTarget != null) {
+                val dispatchObs = observer.observe()
+                if (isCancelled) {
+                    onEvent(AgentTraceEvent.Cancelled)
+                    return
+                }
+                if (!dispatchObs.hasSamePlanningTargets(beforeObs)) {
+                    if (deterministicAdvance != null) {
+                        onEvent(AgentTraceEvent.Failed("Search target changed before dispatch; no stale action executed.", step = step))
+                        return
+                    }
+                    pendingPlanQueue.clear()
+                    consecutiveRecoveryTurns++
+                    lastScreenChanged = true
+                    recoveryDirective = "The screen changed before dispatch. Choose a fresh target from the latest UI."
+                    stepHistory.add("Step $step: discarded stale UI target before dispatch")
+                    if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
+                        stopWithoutProgress(step,
+                            "No current UI target could be safely used; no invalid action was dispatched.",
+                            "تعذر استخدام هدف حالي آمن؛ لم يُنفّذ إجراء غير صالح.")
                         return
                     }
                     continue
@@ -959,6 +1043,13 @@ class AgentOrchestrator(
             phaseObserver(AgentPhase.DISPATCH)
             val actStartMs = System.currentTimeMillis()
             val execResult = executeCommand(cmd, approval)
+            if (settings.executionMode != ExecutionMode.DRY_RUN && (
+                    execResult is ActionExecutionResult.ExecutionFailed ||
+                        execResult is ActionExecutionResult.VerificationFailed ||
+                        (execResult is ActionExecutionResult.Success && !execResult.verified) ||
+                        (cmd.action == ActionType.BATCH_ACTIONS && execResult !is ActionExecutionResult.Success))) {
+                uncertainEffects = true
+            }
             val actMs = System.currentTimeMillis() - actStartMs
             phaseObserver(AgentPhase.VERIFYING)
             onEvent(AgentTraceEvent.Acted(step, cmd, execResult.toAgentActionResult()))
@@ -1069,12 +1160,14 @@ class AgentOrchestrator(
                         "Previous action ${cmd.action.wireName}(${cmd.target ?: ""}) is NOT IMPLEMENTED: ${execResult.reason}. " +
                             "Choose a supported Android action."
                     stepHistory.add("Step $step: ${cmd.action.wireName} -> NOT_IMPLEMENTED: ${execResult.reason}")
-                    actionHistory.add(StepRecord(step, cmd.action, normTarget, beforeObs.packageName, false, wasExecutionFailure = true))
+                    noProgress.recordRejected(cmd)
                     lastScreenChanged = false
                     recoveryDirective = structuredFailure
                     consecutiveRecoveryTurns++
                     if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
-                        onEvent(AgentTraceEvent.Failed(execResult.reason, step = step))
+                        stopWithoutProgress(step,
+                            "Stopped after unsupported actions without verified progress.",
+                            "توقفت المهمة بعد إجراءات غير مدعومة دون تقدم مؤكد.")
                         return
                     }
                     continue
@@ -1096,25 +1189,13 @@ class AgentOrchestrator(
                     val structuredFailure =
                         "Previous action ${cmd.action.wireName}($targetDesc) FAILED: $failureTag. $strategy"
                     stepHistory.add("Step $step: ${cmd.action.wireName}($targetDesc) -> FAILED: $failureTag")
-                    actionHistory.add(
-                        StepRecord(
-                            step,
-                            cmd.action,
-                            normTarget,
-                            beforeObs.packageName,
-                            false,
-                            wasExecutionFailure = execResult !is ActionExecutionResult.VerificationFailed
-                        )
-                    )
+                    noProgress.recordRejected(cmd)
                     lastScreenChanged = false
                     recoveryDirective = structuredFailure
                     if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
-                        onEvent(
-                            AgentTraceEvent.Failed(
-                                "Paused cleanly after $MAX_RECOVERY_RETRIES recovery retries: $failureTag",
-                                step = step
-                            )
-                        )
+                        stopWithoutProgress(step,
+                            "Stopped after bounded recovery without verified progress.",
+                            "توقفت المهمة بعد محاولات استرداد محدودة دون تقدم مؤكد.")
                         return
                     }
                     continue
@@ -1141,9 +1222,8 @@ class AgentOrchestrator(
                         execResult.verified || afterObs.signatureHash != beforeObs.signatureHash
                     }
                     lastScreenChanged = changed
-                    actionHistory.add(StepRecord(step, cmd.action, normTarget, beforeObs.packageName, changed))
-
                     if (changed) {
+                        noProgress.clearAfterProgress()
                         recoveryDirective = null
                         consecutiveRecoveryTurns = 0
                         if (completedSubGoals < subGoals.size) {
@@ -1151,19 +1231,16 @@ class AgentOrchestrator(
                             onEvent(AgentTraceEvent.PlanStepUpdated(completedSubGoals, subGoals.size))
                         }
                     } else {
+                        noProgress.recordRejected(cmd)
                         pendingPlanQueue.clear()
                         consecutiveRecoveryTurns++
                         val strategy = RECOVERY_STRATEGIES[(consecutiveRecoveryTurns - 1).coerceIn(0, RECOVERY_STRATEGIES.lastIndex)]
                         recoveryDirective =
                             "Previous action ${cmd.action.wireName}(${cmd.target ?: ""}) produced no screen change. $strategy"
                         if (consecutiveRecoveryTurns >= MAX_RECOVERY_RETRIES) {
-                            val pkgLabel = afterObs.packageName.ifBlank { "current screen" }
-                            onEvent(
-                                AgentTraceEvent.Failed(
-                                    "Stopped cleanly: screen remained unchanged for $MAX_RECOVERY_RETRIES consecutive recovery turns in $pkgLabel.",
-                                    step = step
-                                )
-                            )
+                            stopWithoutProgress(step,
+                                "Stopped: the screen remained unchanged during bounded recovery.",
+                                "توقفت المهمة: ظلت الشاشة دون تغيير أثناء محاولات الاسترداد المحدودة.")
                             return
                         }
                     }
@@ -1173,8 +1250,9 @@ class AgentOrchestrator(
                     } else {
                         ""
                     }
+                    val observedOutcome = if (changed) "ok" else "UNVERIFIED"
                     stepHistory.add(
-                        "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""}) -> ok (screenChanged=$changed)$detailSuffix"
+                        "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""}) -> $observedOutcome (screenChanged=$changed)$detailSuffix"
                     )
                 }
             }
@@ -1402,15 +1480,6 @@ class AgentOrchestrator(
         ).getOrThrow()
         return ActionJson.toJson(cmd)
     }
-
-    private data class StepRecord(
-        val step: Int,
-        val action: ActionType,
-        val normalizedTarget: String,
-        val currentPackage: String,
-        val screenChanged: Boolean?,
-        val wasExecutionFailure: Boolean = false
-    )
 
     companion object {
         const val AGENT_MAX_TOKENS = 320
