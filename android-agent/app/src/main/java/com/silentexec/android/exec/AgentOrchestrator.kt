@@ -28,6 +28,7 @@ import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PlanOrAction
 import com.silentexec.android.nlp.PromptFormatter
+import com.silentexec.android.nlp.PreparedCompactAgentPrompt
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -548,7 +549,7 @@ class AgentOrchestrator(
             val compactScreen = beforeObs.elements
                 .take(TreeCompressor.MAX_AGENT_ELEMENTS)
                 .joinToString(" ")
-            val prompt = if (deterministicName != null) "" else PromptFormatter.buildCompactAgentPrompt(
+            val preparedPrompt = if (deterministicName != null) null else PromptFormatter.prepareCompactAgentPrompt(
                 userGoal = cleanGoal,
                 foregroundPkg = beforeObs.packageName,
                 compactScreen = compactScreen,
@@ -558,6 +559,9 @@ class AgentOrchestrator(
                 maxTotalChars = PROMPT_CHAR_CAP,
                 clickableElementIds = beforeObs.clickableTargets
             )
+            // Existing plain-text interfaces (including cloud/bridge) retain
+            // their legacy serialized text. Local GGUF receives the typed request.
+            val prompt = preparedPrompt?.render().orEmpty()
 
             val stepTimeoutMs = computeAdaptiveStepTimeoutMs(if (inferCount > 0) totalInferMs / inferCount else 0L)
             val inferStartMs: Long
@@ -604,7 +608,7 @@ class AgentOrchestrator(
                 inferStartMs = System.currentTimeMillis()
                 phaseObserver(AgentPhase.INFERENCE)
                 val initialRaw = try {
-                    decideNextJsonWithTimeout(inferenceWorker, prompt, stepTimeoutMs)
+                    decideNextJsonWithTimeout(inferenceWorker, prompt, stepTimeoutMs, preparedPrompt)
                 } catch (t: Throwable) {
                     if (isCancelled) onEvent(AgentTraceEvent.Cancelled)
                     else onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
@@ -631,7 +635,7 @@ class AgentOrchestrator(
                     val repairPrompt = "Fix malformed JSON and reply ONLY 1 valid ActionCommand JSON. " +
                         "Invalid output: ${initialRaw.take(240)}\n$prompt"
                     val repairedRaw = try {
-                        decideNextJsonWithTimeout(inferenceWorker, repairPrompt, stepTimeoutMs)
+                        decideNextJsonWithTimeout(inferenceWorker, repairPrompt, stepTimeoutMs, preparedPrompt?.repair())
                     } catch (t: Throwable) {
                         if (isCancelled) onEvent(AgentTraceEvent.Cancelled)
                         else onEvent(
@@ -1293,7 +1297,8 @@ class AgentOrchestrator(
     private fun decideNextJsonWithTimeout(
         inferenceWorker: ExecutorService,
         prompt: String,
-        timeoutMs: Long
+        timeoutMs: Long,
+        preparedPrompt: PreparedCompactAgentPrompt?
     ): String {
         if (isCancelled) throw CancellationException("Agent cancelled")
         customDecider?.let { return it(prompt) }
@@ -1302,7 +1307,7 @@ class AgentOrchestrator(
         val future = inferenceWorker.submit<String> {
             // Carry this logical request's cancellation through native admission and retries.
             if (requestCancelled()) throw CancellationException("Agent cancelled")
-            decideNextJson(prompt, requestCancelled)
+            decideNextJson(prompt, requestCancelled, preparedPrompt)
         }
         return try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
@@ -1320,7 +1325,11 @@ class AgentOrchestrator(
         }
     }
 
-    private fun decideNextJson(prompt: String, requestCancelled: () -> Boolean): String {
+    private fun decideNextJson(
+        prompt: String,
+        requestCancelled: () -> Boolean,
+        preparedPrompt: PreparedCompactAgentPrompt?
+    ): String {
         customDecider?.let { return it(prompt) }
 
         if (settings.inferenceSource == InferenceSource.OPENAI_COMPAT) {
@@ -1357,9 +1366,8 @@ class AgentOrchestrator(
 
         if (runtimeEngine != null && runtimeEngine.isLoaded()) {
             if (runtimeEngine is LlamaCppRuntime) {
-                return runtimeEngine.generateActionJsonCancellable(
-                    systemPrompt = PromptFormatter.COMPACT_AGENT_SYSTEM_PROMPT,
-                    userPrompt = prompt,
+                return runtimeEngine.generatePreparedActionJsonCancellable(
+                    prepared = checkNotNull(preparedPrompt) { "Missing local Agent prompt" },
                     grammarText = "",
                     maxTokens = AGENT_MAX_TOKENS,
                     isCancelled = requestCancelled
@@ -1377,7 +1385,7 @@ class AgentOrchestrator(
             ?: throw IllegalStateException("Local GGUF engine not initialized")
         if (engine is OnDeviceLlamaEngine) {
             return engine.inferPlanOrActionJsonCancellable(
-                userQuery = prompt,
+                userQuery = checkNotNull(preparedPrompt) { "Missing local Agent prompt" }.render(),
                 grammarText = "",
                 maxTokens = AGENT_MAX_TOKENS,
                 isCancelled = requestCancelled

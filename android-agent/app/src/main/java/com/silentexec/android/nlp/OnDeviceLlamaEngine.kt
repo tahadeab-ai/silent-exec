@@ -871,6 +871,25 @@ class OnDeviceLlamaEngine(
         grammarText: String,
         maxTokens: Int,
         isCancelled: () -> Boolean
+    ): Result<ActionCommand> = inferActionCommandInternal(
+        userQuery, grammarText, maxTokens, null, isCancelled
+    )
+
+    internal fun inferPreparedAgentActionCommandCancellable(
+        prepared: PreparedCompactAgentPrompt,
+        grammarText: String,
+        maxTokens: Int,
+        isCancelled: () -> Boolean
+    ): Result<ActionCommand> = inferActionCommandInternal(
+        prepared.render(), grammarText, maxTokens, prepared.repair().render(), isCancelled
+    )
+
+    private fun inferActionCommandInternal(
+        userQuery: String,
+        grammarText: String,
+        maxTokens: Int,
+        preparedRetryPrompt: String?,
+        isCancelled: () -> Boolean
     ): Result<ActionCommand> {
         return runCatching {
             requireAgentCompatibleModel()
@@ -906,7 +925,8 @@ class OnDeviceLlamaEngine(
                 }
                 failOnNativeActionError(rawOutput)
                 if (PromptFormatter.needsNonThinkingRetry(rawOutput)) {
-                    val retryPrompt = PromptFormatter.buildNonThinkingPrompt(userQuery, jsonPrefill = true)
+                    val retryPrompt = preparedRetryPrompt
+                        ?: PromptFormatter.buildNonThinkingPrompt(userQuery, jsonPrefill = true)
                     rawOutput = try {
                         prependPrefilledBraceIfNeeded(
                             retryPrompt,
