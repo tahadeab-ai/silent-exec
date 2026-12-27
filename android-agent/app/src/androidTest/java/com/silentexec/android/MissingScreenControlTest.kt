@@ -98,24 +98,65 @@ class MissingScreenControlTest {
         assertNull(SilentExecAccessibilityService.get())
         try {
             val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
-            val deadline = SystemClock.elapsedRealtime() + 10_000L
+            val deadline = SystemClock.elapsedRealtime() + 20_000L
+            var resumedOwnerSeen = false
+            var readinessDismissed = false
+            var relaunchIssued = false
+            val relaunchAt = SystemClock.elapsedRealtime() + 3_000L
             while (activity == null && SystemClock.elapsedRealtime() < deadline) {
                 instrumentation.runOnMainSync {
                     val candidate = MainActivity.activeInstance
-                    if (candidate != null && !candidate.isDestroyed && candidate.hasWindowFocus() &&
-                        ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).contains(candidate) &&
-                        ViewModelProvider(candidate)[SilentExecSessionViewModel::class.java].hasRuntimeAdmission()
+                    if (candidate != null && !candidate.isDestroyed && !candidate.isFinishing &&
+                        ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).contains(candidate)
                     ) {
-                        activity = candidate
+                        val vm = ViewModelProvider(candidate)[SilentExecSessionViewModel::class.java]
+                        if (vm.hasRuntimeAdmission()) {
+                            resumedOwnerSeen = true
+                            // The first-launch readiness sheet is a separate modal window and can
+                            // take focus from the Activity. Suppress only this fixture's onboarding,
+                            // just as the other isolated MainActivity fixtures do. No permission
+                            // is enabled and the real clipboard assertion below still requires focus.
+                            assertTrue("The test must not enable screen control", !vm.uiState.accessibilityEnabled)
+                            if (vm.uiState.showPermissionsHub) {
+                                vm.uiState.showPermissionsHub = false
+                                readinessDismissed = true
+                            } else if (candidate.hasWindowFocus()) {
+                                activity = candidate
+                            }
+                        }
                     }
+                }
+                if (activity == null && !resumedOwnerSeen && !relaunchIssued &&
+                    SystemClock.elapsedRealtime() >= relaunchAt
+                ) {
+                    // The preceding Android Settings fixture returns asynchronously.
+                    // Reassert this test's own launch at most once before any execution.
+                    context.startActivity(Intent(context, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    relaunchIssued = true
                 }
                 if (activity == null) SystemClock.sleep(100)
             }
-            val focused = checkNotNull(activity) { "Clipboard verification needs this fixture app in the foreground" }
+            val focused = checkNotNull(activity) {
+                "Clipboard verification needs this fixture app in the foreground " +
+                    "(resumedOwnerSeen=$resumedOwnerSeen, readinessDismissed=$readinessDismissed, relaunchIssued=$relaunchIssued)"
+            }
+            val foregroundVerified = ParcelFileDescriptor.AutoCloseInputStream(
+                instrumentation.uiAutomation.executeShellCommand("dumpsys activity activities")
+            ).bufferedReader().useLines { lines ->
+                lines.any {
+                    (it.contains("topResumedActivity") || it.contains("mResumedActivity")) &&
+                        it.contains("${context.packageName}/")
+                }
+            }
+            assertTrue("Android did not report the test app as the top resumed Activity", foregroundVerified)
             var execution: ActionExecutionResult? = null
             var copied: String? = null
             instrumentation.runOnMainSync {
-                assertTrue(MainActivity.activeInstance === focused && focused.hasWindowFocus() && !focused.isDestroyed)
+                assertTrue(MainActivity.activeInstance === focused && focused.hasWindowFocus() && !focused.isDestroyed &&
+                    !focused.isFinishing && ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).contains(focused) &&
+                    ViewModelProvider(focused)[SilentExecSessionViewModel::class.java].hasRuntimeAdmission())
+                assertNull(SilentExecAccessibilityService.get())
                 execution = AndroidActionExecutor(context).executeVerified(command)
                 copied = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
                 if (copied == expected) clipboard.clearPrimaryClip()

@@ -718,25 +718,28 @@ class ChatMarkdownUiTest {
     fun settingsDistinguishesRequestedAndObservedLocalContext() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
-        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
-        try {
-            inst.runOnMainSync {
-                val vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
-                vm.uiState.showPermissionsHub = false
-                vm.uiState.activeTab = AgentTab.SETTINGS
-                vm.uiState.isArabic = false
-                vm.uiState.inferenceSource = InferenceSource.OFFLINE
-                vm.chatState.contextWindowSize = 32768
-                vm.chatState.activeEngineContextLimit = 4096
+        withFixtureLocale(inst, "en") {
+            val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            try {
+                inst.runOnMainSync {
+                    assertEquals("en", activity.resources.configuration.locales[0].language)
+                    val vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                    vm.uiState.showPermissionsHub = false
+                    vm.uiState.activeTab = AgentTab.SETTINGS
+                    vm.uiState.isArabic = false
+                    vm.uiState.inferenceSource = InferenceSource.OFFLINE
+                    vm.chatState.contextWindowSize = 32768
+                    vm.chatState.activeEngineContextLimit = 4096
+                }
+                // Mode selection sits above model settings. Verify it is immediately discoverable,
+                // then reach the runtime readouts with the same scrolling action as a user.
+                awaitText(inst, context.packageName, "Agent mode")
+                awaitText(inst, context.packageName, "Requested context: 32768 tokens", scrollForward = true)
+                awaitText(inst, context.packageName, "Last observed local context: 4096 tokens", scrollForward = true)
+            } finally {
+                inst.runOnMainSync { activity.finish() }
             }
-            // Mode selection sits above model settings. Verify it is immediately discoverable,
-            // then reach the runtime readouts with the same scrolling action as a user.
-            awaitText(inst, context.packageName, "Agent mode")
-            awaitText(inst, context.packageName, "Requested context: 32768 tokens", scrollForward = true)
-            awaitText(inst, context.packageName, "Last observed local context: 4096 tokens", scrollForward = true)
-        } finally {
-            inst.runOnMainSync { activity.finish() }
         }
     }
 
@@ -1005,21 +1008,26 @@ class ChatMarkdownUiTest {
     fun permissionsExplainScreenControlAndCanBeSkipped() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
-        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
-        try {
-            lateinit var vm: SilentExecSessionViewModel
-            inst.runOnMainSync {
-                vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
-                vm.uiState.isArabic = false
-                vm.uiState.showPermissionsHub = true
+        withFixtureLocale(inst, "en") {
+            val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            try {
+                lateinit var vm: SilentExecSessionViewModel
+                inst.runOnMainSync {
+                    assertEquals("en", activity.resources.configuration.locales[0].language)
+                    vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                    vm.uiState.isArabic = false
+                    vm.uiState.showPermissionsHub = true
+                }
+                awaitText(inst, context.packageName, "Chat does not require screen controls.")
+                awaitText(inst, context.packageName, "For screen control")
+                awaitText(inst, context.packageName, "Not now")
+                capturePermissionEvidence(inst, "permissions-english.png")
+                tapPermissionSkip(inst, context.packageName, "Not now", vm)
+                assertEquals(null, com.silentexec.android.exec.SilentExecAccessibilityService.get())
+            } finally {
+                inst.runOnMainSync { activity.finish() }
             }
-            awaitText(inst, context.packageName, "For screen control")
-            awaitText(inst, context.packageName, "Not now")
-            capturePermissionEvidence(inst, "permissions-english.png")
-            tapPermissionSkip(inst, context.packageName, "Not now", vm)
-        } finally {
-            inst.runOnMainSync { activity.finish() }
         }
     }
 
@@ -1407,6 +1415,25 @@ class ChatPermissionScaledUiTest {
             }
             inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(savedLocale) }
         }
+    }
+}
+
+private fun withFixtureLocale(inst: Instrumentation, language: String, block: () -> Unit) {
+    val prefs = inst.targetContext.getSharedPreferences(AppSettings.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+    val savedLanguage = prefs.getString(AppSettings.KEY_LANGUAGE, null)
+    val savedLocales = AppCompatDelegate.getApplicationLocales()
+    // UI-state flags affect layout direction and inline labels, not Android's
+    // string resources. Set the persisted locale before MainActivity applies it.
+    try {
+        assertTrue(prefs.edit().putString(AppSettings.KEY_LANGUAGE, language).commit())
+        inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(language)) }
+        block()
+    } finally {
+        val restore = prefs.edit()
+        if (savedLanguage == null) restore.remove(AppSettings.KEY_LANGUAGE)
+        else restore.putString(AppSettings.KEY_LANGUAGE, savedLanguage)
+        assertTrue(restore.commit())
+        inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(savedLocales) }
     }
 }
 
