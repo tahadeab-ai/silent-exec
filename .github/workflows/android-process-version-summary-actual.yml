@@ -1,0 +1,331 @@
+name: Android previous process version actual OS fixture
+on:
+  push:
+    branches:
+      - test/android-process-version-summary-actual
+permissions:
+  contents: read
+jobs:
+  launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source and test-only delta
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^)" = b1e355c189bb6326c9076a0bc91ba6012dc9a4fc
+          test "$(git rev-parse 'HEAD^^{tree}')" = 2d3c0feeb6d81f5a0d254442c845da2a9d9bdb59
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' '.github/workflows/android-process-version-summary-actual.yml' 'android-agent/app/src/androidTest/java/com/silentexec/android/ProcessVersionSummaryActualFixtureTest.kt' | sort)"
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/ProcessVersionSummaryActualFixtureTest.kt)" = c98d661b8bc5f664c76aa33b3d0e5809cc914d97
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/SilentExecApplication.kt)" = 97d38454ad89a10fea427d7f8e167558d88c927a
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/core/CrashDiagnosticStore.kt)" = 7220b78e468a1a20771c96724a2a443c5c16d17d
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/core/ProcessVersionSummary.kt)" = 5bfa671ebaa0d3aa969449d70d996dffb4c63fee
+          test "$(git rev-parse HEAD:android-agent/app/src/test/java/com/silentexec/android/core/ProcessVersionSummaryTest.kt)" = 66cc8d45236d8800d061cc45a2c7525a9fbce2c3
+          test "$(git rev-parse HEAD:android-agent/app/build.gradle.kts)" = 36c676caee5030798a044671773bf42b38917738
+          echo 'PROCESS_VERSION_EXACT_SOURCE_OK b1e355c189bb6326c9076a0bc91ba6012dc9a4fc'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          cache-read-only: true
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-35;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble isolated x86 debug APK and test APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/silentexec-apk-files.txt"; then
+            echo 'Unexpected release ABI in isolated emulator fixture'
+            exit 1
+          fi
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+          echo 'PROCESS_VERSION_DEBUG_ASSEMBLY_OK'
+      - name: Launch actual app and verify prior OS exit on a fresh offline emulator
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          emulator_log="$RUNNER_TEMP/silentexec-emulator.log"
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$emulator_log" 2>&1 &
+          emulator_pid=$!
+          cleanup() {
+            status=$?
+            if (( status != 0 )); then
+              "$adb_bin" devices -l || true
+              tail -n 60 "$emulator_log" || true
+            fi
+            kill "$emulator_pid" 2>/dev/null || true
+            return "$status"
+          }
+          trap cleanup EXIT
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          for attempt in $(seq 1 90); do
+            kill -0 "$emulator_pid" 2>/dev/null || { echo 'Emulator process exited before ADB connected'; exit 1; }
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null || true)" == device ]]; then break; fi
+            sleep 2
+          done
+          test "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null)" = device
+          echo 'Emulator connected to ADB; waiting for Android boot'
+          for attempt in $(seq 1 90); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == '1' ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          # Network state may be temporarily absent while Android services settle.
+          # Require successful disable commands plus three consecutive independent
+          # readbacks, never enabling a radio or accepting missing service output.
+          read_setting() {
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings get "$1" "$2" |
+              tr -d '\r'
+          }
+          verify_offline_once() {
+            local airplane wifi_setting wifi_status mobile default_state accessibility
+            local airplane_ok=false wifi_ok=false mobile_ok=false default_ok=false accessibility_ok=false
+            if airplane=$(read_setting global airplane_mode_on) && [[ "$airplane" == 1 ]]; then airplane_ok=true; fi
+            if wifi_setting=$(read_setting global wifi_on) && [[ "$wifi_setting" == 0 || "$wifi_setting" == 3 ]] &&
+               wifi_status=$(timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi status | tr -d '\r') &&
+               grep -Eixq 'Wi-?fi is disabled' <<< "$wifi_status"; then wifi_ok=true; fi
+            if mobile=$(read_setting global mobile_data) && [[ "$mobile" == 0 ]]; then mobile_ok=true; fi
+            if default_state=$(timeout 8 "$adb_bin" -s emulator-5554 shell dumpsys connectivity | tr -d '\r') &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$default_state" || true)" == 1 ]] &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$default_state" || true)" == 1 ]]; then default_ok=true; fi
+            if accessibility=$(read_setting secure enabled_accessibility_services) &&
+               [[ -n "$accessibility" && "$accessibility" != *com.silentexec.android.debug* ]]; then accessibility_ok=true; fi
+            printf 'OFFLINE_READBACK airplane=%s wifi=%s mobile=%s default_none=%s no_app_accessibility=%s\n' \
+              "$airplane_ok" "$wifi_ok" "$mobile_ok" "$default_ok" "$accessibility_ok"
+            [[ "$airplane_ok" == true && "$wifi_ok" == true && "$mobile_ok" == true &&
+               "$default_ok" == true && "$accessibility_ok" == true ]]
+          }
+          disable_radios_once() {
+            # Only disabling operations on this disposable emulator.
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings put global mobile_data 0 >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell svc data disable >/dev/null 2>&1
+          }
+          establish_offline() {
+            local consecutive=0 attempt reassert=true
+            # Android's boot/unlock and radio transitions may briefly undo an
+            # earlier disable. Reassert within the same bounded stabilization
+            # window after any failed reading. Do not disturb successful samples.
+            for attempt in $(seq 1 18); do
+              if [[ "$reassert" == true ]]; then
+                if disable_radios_once; then
+                  echo "OFFLINE_DISABLE_OK attempt=$attempt"
+                  reassert=false
+                  sleep 3
+                else
+                  echo "OFFLINE_DISABLE_WAIT attempt=$attempt"
+                  consecutive=0
+                  sleep 3
+                  continue
+                fi
+              fi
+              if verify_offline_once; then
+                consecutive=$((consecutive+1))
+                echo "OFFLINE_STABLE_SAMPLE consecutive=$consecutive attempt=$attempt"
+              else
+                consecutive=0
+                reassert=true
+                echo "OFFLINE_REASSERT_NEEDED attempt=$attempt"
+              fi
+              if (( consecutive >= 3 )); then echo 'OFFLINE_VERIFIED consecutive=3'; return 0; fi
+              sleep 2
+            done
+            echo 'OFFLINE_UNVERIFIED'; return 1
+          }
+          # Display size/density and unlock may cause Android services to settle.
+          # No app has been installed, so establish verified offline state only
+          # after those setup operations, not during the boot transition.
+          adb shell wm size 480x800
+          adb shell wm density 160
+          adb shell input keyevent 82
+          echo 'OFFLINE_PROOF_BEGIN post-unlock-before-install'
+          establish_offline
+          adb install --no-streaming "$SMOKE_APK"
+          adb install --no-streaming "$SMOKE_TEST_APK"
+          echo 'OFFLINE_PROOF_BEGIN post-install'
+          establish_offline
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '35'
+          adb shell getprop ro.product.cpu.abi | tr -d '\r' | grep -Fx 'x86_64'
+          instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
+          adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
+          pkg=com.silentexec.android.debug
+          component="$pkg/com.silentexec.android.ui.MainActivity"
+          pid_state() {
+            local value
+            value=$(timeout 8 "$adb_bin" -s emulator-5554 shell 'p=$(pidof com.silentexec.android.debug); rc=$?; if [ "$rc" = 0 ]; then printf "%s\n" "$p"; elif [ "$rc" = 1 ]; then echo ABSENT; else exit "$rc"; fi' | tr -d '\r') || return 1
+            [[ "$value" == ABSENT || "$value" =~ ^[1-9][0-9]*$ ]] || return 1
+            printf '%s\n' "$value"
+          }
+          # Fresh debug package only. No test or instrumentation process started yet.
+          adb shell pm clear "$pkg" | tr -d '\r' | grep -Fx Success
+          test "$(pid_state)" = ABSENT
+          establish_offline
+          test "$(pid_state)" = ABSENT
+          launch=$(timeout 30 "$adb_bin" -s emulator-5554 shell am start -W -n "$component" | tr -d '\r')
+          grep -Fx 'Status: ok' <<< "$launch"
+          launchpid=$(pid_state)
+          test "$launchpid" != ABSENT
+          ready=false
+          # Verify the actual app owns the foreground AND wrote its normal onboarding
+          # readiness preference. Read only that synthetic boolean; never print the XML.
+          for attempt in $(seq 1 30); do
+            current=$(pid_state)
+            test "$current" = "$launchpid"
+            if [[ "$current" != ABSENT ]] &&
+               timeout 8 "$adb_bin" -s emulator-5554 shell dumpsys activity activities |
+                 grep -E '(topResumedActivity|mResumedActivity).*[[:space:]]com\.silentexec\.android\.debug/com\.silentexec\.android\.ui\.MainActivity([[:space:]}]|$)' >/dev/null &&
+               timeout 8 "$adb_bin" -s emulator-5554 shell run-as "$pkg" cat shared_prefs/silent_exec_settings.xml 2>/dev/null |
+                 python -c 'import sys,xml.etree.ElementTree as ET
+          try:
+              root=ET.parse(sys.stdin).getroot()
+              ok=[e.get("value") for e in root.findall("boolean") if e.get("name")=="setting_onboarding_readiness_shown"]==["true"]
+          except (ET.ParseError,OSError):
+              ok=False
+          sys.exit(0 if ok else 1)'; then
+              oldpid="$current"
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" = true
+          test "$(pid_state)" = "$oldpid"
+          echo 'PROCESS_VERSION_ORDINARY_LAUNCH_READY'
+          # Leave the actual app in background first so the system does not
+          # relaunch a top Activity merely because its process was terminated.
+          adb shell input keyevent KEYCODE_HOME
+          background=false
+          for attempt in $(seq 1 15); do
+            test "$(pid_state)" = "$oldpid"
+            activity_state=$(timeout 8 "$adb_bin" -s emulator-5554 shell dumpsys activity activities | tr -d '\r')
+            resumed=$(grep -E '(topResumedActivity|mResumedActivity)' <<< "$activity_state" || true)
+            if [[ -n "$resumed" && "$resumed" != *"$pkg/"* && "$resumed" == *"/"* ]]; then
+              background=true
+              break
+            fi
+            sleep 1
+          done
+          test "$background" = true
+          test "$(pid_state)" = "$oldpid"
+          echo 'PROCESS_VERSION_PREVIOUS_APP_BACKGROUNDED'
+          # Kill only the exact, still-running debug app process as its own UID.
+          # Recheck cmdline, pid and UID inside the run-as shell immediately before kill.
+          uid=$(timeout 8 "$adb_bin" -s emulator-5554 shell run-as "$pkg" id -u | tr -d '\r')
+          [[ "$uid" =~ ^[1-9][0-9]*$ ]]
+          epoch_seconds=$(timeout 8 "$adb_bin" -s emulator-5554 shell date +%s | tr -d '\r')
+          [[ "$epoch_seconds" =~ ^[1-9][0-9]{9}$ ]]
+          minimum_ms=$((10#$epoch_seconds * 1000))
+          kill_script='p="$1"; u="$2"; test "$(id -u)" = "$u" && test "$(pidof com.silentexec.android.debug)" = "$p" && test "$(tr -d "\000" < "/proc/$p/cmdline")" = "com.silentexec.android.debug" && set -- $(grep "^Uid:" "/proc/$p/status") && test "$1" = "Uid:" && test "$2" = "$u" && test "$3" = "$u" && test "$4" = "$u" && test "$5" = "$u" && kill -9 "$p"'
+          timeout 10 "$adb_bin" -s emulator-5554 shell "run-as $pkg sh -c '$kill_script' sh $oldpid $uid"
+          consecutive=0
+          for attempt in $(seq 1 20); do
+            current=$(pid_state)
+            if [[ "$current" == ABSENT ]]; then
+              consecutive=$((consecutive+1))
+              if (( consecutive >= 3 )); then break; fi
+            elif [[ "$current" == "$oldpid" && "$consecutive" == 0 ]]; then
+              :
+            else
+              echo 'Unexpected process restart; no instrumentation launched' >&2
+              exit 1
+            fi
+            sleep 1
+          done
+          test "$consecutive" = 3
+          test "$(pid_state)" = ABSENT
+          establish_offline
+          test "$(pid_state)" = ABSENT
+          echo 'PROCESS_VERSION_PREVIOUS_PID_TERMINATED_NO_RESTART'
+          report="$RUNNER_TEMP/process-version-actual-instrumentation.txt"
+          test_class=com.silentexec.android.ProcessVersionSummaryActualFixtureTest
+          test_method=actualPriorProcessVersionWasRecorded
+          timeout 120 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e previousPid "$oldpid" -e minimumExitTimestampMs "$minimum_ms" -e class "$test_class#$test_method" "$instrumentation" | tr -d '\r' | tee "$report"
+          grep -Fx 'OK (1 test)' "$report"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+          test "$(grep -Fxc "INSTRUMENTATION_STATUS: class=$test_class" "$report")" = 2
+          test "$(grep -Fxc "INSTRUMENTATION_STATUS: test=$test_method" "$report")" = 2
+          test "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 1' "$report")" = 1
+          test "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 0' "$report")" = 1
+          test "$(grep -Fxc 'INSTRUMENTATION_STATUS: process_version_fixture=real_previous_exit_summary_verified' "$report")" = 1
+          test "$(grep -c '^INSTRUMENTATION_STATUS: process_version_fixture=' "$report")" = 1
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:|INSTRUMENTATION_STATUS_CODE: -[1-9]|No tests found|OK \(0 tests\)' "$report"; then exit 1; fi
+          establish_offline
+          echo 'PROCESS_VERSION_ACTUAL_OS_RECORD_AND_REPORT_OK deliberate fixture termination only'
