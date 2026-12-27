@@ -348,6 +348,8 @@ class AgentOrchestrator(
             platform = Platform.ANDROID, confidence = 1.0)
         if (before.packageName.isBlank() ||
             SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = before.elements) != null) {
+            if (before.packageName.isBlank()) CrashDiagnosticStore.recordEvent("AGENT_ADMISSION",
+                AgentAdmissionDiagnostics.denied(AgentAdmissionDiagnostics.Denial.OBSERVATION_UNAVAILABLE))
             fail("Cannot verify a safe active window; no search was dispatched.",
                 "تعذّر التحقق من النافذة النشطة الآمنة؛ لم يُرسل البحث.")
             return
@@ -538,15 +540,22 @@ class AgentOrchestrator(
 
         val requireLiveScreen = direct == null && deterministicName == null &&
             settings.executionMode != ExecutionMode.DRY_RUN && screenControlAvailable != null
+        // A typed launch does not need a model planning tree, but real execution
+        // still requires the live service at every admission boundary.
+        val requireDirectConnection = direct != null &&
+            settings.executionMode == ExecutionMode.INTERACTIVE && screenControlAvailable != null
         fun screenAdmission(step: Int = 0, observation: ScreenObservation? = null): Boolean {
-            if (!requireLiveScreen) return true
+            if (!requireLiveScreen && !requireDirectConnection) return true
             if (isCancelled) {
                 onEvent(if (lanHandoffAdmitted) AgentTraceEvent.Failed(lanExecutionUncertainNotice(settings.language != "en"), step = step)
                     else AgentTraceEvent.Cancelled)
                 return false
             }
             val connected = runCatching { screenControlAvailable?.invoke() == true }.getOrDefault(false)
-            if (connected && (observation == null || observation.packageName.isNotBlank())) return true
+            if (connected && (!requireLiveScreen || observation == null || observation.packageName.isNotBlank())) return true
+            if (!isCancelled) CrashDiagnosticStore.recordEvent("AGENT_ADMISSION",
+                AgentAdmissionDiagnostics.denied(if (!connected) AgentAdmissionDiagnostics.Denial.SERVICE_DISCONNECTED
+                    else AgentAdmissionDiagnostics.Denial.OBSERVATION_UNAVAILABLE))
             val en = settings.language == "en"
             val reason = if (!connected) {
                 if (en) "Screen control is not connected. Enable SilentExec in Manage permissions."
@@ -690,7 +699,11 @@ class AgentOrchestrator(
             }
             if (!screenAdmission(step, beforeObs)) return
             if (direct != null && beforeObs.packageName.isBlank()) {
-                onEvent(AgentTraceEvent.Failed("Cannot verify current foreground; no direct launch dispatched.", step = step))
+                CrashDiagnosticStore.recordEvent("AGENT_ADMISSION",
+                    AgentAdmissionDiagnostics.denied(AgentAdmissionDiagnostics.Denial.OBSERVATION_UNAVAILABLE))
+                onEvent(AgentTraceEvent.Failed(if (settings.language == "en")
+                    "Cannot safely verify the active screen. Unlock the phone, leave any protected screen, and retry the app launch manually. No action was dispatched."
+                    else "تعذّر التحقق من الشاشة النشطة بأمان. افتح قفل الهاتف وغادر أي شاشة محمية ثم أعد محاولة فتح التطبيق يدوياً. لم يُنفّذ أي إجراء.", step = step))
                 return
             }
             val observeMs = System.currentTimeMillis() - obsStartMs

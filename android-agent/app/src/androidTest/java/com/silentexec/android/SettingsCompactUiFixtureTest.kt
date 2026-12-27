@@ -69,6 +69,7 @@ class SettingsCompactUiFixtureTest {
                             onSetExecutionEngine = {},
                             onSetThinkingMode = {},
                             onSetSafeMode = {},
+                            onSetFastRouterEnabled = { state.fastRouterEnabled = it },
                             contextWindowSize = 32768,
                             observedLocalContextSize = 4096,
                             onRefreshDiagnostics = { refreshed.incrementAndGet() },

@@ -84,6 +84,7 @@ fun SettingsScreen(
     onSetExecutionEngine: (String) -> Unit,
     onSetThinkingMode: (Boolean) -> Unit,
     onSetSafeMode: (Boolean) -> Unit,
+    onSetFastRouterEnabled: (Boolean) -> Unit,
     onSetStrictGbnfGrammar: (Boolean) -> Unit = {},
     contextWindowSize: Int = AppSettings.DEFAULT_CONTEXT_WINDOW_SIZE,
     observedLocalContextSize: Int? = null,
@@ -211,6 +212,30 @@ fun SettingsScreen(
                                 )
                             }
                             SettingsSwitch(checked = state.safeModeEnabled, onCheckedChange = onSetSafeMode, label = stringResource(R.string.agent_safe_mode_title))
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val fastPathLabel = stringResource(R.string.settings_fast_router)
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    fastPathLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    stringResource(R.string.settings_fast_router_description),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            SettingsSwitch(
+                                checked = state.fastRouterEnabled,
+                                onCheckedChange = onSetFastRouterEnabled,
+                                label = fastPathLabel,
+                                enabled = !state.isRunning
+                            )
                         }
                     }
                 }
@@ -826,10 +851,16 @@ private fun SettingsOutlinedButton(
 }
 
 @Composable
-private fun SettingsSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, label: String) {
+private fun SettingsSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    label: String,
+    enabled: Boolean = true
+) {
     Switch(
         checked = checked,
         onCheckedChange = onCheckedChange,
+        enabled = enabled,
         modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget).semantics { contentDescription = label }
     )
 }

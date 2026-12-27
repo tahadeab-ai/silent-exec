@@ -1,0 +1,60 @@
+package com.silentexec.android.exec
+
+import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.InferenceSource
+
+/**
+ * Redacted Agent admission metadata. Inputs are closed enums and booleans only.
+ * Never put a goal, model output, screen content, package, node/window ID,
+ * filename, exception, or localized error text into these events.
+ */
+internal object AgentAdmissionDiagnostics {
+    enum class Route {
+        GENERIC, EXACT_LAUNCH, DETERMINISTIC_SEARCH, ONE_SHOT_SEARCH, UNAVAILABLE
+    }
+
+    enum class Denial {
+        FAST_PATH_DISABLED, OFFLINE_REQUIRED, INTERACTIVE_REQUIRED, FRESH_TASK_REQUIRED,
+        SAVED_TASK_REVIEW_REQUIRED, SERVICE_DISCONNECTED, PREPARATION_FAILED,
+        PREPARATION_TIMED_OUT, OBSERVATION_UNAVAILABLE
+    }
+
+    enum class Observer {
+        GENERIC, STRICT_LAUNCH, STRICT_SEARCH
+    }
+
+    enum class Observation {
+        SERVICE_DISCONNECTED, ROOT_UNAVAILABLE, NON_APPLICATION_WINDOW, INACTIVE_WINDOW,
+        EMPTY_ROOT, SELF_WINDOW, SENSITIVE_OR_PASSWORD, TREE_LIMIT, WINDOW_CHANGED,
+        EMPTY_TREE, INDEXED_READY, FALLBACK_UNINDEXED, IDENTITY_READY, SEARCH_READY,
+        OBSERVATION_ERROR
+    }
+
+    data class Configuration(
+        val source: InferenceSource,
+        val mode: ExecutionMode,
+        val fastPath: Boolean,
+        val serviceConnected: Boolean
+    ) {
+        internal fun fields(): String =
+            "source=${source.name} mode=${mode.name} fast_path=$fastPath service_connected=$serviceConnected"
+    }
+
+    /** A current settings snapshot is not evidence of the historical request. */
+    fun current(configuration: Configuration): String =
+        "Current Agent configuration: ${configuration.fields()}"
+
+    /** Call once for the route actually selected, before any worker starts. */
+    fun route(configuration: Configuration, route: Route, resumed: Boolean): String =
+        "route=${route.name} resumed=$resumed ${configuration.fields()}"
+
+    /** Called only at the branch which has just refused admission. */
+    fun denied(reason: Denial): String = "denial=${reason.name}"
+
+    /**
+     * Called at an existing observer result, not by launching a second observation.
+     * Identity ready does not mean that a search or task completed.
+     */
+    fun observed(observer: Observer, result: Observation): String =
+        "observer=${observer.name} result=${result.name}"
+}

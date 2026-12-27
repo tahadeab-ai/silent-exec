@@ -91,7 +91,8 @@
     <string name="engine_offline">Offline (On-Device Llama)</string>
     <string name="engine_bridge">LAN Bridge (Remote PC)</string>
     <string name="engine_cloud">Cloud API (OpenAI/Gemini)</string>
-    <string name="settings_fast_router">Fast Rule Router (&lt;15ms)</string>
+    <string name="settings_fast_router">Fast Path</string>
+    <string name="settings_fast_router_description">Use supported local routes without model inference. Changing this setting does not send or resume a task.</string>
     <string name="settings_bridge_config_title">LAN Bridge Configuration</string>
     <string name="host_hint">PC IP (e.g. 192.168.1.100)</string>
     <string name="port_hint">Port (e.g. 8765)</string>
