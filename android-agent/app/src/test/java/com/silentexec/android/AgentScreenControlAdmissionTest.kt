@@ -134,19 +134,26 @@ class AgentScreenControlAdmissionTest {
 
     @Test fun exactModelFreeLaunchRetainsOwnForegroundGate() {
         var probes = 0
+        var observations = 0
         var calls = 0
         var dispatches = 0
         val events = mutableListOf<AgentTraceEvent>()
         AgentOrchestrator(settings = settings(),
             fastIntent = FastIntent.ANDROID_SETTINGS,
-            screenControlAvailable = { probes++; error("Explicit route retains own foreground proof") },
-            observer = ScreenObserver { ScreenObservation("", emptyList()) },
+            screenControlAvailable = { probes++; true },
+            observer = ScreenObserver { observations++; ScreenObservation("", emptyList()) },
             customDecider = { calls++; error("No model needed") },
             verifiedPerformer = { _, _ -> dispatches++; error("No launch without foreground proof") }
         ).run("Open Settings") { events.add(it) }
-        assertEquals(0, probes)
+        // A connected service is required for the interactive typed route,
+        // but connection alone is not a valid foreground observation.
+        assertTrue("Direct launch must probe live screen control", probes > 0)
+        assertEquals(1, observations)
         assertEquals(0, calls)
         assertEquals(0, dispatches)
-        assertTrue((events.last() as AgentTraceEvent.Failed).message.contains("foreground"))
+        val failure = events.last() as AgentTraceEvent.Failed
+        assertTrue(failure.message.contains("Cannot safely verify the active screen"))
+        assertTrue(failure.message.contains("No action was dispatched."))
+        assertTrue(events.none { it is AgentTraceEvent.Thinking || it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
     }
 }
