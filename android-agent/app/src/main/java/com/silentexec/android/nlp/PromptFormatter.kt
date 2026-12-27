@@ -38,6 +38,26 @@ sealed class PlanOrAction {
     data class Action(val actionCommand: ActionCommand) : PlanOrAction()
 }
 
+/** Structured, internally constructed local Agent request; serialize exactly once. */
+internal data class PreparedCompactAgentPrompt(
+    val systemPrompt: String,
+    val userQuery: String,
+    val jsonPrefill: Boolean
+) {
+    fun render(): String = PromptFormatter.buildChatMLPrompt(
+        systemPrompt = systemPrompt,
+        userQuery = userQuery,
+        enableThinking = false,
+        jsonPrefill = jsonPrefill
+    )
+
+    // Keep the exact screen-specific policy, goal and UI. Never embed malformed
+    // model output or an already serialized prompt in another role block.
+    fun repair(): PreparedCompactAgentPrompt = copy(
+        userQuery = "$userQuery\nPrevious output was invalid. Respond ONLY with one valid ActionCommand JSON."
+    )
+}
+
 /**
  * ChatML Prompt Formatter and Strict JSON Extractor for SilentExec Android.
  * Enforces zero-chatter token constraints in strict parity with `nlp-training/generate_dataset.py`
@@ -63,7 +83,7 @@ object PromptFormatter {
         "3. Emit {\"action\":\"done\",\"msg\":\"...\"} ONLY when the entire user goal is complete."
 
     /**
-     * Ultra-compact Agent system prompt (<= 340 chars) for fast on-device prefill (<10s on SD855).
+     * Compact Agent system policy; device prefill latency must be measured.
      */
     const val COMPACT_AGENT_SYSTEM_PROMPT: String =
         "Android UI agent. Return ONE flat JSON action for the latest UI, not a whole plan.\n" +
@@ -409,7 +429,22 @@ object PromptFormatter {
         jsonPrefill: Boolean = true,
         maxTotalChars: Int = 2400,
         clickableElementIds: Set<Int>? = null
-    ): String {
+    ): String = prepareCompactAgentPrompt(
+        userGoal, foregroundPkg, compactScreen, lastHistoryLine, recentHistory,
+        guardNote, jsonPrefill, maxTotalChars, clickableElementIds
+    ).render()
+
+    internal fun prepareCompactAgentPrompt(
+        userGoal: String,
+        foregroundPkg: String,
+        compactScreen: String,
+        lastHistoryLine: String? = null,
+        recentHistory: List<String> = emptyList(),
+        guardNote: String? = null,
+        jsonPrefill: Boolean = true,
+        maxTotalChars: Int = 2400,
+        clickableElementIds: Set<Int>? = null
+    ): PreparedCompactAgentPrompt {
         val historyLines = when {
             recentHistory.isNotEmpty() -> recentHistory.takeLast(3).map { it.trim().take(160) }.filter { it.isNotEmpty() }
             !lastHistoryLine.isNullOrBlank() -> listOf(lastHistoryLine.trim().take(160))
@@ -438,12 +473,7 @@ object PromptFormatter {
         val uiBudget = (maxTotalChars - overhead).coerceIn(120, 1400)
         val uiText = compactScreen.trim().ifBlank { "none" }.take(uiBudget)
         val userQuery = "$header\nUI: $uiText"
-        return buildChatMLPrompt(
-            systemPrompt = systemPrompt,
-            userQuery = userQuery,
-            enableThinking = false,
-            jsonPrefill = jsonPrefill
-        )
+        return PreparedCompactAgentPrompt(systemPrompt, userQuery, jsonPrefill)
     }
 
     /**
@@ -532,6 +562,16 @@ or
         if (rawOutput.isBlank()) return true
         val stripped = stripThinkBlocks(rawOutput)
         return stripped.cleanContent.isBlank()
+    }
+
+    /** Select from actual generated text, before any synthetic JSON prefill is restored. */
+    internal fun selectAgentNonThinkingRetryPrompt(
+        rawNativeOutput: String,
+        userQuery: String,
+        preparedRetryPrompt: String?
+    ): String? {
+        if (!needsNonThinkingRetry(rawNativeOutput)) return null
+        return preparedRetryPrompt ?: buildNonThinkingPrompt(userQuery, jsonPrefill = true)
     }
 
     /**

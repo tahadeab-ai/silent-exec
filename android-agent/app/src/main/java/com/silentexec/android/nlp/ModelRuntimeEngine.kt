@@ -192,6 +192,20 @@ class LlamaCppRuntime(
         ).map { com.silentexec.android.core.ActionJson.toJson(it) }
     }
 
+    // The orchestrator already has structured system and user content.
+    // Do not route it through the plain-text userPrompt API above.
+    internal fun generatePreparedActionJsonCancellable(
+        prepared: PreparedCompactAgentPrompt,
+        grammarText: String,
+        maxTokens: Int,
+        isCancelled: () -> Boolean
+    ): Result<String> = llamaEngine.inferPreparedAgentActionCommandCancellable(
+        prepared = prepared,
+        grammarText = grammarText,
+        maxTokens = maxTokens,
+        isCancelled = isCancelled
+    ).map { com.silentexec.android.core.ActionJson.toJson(it) }
+
     override fun cancel() {
         llamaEngine.cancel()
     }
