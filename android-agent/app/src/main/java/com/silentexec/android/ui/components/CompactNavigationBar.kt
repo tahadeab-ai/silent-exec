@@ -30,6 +30,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -42,6 +46,7 @@ import com.silentexec.android.ui.theme.DesignTokens
  * Each tab is one labelled, selectable target; its height can grow when
  * the text scale increases. The system bar remains outside the 56dp target.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun CompactNavigationBar(
     activeTab: AgentTab,
@@ -57,7 +62,10 @@ fun CompactNavigationBar(
         Column(Modifier.fillMaxWidth()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
             Row(
-                Modifier.fillMaxWidth().navigationBarsPadding().selectableGroup(),
+                Modifier.fillMaxWidth().navigationBarsPadding().selectableGroup()
+                    // Keep automation IDs independent of localized labels without
+                    // introducing another spoken accessibility description.
+                    .semantics { testTagsAsResourceId = true },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 destinations.forEach { (tab, icon, label) ->
@@ -67,7 +75,7 @@ fun CompactNavigationBar(
                         label = label,
                         selected = selected,
                         onClick = { onSelect(tab) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).testTag("silentexec_nav_${tab.name.lowercase()}")
                     )
                 }
             }

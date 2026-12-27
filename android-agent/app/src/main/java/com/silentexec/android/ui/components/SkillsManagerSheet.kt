@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -47,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,16 +68,26 @@ fun SkillsManagerSheet(
     onDismiss: () -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
+    // A management sheet contains real scrollable actions, not a preview. Avoid
+    // an initial half-height anchor clipping the list below the display.
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val stackSkillActions = LocalDensity.current.fontScale >= 1.5f
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         // Header and list share the same scroll container so neither disappears at large font sizes.
         LazyColumn(
             modifier = Modifier.fillMaxWidth().heightIn(max = 640.dp),
-            contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = 8.dp),
+            contentPadding = PaddingValues(
+                start = DesignTokens.ScreenHorizontalPadding,
+                top = 8.dp,
+                end = DesignTokens.ScreenHorizontalPadding,
+                bottom = 16.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
@@ -138,13 +150,23 @@ fun SkillsManagerSheet(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f)
                         )
-                        Switch(
-                            checked = skill.enabled,
-                            onCheckedChange = { onToggleSkill(skill.id, it) },
-                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget).semantics {
-                                contentDescription = if (isArabic) "تفعيل $name" else "Enable $name"
+                        if (!stackSkillActions) {
+                            SkillToggle(skill, name, isArabic, onToggleSkill)
+                        }
+                    }
+                    // With large system fonts, reserve the full line for the name
+                    // and put controls above long metadata/descriptions.
+                    if (stackSkillActions) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SkillToggle(skill, name, isArabic, onToggleSkill)
+                            if (!skill.isBuiltIn) {
+                                DeleteSkillButton(skill, name, isArabic, onDeleteCustomSkill)
                             }
-                        )
+                        }
                     }
                     Text(
                         text = skill.toolName,
@@ -156,18 +178,11 @@ fun SkillsManagerSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (!skill.isBuiltIn) {
-                        IconButton(
-                            onClick = { onDeleteCustomSkill(skill.id) },
-                            modifier = Modifier.align(Alignment.End).size(DesignTokens.MinimumTouchTarget)
-                        ) {
-                            Icon(
-                                Icons.Default.DeleteOutline,
-                                contentDescription = if (isArabic) "حذف $name" else "Delete $name",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(DesignTokens.HeaderIconSize)
-                            )
-                        }
+                    if (!stackSkillActions && !skill.isBuiltIn) {
+                        DeleteSkillButton(
+                            skill, name, isArabic, onDeleteCustomSkill,
+                            modifier = Modifier.align(Alignment.End)
+                        )
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
@@ -239,6 +254,43 @@ fun SkillsManagerSheet(
                     Text(if (isArabic) "إلغاء" else "Cancel")
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun SkillToggle(
+    skill: SkillManifest,
+    name: String,
+    isArabic: Boolean,
+    onToggleSkill: (String, Boolean) -> Unit
+) {
+    Switch(
+        checked = skill.enabled,
+        onCheckedChange = { onToggleSkill(skill.id, it) },
+        modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget).semantics {
+            contentDescription = if (isArabic) "تفعيل $name" else "Enable $name"
+        }
+    )
+}
+
+@Composable
+private fun DeleteSkillButton(
+    skill: SkillManifest,
+    name: String,
+    isArabic: Boolean,
+    onDeleteCustomSkill: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    IconButton(
+        onClick = { onDeleteCustomSkill(skill.id) },
+        modifier = modifier.size(DesignTokens.MinimumTouchTarget)
+    ) {
+        Icon(
+            Icons.Default.DeleteOutline,
+            contentDescription = if (isArabic) "حذف $name" else "Delete $name",
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(DesignTokens.HeaderIconSize)
         )
     }
 }
