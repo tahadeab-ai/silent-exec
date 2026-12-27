@@ -18,13 +18,19 @@ class AgentScreenControlAdmissionTest {
 
     @Test fun missingServiceBeforeObservationOrModel() {
         for (language in listOf("en", "ar")) {
+            var observations = 0
+            var calls = 0
+            var dispatches = 0
             val events = mutableListOf<AgentTraceEvent>()
             AgentOrchestrator(settings = settings(language),
                 screenControlAvailable = { false },
-                observer = ScreenObserver { error("Must not observe") },
-                customDecider = { error("Must not infer") },
-                verifiedPerformer = { _, _ -> error("Must not dispatch") }
+                observer = ScreenObserver { observations++; error("Must not observe") },
+                customDecider = { calls++; error("Must not infer") },
+                verifiedPerformer = { _, _ -> dispatches++; error("Must not dispatch") }
             ).run("Inspect visible fixture") { events.add(it) }
+            assertEquals(0, observations)
+            assertEquals(0, calls)
+            assertEquals(0, dispatches)
             val failure = events.last() as AgentTraceEvent.Failed
             assertTrue(failure.message.contains(if (language == "en") "Manage permissions" else "إدارة الأذونات"))
             assertTrue(events.none { it is AgentTraceEvent.Thinking || it is AgentTraceEvent.Acted })
@@ -32,13 +38,19 @@ class AgentScreenControlAdmissionTest {
     }
 
     @Test fun connectedButBlankForegroundStopsBeforeInference() {
+        var observations = 0
+        var calls = 0
+        var dispatches = 0
         val events = mutableListOf<AgentTraceEvent>()
         AgentOrchestrator(settings = settings(),
             screenControlAvailable = { true },
-            observer = ScreenObserver { ScreenObservation("", emptyList()) },
-            customDecider = { error("Must not infer from unknown foreground") },
-            verifiedPerformer = { _, _ -> error("Must not dispatch") }
+            observer = ScreenObserver { observations++; ScreenObservation("", emptyList()) },
+            customDecider = { calls++; error("Must not infer from unknown foreground") },
+            verifiedPerformer = { _, _ -> dispatches++; error("Must not dispatch") }
         ).run("Inspect visible fixture") { events.add(it) }
+        assertEquals(1, observations)
+        assertEquals(0, calls)
+        assertEquals(0, dispatches)
         assertTrue((events.last() as AgentTraceEvent.Failed).message.contains("No screen observation is available"))
         assertTrue(events.none { it is AgentTraceEvent.Thinking || it is AgentTraceEvent.Acted })
     }
@@ -46,31 +58,37 @@ class AgentScreenControlAdmissionTest {
     @Test fun lossWhileDecodingDoesNotRepairOrDispatch() {
         var connected = true
         var calls = 0
+        var dispatches = 0
         val events = mutableListOf<AgentTraceEvent>()
         AgentOrchestrator(settings = settings(),
             screenControlAvailable = { connected },
             observer = ScreenObserver { fixture() },
             customDecider = { calls++; connected = false; "malformed-json" },
-            verifiedPerformer = { _, _ -> error("Must not dispatch after loss") }
+            verifiedPerformer = { _, _ -> dispatches++; error("Must not dispatch after loss") }
         ).run("Inspect visible fixture") { events.add(it) }
         assertEquals(1, calls)
-        assertTrue(events.last() is AgentTraceEvent.Failed)
+        assertEquals(0, dispatches)
+        assertTrue((events.last() as AgentTraceEvent.Failed).message.contains("Screen control is not connected"))
         assertTrue(events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
     }
 
     @Test fun blankAtIndexedDispatchFenceRejectsWithoutActing() {
         var observations = 0
+        var calls = 0
+        var dispatches = 0
         val events = mutableListOf<AgentTraceEvent>()
         AgentOrchestrator(settings = settings(),
             screenControlAvailable = { true },
             observer = ScreenObserver {
                 if (++observations == 1) fixture() else ScreenObservation("", emptyList())
             },
-            customDecider = { """{"action":"ui_click","target":"#19"}""" },
-            verifiedPerformer = { _, _ -> error("Must not dispatch against blank window") }
+            customDecider = { calls++; """{"action":"ui_click","target":"#19"}""" },
+            verifiedPerformer = { _, _ -> dispatches++; error("Must not dispatch against blank window") }
         ).run("Inspect visible fixture") { events.add(it) }
-        assertTrue(observations >= 2)
-        assertTrue(events.last() is AgentTraceEvent.Failed)
+        assertEquals(2, observations)
+        assertEquals(1, calls)
+        assertEquals(0, dispatches)
+        assertTrue((events.last() as AgentTraceEvent.Failed).message.contains("No screen observation is available"))
         assertTrue(events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
     }
 
@@ -92,30 +110,43 @@ class AgentScreenControlAdmissionTest {
         ).run("Inspect visible fixture") { events.add(it) }
         assertEquals(1, calls)
         assertEquals(1, dispatch)
-        assertTrue(events.last() is AgentTraceEvent.Failed)
+        assertTrue((events.last() as AgentTraceEvent.Failed).message.contains("Screen control is not connected"))
+        assertEquals(1, events.count { it is AgentTraceEvent.Acted })
         assertTrue(events.none { it is AgentTraceEvent.Finished })
     }
 
     @Test fun dryRunDoesNotRequireLiveService() {
+        var probes = 0
+        var calls = 0
+        var dispatches = 0
         val events = mutableListOf<AgentTraceEvent>()
         AgentOrchestrator(settings = settings(mode = ExecutionMode.DRY_RUN),
-            screenControlAvailable = { error("Simulation must not query service") },
+            screenControlAvailable = { probes++; error("Simulation must not query service") },
             observer = ScreenObserver { fixture() },
-            customDecider = { """{"action":"done","target":"Fixture result"}""" },
-            verifiedPerformer = { _, _ -> error("No external action") }
+            customDecider = { calls++; """{"action":"done","target":"Fixture result"}""" },
+            verifiedPerformer = { _, _ -> dispatches++; error("No external action") }
         ).run("Inspect synthetic fixture") { events.add(it) }
+        assertEquals(0, probes)
+        assertEquals(1, calls)
+        assertEquals(0, dispatches)
         assertTrue(events.last() is AgentTraceEvent.Finished)
     }
 
     @Test fun exactModelFreeLaunchRetainsOwnForegroundGate() {
+        var probes = 0
+        var calls = 0
+        var dispatches = 0
         val events = mutableListOf<AgentTraceEvent>()
         AgentOrchestrator(settings = settings(),
             fastIntent = FastIntent.ANDROID_SETTINGS,
-            screenControlAvailable = { error("Explicit route retains own foreground proof") },
+            screenControlAvailable = { probes++; error("Explicit route retains own foreground proof") },
             observer = ScreenObserver { ScreenObservation("", emptyList()) },
-            customDecider = { error("No model needed") },
-            verifiedPerformer = { _, _ -> error("No launch without foreground proof") }
+            customDecider = { calls++; error("No model needed") },
+            verifiedPerformer = { _, _ -> dispatches++; error("No launch without foreground proof") }
         ).run("Open Settings") { events.add(it) }
+        assertEquals(0, probes)
+        assertEquals(0, calls)
+        assertEquals(0, dispatches)
         assertTrue((events.last() as AgentTraceEvent.Failed).message.contains("foreground"))
     }
 }

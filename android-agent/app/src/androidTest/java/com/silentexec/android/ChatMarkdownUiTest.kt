@@ -614,11 +614,13 @@ class ChatMarkdownUiTest {
                     com.silentexec.android.exec.SilentExecAccessibilityService.get() == null)
                 assertEquals(com.silentexec.android.core.ExecutionMode.INTERACTIVE, settings.executionMode)
                 assertTrue(!vm.agentModelWork.hasOutstandingWork())
-                vm.uiState.composerText = draft
+                vm.chatState.composerText = draft
                 // A stale UI capability cache must not bypass the live service check.
                 // No accessibility service is enabled or replaced by this fixture.
                 vm.uiState.accessibilityEnabled = true
             }
+            assertTrue("Draft must be editable in the visible Chat composer before Resume",
+                awaitText(inst, context.packageName, draft, waitForIdle = false, exactLabel = true).isEditable)
             val permissionNotice = "Screen control is not connected. Enable SilentExec in Manage permissions, then retry manually. Chat and simulation do not need this permission."
             val interactiveResume = awaitTextButton(inst, context.packageName, "Resume")
             val toast = inst.uiAutomation.executeAndWaitForEvent(
@@ -644,7 +646,7 @@ class ChatMarkdownUiTest {
                 assertTrue("Permission rejection must not begin model preparation", !vm.agentModelWork.hasOutstandingWork())
                 assertEquals(originalTrace, vm.uiState.traceItems.toList())
                 assertEquals(originalPhase, vm.uiState.currentPhase)
-                assertEquals(draft, vm.uiState.composerText)
+                assertEquals(draft, vm.chatState.composerText)
                 assertEquals(saved, vm.uiState.resumableTask)
                 assertEquals(saved, TaskStateStore.load(context))
                 assertTrue(com.silentexec.android.exec.SilentExecAccessibilityService.get() == null)
@@ -655,6 +657,8 @@ class ChatMarkdownUiTest {
                 assertEquals(com.silentexec.android.core.ExecutionMode.DRY_RUN, settings.executionMode)
                 assertEquals(com.silentexec.android.core.ExecutionMode.DRY_RUN, vm.uiState.executionMode)
             }
+            assertTrue("Permission rejection must retain the visible editable Chat draft",
+                awaitText(inst, context.packageName, draft, waitForIdle = false, exactLabel = true).isEditable)
             inst.waitForIdleSync()
             tap(inst, awaitTextButton(inst, context.packageName, "Resume"), sync = true)
             val deadline = SystemClock.uptimeMillis() + 10_000

@@ -68,8 +68,7 @@ data class CompressedUiElement(
     val isCheckable: Boolean,
     val canScrollForward: Boolean,
     val canScrollBackward: Boolean,
-    val resourceId: String = "",
-    internal val hasStructuralSearchCue: Boolean = false
+    val resourceId: String = ""
 ) {
     fun formatLine(): String {
         val flags = buildList {
@@ -105,15 +104,7 @@ data class CompressedUiElement(
             .ifBlank {
                 resourceId.substringAfterLast('/').take(16).ifBlank { "item" }
             }
-        // A long text label can hide a real Search description/resource in the
-        // 32-char prompt budget. Keep a fixed semantic cue, not a guessed target.
-        val promptLabel = if ((isClickable || isEditable) &&
-            hasStructuralSearchCue &&
-            !TreeCompressor.isStructuralSearch(cleanLabel, "")
-        ) {
-            "Search: $cleanLabel".take(32)
-        } else cleanLabel
-        return "$index:$promptLabel($role)"
+        return "$index:$cleanLabel($role)"
     }
 }
 
@@ -165,7 +156,6 @@ object TreeCompressor {
         // Fold non-clickable child TextView labels into their nearest clickable/actionable parent container
         val foldedLabels = HashMap<Int, LinkedHashSet<String>>()
         val consumedChildIds = HashSet<Int>()
-        val foldedSearchEvidence = HashSet<Int>()
 
         for (node in visibleNodes) {
             val label = bestLabel(node)
@@ -176,9 +166,6 @@ object TreeCompressor {
                     val ancestor = nodeById[ancestorId] ?: break
                     if (ancestor.isVisible && (ancestor.isClickable || ancestor.isEditable || ancestor.isCheckable)) {
                         foldedLabels.getOrPut(ancestor.id) { LinkedHashSet() }.add(label)
-                        if (isStructuralSearch(node.text, "") || isStructuralSearch(node.contentDescription, "")) {
-                            foldedSearchEvidence.add(ancestor.id)
-                        }
                         consumedChildIds.add(node.id)
                         break
                     }
@@ -207,12 +194,7 @@ object TreeCompressor {
             val dedupKey = "${combinedLabel.lowercase(Locale.ROOT)}|${node.centerX / 12}|${node.centerY / 12}|${node.isClickable}|${node.isEditable}"
             if (!dedupKeys.add(dedupKey)) continue
 
-            // Keep raw evidence separate from combined labels: a literal result
-            // title ending in "(Search)" is not an accessibility description.
-            val searchCue = (node.isClickable || node.isEditable) &&
-                (isStructuralSearch(node.text, node.resourceId) ||
-                    isStructuralSearch(node.contentDescription, "") || node.id in foldedSearchEvidence)
-            val score = scoreNode(node, combinedLabel, keywordsLower, viewportHeight, searchCue)
+            val score = scoreNode(node, combinedLabel, keywordsLower, viewportHeight)
             scoredCandidates.add(
                 score to CompressedUiElement(
                     index = 0,
@@ -226,8 +208,7 @@ object TreeCompressor {
                     isCheckable = node.isCheckable,
                     canScrollForward = node.canScrollForward,
                     canScrollBackward = node.canScrollBackward,
-                    resourceId = node.resourceId,
-                    hasStructuralSearchCue = searchCue
+                    resourceId = node.resourceId
                 )
             )
         }
@@ -294,32 +275,11 @@ object TreeCompressor {
         }
     }
 
-    // Exact generic control names, not substring matches against result titles.
-    // The cue is for planning only; dispatch still uses the original node identity.
-    private val searchLabels = setOf(
-        "search", "search button", "search icon", "search box", "search field", "search input",
-        "بحث", "البحث", "ابحث", "زر البحث", "أيقونة البحث", "مربع البحث", "حقل البحث"
-    )
-    private val searchResourceNames = setOf(
-        "search", "search_button", "search_icon", "search_view", "search_bar",
-        "search_box", "search_field", "search_input", "search_edit_text", "search_src_text"
-    )
-    private val camelBoundary = Regex("([a-z0-9])([A-Z])")
-
-    internal fun isStructuralSearch(label: String, resourceId: String): Boolean {
-        val normalizedResource = camelBoundary.replace(resourceId.substringAfterLast('/')) {
-            "${it.groupValues[1]}_${it.groupValues[2]}"
-        }.lowercase(Locale.ROOT)
-        if (normalizedResource in searchResourceNames) return true
-        return label.trim().lowercase(Locale.ROOT) in searchLabels
-    }
-
     private fun scoreNode(
         node: UiNodeSnapshot,
         label: String,
         keywordsLower: List<String>,
-        viewportHeight: Int,
-        searchCue: Boolean
+        viewportHeight: Int
     ): Int {
         var score = 0
         if (node.isEditable || node.shortClass.contains("EditText", ignoreCase = true)) {
@@ -331,8 +291,9 @@ object TreeCompressor {
         if (label.isNotBlank()) score += 25
 
         val lowerLabel = label.lowercase(Locale.ROOT)
-        if (searchCue) {
-            score += 160
+        val lowerRes = node.resourceId.lowercase(Locale.ROOT)
+        if (lowerLabel.contains("search") || lowerLabel.contains("بحث") || lowerRes.contains("search")) {
+            score += 70
         }
         for (kw in keywordsLower) {
             if (lowerLabel.contains(kw)) {
