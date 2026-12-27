@@ -75,6 +75,8 @@ import com.silentexec.android.core.TokenBatcher
 import com.silentexec.android.ui.components.CompactAgentStopBar
 import com.silentexec.android.ui.components.CompactNavigationBar
 import com.silentexec.android.ui.components.EngineSwitcherSheet
+import com.silentexec.android.ui.components.ForegroundAgentApprovalDialog
+import com.silentexec.android.ui.components.ForegroundAgentDecision
 import com.silentexec.android.ui.components.PermissionsHubSheet
 import com.silentexec.android.ui.components.SkillsManagerSheet
 import com.silentexec.android.ui.components.VoiceModeOverlay
@@ -168,6 +170,7 @@ class MainActivity : AppCompatActivity() {
     private val liteRtLmRuntime: LiteRtLmRuntime get() = sessionVm.liteRtLmRuntime
     private val mainHandler = Handler(Looper.getMainLooper())
     private var ownedActivityInitialized = false
+    private var foregroundAgentApprovalVisible by mutableStateOf(false)
 
     // Callbacks queued before a final retirement cannot mutate the replacement
     // session or call native getters. Configuration recreation keeps the VM.
@@ -440,6 +443,8 @@ class MainActivity : AppCompatActivity() {
                 SilentExecApp(
                     state = uiState,
                     chatState = chatState,
+                    showForegroundAgentApproval = foregroundAgentApprovalVisible,
+                    onForegroundAgentDecision = ::resolveForegroundAgentDecision,
                     drawerFilterState = sessionVm.drawerFilterState,
                     onUpdateDrawerSessions = sessionVm::updateDrawerSessions,
                     onOpenAccessibility = { openAccessibilitySettings() },
@@ -683,6 +688,19 @@ class MainActivity : AppCompatActivity() {
         uiState.developerDebugOverlay = settings.developerDebugOverlay
         overlayController.setAppForeground(true)
         FloatingBubbleService.setAppForeground(true)
+        foregroundAgentApprovalVisible = true
+    }
+
+    private fun resolveForegroundAgentDecision(prompt: TakeOverPromptState, decision: ForegroundAgentDecision) {
+        // A stale UI click or a backgrounded Activity must never resolve a later run.
+        if (!foregroundAgentApprovalVisible || !ownedActivityInitialized || isDestroyed || isFinishing ||
+            activeInstance !== this || !sessionVm.hasRuntimeAdmission() || activeEngine == null ||
+            !uiState.isRunning || uiState.activeTakeOverPrompt !== prompt) return
+        when (decision) {
+            ForegroundAgentDecision.APPROVE -> prompt.onApprove()
+            ForegroundAgentDecision.TAKE_OVER -> prompt.onTakeOver()
+            ForegroundAgentDecision.CANCEL -> prompt.onCancel()
+        }
     }
 
     private fun refreshPermissionStates() {
@@ -706,6 +724,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        // Remove only the foreground presentation; leaving the app does not decide the pending action.
+        foregroundAgentApprovalVisible = false
         incomingReviewForeground = false
         incomingReviewDialog?.dismiss()
         super.onPause()
@@ -2875,6 +2895,8 @@ class MainActivity : AppCompatActivity() {
 private fun SilentExecApp(
     state: AgentUiState,
     chatState: ChatUiState,
+    showForegroundAgentApproval: Boolean,
+    onForegroundAgentDecision: (TakeOverPromptState, ForegroundAgentDecision) -> Unit,
     drawerFilterState: kotlinx.coroutines.flow.StateFlow<DrawerFilterState>,
     onUpdateDrawerSessions: (List<ChatSession>, String) -> Unit,
     onOpenAccessibility: () -> Unit,
@@ -2946,6 +2968,7 @@ private fun SilentExecApp(
     onReadAloud: (String) -> Unit = {}
 ) {
     val ar = state.isArabic
+    val foregroundPrompt = state.activeTakeOverPrompt.takeIf { showForegroundAgentApproval && state.isRunning }
     var showSkillsSheet by remember { mutableStateOf(false) }
     var skillsList by remember { mutableStateOf(SkillRegistry.listSkills()) }
     // Navigation is restored once in the session VM from the Activity Bundle.
@@ -3065,7 +3088,7 @@ private fun SilentExecApp(
             )
         }
 
-        if (state.showEngineSwitcherSheet) {
+        if (foregroundPrompt == null && state.showEngineSwitcherSheet) {
             EngineSwitcherSheet(
                 state = state,
                 onSelectLocal = onSelectLocalEngine,
@@ -3075,7 +3098,7 @@ private fun SilentExecApp(
             )
         }
 
-        if (state.showPermissionsHub) {
+        if (foregroundPrompt == null && state.showPermissionsHub) {
             PermissionsHubSheet(
                 state = state,
                 onDismiss = { state.showPermissionsHub = false },
@@ -3088,7 +3111,7 @@ private fun SilentExecApp(
             )
         }
 
-        if (showSkillsSheet) {
+        if (foregroundPrompt == null && showSkillsSheet) {
             SkillsManagerSheet(
                 isArabic = state.isArabic,
                 skills = skillsList,
@@ -3112,7 +3135,17 @@ private fun SilentExecApp(
         VoiceModeOverlay(
             voiceController = voiceController,
             isArabic = ar,
+            allowSettingsSheet = foregroundPrompt == null,
             onClose = { voiceController.state.isOverlayOpen = false }
+        )
+    }
+    // The shared Chat/Agent shell owns exactly one foreground approval presentation.
+    // External overlay callbacks remain unchanged; no callback is invoked on disposal.
+    foregroundPrompt?.let { prompt ->
+        ForegroundAgentApprovalDialog(
+            prompt = prompt,
+            isArabic = ar,
+            onDecision = { decision -> onForegroundAgentDecision(prompt, decision) }
         )
     }
     }
