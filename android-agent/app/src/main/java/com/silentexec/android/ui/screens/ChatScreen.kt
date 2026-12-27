@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -75,8 +74,6 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -109,6 +106,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
@@ -147,17 +145,15 @@ import com.silentexec.android.ui.components.ChatParametersSheet
 import com.silentexec.android.ui.components.ContextUsageBar
 import com.silentexec.android.ui.components.LiveAgentMissionCard
 import com.silentexec.android.ui.components.ProChatMessageItem
-import com.silentexec.android.ui.components.springPressScale
 import com.silentexec.android.ui.theme.DesignTokens
-import com.silentexec.android.ui.theme.SilentExecColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 
-private val ChatActionSize = 48.dp
-private val ChatActionIconSize = 20.dp
+private val ChatActionSize = DesignTokens.MinimumTouchTarget
+private val ChatActionIconSize = DesignTokens.IconSize
 
 internal fun submitAgentComposerDraft(state: ChatUiState, submit: (String) -> Boolean) {
     if (state.requiresComposerModeReview) return
@@ -171,10 +167,10 @@ internal fun submitAgentComposerDraft(state: ChatUiState, submit: (String) -> Bo
 @Composable
 private fun HistoryRecoveryActions(ar: Boolean, onRetry: () -> Unit, onPreserve: () -> Unit) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        TextButton(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
+        TextButton(onClick = onRetry, modifier = Modifier.fillMaxWidth().heightIn(min = ChatActionSize)) {
             Text(if (ar) "إعادة محاولة تحميل السجل" else "Retry history load")
         }
-        TextButton(onClick = onPreserve, modifier = Modifier.fillMaxWidth()) {
+        TextButton(onClick = onPreserve, modifier = Modifier.fillMaxWidth().heightIn(min = ChatActionSize)) {
             Text(if (ar) "حفظ السجل وبدء جديد" else "Start fresh, preserve history")
         }
     }
@@ -187,7 +183,8 @@ private fun HistorySaveNotice(ar: Boolean, chatState: ChatUiState, onRetry: () -
         color = if (chatState.historySaveFailure != null) MaterialTheme.colorScheme.error
         else MaterialTheme.colorScheme.onSurfaceVariant)
     if (chatState.historySaveFailure != null && !chatState.historySavePending) {
-        TextButton(onClick = onRetry, enabled = chatState.canRetryHistorySave) {
+        TextButton(onClick = onRetry, enabled = chatState.canRetryHistorySave,
+            modifier = Modifier.heightIn(min = ChatActionSize)) {
             Text(if (ar) "إعادة محاولة الحفظ" else "Retry history save")
         }
     }
@@ -263,8 +260,8 @@ fun ChatScreen(
     // On short windows the keyboard leaves too little room for the toolbar and
     // composer together. Keep the full touch targets and restore the toolbar
     // as soon as the keyboard is dismissed. The activity-level Stop stays available.
-    val compactIme = LocalConfiguration.current.screenHeightDp in 1..400 &&
-        WindowInsets.ime.getBottom(density) > 0
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val compactIme = LocalConfiguration.current.screenHeightDp in 1..400 && imeVisible
     val scrollLatch = remember { SmartScrollLatch() }
     var autoScrollEngaged by remember { mutableStateOf(true) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
@@ -335,8 +332,8 @@ fun ChatScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(horizontal = DesignTokens.SpacingMd, vertical = DesignTokens.SpacingMd),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -346,7 +343,8 @@ fun ChatScreen(
                         Text(
                             text = if (ar) "سجل المحادثات" else "Chat History",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
                         )
                         if (chatState.canClearHistory && (chatState.sessions.isNotEmpty() || chatState.historyClearFailed)) {
                             IconButton(
@@ -360,7 +358,7 @@ fun ChatScreen(
                                     imageVector = Icons.Default.DeleteSweep,
                                     contentDescription = if (ar) "مسح الكل" else "Clear all",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(ChatActionIconSize)
                                 )
                             }
                         }
@@ -372,10 +370,10 @@ fun ChatScreen(
                             onNewChat()
                         },
                         enabled = chatState.historyLoaded,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = DesignTokens.PrimaryButtonShape,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = ChatActionSize)
                     ) {
-                        Icon(Icons.Default.AddComment, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.AddComment, contentDescription = null, modifier = Modifier.size(ChatActionIconSize))
                         Spacer(Modifier.width(8.dp))
                         Text(if (ar) "+ محادثة جديدة" else "+ New Chat", fontWeight = FontWeight.SemiBold)
                     }
@@ -394,10 +392,10 @@ fun ChatScreen(
                             )
                         },
                         leadingIcon = {
-                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(ChatActionIconSize))
                         },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = DesignTokens.CardShape,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
                             unfocusedBorderColor = MaterialTheme.colorScheme.outline
@@ -473,7 +471,7 @@ fun ChatScreen(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                .padding(start = DesignTokens.SpacingSm, end = DesignTokens.SpacingXs, vertical = DesignTokens.SpacingXs),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
@@ -499,7 +497,7 @@ fun ChatScreen(
                                                     imageVector = Icons.Default.DeleteOutline,
                                                     contentDescription = if (ar) "حذف المحادثة: ${session.title}" else "Delete conversation: ${session.title}",
                                                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                                    modifier = Modifier.size(16.dp)
+                                                    modifier = Modifier.size(ChatActionIconSize)
                                                 )
                                             }
                                         }
@@ -526,8 +524,8 @@ fun ChatScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            .padding(horizontal = DesignTokens.SpacingXs, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
@@ -544,12 +542,12 @@ fun ChatScreen(
 
                         Surface(
                             onClick = onOpenEngineSwitcher,
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                            shape = DesignTokens.InnerControlShape,
+                            color = Color.Transparent,
                             modifier = Modifier.weight(1f).heightIn(min = ChatActionSize)
                         ) {
                             Row(
-                                modifier = Modifier.heightIn(min = ChatActionSize).padding(horizontal = 10.dp),
+                                modifier = Modifier.heightIn(min = ChatActionSize).padding(horizontal = DesignTokens.SpacingXs),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -557,7 +555,7 @@ fun ChatScreen(
                                     text = agentState.activeProviderLabel.ifBlank {
                                         if (ar) "اختر نموذجًا" else "Choose model"
                                     },
-                                    style = MaterialTheme.typography.labelMedium.copy(textDirection = TextDirection.Content),
+                                    style = MaterialTheme.typography.labelLarge.copy(textDirection = TextDirection.Content),
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -567,7 +565,7 @@ fun ChatScreen(
                                     imageVector = Icons.Default.ExpandMore,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(ChatActionIconSize)
                                 )
                             }
                         }
@@ -653,7 +651,7 @@ fun ChatScreen(
         val unreadable = agentState.unreadableCheckpoint
         if (checkpointCleanupRetryId != null && !agentState.isRunning) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = DesignTokens.CardShape,
                 color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
@@ -671,7 +669,8 @@ fun ChatScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
-                    OutlinedButton(onClick = { onRetryCheckpointCleanup(checkpointCleanupRetryId) }) {
+                    OutlinedButton(onClick = { onRetryCheckpointCleanup(checkpointCleanupRetryId) },
+                        modifier = Modifier.heightIn(min = ChatActionSize)) {
                         Text(if (ar) "إعادة محاولة الحذف" else "Retry cleanup")
                     }
                 }
@@ -681,7 +680,7 @@ fun ChatScreen(
         } else if (resumable != null && !agentState.isRunning) {
             val oneShot = YouTubeSearchHarness.isNonReplayableCheckpoint(resumable.goal, resumable.modelFree)
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = DesignTokens.CardShape,
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                 modifier = Modifier
@@ -699,34 +698,38 @@ fun ChatScreen(
                             modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp)
                         )
                     }
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = DesignTokens.SpacingMd,
+                            vertical = DesignTokens.SpacingXs),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (oneShot) {
-                                    if (ar) "راجع مهمة البحث السابقة" else "Review interrupted search"
-                                } else if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = resumable.goal,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Text(
+                            text = if (oneShot) {
+                                if (ar) "راجع مهمة البحث السابقة" else "Review interrupted search"
+                            } else if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = resumable.goal,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            InterruptedTaskControls(
+                                isArabic = ar,
+                                onResume = { onResumeInterruptedTask(resumable) },
+                                onDismiss = { onDismissResumableTask(resumable) },
+                                reviewOnly = oneShot
                             )
                         }
-                        InterruptedTaskControls(
-                            isArabic = ar,
-                            onResume = { onResumeInterruptedTask(resumable) },
-                            onDismiss = { onDismissResumableTask(resumable) },
-                            reviewOnly = oneShot
-                        )
                     }
                 }
             }
@@ -784,7 +787,7 @@ fun ChatScreen(
             }
         }
 
-        // Message Stream or 4-Card Empty Starter Grid
+        // Message stream or compact empty-state suggestions
         Box(modifier = Modifier.weight(1f)) {
             val isRunningForThisSession = agentState.isRunning &&
                 (agentState.runningSessionId == null || agentState.runningSessionId == chatState.activeSessionId)
@@ -793,6 +796,8 @@ fun ChatScreen(
                 EmptyChatStarterGrid(
                     isArabic = ar,
                     modifier = Modifier.align(Alignment.TopCenter),
+                    showShortcuts = !imeVisible && !chatState.isAgentMode,
+                    isAgentMode = chatState.isAgentMode,
                     onPickStarter = { prompt ->
                         if (!chatState.isStreaming && !agentState.isRunning &&
                             (!chatState.historyInteractionBlocked && (chatState.isAgentMode || chatState.historyLoaded))) {
@@ -803,8 +808,8 @@ fun ChatScreen(
             } else {
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = DesignTokens.SpacingMd),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingLg),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(chatState.messages, key = { it.id }) { msg ->
@@ -900,7 +905,7 @@ fun ChatScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = DesignTokens.SpacingMd, vertical = DesignTokens.SpacingXs)
             ) {
                 if (attachmentsBlockAgent) {
                     Text(
@@ -930,7 +935,7 @@ fun ChatScreen(
                                     if (att.kind == AttachmentKind.IMAGE) {
                                         LocalAttachmentThumbnail(att.imageBytes, att.displayName, ar)
                                     } else {
-                                        Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(ChatActionIconSize))
                                     }
                                 },
                                 label = {
@@ -940,7 +945,7 @@ fun ChatScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
-                                modifier = Modifier.widthIn(max = 200.dp)
+                                modifier = Modifier.widthIn(max = 200.dp).heightIn(min = ChatActionSize)
                             )
                             IconButton(
                                 onClick = { onRemoveAttachment(att.id) },
@@ -949,7 +954,7 @@ fun ChatScreen(
                                 Icon(
                                     Icons.Default.Close,
                                     contentDescription = if (ar) "إزالة ${att.displayName}" else "Remove ${att.displayName}",
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(ChatActionIconSize)
                                 )
                             }
                         }
@@ -967,7 +972,7 @@ fun ChatScreen(
                             else -> "No text was extracted from the images. On-device OCR reads Latin script, not Arabic script. Tap to choose a vision-capable model."
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = SilentExecColors.Warning,
+                        color = MaterialTheme.colorScheme.tertiary,
                         modifier = Modifier
                             .padding(top = 2.dp)
                             .clickable { onOpenEngineSwitcher() }
@@ -989,7 +994,7 @@ fun ChatScreen(
                     else -> "Text is too large. Your draft is unchanged; use a shorter text."
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = SilentExecColors.Warning,
+                color = MaterialTheme.colorScheme.tertiary,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
                     .semantics { liveRegion = LiveRegionMode.Polite }
             )
@@ -1000,15 +1005,15 @@ fun ChatScreen(
                     text = if (ar) "اختر وضع المسودة المستعادة قبل الإرسال."
                         else "Choose a mode for the restored draft before sending.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = SilentExecColors.Warning,
+                    color = MaterialTheme.colorScheme.tertiary,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { chooseComposerMode(false) }, modifier = Modifier.weight(1f)
+                    OutlinedButton(onClick = { chooseComposerMode(false) }, modifier = Modifier.weight(1f).heightIn(min = ChatActionSize)
                         .semantics { contentDescription = if (ar) "اختيار المحادثة للمسودة المستعادة" else "Choose Chat for restored draft" }) {
                         Text(if (ar) "المحادثة" else "Chat")
                     }
-                    OutlinedButton(onClick = { chooseComposerMode(true) }, modifier = Modifier.weight(1f)
+                    OutlinedButton(onClick = { chooseComposerMode(true) }, modifier = Modifier.weight(1f).heightIn(min = ChatActionSize)
                         .semantics { contentDescription = if (ar) "اختيار الوكيل للمسودة المستعادة" else "Choose Agent for restored draft" }) {
                         Text(if (ar) "الوكيل" else "Agent")
                     }
@@ -1016,7 +1021,7 @@ fun ChatScreen(
             }
         }
 
-        // Modern Tonal Capsule Composer Bar
+        // Compact, two-row composer: visual controls are smaller than their touch targets.
         val composerBorderColor = if (composerFocused) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.70f)
         } else {
@@ -1025,19 +1030,19 @@ fun ChatScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(horizontal = DesignTokens.SpacingSm, vertical = DesignTokens.SpacingXs)
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shape = DesignTokens.ComposerShape,
                 border = BorderStroke(DesignTokens.HairlineBorder, composerBorderColor),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                Column(modifier = Modifier.padding(horizontal = DesignTokens.SpacingXs, vertical = 2.dp)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .padding(horizontal = DesignTokens.SpacingSm, vertical = DesignTokens.SpacingXs),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         BasicTextField(
@@ -1078,7 +1083,7 @@ fun ChatScreen(
                                                 else -> "Message SilentExec..."
                                             },
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     innerTextField()
@@ -1148,42 +1153,43 @@ fun ChatScreen(
                                 ar -> "التبديل إلى وضع الوكيل"
                                 else -> "Switch to Agent mode"
                             }
-                            Surface(
-                                onClick = { chooseComposerMode(!agentActive) },
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (agentActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(
-                                    DesignTokens.HairlineBorder,
-                                    if (agentActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-                                ),
+                            Box(
                                 modifier = Modifier
                                     .weight(1f, fill = false)
                                     .widthIn(min = ChatActionSize)
                                     .heightIn(min = ChatActionSize)
-                                    .semantics { contentDescription = switchLabel }
-                                    .springPressScale()
+                                    .clip(DesignTokens.InnerControlShape)
+                                    .clickable(role = Role.Button) { chooseComposerMode(!agentActive) }
+                                    .semantics { contentDescription = switchLabel },
+                                contentAlignment = Alignment.CenterStart
                             ) {
-                                Row(
-                                    modifier = Modifier.heightIn(min = ChatActionSize).padding(horizontal = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                Surface(
+                                    shape = DesignTokens.InnerControlShape,
+                                    color = if (agentActive) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (agentActive) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = if (agentActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = if (agentActive) {
-                                            if (ar) "الوكيل" else "Agent"
-                                        } else {
-                                            if (ar) "محادثة" else "Chat"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (agentActive) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (agentActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = DesignTokens.SpacingSm, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(ChatActionIconSize)
+                                        )
+                                        Text(
+                                            text = if (agentActive) {
+                                                if (ar) "الوكيل" else "Agent"
+                                            } else {
+                                                if (ar) "محادثة" else "Chat"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (agentActive) FontWeight.SemiBold else FontWeight.Medium
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1202,7 +1208,7 @@ fun ChatScreen(
                                 Icon(
                                     imageVector = Icons.Default.Mic,
                                     contentDescription = null,
-                                    tint = if (agentState.isListening) SilentExecColors.Error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (agentState.isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(ChatActionIconSize)
                                 )
                             }
@@ -1211,50 +1217,49 @@ fun ChatScreen(
                                 (!chatState.historyInteractionBlocked && (chatState.isAgentMode || chatState.historyLoaded)) &&
                                 (chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty())
                             val isBusy = chatState.isStreaming || agentState.isRunning
-                            if (isBusy) {
-                                FilledIconButton(
-                                    onClick = {
+                            val actionEnabled = isBusy || canSend
+                            val actionBackground = when {
+                                isBusy -> MaterialTheme.colorScheme.error
+                                canSend -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            }
+                            val actionForeground = when {
+                                isBusy -> MaterialTheme.colorScheme.onError
+                                canSend -> MaterialTheme.colorScheme.onPrimary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (isBusy) {
                                         if (agentState.isRunning) onStopAgent() else onStopStreaming()
-                                    },
-                                    colors = IconButtonDefaults.filledIconButtonColors(
-                                        containerColor = SilentExecColors.Error
-                                    ),
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .size(ChatActionSize)
-                                        .semantics { contentDescription = if (ar) "إيقاف" else "Stop" }
-                                        .springPressScale()
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Stop,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(ChatActionIconSize)
-                                    )
-                                }
-                            } else {
-                                FilledIconButton(
-                                    onClick = {
+                                    } else if (canSend) {
                                         val text = chatState.composerText.trim()
-                                        if (canSend) {
-                                            if (chatState.isAgentMode) {
-                                                submitAgentComposerDraft(chatState, onSendAgentGoal)
-                                            } else {
-                                                chatState.composerText = ""
-                                                onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
-                                            }
+                                        if (chatState.isAgentMode) {
+                                            submitAgentComposerDraft(chatState, onSendAgentGoal)
+                                        } else {
+                                            chatState.composerText = ""
+                                            onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
                                         }
-                                    },
-                                    enabled = canSend,
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .size(ChatActionSize)
-                                        .semantics { contentDescription = if (ar) "إرسال" else "Send" }
-                                        .springPressScale()
+                                    }
+                                },
+                                enabled = actionEnabled,
+                                modifier = Modifier.size(ChatActionSize).semantics {
+                                    contentDescription = if (isBusy) {
+                                        if (ar) "إيقاف" else "Stop"
+                                    } else {
+                                        if (ar) "إرسال" else "Send"
+                                    }
+                                }
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(DesignTokens.ControlVisualSize)
+                                        .clip(CircleShape).background(actionBackground),
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        imageVector = if (isBusy) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
                                         contentDescription = null,
+                                        tint = actionForeground,
                                         modifier = Modifier.size(ChatActionIconSize)
                                     )
                                 }
@@ -1340,7 +1345,7 @@ internal fun UnreadableCheckpointControls(
     val ar = isArabic
     var confirm by remember(recovery.handleId) { mutableStateOf(false) }
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = DesignTokens.CardShape,
         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
@@ -1434,6 +1439,8 @@ internal fun InterruptedTaskControls(isArabic: Boolean, onResume: () -> Unit, on
 internal fun EmptyChatStarterGrid(
     isArabic: Boolean,
     modifier: Modifier = Modifier,
+    showShortcuts: Boolean = true,
+    isAgentMode: Boolean = false,
     onPickStarter: (String) -> Unit
 ) {
     Column(
@@ -1442,139 +1449,127 @@ internal fun EmptyChatStarterGrid(
             .fillMaxHeight()
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = DesignTokens.SpacingLg, vertical = DesignTokens.SpacingSm),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.primaryContainer
-        ) {
-            Icon(
-                imageVector = Icons.Default.AutoAwesome,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.padding(12.dp).size(24.dp)
-            )
-        }
-        Spacer(Modifier.height(12.dp))
+        Icon(
+            imageVector = Icons.Default.AutoAwesome,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(DesignTokens.NavigationIconSize)
+        )
+        Spacer(Modifier.height(DesignTokens.SpacingSm))
         Text(
-            text = if (isArabic) "محادثة SilentExec" else "SilentExec Chat",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
+            text = if (isAgentMode) {
+                if (isArabic) "وكيل SilentExec" else "SilentExec Agent"
+            } else {
+                if (isArabic) "محادثة SilentExec" else "SilentExec Chat"
+            },
+            style = MaterialTheme.typography.titleLarge,
             textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(DesignTokens.SpacingXs))
         Text(
-            text = if (isArabic) {
-                "اطرح سؤالًا أو أرفق ملفًا للبدء."
+            text = if (isAgentMode) {
+                if (isArabic) "صف المهمة التي تريد تنفيذها على جهازك."
+                else "Describe a task to perform on your device."
             } else {
-                "Ask a question or attach a file to get started."
+                if (isArabic) "اطرح سؤالًا أو أرفق ملفًا للبدء."
+                else "Ask a question or attach a file to get started."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(18.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            StarterCard(
-                icon = Icons.Default.Description,
-                title = if (isArabic) "تلخيص ملف PDF" else "Summarize a PDF",
-                subtitle = if (isArabic) "تحليل مستند أو تقرير" else "Extract key takeaways",
-                onClick = {
-                    onPickStarter(
-                        if (isArabic) "لخّص أهم النقاط والأرقام من الملف المرفق بشكل منظم."
-                        else "Summarize the key points and action items from my attached document."
-                    )
-                },
-                modifier = Modifier.weight(1f).fillMaxHeight()
-            )
-            StarterCard(
-                icon = Icons.Default.Image,
-                title = if (isArabic) "قراءة نص صورة" else "Read image text",
-                subtitle = if (isArabic) "استخراج النص الظاهر" else "Extract visible text",
-                onClick = {
-                    onPickStarter(
-                        if (isArabic) "لخّص النص المستخرج من الصورة المرفقة. إذا لم يُستخرج نص، أخبرني."
-                        else "Summarize the extracted text from my attached image. If no text was extracted, tell me."
-                    )
-                },
-                modifier = Modifier.weight(1f).fillMaxHeight()
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            StarterCard(
-                icon = Icons.Default.Code,
-                title = if (isArabic) "كتابة كود Python" else "Write Python code",
-                subtitle = if (isArabic) "كود نظيف مع الشرح" else "Clean snippet & notes",
-                onClick = {
-                    onPickStarter(
-                        if (isArabic) "اكتب سكربت Python نظيف لمعالجة ملف CSV وحساب الإحصائيات."
-                        else "Write a clean Python script to parse a CSV and compute summary stats."
-                    )
-                },
-                modifier = Modifier.weight(1f).fillMaxHeight()
-            )
-            StarterCard(
-                icon = Icons.Default.Psychology,
-                title = if (isArabic) "شرح مفهوم" else "Explain a concept",
-                subtitle = if (isArabic) "شرح مبسط مع أمثلة" else "Clear breakdown",
-                onClick = {
-                    onPickStarter(
-                        if (isArabic) "اشرح لي آلية عمل الانتباه (Attention) في النماذج اللغوية باختصار مع مثال."
-                        else "Explain how KV cache quantization works in LLMs with a concise example."
-                    )
-                },
-                modifier = Modifier.weight(1f).fillMaxHeight()
-            )
+        if (showShortcuts) {
+            Spacer(Modifier.height(DesignTokens.SpacingLg))
+            // Suggestions remain tappable and use compact list rows. They
+            // scroll instead of shrinking or clipping at elevated font scales.
+            Column(modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth()) {
+                StarterRow(
+                    icon = Icons.Default.Description,
+                    title = if (isArabic) "تلخيص ملف PDF" else "Summarize a PDF",
+                    subtitle = if (isArabic) "تحليل مستند أو تقرير" else "Extract key takeaways",
+                    onClick = {
+                        onPickStarter(
+                            if (isArabic) "لخّص أهم النقاط والأرقام من الملف المرفق بشكل منظم."
+                            else "Summarize the key points and action items from my attached document."
+                        )
+                    }
+                )
+                StarterDivider()
+                StarterRow(
+                    icon = Icons.Default.Image,
+                    title = if (isArabic) "قراءة نص صورة" else "Read image text",
+                    subtitle = if (isArabic) "استخراج النص الظاهر" else "Extract visible text",
+                    onClick = {
+                        onPickStarter(
+                            if (isArabic) "لخّص النص المستخرج من الصورة المرفقة. إذا لم يُستخرج نص، أخبرني."
+                            else "Summarize the extracted text from my attached image. If no text was extracted, tell me."
+                        )
+                    }
+                )
+                StarterDivider()
+                StarterRow(
+                    icon = Icons.Default.Code,
+                    title = if (isArabic) "كتابة كود Python" else "Write Python code",
+                    subtitle = if (isArabic) "كود نظيف مع الشرح" else "Clean snippet & notes",
+                    onClick = {
+                        onPickStarter(
+                            if (isArabic) "اكتب سكربت Python نظيف لمعالجة ملف CSV وحساب الإحصائيات."
+                            else "Write a clean Python script to parse a CSV and compute summary stats."
+                        )
+                    }
+                )
+                StarterDivider()
+                StarterRow(
+                    icon = Icons.Default.Psychology,
+                    title = if (isArabic) "شرح مفهوم" else "Explain a concept",
+                    subtitle = if (isArabic) "شرح مبسط مع أمثلة" else "Clear breakdown",
+                    onClick = {
+                        onPickStarter(
+                            if (isArabic) "اشرح لي آلية عمل الانتباه (Attention) في النماذج اللغوية باختصار مع مثال."
+                            else "Explain how KV cache quantization works in LLMs with a concise example."
+                        )
+                    }
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun StarterCard(
+private fun StarterDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 40.dp, end = DesignTokens.SpacingSm),
+        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+    )
+}
+
+@Composable
+private fun StarterRow(
     icon: ImageVector,
     title: String,
     subtitle: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    onClick: () -> Unit
 ) {
-    Card(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        modifier = modifier.heightIn(min = ChatActionSize)
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .heightIn(min = DesignTokens.MinimumTouchTarget)
+            .clip(DesignTokens.InnerControlShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = DesignTokens.SpacingSm, vertical = DesignTokens.SpacingXs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingMd)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(DesignTokens.IconSize))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1599,7 +1594,7 @@ private fun LocalAttachmentThumbnail(bytes: ByteArray?, displayName: String, ara
     }
     val bitmap = thumbnail
     if (bitmap == null) {
-        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(ChatActionIconSize))
     } else {
         Image(
             bitmap = bitmap,

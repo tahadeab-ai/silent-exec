@@ -24,21 +24,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -61,7 +56,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDirection
@@ -84,7 +81,6 @@ import com.silentexec.android.ui.ModelCardState
 import com.silentexec.android.ui.components.LtrCodeBlock
 import com.silentexec.android.ui.components.LtrTechnicalBanner
 import com.silentexec.android.ui.theme.DesignTokens
-import com.silentexec.android.ui.theme.SilentExecColors
 import java.util.Locale
 
 private enum class ModelRuntimeFilterTab(val labelEn: String, val labelAr: String) {
@@ -157,8 +153,10 @@ fun ModelsProvidersScreen(
     }
 
     val configuration = LocalConfiguration.current
+    val fontScale = LocalDensity.current.fontScale
     val inlineMemoryFilter = configuration.screenWidthDp >= 520 &&
-        configuration.screenHeightDp in 1..400
+        configuration.screenHeightDp in 1..400 && fontScale <= 1.3f
+    val stackSearchActions = configuration.screenWidthDp < 400 || fontScale > 1.3f
     val memoryFilter: @Composable () -> Unit = {
         Box {
             val tierLabel = selectedTier?.let { if (ar) it.labelAr else it.labelEn }
@@ -168,8 +166,8 @@ fun ModelsProvidersScreen(
                 modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
             ) {
                 Text(if (ar) "الذاكرة: $tierLabel" else "Memory: $tierLabel")
-                Spacer(Modifier.width(6.dp))
-                Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(20.dp))
             }
             DropdownMenu(expanded = showRamMenu, onDismissRequest = { showRamMenu = false }) {
                 DropdownMenuItem(
@@ -190,27 +188,28 @@ fun ModelsProvidersScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
             Text(
                 text = if (ar) "النماذج" else "Models",
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 ModelRuntimeFilterTab.entries.forEach { tab ->
                     FilterChip(
                         selected = selectedRuntimeTab == tab,
                         onClick = { selectedRuntimeTab = tab },
                         label = { Text(if (ar) tab.labelAr else tab.labelEn) },
-                        modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+                        modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget),
+                        shape = RoundedCornerShape(12.dp)
                     )
                 }
             }
@@ -226,7 +225,8 @@ fun ModelsProvidersScreen(
                     Icon(
                         imageVector = Icons.Default.Memory,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
@@ -235,14 +235,18 @@ fun ModelsProvidersScreen(
                         modifier = Modifier.weight(1f)
                     )
                     if (inlineMemoryFilter) memoryFilter()
-                    IconButton(onClick = onRefreshModels) {
+                    IconButton(
+                        onClick = onRefreshModels,
+                        modifier = Modifier.size(DesignTokens.MinimumTouchTarget)
+                    ) {
                         Icon(
                             Icons.Default.Refresh,
-                            contentDescription = if (ar) "تحديث قائمة النماذج" else "Refresh model list"
+                            contentDescription = if (ar) "تحديث قائمة النماذج" else "Refresh model list",
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 OutlinedButton(
                     onClick = { localModelPicker.launch(arrayOf("*/*")) },
                     shape = DesignTokens.PrimaryButtonShape,
@@ -250,7 +254,7 @@ fun ModelsProvidersScreen(
                         .fillMaxWidth()
                         .heightIn(min = DesignTokens.MinimumTouchTarget)
                 ) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         if (ar) "استيراد نموذج من الجهاز (.gguf / .litertlm)"
@@ -275,20 +279,20 @@ fun ModelsProvidersScreen(
             )
         }
 
-        // Live Hugging Face GGUF Search Card
+        // Group the online controls without a second heavy outline.
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Default.Search,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
@@ -296,19 +300,18 @@ fun ModelsProvidersScreen(
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    Spacer(Modifier.height(8.dp))
+                    val searchField: @Composable (Modifier) -> Unit = { fieldModifier ->
                         OutlinedTextField(
                             value = hfQuery,
                             onValueChange = { hfQuery = it },
                             label = { Text(if (ar) "ابحث عن نموذج (مثل Qwen3.5)" else "Search model (e.g. Qwen3.5)") },
                             singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = fieldModifier
                         )
+                    }
+                    val searchAction: @Composable () -> Unit = {
                         Button(
                             onClick = {
                                 val q = hfQuery.trim()
@@ -329,23 +332,47 @@ fun ModelsProvidersScreen(
                                     }
                                 }
                             },
-                            enabled = hfQuery.isNotBlank() && !hfSearching
+                            enabled = hfQuery.isNotBlank() && !hfSearching,
+                            shape = DesignTokens.CompactButtonShape,
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             if (hfSearching) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (ar) "جارٍ البحث" else "Searching")
                             } else {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
                                 Text(if (ar) "بحث" else "Search")
                             }
+                        }
+                    }
+                    if (stackSearchActions) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalAlignment = Alignment.End
+                        ) {
+                            searchField(Modifier.fillMaxWidth())
+                            searchAction()
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            searchField(Modifier.weight(1f))
+                            searchAction()
                         }
                     }
 
                     hfError?.let { err ->
                         Spacer(Modifier.height(8.dp))
-                        LtrCodeBlock(text = err, borderColor = SilentExecColors.Error)
+                        LtrCodeBlock(text = err, borderColor = MaterialTheme.colorScheme.error)
                     }
 
                     if (hfRepos.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         hfRepos.forEach { repo ->
                             val isSelected = selectedRepoId == repo.repoId
                             Surface(
@@ -368,13 +395,13 @@ fun ModelsProvidersScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                                ),
+                                border = if (isSelected) BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.primary)
+                                    else null,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 3.dp)
+                                    .padding(vertical = 2.dp)
+                                    .heightIn(min = DesignTokens.MinimumTouchTarget)
+                                    .semantics { selected = isSelected }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -383,15 +410,23 @@ fun ModelsProvidersScreen(
                                 ) {
                                     Text(
                                         text = repo.repoId,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Text(
-                                        text = "⬇ ${repo.downloads}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Icon(
+                                            Icons.Default.Download,
+                                            contentDescription = if (ar) "التنزيلات" else "Downloads",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = repo.downloads.toString(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -403,7 +438,7 @@ fun ModelsProvidersScreen(
                     }
 
                     if (repoFiles.isNotEmpty()) {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         Text(
                             text = if (ar) "ملفات GGUF في $selectedRepoId:" else "GGUF files in $selectedRepoId:",
                             style = MaterialTheme.typography.labelMedium,
@@ -412,32 +447,49 @@ fun ModelsProvidersScreen(
                         Spacer(Modifier.height(4.dp))
                         repoFiles.forEach { fileItem ->
                             val sizeGb = String.format(Locale.US, "%.2f GB", fileItem.sizeBytes / (1024.0 * 1024.0 * 1024.0))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                            val details: @Composable (Modifier) -> Unit = { detailsModifier ->
+                                Column(modifier = detailsModifier) {
                                     Text(
                                         text = fileItem.filename,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
                                         text = sizeGb,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelSmall.copy(textDirection = TextDirection.Ltr),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                            }
+                            val download: @Composable () -> Unit = {
                                 OutlinedButton(
                                     onClick = { onDownloadCustomModel(fileItem) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    shape = DesignTokens.CompactButtonShape,
+                                    modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                                 ) {
-                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(if (ar) "تنزيل" else "Download", style = MaterialTheme.typography.labelSmall)
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(if (ar) "تنزيل" else "Download", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            if (stackSearchActions) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalAlignment = Alignment.End
+                                ) {
+                                    details(Modifier.fillMaxWidth())
+                                    download()
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    details(Modifier.weight(1f))
+                                    download()
                                 }
                             }
                         }
@@ -446,20 +498,20 @@ fun ModelsProvidersScreen(
             }
         }
 
-        // Cloud & Ollama Providers Card
+        // Cloud configuration is separate from the local model inventory.
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Default.Cloud,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
@@ -467,11 +519,11 @@ fun ModelsProvidersScreen(
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
 
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         ProviderCatalog.PRESETS.filter { it.id != "LOCAL_GGUF" }.forEach { preset ->
                             FilterChip(
@@ -479,7 +531,9 @@ fun ModelsProvidersScreen(
                                 onClick = { onSelectPreset(preset) },
                                 label = {
                                     Text(if (ar) preset.displayNameAr else preset.displayName)
-                                }
+                                },
+                                modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget),
+                                shape = RoundedCornerShape(12.dp)
                             )
                         }
                     }
@@ -490,6 +544,7 @@ fun ModelsProvidersScreen(
                         onValueChange = { state.apiBaseUrl = it },
                         label = { Text(if (ar) "رابط API الأساسي" else "API Base URL") },
                         singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(8.dp))
@@ -498,6 +553,7 @@ fun ModelsProvidersScreen(
                         onValueChange = { state.apiModel = it },
                         label = { Text(if (ar) "اسم النموذج" else "Model ID") },
                         singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (selectedPreset?.requiresApiKey != false) {
@@ -508,18 +564,21 @@ fun ModelsProvidersScreen(
                             label = { Text(if (ar) "مفتاح API" else "API Key") },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
 
                     Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Button(
                             onClick = onSaveCloudConfig,
                             shape = DesignTokens.PrimaryButtonShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(DesignTokens.PrimaryButtonHeight)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(if (ar) "حفظ وتفعيل" else "Save & Activate")
                         }
@@ -527,9 +586,7 @@ fun ModelsProvidersScreen(
                             onClick = onTestConnection,
                             enabled = !state.isTestingConnection,
                             shape = DesignTokens.PrimaryButtonShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(DesignTokens.PrimaryButtonHeight)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(if (ar) "اختبار" else "Test")
                         }
@@ -563,7 +620,7 @@ fun ModelsProvidersScreen(
                         shape = DesignTokens.PrimaryButtonShape,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(DesignTokens.PrimaryButtonHeight)
+                            .heightIn(min = DesignTokens.MinimumTouchTarget)
                     ) {
                         Text(
                             if (discoveringModels) {
@@ -575,32 +632,34 @@ fun ModelsProvidersScreen(
                     }
 
                     if (!discoverError.isNullOrBlank()) {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             text = discoverError!!,
                             style = MaterialTheme.typography.bodySmall,
-                            color = SilentExecColors.Error
+                            color = MaterialTheme.colorScheme.error
                         )
                     }
 
                     if (discoveredModels.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             discoveredModels.take(16).forEach { modelId ->
                                 FilterChip(
                                     selected = state.apiModel == modelId,
                                     onClick = { state.apiModel = modelId },
-                                    label = { Text(modelId, maxLines = 1) }
+                                    label = { Text(modelId, style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content)) },
+                                    modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget),
+                                    shape = RoundedCornerShape(12.dp)
                                 )
                             }
                         }
                     }
 
                     state.connectionTestMessage?.let { msg ->
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(8.dp))
                         LtrCodeBlock(text = msg)
                     }
                 }
@@ -628,6 +687,9 @@ internal fun EdgeModelCard(
     val runtimeTag = if (runtime == ModelRuntimeType.LITERT_LM) "LiteRT-LM" else "GGUF"
     val displayName = catalogEntry?.displayName ?: filename
     var confirmRemoval by remember(filename) { mutableStateOf(false) }
+    var expandedDescription by remember(filename) { mutableStateOf(false) }
+    var descriptionOverflow by remember(filename) { mutableStateOf(false) }
+    val largeText = LocalDensity.current.fontScale > 1.3f
     val sizeMb = model.release.sizeBytes / (1024.0 * 1024.0)
     val sizeLabel = if (sizeMb >= 1000.0) {
         String.format(Locale.US, "%.2f GB", sizeMb / 1024.0)
@@ -648,18 +710,17 @@ internal fun EdgeModelCard(
         ?.ifBlank { sizeLabel }
         ?: sizeLabel
 
-    Card(
-        shape = DesignTokens.CardShape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(
-            width = if (model.isActive) 1.25.dp else DesignTokens.HairlineBorder,
-            color = if (model.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-        ),
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (model.isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
+            else MaterialTheme.colorScheme.surface,
+        border = if (model.isActive) BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.primary)
+            else null,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 text = displayName,
@@ -673,7 +734,7 @@ internal fun EdgeModelCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = if (runtime == ModelRuntimeType.LITERT_LM) {
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                     } else {
@@ -689,7 +750,7 @@ internal fun EdgeModelCard(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
                 Text(
@@ -699,15 +760,34 @@ internal fun EdgeModelCard(
                 )
             }
 
-            // Keep short catalog summaries legible on compact screens without letting
-            // unusually long release notes dominate the card.
+            // Keep short summaries compact, while making any truncated model details
+            // reachable at every font size.
             Text(
                 text = subtitleText,
-                style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
+                style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                maxLines = if (expandedDescription) Int.MAX_VALUE else if (largeText) 4 else 2,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { result ->
+                    if (!expandedDescription) descriptionOverflow = result.hasVisualOverflow
+                }
             )
+            if (descriptionOverflow || expandedDescription) {
+                TextButton(
+                    onClick = { expandedDescription = !expandedDescription },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+                ) {
+                    Text(
+                        if (expandedDescription) {
+                            if (isArabic) "عرض أقل" else "Show less"
+                        } else {
+                            if (isArabic) "عرض المزيد" else "Show more"
+                        },
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
 
             if (model.status == DownloadStatus.DOWNLOADING || model.status == DownloadStatus.PAUSED || model.status == DownloadStatus.VERIFYING) {
                 LinearProgressIndicator(
@@ -720,14 +800,16 @@ internal fun EdgeModelCard(
             }
 
             model.errorMessage?.let { err ->
-                LtrCodeBlock(text = err, borderColor = SilentExecColors.Error)
+                LtrCodeBlock(text = err, borderColor = MaterialTheme.colorScheme.error)
             }
 
-            Text(
-                text = metaLine,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (metaLine != sizeLabel) {
+                Text(
+                    text = metaLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             catalogEntry?.contextLength?.takeIf { it > 0 }?.let { catalogContext ->
                 val count = String.format(Locale.US, "%,d", catalogContext)
                 Text(
@@ -739,7 +821,7 @@ internal fun EdgeModelCard(
             // Let controls wrap instead of compressing their touch targets on compact displays.
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 when {
@@ -756,7 +838,7 @@ internal fun EdgeModelCard(
                             onClick = onCancel,
                             modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
-                            Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
+                            Text(if (isArabic) "إلغاء" else "Cancel", color = MaterialTheme.colorScheme.error)
                         }
                     }
                     model.release.expectedSha256 != null && model.status == DownloadStatus.VERIFYING -> {
@@ -768,7 +850,7 @@ internal fun EdgeModelCard(
                             onClick = onCancel,
                             modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
-                            Text(if (isArabic) "\u0625\u0644\u063a\u0627\u0621" else "Cancel", color = SilentExecColors.Error)
+                            Text(if (isArabic) "\u0625\u0644\u063a\u0627\u0621" else "Cancel", color = MaterialTheme.colorScheme.error)
                         }
                     }
                     model.status == DownloadStatus.PAUSED -> {
@@ -784,19 +866,19 @@ internal fun EdgeModelCard(
                             onClick = onCancel,
                             modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
-                            Text(if (isArabic) "إلغاء" else "Cancel", color = SilentExecColors.Error)
+                            Text(if (isArabic) "إلغاء" else "Cancel", color = MaterialTheme.colorScheme.error)
                         }
                     }
                     model.isDownloaded -> {
                         IconButton(
                             onClick = { confirmRemoval = true },
-                            modifier = Modifier.size(48.dp)
+                            modifier = Modifier.size(DesignTokens.MinimumTouchTarget)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Delete,
                                 contentDescription = if (isArabic) "حذف النموذج: $displayName" else "Delete model: $displayName",
-                                tint = SilentExecColors.Error,
-                                modifier = Modifier.size(18.dp)
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                         Button(
@@ -823,7 +905,7 @@ internal fun EdgeModelCard(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
-                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(5.dp))
                             Text(if (isArabic) "تنزيل" else "Download", style = MaterialTheme.typography.labelMedium)
                         }

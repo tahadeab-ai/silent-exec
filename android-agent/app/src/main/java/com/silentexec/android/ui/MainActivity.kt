@@ -35,14 +35,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.ChatBubbleOutline
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.ui.unit.dp
@@ -78,6 +72,8 @@ import com.silentexec.android.core.TaskCleanupResult
 import com.silentexec.android.core.TaskQuarantineResult
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.core.TokenBatcher
+import com.silentexec.android.ui.components.CompactAgentStopBar
+import com.silentexec.android.ui.components.CompactNavigationBar
 import com.silentexec.android.ui.components.EngineSwitcherSheet
 import com.silentexec.android.ui.components.PermissionsHubSheet
 import com.silentexec.android.ui.components.SkillsManagerSheet
@@ -370,7 +366,9 @@ class MainActivity : AppCompatActivity() {
                         Text(
                             if (ar) "انتظر حتى ينتهي تحرير النموذج السابق. إذا استمر الانتظار، أعد تشغيل التطبيق."
                             else "Waiting for the previous model to finish releasing. If this persists, restart the app.",
-                            modifier = Modifier.padding(padding).padding(24.dp)
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(padding).padding(16.dp)
                         )
                     }
                 }
@@ -2931,50 +2929,15 @@ private fun SilentExecApp(
     Scaffold(
         modifier = Modifier.imePadding(),
         topBar = {
-            if (state.isRunning) {
-                FilledTonalButton(
-                    onClick = onStop,
-                    modifier = Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp)
-                ) {
-                    Text(if (ar) "إيقاف مهمة الوكيل" else "Stop agent task")
-                }
-            }
+            if (state.isRunning) CompactAgentStopBar(isArabic = ar, onStop = onStop)
         },
         bottomBar = {
-            // Keep Material's content height in addition to the system navigation inset.
-            if (!typing) NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp
-            ) {
-                val navItemColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                NavigationBarItem(
-                    selected = state.activeTab == AgentTab.CHAT || state.activeTab == AgentTab.AGENT,
-                    onClick = { state.activeTab = AgentTab.CHAT },
-                    icon = { Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(22.dp)) },
-                    label = { Text(if (ar) "محادثة" else "Chat") },
-                    colors = navItemColors
-                )
-                NavigationBarItem(
-                    selected = state.activeTab == AgentTab.MODELS,
-                    onClick = { state.activeTab = AgentTab.MODELS },
-                    icon = { Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(22.dp)) },
-                    label = { Text(if (ar) "النماذج" else "Models") },
-                    colors = navItemColors
-                )
-                NavigationBarItem(
-                    selected = state.activeTab == AgentTab.SETTINGS,
-                    onClick = { state.activeTab = AgentTab.SETTINGS },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(22.dp)) },
-                    label = { Text(if (ar) "الإعدادات" else "Settings") },
-                    colors = navItemColors
-                )
-            }
+            // The composer keeps its space when the IME is visible.
+            if (!typing) CompactNavigationBar(
+                activeTab = state.activeTab,
+                isArabic = ar,
+                onSelect = { state.activeTab = it }
+            )
         }
     ) { innerPadding ->
         when (state.activeTab) {

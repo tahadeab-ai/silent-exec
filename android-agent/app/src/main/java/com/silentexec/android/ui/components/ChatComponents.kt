@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -82,6 +83,7 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.ui.ChatMessage
 import com.silentexec.android.ui.ChatRole
 import com.silentexec.android.ui.ChatUiState
+import com.silentexec.android.ui.theme.DesignTokens
 import com.silentexec.android.ui.theme.SilentExecColors
 import java.util.Locale
 
@@ -102,6 +104,7 @@ fun formatCompactTokens(tokens: Int): String {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ContextUsageBar(
     usedTokens: Int,
@@ -120,8 +123,8 @@ fun ContextUsageBar(
     }.coerceAtLeast(1)
     val ratio = (usedTokens.toFloat() / effectiveLimit.toFloat()).coerceIn(0f, 1f)
     val barColor = when {
-        ratio > 0.88f -> SilentExecColors.Error
-        ratio > 0.70f -> SilentExecColors.Warning
+        ratio > 0.88f -> MaterialTheme.colorScheme.error
+        ratio > 0.70f -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.primary
     }
     Column(
@@ -129,38 +132,33 @@ fun ContextUsageBar(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
         ) {
             Text(
                 text = if (isArabic) "السياق" else "Context",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Text(
+                text = if (isOffline) {
+                    "Active: ${formatCompactTokens(usedTokens)} / ${formatCompactTokens(effectiveLimit)}"
+                } else {
+                    "Cloud: ${formatCompactTokens(usedTokens)} / ${formatCompactTokens(effectiveLimit)}"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = barColor
+            )
+            if (isOffline && modelMaxContext > effectiveLimit) {
                 Text(
-                    text = if (isOffline) {
-                        "Active: ${formatCompactTokens(usedTokens)} / ${formatCompactTokens(effectiveLimit)}"
-                    } else {
-                        "Cloud: ${formatCompactTokens(usedTokens)} / ${formatCompactTokens(effectiveLimit)}"
-                    },
+                    text = "(Model max ${formatCompactTokens(modelMaxContext)})",
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
-                    color = barColor
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (isOffline && modelMaxContext > effectiveLimit) {
-                    Text(
-                        text = "(Model max ${formatCompactTokens(modelMaxContext)})",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-                    )
-                }
             }
         }
         Spacer(Modifier.height(3.dp))
@@ -195,9 +193,7 @@ fun ContextUsageBar(
                 Text(
                     text = shownWarning,
                     style = MaterialTheme.typography.labelSmall,
-                    color = SilentExecColors.Warning,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.tertiary,
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(
@@ -205,13 +201,13 @@ fun ContextUsageBar(
                         dismissedWarning = warning
                         visibleWarning = null
                     },
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(DesignTokens.MinimumTouchTarget)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = if (isArabic) "إغلاق" else "Dismiss",
-                        tint = SilentExecColors.Warning,
-                        modifier = Modifier.size(14.dp)
+                        tint = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.size(DesignTokens.IconSize)
                     )
                 }
             }
@@ -248,7 +244,7 @@ fun ThinkingAccordion(
     }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = DesignTokens.CardShape,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
         modifier = Modifier
@@ -259,11 +255,12 @@ fun ThinkingAccordion(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
+                    .heightIn(min = DesignTokens.MinimumTouchTarget)
+                    .clickable(role = Role.Button) {
                         userToggled = true
                         expanded = !expanded
                     }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = DesignTokens.SpacingMd, vertical = DesignTokens.SpacingXs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -271,7 +268,7 @@ fun ThinkingAccordion(
                     imageVector = Icons.Default.Psychology,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(DesignTokens.IconSize)
                 )
                 Text(
                     text = title,
@@ -284,7 +281,7 @@ fun ThinkingAccordion(
                     imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(DesignTokens.IconSize)
                 )
             }
             AnimatedVisibility(visible = expanded && reasoningContent.isNotBlank()) {
@@ -301,6 +298,7 @@ fun ThinkingAccordion(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProChatMessageItem(
     message: ChatMessage,
@@ -317,9 +315,10 @@ fun ProChatMessageItem(
                 horizontalAlignment = Alignment.End
             ) {
                 if (message.attachmentNames.isNotEmpty()) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(bottom = 4.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs),
+                        modifier = Modifier.padding(bottom = DesignTokens.SpacingXs)
                     ) {
                         message.attachmentNames.forEach { name ->
                             Surface(
@@ -327,19 +326,30 @@ fun ProChatMessageItem(
                                 color = MaterialTheme.colorScheme.secondaryContainer,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                             ) {
-                                Text(
-                                    text = "📎 $name",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.widthIn(max = 240.dp).padding(horizontal = DesignTokens.SpacingSm,
+                                        vertical = DesignTokens.SpacingXs),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
+                                ) {
+                                    Icon(Icons.Default.AttachFile, contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(DesignTokens.IconSize))
+                                    Text(
+                                        text = name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
                 }
                 Surface(
-                    shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
+                    shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomStart = 12.dp, bottomEnd = 6.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                     modifier = Modifier.widthIn(max = 310.dp)
@@ -350,7 +360,7 @@ fun ProChatMessageItem(
                             textDirection = TextDirection.Content
                         ),
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        modifier = Modifier.padding(horizontal = DesignTokens.SpacingMd, vertical = DesignTokens.SpacingSm)
                     )
                 }
             }
@@ -358,9 +368,9 @@ fun ProChatMessageItem(
 
         ChatRole.SYSTEM_ERROR -> {
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = SilentExecColors.Error.copy(alpha = 0.10f),
-                border = BorderStroke(1.dp, SilentExecColors.Error.copy(alpha = 0.4f)),
+                shape = DesignTokens.CardShape,
+                color = MaterialTheme.colorScheme.errorContainer,
+                border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -368,8 +378,8 @@ fun ProChatMessageItem(
                     style = MaterialTheme.typography.bodyMedium.copy(
                         textDirection = TextDirection.Content
                     ),
-                    color = SilentExecColors.Error,
-                    modifier = Modifier.padding(12.dp)
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(DesignTokens.SpacingMd)
                 )
             }
         }
@@ -383,7 +393,7 @@ fun ProChatMessageItem(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
@@ -392,7 +402,7 @@ fun ProChatMessageItem(
                             imageVector = Icons.Default.AutoAwesome,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(DesignTokens.IconSize)
                         )
                     }
                     Text(
@@ -412,21 +422,22 @@ fun ProChatMessageItem(
                 )
 
                 if (message.usedSkills.isNotEmpty()) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(bottom = 6.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs),
+                        modifier = Modifier.padding(bottom = DesignTokens.SpacingXs)
                     ) {
                         message.usedSkills.forEach { skillName ->
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = SilentExecColors.PrimaryAccent.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, SilentExecColors.PrimaryAccent.copy(alpha = 0.35f))
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                             ) {
                                 Text(
                                     text = if (isArabic) "تم استخدام المهارة: $skillName ✓" else "Used Skill: $skillName ✓",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = SilentExecColors.PrimaryAccentBright,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = DesignTokens.SpacingSm, vertical = DesignTokens.SpacingXs)
                                 )
                             }
                         }
@@ -485,10 +496,10 @@ fun ProChatMessageItem(
                 }
 
                 if (!message.isStreaming && message.content.isNotBlank()) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(top = 4.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs),
+                        modifier = Modifier.padding(top = DesignTokens.SpacingXs)
                     ) {
                         var copiedMessage by remember { mutableStateOf(false) }
                         LaunchedEffect(copiedMessage) {
@@ -502,47 +513,47 @@ fun ProChatMessageItem(
                                 onCopy(message.content)
                                 copiedMessage = true
                             },
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(DesignTokens.MinimumTouchTarget)
                         ) {
                             Icon(
                                 imageVector = if (copiedMessage) Icons.Default.Check else Icons.Default.ContentCopy,
                                 contentDescription = if (isArabic) "نسخ" else "Copy",
-                                tint = if (copiedMessage) SilentExecColors.Success else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp)
+                                tint = if (copiedMessage) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(DesignTokens.IconSize)
                             )
                         }
                         if (!isStreamingGlobal) {
                             IconButton(
                                 onClick = onRegenerate,
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(DesignTokens.MinimumTouchTarget)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
                                     contentDescription = if (isArabic) "إعادة توليد" else "Regenerate",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(DesignTokens.IconSize)
                                 )
                             }
                             IconButton(
                                 onClick = { onSpeak(message.content) },
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(DesignTokens.MinimumTouchTarget)
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                                     contentDescription = if (isArabic) "قراءة بصوت عالٍ" else "Read Aloud",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(DesignTokens.IconSize)
                                 )
                             }
                         }
                         message.telemetry?.let { t ->
                             val tokSec = String.format(Locale.US, "%.1f", t.tokensPerSec)
                             Text(
-                                text = "⚡ $tokSec tok/s · ${t.tokenCount} tok",
+                                text = "$tokSec tok/s · ${t.tokenCount} tok",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                modifier = Modifier.padding(start = 4.dp)
+                                modifier = Modifier.padding(horizontal = DesignTokens.SpacingXs, vertical = DesignTokens.SpacingSm)
                             )
                         }
                     }
@@ -1150,7 +1161,7 @@ fun RichMarkdownContent(
                         }
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = DesignTokens.CardShape,
                                 color = blockBg,
                                 border = BorderStroke(1.dp, borderColor),
                                 modifier = Modifier.fillMaxWidth()
@@ -1191,8 +1202,8 @@ fun RichMarkdownContent(
                                             Icon(
                                                 imageVector = if (copiedCode) Icons.Default.Check else Icons.Default.ContentCopy,
                                                 contentDescription = null,
-                                                tint = if (copiedCode) SilentExecColors.Success else copyIdleColor,
-                                                modifier = Modifier.size(13.dp)
+                                                tint = if (copiedCode) MaterialTheme.colorScheme.secondary else copyIdleColor,
+                                                modifier = Modifier.size(DesignTokens.IconSize)
                                             )
                                             Text(
                                                 text = if (isArabic) {
@@ -1201,7 +1212,7 @@ fun RichMarkdownContent(
                                                     if (copiedCode) "Copied" else "Copy code"
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (copiedCode) SilentExecColors.Success else copyIdleColor
+                                                color = if (copiedCode) MaterialTheme.colorScheme.secondary else copyIdleColor
                                             )
                                         }
                                     }
@@ -1216,7 +1227,7 @@ fun RichMarkdownContent(
                                                 fontFamily = FontFamily.Monospace,
                                                 lineHeight = 19.sp
                                             ),
-                                            color = CodeBlockText,
+                                            color = if (isLightSurface) MaterialTheme.colorScheme.onSurface else CodeBlockText,
                                             softWrap = false,
                                             modifier = Modifier.padding(12.dp)
                                         )
@@ -1245,13 +1256,13 @@ fun ChatParametersSheet(
     onSetSystemPrompt: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = onDismiss, shape = DesignTokens.ComposerShape) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = DesignTokens.SpacingLg, vertical = DesignTokens.SpacingSm),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingMd)
         ) {
             Text(
                 text = if (isArabic) "إعدادات المحادثة والسياق" else "Chat & Context Parameters",
@@ -1274,7 +1285,8 @@ fun ChatParametersSheet(
                         FilterChip(
                             selected = chatState.contextWindowSize == preset,
                             onClick = { onSetContextWindow(preset) },
-                            label = { Text(formatCompactTokens(preset)) }
+                            label = { Text(formatCompactTokens(preset)) },
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         )
                     }
                 }
@@ -1300,7 +1312,8 @@ fun ChatParametersSheet(
                         FilterChip(
                             selected = chatState.maxOutputTokens == preset,
                             onClick = { onSetMaxOutputTokens(preset) },
-                            label = { Text(label) }
+                            label = { Text(label) },
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         )
                     }
                 }
@@ -1318,7 +1331,8 @@ fun ChatParametersSheet(
                         FilterChip(
                             selected = chatState.kvCacheQuant.equals(quant, ignoreCase = true),
                             onClick = { onSetKvCacheQuant(quant) },
-                            label = { Text(quant) }
+                            label = { Text(quant) },
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         )
                     }
                 }
@@ -1354,7 +1368,8 @@ fun ChatParametersSheet(
                     Text(
                         text = if (isArabic) "درجة الإبداع (Temperature)" else "Temperature",
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
                     )
                     Text(
                         text = String.format(Locale.US, "%.2f", chatState.chatTemperature),
@@ -1376,6 +1391,7 @@ fun ChatParametersSheet(
                 label = { Text(if (isArabic) "موجه النظام (System Prompt)" else "System Prompt") },
                 minLines = 2,
                 maxLines = 4,
+                shape = DesignTokens.CardShape,
                 modifier = Modifier.fillMaxWidth()
             )
 
