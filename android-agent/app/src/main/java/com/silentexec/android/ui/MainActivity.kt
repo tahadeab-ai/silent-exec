@@ -1083,6 +1083,7 @@ class MainActivity : AppCompatActivity() {
                 postOwned {
                     if (activeEngine === engine && uiState.isRunning) uiState.currentPhase = phase
                 }
+                MissionPhaseFixtureGate.awaitAfterPublication(phase)
             },
             youtubeSearchIntent = if (youtubeSearch) executor::dispatchExactYouTubeSearch else null
         )
