@@ -267,6 +267,7 @@ jobs:
             fi
             return 0
           }
+          initial_hierarchy_xml=""
           await_initial_hierarchy() {
             local cohort="$1" attempt remote local_xml
           # A first Compose frame can lag behind Android marking an Activity resumed.
@@ -294,6 +295,9 @@ jobs:
           sys.exit(0 if labelled else 1)
           PY
             then
+              # Retain only the successful app-labelled snapshot for the later
+              # onboarding check; the function's local path is otherwise lost.
+              initial_hierarchy_xml="$local_xml"
               return 0
             fi
             echo "Waiting for a labelled SilentExec control ($cohort attempt $attempt of 12)"
@@ -381,15 +385,20 @@ jobs:
             return 1
           }
           assert_screen_control_off
-          if python3 - "$local_xml" <<'PY'
-          import sys
+          [[ -n "$initial_hierarchy_xml" && -s "$initial_hierarchy_xml" ]] || { echo 'Missing verified initial hierarchy snapshot'; exit 1; }
+          readiness="$(python3 - "$initial_hierarchy_xml" <<'PY'
           import xml.etree.ElementTree as ET
+          import sys
           labels = {"Permissions & System Readiness", "مركز الصلاحيات والجاهزية"}
-          sys.exit(0 if any(n.get("text") in labels for n in ET.parse(sys.argv[1]).iter("node")) else 1)
+          nodes = ET.parse(sys.argv[1]).iter("node")
+          print("present" if any(n.get("package") == "com.silentexec.android.debug" and n.get("text") in labels for n in nodes) else "absent")
           PY
-          then
-            adb shell input keyevent KEYCODE_BACK
-          fi
+          )"
+          case "$readiness" in
+            present) adb shell input keyevent KEYCODE_BACK ;;
+            absent) ;;
+            *) echo 'Invalid onboarding snapshot verdict'; exit 1 ;;
+          esac
           tap_control() {
             local label="$1" coords x y
             coords="$(wait_control "$label" "$label")" || { echo "Missing app control: $label"; return 1; }
