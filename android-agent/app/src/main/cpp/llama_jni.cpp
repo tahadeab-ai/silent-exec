@@ -729,7 +729,12 @@ static std::string run_generation_locked(
             if (gen_batch.token == nullptr || gen_batch.pos == nullptr || gen_batch.n_seq_id == nullptr ||
                 gen_batch.seq_id == nullptr || gen_batch.seq_id[0] == nullptr || gen_batch.logits == nullptr) {
                 llama_batch_free(gen_batch);
-                break;
+                clear_kv_cache_locked();
+                if (cancelled()) {
+                    trace_json_stage("cancelled");
+                    return "{\"error\":\"Generation cancelled\"}";
+                }
+                return "{\"error\":\"Failed to allocate token batch\"}";
             }
             gen_batch.token[0] = new_token;
             gen_batch.pos[0] = next_pos;
@@ -749,7 +754,13 @@ static std::string run_generation_locked(
             if (decode_res != 0) {
                 LOGE("llama_decode failed during token generation (code=%d)", decode_res);
                 clear_kv_cache_locked();
-                break;
+                // Never return partially decoded content as a successful action or
+                // completed stream. Stop retains precedence when its epoch changed.
+                if (cancelled()) {
+                    trace_json_stage("cancelled");
+                    return "{\"error\":\"Generation cancelled\"}";
+                }
+                return "{\"error\":\"Token decode failed\"}";
             }
             g_cached_tokens.push_back(new_token);
         }
