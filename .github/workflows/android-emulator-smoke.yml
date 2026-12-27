@@ -180,20 +180,74 @@ jobs:
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           adb shell input keyevent 82
-          # Android can report boot complete before the phone service is registered.
-          # Keep tests offline: never install the fixture until both commands succeed.
-          radios_disabled=false
-          for attempt in $(seq 1 12); do
-            if timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable &&
-               timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then
-              radios_disabled=true
-              break
-            fi
-            echo "Waiting for offline emulator controls (attempt $attempt of 12)"
-            sleep 2
-          done
-          [[ "$radios_disabled" == true ]] || { echo 'Could not disable emulator network'; exit 1; }
+          # Network state may be temporarily absent while Android services settle.
+          # Require successful disable commands plus three consecutive independent
+          # readbacks, never enabling a radio or accepting missing service output.
+          read_setting() {
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings get "$1" "$2" |
+              tr -d '\r'
+          }
+          verify_offline_once() {
+            local airplane wifi_setting wifi_status mobile default_state accessibility
+            local airplane_ok=false wifi_ok=false mobile_ok=false default_ok=false accessibility_ok=false
+            if airplane=$(read_setting global airplane_mode_on) && [[ "$airplane" == 1 ]]; then airplane_ok=true; fi
+            if wifi_setting=$(read_setting global wifi_on) && [[ "$wifi_setting" == 0 || "$wifi_setting" == 3 ]] &&
+               wifi_status=$(timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi status | tr -d '\r') &&
+               grep -Eixq 'Wi-?fi is disabled' <<< "$wifi_status"; then wifi_ok=true; fi
+            if mobile=$(read_setting global mobile_data) && [[ "$mobile" == 0 ]]; then mobile_ok=true; fi
+            if default_state=$(timeout 8 "$adb_bin" -s emulator-5554 shell dumpsys connectivity | tr -d '\r') &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$default_state" || true)" == 1 ]] &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$default_state" || true)" == 1 ]]; then default_ok=true; fi
+            if accessibility=$(read_setting secure enabled_accessibility_services) &&
+               [[ -n "$accessibility" && "$accessibility" != *com.silentexec.android.debug* ]]; then accessibility_ok=true; fi
+            printf 'OFFLINE_READBACK airplane=%s wifi=%s mobile=%s default_none=%s no_app_accessibility=%s\n' \
+              "$airplane_ok" "$wifi_ok" "$mobile_ok" "$default_ok" "$accessibility_ok"
+            [[ "$airplane_ok" == true && "$wifi_ok" == true && "$mobile_ok" == true &&
+               "$default_ok" == true && "$accessibility_ok" == true ]]
+          }
+          disable_radios_once() {
+            # Only disabling operations on this disposable emulator.
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings put global mobile_data 0 >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell svc data disable >/dev/null 2>&1
+          }
+          establish_offline() {
+            local consecutive=0 attempt reassert=true
+            # Android's boot/unlock and radio transitions may briefly undo an
+            # earlier disable. Reassert within the same bounded stabilization
+            # window after any failed reading. Do not disturb successful samples.
+            for attempt in $(seq 1 18); do
+              if [[ "$reassert" == true ]]; then
+                if disable_radios_once; then
+                  echo "OFFLINE_DISABLE_OK attempt=$attempt"
+                  reassert=false
+                  sleep 3
+                else
+                  echo "OFFLINE_DISABLE_WAIT attempt=$attempt"
+                  consecutive=0
+                  sleep 3
+                  continue
+                fi
+              fi
+              if verify_offline_once; then
+                consecutive=$((consecutive+1))
+                echo "OFFLINE_STABLE_SAMPLE consecutive=$consecutive attempt=$attempt"
+              else
+                consecutive=0
+                reassert=true
+                echo "OFFLINE_REASSERT_NEEDED attempt=$attempt"
+              fi
+              if (( consecutive >= 3 )); then echo 'OFFLINE_VERIFIED consecutive=3'; return 0; fi
+              sleep 2
+            done
+            echo 'OFFLINE_UNVERIFIED'; return 1
+          }
+          echo 'OFFLINE_PROOF_BEGIN post-unlock-before-install'
+          establish_offline
           adb install --no-streaming "$SMOKE_APK"
+          echo 'OFFLINE_PROOF_BEGIN post-app-install'
+          establish_offline
           adb shell am start -W -n com.silentexec.android.debug/com.silentexec.android.ui.MainActivity
           for attempt in $(seq 1 20); do
             if adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -Fq 'com.silentexec.android.debug'; then break; fi
@@ -201,12 +255,26 @@ jobs:
           done
           adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F 'com.silentexec.android.debug'
           adb shell pidof com.silentexec.android.debug
-          hierarchy_ready=0
+          assert_no_app_failure() {
+            local windows events
+            windows="$(timeout 10 "$adb_bin" -s emulator-5554 shell dumpsys window)" || return 1
+            events="$(timeout 10 "$adb_bin" -s emulator-5554 logcat -d -b events -v raw -s am_anr:I am_crash:I)" || return 1
+            # Never recover from, dismiss or ignore SilentExec's own ANR/crash.
+            if grep -Eq '(Application Not Responding|Application Error): com\.silentexec\.android\.debug([}:[:space:]]|$)' <<< "$windows" ||
+               grep -Fq 'com.silentexec.android.debug' <<< "$events"; then
+              echo 'SilentExec ANR/crash evidence; refusing launcher recovery'
+              return 1
+            fi
+            return 0
+          }
+          initial_hierarchy_xml=""
+          await_initial_hierarchy() {
+            local cohort="$1" attempt remote local_xml
           # A first Compose frame can lag behind Android marking an Activity resumed.
           # Keep the labelled-node requirement and report useful context when it is not met.
           for attempt in $(seq 1 12); do
-            remote="/sdcard/silentexec-hierarchy-${attempt}.xml"
-            local_xml="$RUNNER_TEMP/silentexec-hierarchy-${attempt}.xml"
+            remote="/sdcard/silentexec-hierarchy-$cohort-${attempt}.xml"
+            local_xml="$RUNNER_TEMP/silentexec-hierarchy-$cohort-${attempt}.xml"
             if timeout 15 "$adb_bin" -s emulator-5554 shell uiautomator dump "$remote" >/dev/null &&
                timeout 5 "$adb_bin" -s emulator-5554 exec-out cat "$remote" > "$local_xml" &&
                python3 - "$local_xml" <<'PY'
@@ -227,20 +295,48 @@ jobs:
           sys.exit(0 if labelled else 1)
           PY
             then
-              hierarchy_ready=1
-              break
+              # Retain only the successful app-labelled snapshot for the later
+              # onboarding check; the function's local path is otherwise lost.
+              initial_hierarchy_xml="$local_xml"
+              return 0
             fi
-            echo "Waiting for a labelled SilentExec control (attempt $attempt of 12)"
+            echo "Waiting for a labelled SilentExec control ($cohort attempt $attempt of 12)"
             sleep 2
           done
-          if [[ "$hierarchy_ready" != 1 ]]; then
-            echo 'No labelled SilentExec control was exposed'
-            adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true
-            adb shell pidof com.silentexec.android.debug || true
-            timeout 10 "$adb_bin" -s emulator-5554 logcat -d -b crash -t 180 || true
-            exit 1
+
+            return 1
+          }
+          initial_pid="$(adb shell pidof com.silentexec.android.debug | tr -d '\r')"
+          [[ "$initial_pid" =~ ^[0-9]+$ ]]
+          if ! await_initial_hierarchy initial; then
+            assert_no_app_failure
+            windows="$(timeout 10 "$adb_bin" -s emulator-5554 shell dumpsys window | tr -d '\r')"
+            focus="$(grep -E '^[[:space:]]*mCurrentFocus=' <<< "$windows" || true)"
+            # This recovery is allowed once on this disposable emulator only,
+            # only when the one current-focus window is the exact known launcher ANR.
+            if [[ "$(grep -c '^' <<< "$focus")" == 1 ]] &&
+               grep -Eq '^[[:space:]]*mCurrentFocus=Window\{[^}]*Application Not Responding: com\.google\.android\.apps\.nexuslauncher\}[[:space:]]*$' <<< "$focus"; then
+              echo 'EMULATOR_LAUNCHER_ANR_RECOVERY_BEGIN exact launcher only'
+              timeout 10 "$adb_bin" -s emulator-5554 shell am force-stop com.google.android.apps.nexuslauncher
+              verify_offline_once
+              assert_no_app_failure
+              raw="$(timeout 30 "$adb_bin" -s emulator-5554 shell am start -W --activity-reorder-to-front \
+                -n com.silentexec.android.debug/com.silentexec.android.ui.MainActivity | tr -d '\r')"
+              grep -Eq '^Status: ok[[:space:]]*$' <<< "$raw"
+              test "$(adb shell pidof com.silentexec.android.debug | tr -d '\r')" = "$initial_pid"
+              await_initial_hierarchy launcher-recovery
+              echo 'EMULATOR_LAUNCHER_ANR_RECOVERY_VERIFIED labelled original app'
+            else
+              echo 'No labelled SilentExec control exposed; launcher-only recovery not applicable'
+              grep -E 'mCurrentFocus|mFocusedApp' <<< "$windows" || true
+              exit 1
+            fi
           fi
+          assert_no_app_failure
           adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F 'com.silentexec.android.debug'
+          adb shell dumpsys window | grep -E '^[[:space:]]*mCurrentFocus=' | grep -F 'com.silentexec.android.debug/'
+          test "$(adb shell pidof com.silentexec.android.debug | tr -d '\r')" = "$initial_pid"
+          verify_offline_once
           echo 'Initial app view and labelled control verified on an Android emulator; no permissions granted'
           assert_screen_control_off() {
             local enabled
@@ -289,15 +385,20 @@ jobs:
             return 1
           }
           assert_screen_control_off
-          if python3 - "$local_xml" <<'PY'
-          import sys
+          [[ -n "$initial_hierarchy_xml" && -s "$initial_hierarchy_xml" ]] || { echo 'Missing verified initial hierarchy snapshot'; exit 1; }
+          readiness="$(python3 - "$initial_hierarchy_xml" <<'PY'
           import xml.etree.ElementTree as ET
+          import sys
           labels = {"Permissions & System Readiness", "مركز الصلاحيات والجاهزية"}
-          sys.exit(0 if any(n.get("text") in labels for n in ET.parse(sys.argv[1]).iter("node")) else 1)
+          nodes = ET.parse(sys.argv[1]).iter("node")
+          print("present" if any(n.get("package") == "com.silentexec.android.debug" and n.get("text") in labels for n in nodes) else "absent")
           PY
-          then
-            adb shell input keyevent KEYCODE_BACK
-          fi
+          )"
+          case "$readiness" in
+            present) adb shell input keyevent KEYCODE_BACK ;;
+            absent) ;;
+            *) echo 'Invalid onboarding snapshot verdict'; exit 1 ;;
+          esac
           tap_control() {
             local label="$1" coords x y
             coords="$(wait_control "$label" "$label")" || { echo "Missing app control: $label"; return 1; }
@@ -399,6 +500,8 @@ jobs:
           # Exercise the real executor, with accessibility unavailable in this fresh fixture.
           assert_screen_control_off
           adb install --no-streaming "$SMOKE_TEST_APK"
+          echo 'OFFLINE_PROOF_BEGIN post-test-install'
+          establish_offline
           instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
           adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
           if [[ "$RUN_WARM_GGUF" == true ]]; then
@@ -429,6 +532,7 @@ jobs:
               grep -Fx "INSTRUMENTATION_STATUS: warm_gguf=$stage" "$report"
             done
             assert_screen_control_off
+            verify_offline_once
             exit 0
           fi
           timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
@@ -757,6 +861,7 @@ jobs:
           print(f"am start -S -W TotalTime (ms): samples={values}, median={median(values)}, range={min(values)}–{max(values)}")
           print("No before/after, production, time-to-full-display, or model latency claim.")
           PY
+          verify_offline_once
 
       - name: Attach synthetic Android UI screenshots
         if: ${{ inputs.warm_gguf != true }}
