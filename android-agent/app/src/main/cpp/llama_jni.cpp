@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <chrono>
 #include <exception>
+#include <memory>
 #include <stdexcept>
 #include <android/log.h>
 #include "llama.h"
@@ -519,7 +520,11 @@ static std::string run_generation_locked(
         trace_json_stage("prefill_finished");
         g_cached_tokens = prompt_tokens;
         auto sparams = llama_sampler_chain_default_params();
-        llama_sampler* smpl = llama_sampler_chain_init(sparams);
+        // llama_sampler_sample() accepts its selected token internally.
+        // Own the chain across every return and exception (including grammar).
+        std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler_owner(
+            llama_sampler_chain_init(sparams), &llama_sampler_free);
+        llama_sampler* smpl = sampler_owner.get();
         if (smpl == nullptr) {
             clear_kv_cache_locked();
             return "{\"error\":\"Failed to initialize sampler chain\"}";
@@ -534,6 +539,17 @@ static std::string run_generation_locked(
         );
         if (penalty_smpl != nullptr) {
             llama_sampler_chain_add(smpl, penalty_smpl);
+        }
+
+        // Mask invalid grammar candidates before destructive top-k/top-p
+        // filtering; otherwise a valid token can be removed before masking.
+        if (!grammar_str.empty() && grammar_str != "NO_THINK") {
+            llama_sampler* grammar_smpl = llama_sampler_init_grammar(g_vocab, grammar_str.c_str(), "root");
+            if (grammar_smpl == nullptr) {
+                clear_kv_cache_locked();
+                return "{\"error\":\"Grammar initialization failed\"}";
+            }
+            llama_sampler_chain_add(smpl, grammar_smpl);
         }
 
         llama_sampler* top_k_smpl = llama_sampler_init_top_k(40);
@@ -554,18 +570,10 @@ static std::string run_generation_locked(
             llama_sampler_chain_add(smpl, temp_smpl);
         }
 
-        if (!grammar_str.empty() && grammar_str != "NO_THINK") {
-            llama_sampler* grammar_smpl = llama_sampler_init_grammar(g_vocab, grammar_str.c_str(), "root");
-            if (grammar_smpl != nullptr) {
-                llama_sampler_chain_add(smpl, grammar_smpl);
-            }
-        }
-
         llama_sampler* dist_smpl = llama_sampler_init_dist(LLAMA_DEFAULT_SEED);
         if (dist_smpl != nullptr) {
             llama_sampler_chain_add(smpl, dist_smpl);
         } else {
-            llama_sampler_free(smpl);
             clear_kv_cache_locked();
             return "{\"error\":\"Failed to initialize dist sampler\"}";
         }
@@ -622,9 +630,10 @@ static std::string run_generation_locked(
                 break;
             }
 
+            // v1.1.1 sample-and-accept already advances all chain samplers.
+            // A second accept can advance grammar state past the sampled token.
             llama_token new_token = llama_sampler_sample(smpl, g_ctx, -1);
             if (i == 0) trace_json_stage("first_token_sampled");
-            llama_sampler_accept(smpl, new_token);
 
             if (llama_vocab_is_eog(g_vocab, new_token)) {
                 break;
@@ -754,17 +763,18 @@ static std::string run_generation_locked(
         }
 
         trace_json_stage(was_cancelled ? "cancelled" : "loop_finished");
-        llama_sampler_free(smpl);
         if (was_cancelled || cancelled()) {
             clear_kv_cache_locked();
             return "{\"error\":\"Generation cancelled\"}";
         }
         return output_str;
-    } catch (const std::exception& e) {
-        g_last_error = std::string("Native exception: ") + e.what();
+    } catch (const std::exception&) {
+        // Exceptions from grammars/samplers may contain generated text or token
+        // pieces. Keep errors valid JSON and metadata-only.
+        g_last_error = "Native generation exception";
         LOGE("%s", g_last_error.c_str());
         clear_kv_cache_locked();
-        return std::string("{\"error\":\"") + e.what() + "\"}";
+        return "{\"error\":\"Native generation exception\"}";
     } catch (...) {
         g_last_error = "Unknown native C++ exception";
         LOGE("%s", g_last_error.c_str());

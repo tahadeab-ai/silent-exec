@@ -39,9 +39,9 @@ object SilentExecColors {
 }
 
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFFA5B4FC),
+    primary = Color(0xFFB1B5FA),
     onPrimary = Color(0xFF12182D),
-    primaryContainer = Color(0xFF1E1F3A),
+    primaryContainer = Color(0xFF252746),
     onPrimaryContainer = Color(0xFFE0E7FF),
     secondary = Color(0xFF7DDEDA),
     onSecondary = Color(0xFF12182D),
@@ -66,67 +66,63 @@ private val DarkColors = darkColorScheme(
 )
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF4F46E5),
+    primary = Color(0xFF4F46BD),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFE0E7FF),
-    onPrimaryContainer = Color(0xFF1E1B4B),
+    primaryContainer = Color(0xFFEAE8FA),
+    onPrimaryContainer = Color(0xFF29235E),
     secondary = Color(0xFF0F766E),
     onSecondary = Color(0xFFFFFFFF),
     secondaryContainer = Color(0xFFEEF2FF),
     onSecondaryContainer = Color(0xFF312E81),
-    tertiary = Color(0xFFD97706),
-    background = Color(0xFFF8FAFC),
+    tertiary = Color(0xFF92400E),
+    onTertiary = Color.White,
+    background = Color(0xFFF8F9FC),
     onBackground = Color(0xFF0F172A),
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFE2E8F0),
-    surfaceContainerLow = Color(0xFFF0F3F9),
-    surfaceContainer = Color(0xFFEAEFF7),
-    surfaceContainerHigh = Color(0xFFE3E9F4),
+    surfaceVariant = Color(0xFFEBEDF3),
+    surfaceContainerLow = Color(0xFFF1F3F8),
+    surfaceContainer = Color(0xFFEDEFF5),
+    surfaceContainerHigh = Color(0xFFE4E7EF),
     onSurfaceVariant = Color(0xFF475569),
-    outline = Color(0xFFCBD5E1),
-    error = Color(0xFFDC2626),
+    outline = Color(0xFFCCD1DC),
+    error = Color(0xFFB3261E),
     onError = Color(0xFFFFFFFF)
 )
 
 private val SilentExecShapes = Shapes(
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(24.dp)
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(20.dp)
 )
 
+private fun type(size: Int, leading: Int, weight: FontWeight = FontWeight.Normal) = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = weight,
+    fontSize = size.sp,
+    lineHeight = leading.sp
+)
+
+// Define every Material role so unrelated screens never inherit oversized
+// defaults. System font scaling and Arabic font fallback remain intact.
 private val SilentExecTypography = Typography(
-    titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 20.sp,
-        lineHeight = 28.sp
-    ),
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 24.sp
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 22.sp
-    ),
-    bodySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 18.sp
-    ),
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp
-    )
+    displayLarge = type(32, 40, FontWeight.SemiBold),
+    displayMedium = type(28, 36, FontWeight.SemiBold),
+    displaySmall = type(26, 34, FontWeight.SemiBold),
+    headlineLarge = type(24, 32, FontWeight.SemiBold),
+    headlineMedium = type(22, 28, FontWeight.SemiBold),
+    headlineSmall = type(20, 28, FontWeight.SemiBold),
+    titleLarge = type(20, 28, FontWeight.SemiBold),
+    titleMedium = type(16, 24, FontWeight.SemiBold),
+    titleSmall = type(14, 20, FontWeight.SemiBold),
+    bodyLarge = type(16, 24),
+    bodyMedium = type(14, 22),
+    bodySmall = type(12, 18),
+    labelLarge = type(14, 20, FontWeight.Medium),
+    labelMedium = type(12, 18, FontWeight.Medium),
+    labelSmall = type(12, 16, FontWeight.Medium)
 )
 
 object SilentExecThemeTokens {

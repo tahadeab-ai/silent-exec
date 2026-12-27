@@ -19,23 +19,25 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.ui.AgentUiState
-import com.silentexec.android.ui.theme.SilentExecColors
+import com.silentexec.android.ui.theme.DesignTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,8 +59,8 @@ fun EngineSwitcherSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = if (ar) "تبديل محرك الذكاء الاصطناعي" else "Switch AI Engine",
@@ -71,55 +73,54 @@ fun EngineSwitcherSheet(
                 } else {
                     "Choose where requests are processed: on this device or by a cloud provider."
                 },
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            OutlinedButton(
+            TextButton(
                 onClick = {
                     onDismiss()
                     onOpenModelsTab()
                 },
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)
             ) {
-                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(if (ar) "إدارة النماذج ومفاتيح API" else "Manage Models & API Keys")
             }
 
             // Cloud selection does not prove that the provider can be reached.
-            Card(
+            Surface(
                 onClick = {
                     onSelectCloud()
                     onDismiss()
                 },
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isCloud) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    }
-                ),
-                border = BorderStroke(
-                    width = if (isCloud) 2.dp else 1.dp,
-                    color = if (isCloud) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                ),
-                modifier = Modifier.fillMaxWidth()
+                shape = RoundedCornerShape(12.dp),
+                color = if (isCloud) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
+                    else MaterialTheme.colorScheme.surfaceContainerLow,
+                border = if (isCloud) BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.primary)
+                    else null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = DesignTokens.MinimumTouchTarget)
+                    .semantics { selected = isCloud }
             ) {
                 Row(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Cloud,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(20.dp)
                     )
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Text(
                             text = if (ar) "المزوّد السحابي" else "Cloud provider",
                             style = MaterialTheme.typography.titleMedium,
@@ -131,11 +132,15 @@ fun EngineSwitcherSheet(
                             } else {
                                 if (ar) "تم اختيار الإعداد؛ الاتصال غير متحقق" else "Configured, connection not verified"
                             },
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (state.apiModel.isNotBlank()) {
-                            LtrTechnicalBanner(text = state.apiModel)
+                            Text(
+                                text = state.apiModel,
+                                style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Ltr),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Text(
                             text = if (ar) "تُرسل بيانات الطلب اللازمة إلى المزوّد الذي تختاره."
@@ -148,44 +153,44 @@ fun EngineSwitcherSheet(
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
             }
 
             // Local selection does not prove that the selected model can load.
-            Card(
+            Surface(
                 onClick = {
                     onSelectLocal()
                     onDismiss()
                 },
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isLocal) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    }
-                ),
-                border = BorderStroke(
-                    width = if (isLocal) 2.dp else 1.dp,
-                    color = if (isLocal) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                ),
-                modifier = Modifier.fillMaxWidth()
+                shape = RoundedCornerShape(12.dp),
+                color = if (isLocal) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
+                    else MaterialTheme.colorScheme.surfaceContainerLow,
+                border = if (isLocal) BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.primary)
+                    else null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = DesignTokens.MinimumTouchTarget)
+                    .semantics { selected = isLocal }
             ) {
                 Row(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Memory,
                         contentDescription = null,
-                        tint = SilentExecColors.Success,
-                        modifier = Modifier.size(28.dp)
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(20.dp)
                     )
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Text(
                             text = if (ar) "نموذج على الجهاز" else "On-device model",
                             style = MaterialTheme.typography.titleMedium,
@@ -194,11 +199,15 @@ fun EngineSwitcherSheet(
                         if (state.activeModelFile.isBlank()) {
                             Text(
                                 text = if (ar) "لم تختر نموذجًا محليًا" else "No local model selected",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
-                            LtrTechnicalBanner(text = state.activeModelFile)
+                            Text(
+                                text = state.activeModelFile,
+                                style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Ltr),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Text(
                             text = if (ar) "يعمل دون إنترنت بعد تثبيت نموذج متوافق."
@@ -211,13 +220,14 @@ fun EngineSwitcherSheet(
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
         }
     }
 }

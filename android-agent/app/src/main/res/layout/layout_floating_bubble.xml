@@ -5,204 +5,247 @@
     android:layout_width="wrap_content"
     android:layout_height="wrap_content">
 
-    <!-- 1. Compact Idle Bubble -->
     <FrameLayout
         android:id="@+id/flBubbleIcon"
-        android:layout_width="56dp"
-        android:layout_height="56dp"
-        android:background="@drawable/bg_floating_bubble"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
         android:clickable="true"
-        android:elevation="12dp"
-        android:focusable="true">
+        android:focusable="true"
+        android:contentDescription="@string/overlay_open_console"
+        android:elevation="4dp">
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+        <ImageView
+            android:id="@+id/ivFloatingBubbleIcon"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
             android:layout_gravity="center"
-            android:text="⚡"
-            android:textColor="@color/accent_green"
-            android:textSize="22sp" />
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_overlay_spark"
+            android:tint="@color/overlay_primary" />
     </FrameLayout>
 
-    <!-- 2. Expanded Floating Mini Console Card -->
     <LinearLayout
         android:id="@+id/cardMiniConsole"
-        android:layout_width="310dp"
+        android:layout_width="300dp"
         android:layout_height="wrap_content"
-        android:background="@drawable/bg_floating_card"
-        android:elevation="14dp"
+        android:elevation="6dp"
         android:orientation="vertical"
-        android:padding="14dp"
+        android:padding="12dp"
         android:visibility="gone">
 
-        <!-- Header -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
+            <ImageView
+                android:id="@+id/ivFloatingConsoleIcon"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_marginEnd="8dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_overlay_spark"
+                android:tint="@color/overlay_primary" />
+
             <TextView
+                android:id="@+id/tvFloatingConsoleTitle"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="⚡ SilentExec"
-                android:textColor="@color/accent_green"
-                android:textSize="14sp"
+                android:text="@string/app_name"
+                android:textColor="@color/overlay_text"
+                android:textSize="16sp"
                 android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/tvFloatingModeBadge"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/badge_active"
-                android:paddingHorizontal="6dp"
-                android:paddingVertical="2dp"
-                android:text="SILENT"
-                android:textColor="@color/bg_dark"
-                android:textSize="10sp"
-                android:textStyle="bold" />
-
-            <TextView
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnFloatingClose"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
-                android:gravity="center"
-                android:text="✕"
-                android:textColor="@color/text_secondary"
-                android:textSize="14sp" />
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:insetLeft="0dp"
+                android:insetRight="0dp"
+                android:insetTop="6dp"
+                android:insetBottom="6dp"
+                android:padding="0dp"
+                android:contentDescription="@string/overlay_close_console"
+                app:cornerRadius="12dp"
+                app:icon="@drawable/ic_overlay_close"
+                app:iconGravity="textStart"
+                app:iconPadding="0dp"
+                app:iconSize="20dp" />
         </LinearLayout>
 
-        <!-- Command Input -->
+        <TextView
+            android:id="@+id/tvFloatingModeBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:textColor="@color/overlay_secondary"
+            android:textSize="14sp" />
+
         <EditText
             android:id="@+id/etFloatingCommand"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:background="@drawable/bg_floating_input"
             android:hint="@string/command_hint"
             android:inputType="textMultiLine"
             android:maxLines="3"
             android:minLines="2"
-            android:padding="10dp"
-            android:textColor="@color/text_primary"
-            android:textColorHint="@color/text_muted"
-            android:textSize="13sp" />
+            android:padding="12dp"
+            android:textColor="@color/overlay_text"
+            android:textColorHint="@color/overlay_secondary"
+            android:textSize="16sp" />
 
-        <!-- Action Row -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnFloatingMic"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:insetLeft="0dp"
+                android:insetRight="0dp"
+                android:insetTop="6dp"
+                android:insetBottom="6dp"
                 android:padding="0dp"
-                android:text="🎤"
-                android:textSize="16sp" />
+                android:contentDescription="@string/overlay_voice"
+                app:cornerRadius="12dp"
+                app:icon="@drawable/ic_overlay_mic"
+                app:iconGravity="textStart"
+                app:iconPadding="0dp"
+                app:iconSize="20dp" />
 
-            <View
-                android:layout_width="0dp"
-                android:layout_height="0dp"
-                android:layout_weight="1" />
-
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnFloatingExecute"
                 style="@style/Widget.Material3.Button"
-                android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:minHeight="0dp"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:minHeight="48dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
                 android:text="@string/execute_btn"
-                android:textSize="13sp" />
+                android:textAllCaps="false"
+                android:textSize="14sp"
+                android:singleLine="false"
+                app:cornerRadius="12dp" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 3. Live Step Status Pill -->
     <LinearLayout
         android:id="@+id/llFloatingPill"
-        android:layout_width="wrap_content"
+        android:layout_width="280dp"
         android:layout_height="wrap_content"
-        android:background="@drawable/pill_background"
-        android:elevation="14dp"
+        android:elevation="6dp"
         android:orientation="vertical"
-        android:paddingHorizontal="14dp"
-        android:paddingVertical="8dp"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="4dp"
         android:visibility="gone">
 
         <LinearLayout
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
+            <View
+                android:id="@+id/vFloatingPillStatusDot"
+                android:layout_width="8dp"
+                android:layout_height="8dp"
+                android:layout_marginEnd="8dp"
+                android:importantForAccessibility="no" />
+
             <TextView
                 android:id="@+id/tvFloatingPillStatus"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:accessibilityLiveRegion="polite"
                 android:ellipsize="end"
-                android:maxWidth="240dp"
                 android:maxLines="3"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:textAlignment="viewStart"
+                android:textSize="14sp"
+                android:textColor="@color/overlay_text" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnFloatingPillStop"
                 style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="32dp"
-                android:layout_height="32dp"
-                android:layout_marginStart="8dp"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:minWidth="48dp"
+                android:minHeight="48dp"
+                android:insetLeft="0dp"
+                android:insetRight="0dp"
+                android:insetTop="6dp"
+                android:insetBottom="6dp"
                 android:padding="0dp"
-                android:text="⏹"
-                android:textColor="@color/danger_red"
-                android:textSize="14sp" />
+                android:contentDescription="@string/overlay_stop"
+                app:cornerRadius="12dp"
+                app:icon="@drawable/ic_overlay_stop"
+                app:iconGravity="textStart"
+                app:iconPadding="0dp"
+                app:iconSize="20dp" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/llFloatingPillConfirmActions"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnFloatingPillAllow"
                 style="@style/Widget.Material3.Button"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="12dp"
-                android:paddingVertical="0dp"
-                android:text="✓ سماح / Allow"
-                android:textSize="12sp" />
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                
+                android:minHeight="48dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
+                android:text="@string/overlay_allow"
+                android:textAllCaps="false"
+                android:textSize="14sp"
+                android:singleLine="false"
+                app:cornerRadius="12dp" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnFloatingPillDeny"
                 style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
                 android:layout_marginStart="8dp"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="12dp"
-                android:paddingVertical="0dp"
-                android:text="✗ رفض / Deny"
-                android:textColor="@color/danger_red"
-                android:textSize="12sp" />
+                android:minHeight="48dp"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
+                android:text="@string/overlay_deny"
+                android:textAllCaps="false"
+                android:textSize="14sp"
+                android:singleLine="false"
+                app:cornerRadius="12dp" />
         </LinearLayout>
     </LinearLayout>
-
 </FrameLayout>

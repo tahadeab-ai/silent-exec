@@ -35,14 +35,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.ChatBubbleOutline
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.ui.unit.dp
@@ -78,6 +72,8 @@ import com.silentexec.android.core.TaskCleanupResult
 import com.silentexec.android.core.TaskQuarantineResult
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.core.TokenBatcher
+import com.silentexec.android.ui.components.CompactAgentStopBar
+import com.silentexec.android.ui.components.CompactNavigationBar
 import com.silentexec.android.ui.components.EngineSwitcherSheet
 import com.silentexec.android.ui.components.PermissionsHubSheet
 import com.silentexec.android.ui.components.SkillsManagerSheet
@@ -370,7 +366,9 @@ class MainActivity : AppCompatActivity() {
                         Text(
                             if (ar) "انتظر حتى ينتهي تحرير النموذج السابق. إذا استمر الانتظار، أعد تشغيل التطبيق."
                             else "Waiting for the previous model to finish releasing. If this persists, restart the app.",
-                            modifier = Modifier.padding(padding).padding(24.dp)
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(padding).padding(16.dp)
                         )
                     }
                 }
@@ -1095,7 +1093,6 @@ class MainActivity : AppCompatActivity() {
         activeAgentJob?.cancel()
         val usesLocalModel = !usesDeterministic && settings.inferenceSource == InferenceSource.OFFLINE
         val agentJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            var agentStarted = false
             var preparation = LocalModelPreparation.READY
             // The waiter can time out while its native preparation still owns
             // the runtime. Retire only after both actual worker and outer job end.
@@ -1123,13 +1120,12 @@ class MainActivity : AppCompatActivity() {
                                 sessionVm.agentModelWork,
                                 onPreparationDrained = phaseRetirement::preparationDrained
                             ) {
-                                ensureLocalModelLoadedBlocking(publishChatUi = false)
+                                ensureLocalModelLoadedBlocking(publishChatUi = false, forAgent = true)
                             }
                         }
                         preparation == LocalModelPreparation.READY
                     },
                     run = {
-                        agentStarted = true
                         engine.run(clean) { event ->
                             postOwned { handleAgentEvent(engine, originSessionId, event) }
                         }
@@ -1150,22 +1146,19 @@ class MainActivity : AppCompatActivity() {
                 }
             } finally {
                 try {
-                    if (usesLocalModel && agentStarted && currentRuntime?.runtimeType == ModelRuntimeType.LLAMA_CPP) {
-                        phaseRecorder?.mark(AgentPhase.RESTORING)
-                        val restoredChatContext = try {
-                            llamaEngine.restoreChatContextAfterAgent()
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            CrashDiagnosticStore.recordEvent("AGENT_RESTORE", failure.javaClass.simpleName)
-                            false
-                        }
+                    // Completion or Stop can occur with another app in the
+                    // foreground. Keep the bounded native context and defer any
+                    // larger Chat allocation to the next explicit Chat preparation.
+                    // Cancellation or timed-out native preparation is still drained
+                    // by AgentPhaseRetirement before the runtime is reusable.
+                    if (usesLocalModel && currentRuntime?.runtimeType == ModelRuntimeType.LLAMA_CPP &&
+                        llamaEngine.hasPendingChatContextRestore()) {
                         postOwned {
                             if (activeEngine == null || activeEngine === engine) {
                                 chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
-                                if (!restoredChatContext) chatState.contextWarning = if (uiState.isArabic) {
-                                    "تعذر استعادة سياق المحادثة؛ ستتم إعادة المحاولة عند إرسال رسالة."
-                                } else "Chat context could not be restored; it will be retried on the next message."
+                                chatState.contextWarning = if (uiState.isArabic) {
+                                    "سيُجهَّز سياق المحادثة عند إرسال الرسالة التالية."
+                                } else "Chat context will be prepared when you send the next message."
                             }
                         }
                     }
@@ -1589,7 +1582,10 @@ class MainActivity : AppCompatActivity() {
         "Waiting for the local model timed out. It may still be loading; wait a moment, then retry."
     }
 
-    private fun ensureLocalModelLoadedBlocking(publishChatUi: Boolean = true): Boolean {
+    private fun ensureLocalModelLoadedBlocking(
+        publishChatUi: Boolean = true,
+        forAgent: Boolean = false
+    ): Boolean {
         // Agent preparation has its own owner-checked progress and errors. Its
         // native load may outlive Stop, so it must never enqueue Chat UI updates.
         fun postChatUi(update: () -> Unit) {
@@ -1609,6 +1605,27 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             return false
+        }
+
+        // Only a Chat request may restore a context that was temporarily
+        // bounded for Agent. Both native load and restore run on this worker.
+        fun prepareChatContext(): Boolean {
+            if (!publishChatUi) return true
+            val pending = llamaEngine.hasPendingChatContextRestore()
+            val restored = llamaEngine.restoreChatContextAfterAgent()
+            if (pending) postChatUi {
+                chatState.activeEngineContextLimit = llamaEngine.activeRuntimeCtx
+                chatState.contextWarning = when {
+                    !restored -> if (uiState.isArabic) {
+                        "تعذر تجهيز سياق المحادثة؛ حاول إرسال الرسالة مجددًا."
+                    } else "Chat context could not be prepared; send the message again to retry."
+                    llamaEngine.activeRuntimeCtx < llamaEngine.configuredContextSize -> if (uiState.isArabic) {
+                        "يستخدم النموذج سياقًا أصغر من الحجم المطلوب."
+                    } else "The model is using a smaller context than requested."
+                    else -> null
+                }
+            }
+            return restored
         }
 
         val selectedModelFile = settings.activeModelFile
@@ -1651,7 +1668,7 @@ class MainActivity : AppCompatActivity() {
             return res.isSuccess && liteRtLmRuntime.isLoadedFor(file)
         } else {
             if (llamaEngine.isLoadedFor(file)) {
-                return !publishChatUi || llamaEngine.restoreChatContextAfterAgent()
+                return prepareChatContext()
             }
             if (!releasePreviousRuntime(liteRtLmRuntime::releaseForBackendSwitch)) return false
             llamaEngine.setModelFile(file)
@@ -1661,7 +1678,8 @@ class MainActivity : AppCompatActivity() {
             val startMs = System.currentTimeMillis()
             // Keep native loading on the preparation worker. Cancelling the
             // caller can stop its wait without letting a newer load overtake it.
-            val res = llamaEngine.loadModelOnCurrentWorker(file)
+            val res = if (forAgent) llamaEngine.loadAgentModelOnCurrentWorker(file)
+            else llamaEngine.loadModelOnCurrentWorker(file)
             PerformanceMetrics.recordModelLoadMs(System.currentTimeMillis() - startMs, selectedModelFile)
             postChatUi {
                 chatState.isModelLoading = false
@@ -1671,8 +1689,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
-            return res.isSuccess && llamaEngine.isLoadedFor(file) &&
-                (!publishChatUi || llamaEngine.restoreChatContextAfterAgent())
+            return res.isSuccess && llamaEngine.isLoadedFor(file) && prepareChatContext()
         }
     }
 
@@ -2043,9 +2060,15 @@ class MainActivity : AppCompatActivity() {
                     // This is an Agent-format diagnostic, not a Chat request.
                     // It must not consume a pending Chat context restoration.
                     check(awaitTrackedDiagnosticModelLoad(modelLoadExecutor, sessionVm.agentModelWork) {
-                        ensureLocalModelLoadedBlocking(publishChatUi = false)
+                        ensureLocalModelLoadedBlocking(publishChatUi = false, forAgent = true)
                     }) {
                         "The local model is not ready."
+                    }
+                    // Unlike the orchestrator, this standalone JSON diagnostic
+                    // has no context-admission step; verify the bounded GGUF
+                    // even if the preparation reused a warm Chat model.
+                    if (runtime is LlamaCppRuntime) {
+                        check(runtime.ensureAgentContext4K()) { "The local Agent context could not be verified." }
                     }
                 }
                 val testPrompt = PromptFormatter.buildCompactAgentPrompt(
@@ -2931,50 +2954,15 @@ private fun SilentExecApp(
     Scaffold(
         modifier = Modifier.imePadding(),
         topBar = {
-            if (state.isRunning) {
-                FilledTonalButton(
-                    onClick = onStop,
-                    modifier = Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp)
-                ) {
-                    Text(if (ar) "إيقاف مهمة الوكيل" else "Stop agent task")
-                }
-            }
+            if (state.isRunning) CompactAgentStopBar(isArabic = ar, onStop = onStop)
         },
         bottomBar = {
-            // Keep Material's content height in addition to the system navigation inset.
-            if (!typing) NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp
-            ) {
-                val navItemColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                NavigationBarItem(
-                    selected = state.activeTab == AgentTab.CHAT || state.activeTab == AgentTab.AGENT,
-                    onClick = { state.activeTab = AgentTab.CHAT },
-                    icon = { Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(22.dp)) },
-                    label = { Text(if (ar) "محادثة" else "Chat") },
-                    colors = navItemColors
-                )
-                NavigationBarItem(
-                    selected = state.activeTab == AgentTab.MODELS,
-                    onClick = { state.activeTab = AgentTab.MODELS },
-                    icon = { Icon(Icons.Default.Hub, contentDescription = null, modifier = Modifier.size(22.dp)) },
-                    label = { Text(if (ar) "النماذج" else "Models") },
-                    colors = navItemColors
-                )
-                NavigationBarItem(
-                    selected = state.activeTab == AgentTab.SETTINGS,
-                    onClick = { state.activeTab = AgentTab.SETTINGS },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(22.dp)) },
-                    label = { Text(if (ar) "الإعدادات" else "Settings") },
-                    colors = navItemColors
-                )
-            }
+            // The composer keeps its space when the IME is visible.
+            if (!typing) CompactNavigationBar(
+                activeTab = state.activeTab,
+                isArabic = ar,
+                onSelect = { state.activeTab = it }
+            )
         }
     ) { innerPadding ->
         when (state.activeTab) {

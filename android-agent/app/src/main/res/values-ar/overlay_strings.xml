@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="overlay_open_console">فتح مساعد SilentExec</string>
+    <string name="overlay_close_console">تصغير المساعد</string>
+    <string name="overlay_voice">فتح وضع الصوت</string>
+    <string name="overlay_stop">إيقاف مهمة الوكيل</string>
+    <string name="overlay_allow">سماح</string>
+    <string name="overlay_deny">رفض</string>
+    <string name="overlay_mode_format">%1$s · %2$s</string>
+    <string name="overlay_mode_silent">صامت</string>
+    <string name="overlay_mode_interactive">تفاعلي</string>
+    <string name="overlay_mode_dry_run">محاكاة</string>
+    <string name="overlay_source_offline">محلي</string>
+    <string name="overlay_source_lan">شبكة محلية</string>
+    <string name="overlay_source_cloud">مزود API</string>
+    <string name="overlay_channel">مساعد SilentExec العائم</string>
+    <string name="overlay_channel_description">يبقي المساعد العائم والحالة ظاهرين.</string>
+    <string name="overlay_notification_active">المساعد العائم نشط</string>
+    <string name="overlay_tile_subtitle">وضع الصوت</string>
+</resources>

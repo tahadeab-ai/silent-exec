@@ -18,6 +18,7 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
@@ -113,21 +114,22 @@ class FloatingBubbleService : Service() {
     }
 
     private fun ensureForegroundNotification() {
+        val appearance = OverlayPresentation.visualContext(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    "SilentExec Floating Assistant",
+                    appearance.getString(R.string.overlay_channel),
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Keeps the SilentExec floating bubble and status pill active"
+                    description = appearance.getString(R.string.overlay_channel_description)
                 }
                 nm.createNotificationChannel(channel)
             }
             val notification = Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("SilentExec")
-                .setContentText("Floating assistant active")
+                .setContentTitle(appearance.getString(R.string.app_name))
+                .setContentText(appearance.getString(R.string.overlay_notification_active))
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setOngoing(true)
                 .build()
@@ -149,7 +151,7 @@ class FloatingBubbleService : Service() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun initOverlayView() {
-        val inflater = LayoutInflater.from(this)
+        val inflater = LayoutInflater.from(OverlayPresentation.visualContext(this))
         val view = inflater.inflate(R.layout.layout_floating_bubble, null)
         rootView = view
 
@@ -233,6 +235,7 @@ class FloatingBubbleService : Service() {
         }
         windowParams = params
 
+        OverlayPresentation.refresh(view, this)
         setupDraggable(flBubbleIcon!!, params)
 
         try {
@@ -250,6 +253,8 @@ class FloatingBubbleService : Service() {
         var initialTouchX = 0f
         var initialTouchY = 0f
         var isClick = false
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        view.setOnClickListener { showConsole() }
 
         view.setOnTouchListener { _, event ->
             when (event.action) {
@@ -262,12 +267,12 @@ class FloatingBubbleService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - initialTouchX).toInt()
+                    val dx = OverlayPresentation.horizontalDelta((event.rawX - initialTouchX).toInt(), view.layoutDirection == View.LAYOUT_DIRECTION_RTL)
                     val dy = (event.rawY - initialTouchY).toInt()
-                    if (abs(dx) > 10 || abs(dy) > 10) {
+                    if (abs(dx) > slop || abs(dy) > slop) {
                         isClick = false
                     }
-                    params.x = initialX + dx
+                    params.x = OverlayPresentation.clampStartOffset(initialX + dx, resources.displayMetrics.widthPixels, view.width, 0)
                     params.y = initialY + dy
                     try {
                         windowManager.updateViewLayout(rootView, params)
@@ -276,14 +281,15 @@ class FloatingBubbleService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (isClick) {
-                        showConsole()
+                        view.performClick()
                     } else {
                         val screenWidth = resources.displayMetrics.widthPixels
-                        val bubbleWidth = flBubbleIcon?.width?.takeIf { it > 0 } ?: 150
+                        val margin = OverlayPresentation.dp(12, resources.displayMetrics.density)
+                        val bubbleWidth = flBubbleIcon?.width?.takeIf { it > 0 } ?: OverlayPresentation.dp(48, resources.displayMetrics.density)
                         val targetX = if (params.x + bubbleWidth / 2 > screenWidth / 2) {
-                            screenWidth - bubbleWidth - 16
+                            OverlayPresentation.clampStartOffset(screenWidth - bubbleWidth, screenWidth, bubbleWidth, margin)
                         } else {
-                            16
+                            OverlayPresentation.clampStartOffset(0, screenWidth, bubbleWidth, margin)
                         }
                         val animator = android.animation.ValueAnimator.ofInt(params.x, targetX)
                         animator.duration = 200
@@ -304,6 +310,7 @@ class FloatingBubbleService : Service() {
 
     private fun showBubble() {
         mainHandler.post {
+            rootView?.let { OverlayPresentation.refresh(it, this) }
             flBubbleIcon?.visibility = View.VISIBLE
             cardMiniConsole?.visibility = View.GONE
             llFloatingPill?.visibility = View.GONE
@@ -313,8 +320,8 @@ class FloatingBubbleService : Service() {
 
     private fun showConsole() {
         mainHandler.post {
-            val settings = com.silentexec.android.core.AppSettings(this)
-            tvFloatingModeBadge?.text = "${settings.executionMode.name} • ${settings.inferenceSource.name}"
+            rootView?.let { OverlayPresentation.refresh(it, this) }
+            tvFloatingModeBadge?.text = OverlayPresentation.modeLabel(this)
             flBubbleIcon?.visibility = View.GONE
             cardMiniConsole?.visibility = View.VISIBLE
             llFloatingPill?.visibility = View.GONE
@@ -334,6 +341,7 @@ class FloatingBubbleService : Service() {
     private fun applyForegroundState(inForeground: Boolean) {
         isAppInForeground = inForeground
         mainHandler.post {
+            rootView?.let { OverlayPresentation.refresh(it, this) }
             if (inForeground) {
                 llFloatingPill?.visibility = View.GONE
             }
@@ -364,7 +372,8 @@ class FloatingBubbleService : Service() {
             cardMiniConsole?.visibility = View.GONE
             llFloatingPill?.visibility = if (isSelfForeground()) View.GONE else View.VISIBLE
             llFloatingPillConfirmActions?.visibility = View.GONE
-            tvFloatingPillStatus?.text = androidx.core.text.BidiFormatter.getInstance().unicodeWrap(text)
+            rootView?.let { OverlayPresentation.refresh(it, this) }
+            OverlayPresentation.showStatus(tvFloatingPillStatus, this, text, confirmation = false)
             setFocusable(false)
         }
     }
@@ -376,7 +385,8 @@ class FloatingBubbleService : Service() {
             cardMiniConsole?.visibility = View.GONE
             llFloatingPill?.visibility = if (isSelfForeground()) View.GONE else View.VISIBLE
             llFloatingPillConfirmActions?.visibility = View.VISIBLE
-            tvFloatingPillStatus?.text = androidx.core.text.BidiFormatter.getInstance().unicodeWrap(text)
+            rootView?.let { OverlayPresentation.refresh(it, this) }
+            OverlayPresentation.showStatus(tvFloatingPillStatus, this, text, confirmation = true)
             setFocusable(false)
         }
     }
@@ -390,6 +400,14 @@ class FloatingBubbleService : Service() {
 
     private fun setFocusable(focusable: Boolean) {
         val params = windowParams ?: return
+        val metrics = resources.displayMetrics
+        val active = listOf(cardMiniConsole, llFloatingPill, flBubbleIcon)
+            .firstOrNull { it?.visibility == View.VISIBLE }
+        val width = active?.layoutParams?.width?.takeIf { it > 0 }
+            ?: OverlayPresentation.dp(48, metrics.density)
+        params.x = OverlayPresentation.clampStartOffset(
+            params.x, metrics.widthPixels, width, OverlayPresentation.dp(12, metrics.density)
+        )
         if (focusable) {
             params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
         } else {
@@ -412,6 +430,15 @@ class FloatingBubbleService : Service() {
         // Release overlay focus so the editable Activity draft is reachable.
         showBubble()
         return false // Opening an editable draft is not starting an Agent run.
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        rootView?.let { OverlayPresentation.refresh(it, this) }
+        if (cardMiniConsole?.visibility == View.VISIBLE) {
+            tvFloatingModeBadge?.text = OverlayPresentation.modeLabel(this)
+        }
+        setFocusable(cardMiniConsole?.visibility == View.VISIBLE)
     }
 
     override fun onDestroy() {

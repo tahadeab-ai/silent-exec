@@ -344,6 +344,17 @@ class OnDeviceLlamaEngine(
         }
     }
 
+    private fun ensureAgentLoadedBlocking() {
+        // After bounded Agent admission, a lost runtime must fail closed.
+        // A generic lazy Chat reload would allocate the original large context
+        // before generateAgentJson() can reject it.
+        if (savedChatContextBeforeAgent != null) {
+            check(isLoaded()) { "The bounded local Agent runtime is no longer loaded" }
+        } else {
+            ensureLoadedBlocking()
+        }
+    }
+
     private fun generateAgentJson(
         prompt: String, grammar: String, maxTokens: Int, epoch: Long, isCancelled: () -> Boolean
     ): ByteArray {
@@ -566,7 +577,7 @@ class OnDeviceLlamaEngine(
     }
 
     /**
-     * Restores Chat's `n_ctx` automatically after an Agent run finishes.
+     * Restores Chat's requested `n_ctx` when a subsequent Chat request needs it.
      */
     fun restoreChatContextAfterAgent(): Boolean = restoreChatContextAfterAgent(::reloadContextConfig)
 
@@ -695,6 +706,38 @@ class OnDeviceLlamaEngine(
         }
     }
 
+    /**
+     * Cold Agent preparation must not allocate the larger requested Chat context
+     * first: it may be unsafe even if the subsequent bounded reload would fit.
+     * The caller owns the serialized model-preparation worker.
+     */
+    internal fun loadAgentModelOnCurrentWorker(modelFile: File, threads: Int = 4): Result<Unit> =
+        loadAgentModelAtBoundedContext(
+            loadAtContext = { nCtx ->
+                loadModelLocked(modelFile, threads, nCtx, configuredKvQuant, updateContextRequest = false)
+            },
+            readNativeContext = ::readVerifiedNativeContext
+        )
+
+    @Synchronized
+    internal fun loadAgentModelAtBoundedContext(
+        loadAtContext: (Int) -> Boolean,
+        readNativeContext: () -> Int?
+    ): Result<Unit> = runCatching {
+        check(!terminalClosure.started && !releaseUncertain) { "Local runtime is unavailable" }
+        if (savedChatContextBeforeAgent == null) savedChatContextBeforeAgent = configuredContextSize
+        agentContextAdmissionConfirmed = false
+        val boundedRequest = configuredContextSize.coerceIn(512, 4096)
+        check(loadAtContext(boundedRequest)) { "The bounded local Agent model could not be loaded" }
+        val effective = readNativeContext()
+        check(effective != null && effective in 1..4096) { "Agent context could not be verified" }
+        activeRuntimeCtx = effective
+        agentContextAdmissionConfirmed = true
+        CrashDiagnosticStore.recordEvent("LLAMA_AGENT_CTX", "Cold Agent n_ctx=$activeRuntimeCtx (saved=$configuredContextSize)")
+    }
+
+    internal fun hasPendingChatContextRestore(): Boolean = savedChatContextBeforeAgent != null
+
     /** Used by serialized model preparation without starting a second worker. */
     internal fun loadModelOnCurrentWorker(modelFile: File, threads: Int = 4): Result<Unit> {
         if (terminalClosure.started || releaseUncertain) return Result.failure(IllegalStateException("Local runtime is unavailable"))
@@ -797,6 +840,15 @@ class OnDeviceLlamaEngine(
         return requestedGrammar.ifBlank { PromptFormatter.ACTION_COMMAND_GBNF }
     }
 
+    // A native failure (including invalid grammar) must not be parsed as an
+    // action or retried unconstrained by the JSON-repair fallback.
+    private fun failOnNativeActionError(rawOutput: String) {
+        if (rawOutput.trimStart().startsWith("{\"error\":")) {
+            val cancelled = rawOutput.contains("\"Generation cancelled\"")
+            throw IllegalStateException(if (cancelled) "تم إيقاف التوليد المحلي" else "Native Agent generation failed")
+        }
+    }
+
     private fun prependPrefilledBraceIfNeeded(prompt: String, rawOutput: String): String {
         if (!prompt.endsWith("{")) return rawOutput
         val trimmed = rawOutput.trimStart()
@@ -823,7 +875,7 @@ class OnDeviceLlamaEngine(
         return runCatching {
             requireAgentCompatibleModel()
             val epoch = beginGeneration(isCancelled)
-            ensureLoadedBlocking()
+            ensureAgentLoadedBlocking()
             checkAvailableRamOrThrow()
 
             val effectiveMaxTokens = if (maxTokens > 0) maxTokens.coerceIn(64, 512) else 256
@@ -852,9 +904,7 @@ class OnDeviceLlamaEngine(
                     CrashDiagnosticStore.recordEvent("LLAMA_ERR", "nativeGenerateJson threw: ${t.message}")
                     throw IllegalStateException("فشل تشغيل النموذج المحلي: ${t.message ?: "Unknown error"}", t)
                 }
-                if (rawOutput.contains("\"Generation cancelled\"")) {
-                    throw IllegalStateException("تم إيقاف التوليد المحلي")
-                }
+                failOnNativeActionError(rawOutput)
                 if (PromptFormatter.needsNonThinkingRetry(rawOutput)) {
                     val retryPrompt = PromptFormatter.buildNonThinkingPrompt(userQuery, jsonPrefill = true)
                     rawOutput = try {
@@ -865,6 +915,7 @@ class OnDeviceLlamaEngine(
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل إعادة المحاولة للنموذج المحلي: ${t.message ?: "Unknown error"}", t)
                     }
+                    failOnNativeActionError(rawOutput)
                 }
                 val firstParse = runCatching { PromptFormatter.parsePlanOrSingleAction(rawOutput) }.getOrNull()
                 if (firstParse != null) {
@@ -878,9 +929,7 @@ class OnDeviceLlamaEngine(
                     } catch (t: Throwable) {
                         throw IllegalStateException("فشل تشغيل النموذج المحلي بدون GBNF: ${t.message ?: "Unknown error"}", t)
                     }
-                    if (fallbackOutput.contains("\"Generation cancelled\"")) {
-                        throw IllegalStateException("تم إيقاف التوليد المحلي")
-                    }
+                    failOnNativeActionError(fallbackOutput)
                     PromptFormatter.parsePlanOrSingleAction(fallbackOutput)
                 }
             }
@@ -911,7 +960,7 @@ class OnDeviceLlamaEngine(
         return runCatching {
             requireAgentCompatibleModel()
             val epoch = beginGeneration(isCancelled)
-            ensureLoadedBlocking()
+            ensureAgentLoadedBlocking()
             checkAvailableRamOrThrow()
 
             val effectiveMaxTokens = maxTokens.coerceIn(64, 512)

@@ -66,7 +66,7 @@ class Queue3HardeningTest {
     }
 
     @Test
-    fun slice1_ambientRadialGlowSkipsInfiniteTransitionWhenIdle() {
+    fun slice1_ambientRadialGlowIsStaticAndSkipsDrawingWhenIdle() {
         val candidates = listOf(
             File("src/main/java/com/silentexec/android/ui/components/AmbientEffects.kt"),
             File("app/src/main/java/com/silentexec/android/ui/components/AmbientEffects.kt"),
@@ -75,9 +75,13 @@ class Queue3HardeningTest {
         val file = candidates.firstOrNull { it.exists() }
             ?: error("Could not locate AmbientEffects.kt")
         val src = file.readText()
-        val guardIdx = src.indexOf("if (!isActive)")
-        val transitionIdx = src.lastIndexOf("rememberInfiniteTransition")
-        assertTrue("AmbientRadialGlow must early-return static glow when !isActive", guardIdx in 1 until transitionIdx)
+        val guardIdx = src.indexOf("if (!isActive) return")
+        val canvasIdx = src.indexOf("Canvas(modifier")
+        assertTrue("AmbientRadialGlow must skip drawing when idle", guardIdx in 1 until canvasIdx)
+        assertFalse("AmbientRadialGlow must not run a continuous decoration timer even when active",
+            src.contains("rememberInfiniteTransition"))
+        assertFalse("Decorative press feedback must not consume the button's pointer input",
+            src.contains("detectTapGestures") || src.contains("pointerInput"))
     }
 
     // =========================================================================
