@@ -51,6 +51,38 @@ class PromptFormatterTest {
     }
 
     @Test
+    fun emptyNativeContinuationSelectsPreparedRetryBeforeBraceRestoration() {
+        val prepared = PromptFormatter.prepareCompactAgentPrompt(
+            userGoal = "Read the fixture status",
+            foregroundPkg = "fixture.app",
+            compactScreen = "2:Status ready(txt)",
+            clickableElementIds = emptySet()
+        )
+        val prompt = prepared.render()
+        val expectedRepair = prepared.repair().render()
+        for (empty in listOf("", " \n\t", "<think>reasoning</think>", "<think>unfinished")) {
+            // Regression: adding the synthetic brace first previously hid empty output.
+            assertFalse(PromptFormatter.needsNonThinkingRetry("{$empty"))
+            assertEquals(expectedRepair, PromptFormatter.selectAgentNonThinkingRetryPrompt(empty, prompt, expectedRepair))
+        }
+        assertTrue(expectedRepair.contains("Current screen has no clickable elements. Do not tap."))
+        assertTrue(expectedRepair.endsWith("<think></think>\n{"))
+        for (generated in listOf(
+            """"action":"reply","target":"ready"}""",
+            """{"action":"reply","target":"ready"}""",
+            """{"error":"Generation cancelled"}""",
+            """{"error":"Prompt decode failed"}""",
+            """"action":"""
+        )) {
+            assertEquals(null, PromptFormatter.selectAgentNonThinkingRetryPrompt(generated, prompt, expectedRepair))
+        }
+        assertEquals(
+            PromptFormatter.buildNonThinkingPrompt("legacy prompt", jsonPrefill = true),
+            PromptFormatter.selectAgentNonThinkingRetryPrompt("", "legacy prompt", null)
+        )
+    }
+
+    @Test
     fun preparedLocalAgentRepairKeepsExactScreenSpecificPolicyAndOnePrefill() {
         val prepared = PromptFormatter.prepareCompactAgentPrompt(
             userGoal = "Read this answer",

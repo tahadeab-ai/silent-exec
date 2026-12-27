@@ -564,6 +564,16 @@ or
         return stripped.cleanContent.isBlank()
     }
 
+    /** Select from actual generated text, before any synthetic JSON prefill is restored. */
+    internal fun selectAgentNonThinkingRetryPrompt(
+        rawNativeOutput: String,
+        userQuery: String,
+        preparedRetryPrompt: String?
+    ): String? {
+        if (!needsNonThinkingRetry(rawNativeOutput)) return null
+        return preparedRetryPrompt ?: buildNonThinkingPrompt(userQuery, jsonPrefill = true)
+    }
+
     /**
      * Native XML tool-call fallback parser for LFM3 (`<tool_call><function=NAME><parameter=KEY>VALUE</parameter></function></tool_call>`).
      */

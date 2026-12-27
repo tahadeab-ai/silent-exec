@@ -914,19 +914,21 @@ class OnDeviceLlamaEngine(
                 "Start inferActionCommand (chars=${prompt.length}, gbnf=${effectiveGrammar.isNotEmpty()}, maxTok=$effectiveMaxTokens, prefillBrace=${prompt.endsWith("{")})"
             )
             val parsed = runBlocking(inferenceDispatcher) {
-                var rawOutput = try {
-                    prependPrefilledBraceIfNeeded(
-                        prompt,
-                        String(generateAgentJson(prompt, effectiveGrammar, effectiveMaxTokens, epoch, isCancelled), Charsets.UTF_8)
-                    )
+                val rawNativeOutput = try {
+                    String(generateAgentJson(prompt, effectiveGrammar, effectiveMaxTokens, epoch, isCancelled), Charsets.UTF_8)
                 } catch (t: Throwable) {
                     CrashDiagnosticStore.recordEvent("LLAMA_ERR", "nativeGenerateJson threw: ${t.message}")
                     throw IllegalStateException("فشل تشغيل النموذج المحلي: ${t.message ?: "Unknown error"}", t)
                 }
+                // Restore the brace for parsing/error handling, but test the
+                // actual generated continuation for empty/think-only output.
+                // Otherwise the synthetic brace hides the empty-output retry.
+                var rawOutput = prependPrefilledBraceIfNeeded(prompt, rawNativeOutput)
                 failOnNativeActionError(rawOutput)
-                if (PromptFormatter.needsNonThinkingRetry(rawOutput)) {
-                    val retryPrompt = preparedRetryPrompt
-                        ?: PromptFormatter.buildNonThinkingPrompt(userQuery, jsonPrefill = true)
+                val retryPrompt = PromptFormatter.selectAgentNonThinkingRetryPrompt(
+                    rawNativeOutput, userQuery, preparedRetryPrompt
+                )
+                if (retryPrompt != null) {
                     rawOutput = try {
                         prependPrefilledBraceIfNeeded(
                             retryPrompt,
