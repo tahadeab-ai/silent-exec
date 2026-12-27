@@ -51,7 +51,9 @@ class UnreadableCheckpointRecoveryTest {
 
     @Test fun wrongTypeOversizeDualSlotsAndPriorQuarantineAreReadOnly() {
         val wrong = InMemorySharedPreferences().apply { edit().putInt(active, 7).commit() }
-        val oversized = InMemorySharedPreferences().apply { edit().putString(local, "x".repeat(65_537)).commit() }
+        val oversized = InMemorySharedPreferences().apply {
+            edit().putString(local, "x".repeat(TaskStateStore.MAX_FILE_QUARANTINE_CHARS + 1)).commit()
+        }
         val dual = InMemorySharedPreferences().apply {
             assertTrue(TaskStateStore.saveToPreferences(this, task("ordinary", false)))
             edit().putString(local, "broken").commit()
@@ -126,6 +128,83 @@ class UnreadableCheckpointRecoveryTest {
                 TaskStateStore.saveIfEmptyToPreferences(prefs, task("new")))
             assertEquals(before, prefs.all)
             assertTrue(TaskStateStore.retireFromPreferences(prefs, existing))
+        }
+    }
+
+    @Test fun largeIsolationFencesAllWritesDuringStagingAndRetiresOnlyAfterVerifiedCopy() {
+        val prefs = InMemorySharedPreferences()
+        val raw = "!" + "x".repeat(TaskStateStore.MAX_CHECKPOINT_ENCODED_CHARS) + "\uD800"
+        assertTrue(prefs.edit().putString(local, raw).commit())
+        val original = prefs.all
+        val handle = checkNotNull(TaskStateStore.unreadableRecoveryFromPreferences(prefs)?.handleId)
+        assertEquals(UnreadableTaskKind.ISOLATABLE, TaskStateStore.unreadableRecoveryFromPreferences(prefs)?.kind)
+        assertEquals(TaskQuarantineResult.PRESERVATION_FAILED,
+            TaskStateStore.quarantineLargeUnreadableFromPreferences(prefs, handle, { slot, value ->
+                assertEquals(local, slot); assertEquals(raw, value)
+                assertEquals(UnreadableTaskKind.UNCERTAIN, TaskStateStore.unreadableRecoveryFromPreferences(prefs)?.kind)
+                assertEquals(EmptyTaskSaveResult.UNCERTAIN, TaskStateStore.saveIfEmptyToPreferences(prefs, task("fresh")))
+                assertFalse(TaskStateStore.saveToPreferences(prefs, task("ordinary", false)))
+                assertNull(TaskStateStore.loadFromPreferences(prefs))
+                false
+            }) { error("Failed staging cannot authorize an editor") })
+        assertEquals(original, prefs.all)
+        assertEquals(TaskQuarantineResult.CHANGED,
+            TaskStateStore.quarantineLargeUnreadableFromPreferences(prefs, handle, { _, _ -> error("Old handle reused") }))
+        val retry = checkNotNull(TaskStateStore.unreadableRecoveryFromPreferences(prefs)?.handleId)
+        var staged = false
+        val result = TaskStateStore.quarantineLargeUnreadableFromPreferences(prefs, retry, { slot, value ->
+            assertEquals(local, slot); assertEquals(raw, value)
+            assertEquals(original, prefs.all)
+            staged = true
+            true
+        }) {
+            assertTrue(staged)
+            it.commit()
+        }
+        assertEquals(TaskQuarantineResult.ISOLATED, result)
+        assertFalse(prefs.all.containsKey(local))
+        assertFalse(prefs.all.containsKey(quarantine))
+        assertEquals(LegacyCheckpointArchive.FILE_NAME, prefs.all["unreadable_task_quarantine_file_v2"])
+        assertEquals(local, prefs.all[slotKey])
+        assertTrue((prefs.all[hashKey] as String).matches(Regex("[0-9a-f]{64}")))
+        val archived = prefs.all
+        val fresh = task("ordinary after isolation", false)
+        assertTrue(TaskStateStore.saveToPreferences(prefs, fresh))
+        assertEquals(fresh, TaskStateStore.loadFromPreferences(prefs))
+        assertTrue(TaskStateStore.retireFromPreferences(prefs, fresh))
+        assertEquals(archived, prefs.all)
+    }
+
+    @Test fun largeIsolationNeverRetiresReplacementAndFencesUncertainCommit() {
+        val prefs = InMemorySharedPreferences()
+        val raw = "!".repeat(65_537)
+        assertTrue(prefs.edit().putString(local, raw).commit())
+        val handle = checkNotNull(TaskStateStore.unreadableRecoveryFromPreferences(prefs)?.handleId)
+        assertEquals(TaskQuarantineResult.CHANGED,
+            TaskStateStore.quarantineLargeUnreadableFromPreferences(prefs, handle, { _, _ ->
+                assertTrue(prefs.edit().putString(local, "changed raw").commit())
+                true
+            }) { error("Changed value cannot be retired") })
+        assertEquals("changed raw", prefs.all[local])
+        assertEquals(TaskQuarantineResult.CHANGED,
+            TaskStateStore.quarantineLargeUnreadableFromPreferences(prefs, handle, { _, _ -> error("Old handle reused") }))
+
+        for (mapChanged in listOf(false, true)) {
+            val uncertain = InMemorySharedPreferences()
+            assertTrue(uncertain.edit().putString(active, raw).commit())
+            val confirmed = checkNotNull(TaskStateStore.unreadableRecoveryFromPreferences(uncertain)?.handleId)
+            assertEquals(TaskQuarantineResult.UNCERTAIN,
+                TaskStateStore.quarantineLargeUnreadableFromPreferences(uncertain, confirmed, { _, _ -> true }) {
+                    if (mapChanged) it.commit()
+                    false
+                })
+            val snapshot = uncertain.all
+            if (mapChanged) assertEquals(LegacyCheckpointArchive.FILE_NAME, snapshot["unreadable_task_quarantine_file_v2"])
+            else assertEquals(raw, snapshot[active])
+            assertEquals(UnreadableTaskKind.UNCERTAIN, TaskStateStore.unreadableRecoveryFromPreferences(uncertain)?.kind)
+            assertEquals(EmptyTaskSaveResult.UNCERTAIN, TaskStateStore.saveIfEmptyToPreferences(uncertain, task("new")))
+            assertFalse(TaskStateStore.saveToPreferences(uncertain, task("other", false)))
+            assertEquals(snapshot, uncertain.all)
         }
     }
 }

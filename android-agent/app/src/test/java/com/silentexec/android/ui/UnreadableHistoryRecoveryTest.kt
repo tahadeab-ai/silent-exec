@@ -75,27 +75,123 @@ class UnreadableHistoryRecoveryTest {
         assertEquals("[]", file().readText())
     }
 
-    @Test fun failedDurabilityOrChangedCopiesRefuseToResetAndKeepSources() {
+    @Test fun repeatedUnverifiedFailuresDoNotConsumeSlotsOrChangeVerifiedArchives() {
         val original = components()
+        val root = recovery()
+        val prior = HistoryPreservation.preserve(file(), root, {})
+        var reset = false
+        repeat(6) { attempt ->
+            try {
+                HistoryPreservation.preserveThenReset(file(), root, { dir ->
+                    val pending = root.listFiles()?.singleOrNull { it.name.startsWith("pending-history-") }
+                    when (attempt % 3) {
+                        // Before the first component copy.
+                        0 -> if (dir == root && pending?.listFiles()?.isEmpty() == true) {
+                            throw IOException("fixture root sync failure")
+                        }
+                        // After all copies have been created.
+                        1 -> if (dir.name.startsWith("pending-history-")) throw IOException("fixture staging sync failure")
+                        2 -> if (dir.name.startsWith("pending-history-")) File(dir, file().name).writeText("modified")
+                    }
+                    Unit
+                }) { reset = true }
+                fail("Reset accepted after failed preservation")
+            } catch (_: IOException) { }
+              catch (_: IllegalStateException) { }
+            assertFalse(reset)
+            assertEquals(setOf(prior), root.listFiles()!!.toSet())
+            original.forEach { (path, bytes) ->
+                assertArrayEquals(bytes, path.readBytes())
+                assertArrayEquals(bytes, File(prior, path.name).readBytes())
+            }
+        }
+        val recovered = HistoryPreservation.preserveThenReset(file(), root, {}) { reset = true }
+        assertTrue(reset)
+        assertEquals(setOf(prior, recovered), root.listFiles()!!.toSet())
+        original.forEach { (path, bytes) ->
+            assertArrayEquals(bytes, path.readBytes())
+            assertArrayEquals(bytes, File(prior, path.name).readBytes())
+            assertArrayEquals(bytes, File(recovered, path.name).readBytes())
+        }
+    }
+
+    @Test fun repeatedFinalDirectorySyncFailureRetainsAndReusesVerifiedPendingCopy() {
+        val original = components()
+        val root = recovery()
+        val prior = HistoryPreservation.preserve(file(), root, {})
+        var reset = false
+        var pending: File? = null
+        repeat(5) {
+            try {
+                HistoryPreservation.preserveThenReset(file(), root, { dir ->
+                    if (dir == root && root.listFiles()!!.count { it.name.startsWith("history-") } == 2) {
+                        throw IOException("fixture final directory sync failure")
+                    }
+                }) { reset = true }
+                fail("Reset accepted after final directory sync failure")
+            } catch (_: IOException) { }
+            assertFalse(reset)
+            val retained = root.listFiles()!!.single { it.name.startsWith("pending-history-") }
+            if (pending != null) assertEquals(pending, retained)
+            pending = retained
+            assertEquals(setOf(prior, retained), root.listFiles()!!.toSet())
+            original.forEach { (path, bytes) ->
+                assertArrayEquals(bytes, path.readBytes())
+                assertArrayEquals(bytes, File(prior, path.name).readBytes())
+                assertArrayEquals(bytes, File(retained, path.name).readBytes())
+            }
+        }
+        val recovered = HistoryPreservation.preserveThenReset(file(), root, {}) { reset = true }
+        assertTrue(reset)
+        assertEquals(requireNotNull(pending).name.removePrefix("pending-"), recovered.name)
+        assertEquals(setOf(prior, recovered), root.listFiles()!!.toSet())
+        original.forEach { (path, bytes) ->
+            assertArrayEquals(bytes, File(prior, path.name).readBytes())
+            assertArrayEquals(bytes, File(recovered, path.name).readBytes())
+        }
+    }
+
+    @Test fun orphanPendingFromInterruptedProcessIsVerifiedNotBlindlyDeleted() {
+        val original = components()
+        val root = recovery().apply { mkdir() }
+        val partial = File(root, "pending-history-00000000-0000-4000-8000-000000000001").apply { mkdir() }
+        val partialFile = File(partial, file().name).apply { writeText("unverified fragment") }
+        val complete = File(root, "pending-history-00000000-0000-4000-8000-000000000002").apply { mkdir() }
+        original.forEach { (path, bytes) -> File(complete, path.name).writeBytes(bytes) }
+        val preserved = HistoryPreservation.preserve(file(), root, {})
+        assertEquals(complete.name.removePrefix("pending-"), preserved.name)
+        assertEquals("unverified fragment", partialFile.readText())
+        original.forEach { (path, bytes) ->
+            assertArrayEquals(bytes, path.readBytes())
+            assertArrayEquals(bytes, File(preserved, path.name).readBytes())
+        }
+    }
+
+    @Test fun uncertainAttemptCleanupDoesNotTraverseSymlinkOrDeletePriorArchive() {
+        val original = components()
+        val root = recovery()
+        val prior = HistoryPreservation.preserve(file(), root, {})
         var reset = false
         try {
-            HistoryPreservation.preserveThenReset(file(), recovery(), { dir ->
-                if (dir.name.startsWith("history-")) throw IOException("fixture sync failure")
+            HistoryPreservation.preserveThenReset(file(), root, { dir ->
+                if (dir.name.startsWith("pending-history-")) {
+                    Files.createSymbolicLink(File(dir, "unexpected").toPath(), file().toPath())
+                    throw IOException("fixture uncertain cleanup")
+                }
             }) { reset = true }
-            fail("Reset accepted after failed fsync")
+            fail("Reset accepted despite uncertain directory")
         } catch (_: IOException) { }
         assertFalse(reset)
+        val pending = root.listFiles()!!.single { it.name.startsWith("pending-history-") }
+        assertTrue(Files.isSymbolicLink(File(pending, "unexpected").toPath()))
+        original.forEach { (path, bytes) ->
+            assertArrayEquals(bytes, path.readBytes())
+            assertArrayEquals(bytes, File(prior, path.name).readBytes())
+            assertArrayEquals(bytes, File(pending, path.name).readBytes())
+        }
+        val recovered = HistoryPreservation.preserve(file(), root, {})
+        assertEquals(setOf(prior, pending, recovered), root.listFiles()!!.toSet())
         original.forEach { (path, bytes) -> assertArrayEquals(bytes, path.readBytes()) }
-
-        try {
-            HistoryPreservation.preserveThenReset(file(), recovery(), { dir ->
-                if (dir.name.startsWith("history-")) File(dir, file().name).writeText("modified")
-            }) { reset = true }
-            fail("Reset accepted after preserved bytes changed")
-        } catch (_: IllegalStateException) { }
-        assertFalse(reset)
-        original.forEach { (path, bytes) -> assertArrayEquals(bytes, path.readBytes()) }
-        assertEquals(2, recovery().listFiles()!!.size)
     }
 
     @Test fun interruptionAfterPreservationKeepsOriginalsAndUniqueRecoveryCopies() {
@@ -204,7 +300,9 @@ class UnreadableHistoryRecoveryTest {
             reset = true
         }
         assertTrue(reset)
-        assertEquals(listOf(temporary.root, recovery(), preserved), destinations)
+        assertEquals(listOf(temporary.root, recovery()), destinations.take(2))
+        assertEquals(3, destinations.size)
+        assertEquals("pending-${preserved.name}", destinations.last().name)
         assertArrayEquals(bytes, File(preserved, source.name).readBytes())
         assertEquals("[]", HistoryPreservation.readCommitted(source))
     }

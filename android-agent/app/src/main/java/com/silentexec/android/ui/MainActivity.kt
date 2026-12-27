@@ -130,6 +130,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -199,6 +200,7 @@ class MainActivity : AppCompatActivity() {
 
     private val uiState: AgentUiState get() = sessionVm.uiState
     private var checkpointCleanupRetry by mutableStateOf<TaskCleanupRetry?>(null)
+    private var checkpointIsolationJob: Job? = null
     private val chatState: ChatUiState get() = sessionVm.chatState
     private var activeEngine: AgentOrchestrator?
         get() = sessionVm.activeEngine
@@ -411,7 +413,18 @@ class MainActivity : AppCompatActivity() {
         voiceController = VoiceController(this, onFinalTranscript = ::acceptVoiceTranscript)
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
 
+        val initialRecoveryRevision = TaskStateStore.checkpointRecoveryRevision.value
         syncStateFromSettings()
+        lifecycleScope.launch {
+            var observedRevision = initialRecoveryRevision
+            TaskStateStore.checkpointRecoveryRevision.collect { revision ->
+                if (revision != observedRevision && ownedActivityInitialized && activeInstance === this@MainActivity &&
+                    !isDestroyed && sessionVm.hasRuntimeAdmission() && !uiState.isRunning) {
+                    reloadInterruptedTask()
+                }
+                observedRevision = revision
+            }
+        }
         uiState.bindSession(chatState.activeSessionId)
         observeRetainedModelImport()
         scheduleLegacyModelMigration()
@@ -550,15 +563,23 @@ class MainActivity : AppCompatActivity() {
                     checkpointCleanupRetryId = checkpointCleanupRetry?.id,
                     onIsolateUnreadableCheckpoint = { shownId ->
                         if (ownedActivityInitialized && activeInstance === this && !isDestroyed &&
-                            sessionVm.hasRuntimeAdmission() && !uiState.isRunning) {
-                            val result = TaskStateStore.quarantineUnreadable(this, shownId)
-                            reloadInterruptedTask()
-                            val notice = when (result) {
-                                TaskQuarantineResult.ISOLATED -> if (uiState.isArabic) "عُزلت نقطة المهمة مع الاحتفاظ بنسخة محلية خاصة. راجع آثار المهمة السابقة قبل بدء مهمة جديدة." else "Checkpoint isolated; a private local copy was retained. Review prior effects before starting a new task."
-                                TaskQuarantineResult.CHANGED -> if (uiState.isArabic) "تغيّرت نقطة المهمة؛ لم يُحذف شيء. راجع الحالة الحالية." else "Checkpoint changed; nothing was removed. Review the current state."
-                                TaskQuarantineResult.UNCERTAIN -> if (uiState.isArabic) "لم يُؤكّد العزل. لا تبدأ مهمة جديدة؛ أعد فتح التطبيق للتحقق من الحالة." else "Isolation was not confirmed. Do not start a new task; restart the app to recheck."
+                            sessionVm.hasRuntimeAdmission() && !uiState.isRunning &&
+                            checkpointIsolationJob?.isCompleted != false) {
+                            checkpointIsolationJob = lifecycleScope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    TaskStateStore.quarantineUnreadable(applicationContext, shownId)
+                                }
+                                if (activeInstance !== this@MainActivity || isDestroyed ||
+                                    !sessionVm.hasRuntimeAdmission() || uiState.isRunning) return@launch
+                                reloadInterruptedTask()
+                                val notice = when (result) {
+                                    TaskQuarantineResult.ISOLATED -> if (uiState.isArabic) "عُزلت نقطة المهمة مع الاحتفاظ بنسخة محلية خاصة. راجع آثار المهمة السابقة قبل بدء مهمة جديدة." else "Checkpoint isolated; a private local copy was retained. Review prior effects before starting a new task."
+                                    TaskQuarantineResult.CHANGED -> if (uiState.isArabic) "تغيّرت نقطة المهمة؛ لم يُحذف شيء. راجع الحالة الحالية." else "Checkpoint changed; nothing was removed. Review the current state."
+                                    TaskQuarantineResult.UNCERTAIN -> if (uiState.isArabic) "لم يُؤكّد العزل. لا تبدأ مهمة جديدة؛ أعد فتح التطبيق للتحقق من الحالة." else "Isolation was not confirmed. Do not start a new task; restart the app to recheck."
+                                    TaskQuarantineResult.PRESERVATION_FAILED -> if (uiState.isArabic) "تعذّر حفظ النسخة الخاصة؛ لم تُزل نقطة المهمة. تحقّق من مساحة التخزين أو نفّذ المهمة يدويًا." else "The private copy could not be preserved; the checkpoint was not removed. Check storage or perform the task manually."
+                                }
+                                Toast.makeText(this@MainActivity, notice, Toast.LENGTH_LONG).show()
                             }
-                            Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
                         }
                     },
                     onRetryCheckpointCleanup = { shownId ->
@@ -2074,7 +2095,14 @@ class MainActivity : AppCompatActivity() {
             !isDestroyed && !isFinishing && chatState.historyRecoveryAvailable
 
     private fun retryChatHistoryLoad() {
-        if (ownsHistoryRecovery()) sessionVm.loadChatHistory(applicationContext, retry = true)
+        if (ownsHistoryRecovery()) {
+            sessionVm.loadChatHistory(applicationContext, retry = true)
+            return
+        }
+        if (ownedActivityInitialized && sessionVm.hasRuntimeAdmission() && activeInstance === this &&
+            !isDestroyed && !isFinishing && chatState.canRetryHistorySave) {
+            sessionVm.scheduleChatHistory(applicationContext)
+        }
     }
 
     private fun confirmHistoryRecovery() {
@@ -2128,7 +2156,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             chatState.sessions.add(0, updated)
         }
-        if (chatState.historyLoaded) sessionSaver.schedule(chatState.sessions.toList())
+        if (chatState.historyLoaded) sessionVm.scheduleChatHistory(applicationContext)
     }
 
     private fun newChatSession() {
@@ -2163,7 +2191,7 @@ class MainActivity : AppCompatActivity() {
             uiState.switchSession(newId)
         }
         chatState.sessions.removeAll { it.id == sessionId }
-        if (chatState.historyLoaded) sessionSaver.schedule(chatState.sessions.toList())
+        if (chatState.historyLoaded) sessionVm.scheduleChatHistory(applicationContext)
     }
 
     private fun clearChatSessions() {

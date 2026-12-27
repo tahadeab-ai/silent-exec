@@ -180,6 +180,19 @@ private fun HistoryRecoveryActions(ar: Boolean, onRetry: () -> Unit, onPreserve:
     }
 }
 
+@Composable
+private fun HistorySaveNotice(ar: Boolean, chatState: ChatUiState, onRetry: () -> Unit) {
+    if (!chatState.historyLoaded || (!chatState.historySavePending && chatState.historySaveFailure == null)) return
+    Text(chatState.historySaveStatusLabel(ar), style = MaterialTheme.typography.bodySmall,
+        color = if (chatState.historySaveFailure != null) MaterialTheme.colorScheme.error
+        else MaterialTheme.colorScheme.onSurfaceVariant)
+    if (chatState.historySaveFailure != null && !chatState.historySavePending) {
+        TextButton(onClick = onRetry, enabled = chatState.canRetryHistorySave) {
+            Text(if (ar) "إعادة محاولة الحفظ" else "Retry history save")
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -409,6 +422,7 @@ fun ChatScreen(
                             HistoryRecoveryActions(ar, onRetryHistory, onPreserveUnreadableHistory)
                         }
                     }
+                    HistorySaveNotice(ar, chatState, onRetryHistory)
                     if (!chatState.historyLoaded && !chatState.historyClearBlocked) {
                         // Hydration is still pending; no loaded sessions to display.
                     } else if (filteredSessions == null) {
@@ -751,6 +765,11 @@ fun ChatScreen(
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                     HistoryRecoveryActions(ar, onRetryHistory, onPreserveUnreadableHistory)
                 }
+            }
+        }
+        if (chatState.historyLoaded && (chatState.historySavePending || chatState.historySaveFailure != null)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                HistorySaveNotice(ar, chatState, onRetryHistory)
             }
         }
         if (chatState.historyRecoveredFresh) {

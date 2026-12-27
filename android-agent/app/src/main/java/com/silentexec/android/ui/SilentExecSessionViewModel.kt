@@ -93,7 +93,28 @@ class SilentExecSessionViewModel : ViewModel() {
         val pendingHistoryWrites = chatState.hydrateHistory(history,
             allowRestore = !uiState.isRunning && uiState.traceItems.isEmpty())
         if (previousChatId != chatState.activeSessionId) uiState.switchSession(chatState.activeSessionId)
-        if (pendingHistoryWrites) ChatHistoryStore.saver(app).schedule(chatState.sessions.toList())
+        if (pendingHistoryWrites) scheduleChatHistory(app)
+    }
+
+    /** Ordinary writes share the retained owner and receive an exact, generation-fenced result. */
+    internal fun scheduleChatHistory(context: Context) {
+        if (!chatState.historyLoaded) return
+        val app = context.applicationContext
+        val snapshot = chatState.sessions.toList()
+        val generation = chatState.beginHistorySave()
+        try {
+            ChatHistoryStore.saver(app).schedule(snapshot) { result ->
+                val failure = result.exceptionOrNull()?.let { error ->
+                    if (error is HistorySnapshotTooLargeException) HistorySaveFailure.TOO_LARGE
+                    else HistorySaveFailure.UNCONFIRMED
+                }
+                // Compose state belongs to the retained main-thread owner.
+                // A retired VM is cancelled; a newer write/clear fences old results.
+                viewModelScope.launch { chatState.finishHistorySave(generation, failure) }
+            }
+        } catch (_: Exception) {
+            chatState.finishHistorySave(generation, HistorySaveFailure.UNCONFIRMED)
+        }
     }
 
     /** Retained across Activity recreation; the path-owned writer also survives VM retirement. */

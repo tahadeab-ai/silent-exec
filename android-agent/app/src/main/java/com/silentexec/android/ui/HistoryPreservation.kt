@@ -9,6 +9,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
@@ -16,11 +17,14 @@ import java.util.UUID
 
 /** All calls run on the existing path-owned serial history queue. */
 internal object HistoryPreservation {
-    private const val MAX_READ_BYTES = 64L * 1024 * 1024
+    internal const val MAX_READ_BYTES = 64L * 1024 * 1024
     // Leave modest room for directory entries and the subsequent empty atomic
     // history write. This is a preflight, not a guarantee against concurrent IO.
     internal const val RECOVERY_RESERVE_BYTES = 1024L * 1024
     private const val MAX_PRESERVATIONS = 4
+    private const val MAX_PENDING_PRESERVATIONS = 4
+    private val PENDING_NAME = Regex("pending-history-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    private val ARCHIVE_NAME = Regex("history-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
     private const val BUFFER_BYTES = 64 * 1024
     private data class Component(val path: Path, val size: Long)
 
@@ -78,9 +82,10 @@ internal object HistoryPreservation {
 
     /**
      * Preserve every exact active component, including interrupted writes,
-     * before the caller may create fresh history. No old component is moved,
-     * truncated or deleted here. Failed/partial copies are never used to
-     * authorize reset, and existing preservation directories are never removed.
+     * before the caller may create fresh history. No original is moved,
+     * truncated or deleted here. Only a completed, durable archive consumes
+     * the normal recovery quota. A crashed attempt remains in its explicitly
+     * pending namespace, separate from completed archives.
      */
     fun preserve(
         file: File, privateRoot: File, syncDirectory: (File) -> Unit,
@@ -101,37 +106,149 @@ internal object HistoryPreservation {
         }
         check(attributesOrNull(root)?.isDirectory == true) { "Invalid recovery directory" }
         syncDirectory(parent)
-        // Recheck the actual private root after any creation/directory metadata IO.
-        requireRecoverySpace(privateRoot, required, usableBytes)
+        requireRecoverySpace(privateRoot, RECOVERY_RESERVE_BYTES, usableBytes)
+        val pendingDirectories = mutableListOf<Path>()
         Files.newDirectoryStream(root).use { children ->
-            var count = 0
+            var archives = 0
             for (child in children) {
-                check(++count < MAX_PRESERVATIONS && child.fileName.toString().startsWith("history-") &&
-                    attributesOrNull(child)?.isDirectory == true) { "Recovery storage limit or invalid directory" }
+                check(attributesOrNull(child)?.isDirectory == true) { "Invalid recovery directory" }
+                val name = child.fileName.toString()
+                when {
+                    ARCHIVE_NAME.matches(name) -> check(++archives < MAX_PRESERVATIONS) { "Recovery storage limit" }
+                    PENDING_NAME.matches(name) -> {
+                        check(pendingDirectories.size < MAX_PENDING_PRESERVATIONS) { "Interrupted recovery storage limit" }
+                        pendingDirectories.add(child)
+                    }
+                    else -> error("Invalid recovery directory")
+                }
             }
         }
         check(attributesOrNull(root)?.isDirectory == true) { "Invalid recovery directory" }
-        val directory = Files.createDirectory(root.resolve("history-${UUID.randomUUID()}"))
-        syncDirectory(privateRoot)
-        requireRecoverySpace(directory.toFile(), required, usableBytes)
-        val verified = source.map { component ->
-            val destination = directory.resolve(component.path.fileName.toString())
-            val expectedDigest = transfer(component, destination)
-            check(expectedDigest.contentEquals(digest(Component(destination, component.size)))) { "History preservation verification failed" }
-            component to expectedDigest
+        // A fully copied uncommitted attempt can be reverified on retry; partial
+        // or uncertain orphan directories are left alone. Never select an old
+        // completed archive for mutation or deletion.
+        val names = source.map { it.path.fileName.toString() }.toSet()
+        val reusable = pendingDirectories.firstOrNull { pending -> matchesSource(pending, source, names) }
+        val created = reusable == null
+        val staging = reusable ?: run {
+            check(pendingDirectories.size < MAX_PENDING_PRESERVATIONS) { "Interrupted recovery storage limit" }
+            Files.createDirectory(root.resolve("pending-history-${UUID.randomUUID()}"))
         }
-        // Directory entries as well as file contents must be durable before
-        // replacing the originals. Revalidate the exact source set and bytes.
-        syncDirectory(directory.toFile())
-        syncDirectory(privateRoot)
-        check(components(file) == source) { "History components changed" }
+        val directory = root.resolve(staging.fileName.toString().removePrefix("pending-"))
+        val owned = requireNotNull(attributesOrNull(staging))
+        check(owned.isDirectory) { "Invalid recovery directory" }
+        var promoted = false
+        var completeCopy: List<Pair<Component, ByteArray>>? = null
+        try {
+            syncDirectory(privateRoot)
+            val verified = if (created) {
+                requireRecoverySpace(staging.toFile(), required, usableBytes)
+                source.map { component ->
+                    val destination = staging.resolve(component.path.fileName.toString())
+                    val expectedDigest = transfer(component, destination)
+                    check(expectedDigest.contentEquals(digest(Component(destination, component.size)))) { "History preservation verification failed" }
+                    component to expectedDigest
+                }
+            } else {
+                // The earlier attempt might have died before flushing files.
+                // Force each already matched regular file again before promotion.
+                source.map { component ->
+                    val destination = staging.resolve(component.path.fileName.toString())
+                    val expectedDigest = digest(component)
+                    check(expectedDigest.contentEquals(digest(Component(destination, component.size)))) { "History preservation verification failed" }
+                    FileChannel.open(destination, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { it.force(true) }
+                    component to expectedDigest
+                }
+            }
+            completeCopy = verified
+            syncDirectory(staging.toFile())
+            syncDirectory(privateRoot)
+            check(components(file) == source) { "History components changed" }
+            verifyBytes(staging, verified)
+            check(attributesOrNull(directory) == null) { "Unexpected recovery destination" }
+            // The same-directory atomic rename is the only path to a completed
+            // archive. An unsupported move or failed sync never allows reset.
+            Files.move(staging, directory, StandardCopyOption.ATOMIC_MOVE)
+            promoted = true
+            syncDirectory(privateRoot)
+            check(components(file) == source) { "History components changed after preservation" }
+            verifyBytes(directory, verified)
+            return directory.toFile()
+        } catch (failure: Exception) {
+            try {
+                if (promoted) {
+                    // All bytes were verified before promotion, so preserve
+                    // them on a final sync failure. Move only this attempt
+                    // back to its pending name to allow exact re-verification.
+                    // If rollback fails, leave the promoted archive untouched.
+                    check(attributesOrNull(root)?.isDirectory == true) { "Invalid recovery directory" }
+                    val actual = requireNotNull(attributesOrNull(directory))
+                    check(actual.isDirectory && (owned.fileKey() == null || owned.fileKey() == actual.fileKey()) &&
+                        attributesOrNull(staging) == null) { "Recovery attempt changed" }
+                    Files.move(directory, staging, StandardCopyOption.ATOMIC_MOVE)
+                } else if (created) {
+                    // Only the actually created, not-yet-promoted directory
+                    // is eligible for cleanup. Never delete an orphan or an
+                    // archive that was returned to the caller.
+                    // Retain a complete copy if the originals have since changed.
+                    completeCopy?.let { copy ->
+                        check(components(file) == source && copy.all { (component, expected) ->
+                            expected.contentEquals(digest(component))
+                        }) { "History changed while preserving" }
+                    }
+                    cleanupAttempt(root, staging, owned, names)
+                }
+                syncDirectory(privateRoot)
+            } catch (cleanupFailure: Exception) {
+                if (cleanupFailure !== failure) failure.addSuppressed(cleanupFailure)
+            }
+            throw failure
+        }
+    }
+
+    private fun matchesSource(pending: Path, source: List<Component>, names: Set<String>): Boolean =
+        try {
+            check(attributesOrNull(pending)?.isDirectory == true) { "Invalid recovery directory" }
+            Files.newDirectoryStream(pending).use { children ->
+                check(children.map { it.fileName.toString() }.toSet() == names) { "Incomplete recovery attempt" }
+            }
+            source.all { component ->
+                digest(component).contentEquals(digest(Component(
+                    pending.resolve(component.path.fileName.toString()), component.size)))
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+    private fun verifyBytes(directory: Path, verified: List<Pair<Component, ByteArray>>) {
         verified.forEach { (component, expected) ->
             check(expected.contentEquals(digest(component))) { "History changed while preserving" }
             check(expected.contentEquals(digest(Component(directory.resolve(component.path.fileName.toString()), component.size)))) {
                 "History preservation changed during verification"
             }
         }
-        return directory.toFile()
+    }
+
+    private fun cleanupAttempt(root: Path, directory: Path, owned: BasicFileAttributes, names: Set<String>) {
+        check(directory.parent == root && PENDING_NAME.matches(directory.fileName.toString())) { "Invalid recovery cleanup path" }
+        check(attributesOrNull(root)?.isDirectory == true) { "Invalid recovery directory" }
+        val actual = attributesOrNull(directory) ?: return
+        check(actual.isDirectory && (owned.fileKey() == null || owned.fileKey() == actual.fileKey())) {
+            "Recovery attempt changed"
+        }
+        // Flat, explicit files only. Inspect all entries before deleting any.
+        // NOFOLLOW rejects symlinks, unknown names, and nested directories.
+        val entries = Files.newDirectoryStream(directory).use { children ->
+            children.toList().also { paths ->
+                check(paths.all { it.parent == directory && it.fileName.toString() in names &&
+                    attributesOrNull(it)?.isRegularFile == true }) { "Unexpected recovery component" }
+            }
+        }
+        entries.forEach { entry ->
+            check(attributesOrNull(entry)?.isRegularFile == true) { "Recovery component changed" }
+            Files.delete(entry)
+        }
+        Files.delete(directory)
     }
 
     internal fun requiredRecoverySpace(componentSizes: List<Long>): Long {

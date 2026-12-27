@@ -11,7 +11,8 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ChatAttachment
 import com.silentexec.android.nlp.PromptFormatter
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Locale
@@ -135,28 +136,38 @@ object ChatHistoryStore {
         saver(context).writeNow(sessions.toList()).get()
     }
 
-    private fun writeSessions(file: File, sessions: List<ChatSession>) {
+    @OptIn(ExperimentalSerializationApi::class)
+    internal fun writeSessions(
+        file: File,
+        sessions: List<ChatSession>,
+        maxWriteBytes: Long = HistoryPreservation.MAX_READ_BYTES
+    ) {
+        require(maxWriteBytes in 1..HistoryPreservation.MAX_READ_BYTES)
         val cleaned = sessions.take(30).map { session ->
-            session.copy(messages = session.messages.map { it.copy(isStreaming = false) })
+            session.copy(messages = session.messages.map { if (it.isStreaming) it.copy(isStreaming = false) else it })
         }
-        val encoded = json.encodeToString(cleaned)
+        // A bounded streaming preflight avoids touching any active history
+        // component on rejection, including a legacy .bak or interrupted .new.
+        val preflight = BoundedHistoryOutputStream(null, maxWriteBytes)
+        json.encodeToStream(cleaned, preflight)
+        val expected = preflight.fingerprint()
         val atomic = AtomicFile(file)
         val stream = atomic.startWrite()
         try {
-            stream.write(encoded.toByteArray(Charsets.UTF_8))
+            val bounded = BoundedHistoryOutputStream(stream, maxWriteBytes)
+            json.encodeToStream(cleaned, bounded)
+            bounded.flush()
+            check(expected.matches(bounded.fingerprint())) { "History changed while encoding" }
             stream.fd.sync()
             atomic.finishWrite(stream)
         } catch (failure: Exception) {
             atomic.failWrite(stream)
             throw failure
         }
-        // Android's finishWrite may log a failed rename instead of throwing.
-        // A clear is only acknowledged after its exact empty snapshot can be read.
-        if (sessions.isEmpty()) {
-            check(atomic.openRead().bufferedReader().use { it.readText() } == encoded) {
-                "Chat history deletion could not be verified"
-            }
-        }
+        syncDirectory(requireNotNull(file.parentFile))
+        // AtomicFile.finishWrite can log a failed rename instead of throwing.
+        // Verify the exact committed bytes without openRead's recovery mutations.
+        verifyCommittedHistoryBytes(file, expected)
     }
 }
 
@@ -212,12 +223,24 @@ class DebouncedSessionSaver<T>(
     }
     private val lock = Any()
     private var pendingTask: java.util.concurrent.ScheduledFuture<*>? = null
-    private var latestSnapshot: T? = null
+    private data class Pending<T>(val snapshot: T, val completion: ((Result<Unit>) -> Unit)?)
+    private var latestSnapshot: Pending<T>? = null
     private var generation = 0L
 
-    fun schedule(snapshot: T) {
+    private fun writePending(pending: Pending<T>) {
+        val result = try {
+            writer(pending.snapshot)
+            Result.success(Unit)
+        } catch (failure: Exception) {
+            Result.failure(failure)
+        }
+        val completion = pending.completion
+        if (completion != null) completion(result) else result.getOrThrow()
+    }
+
+    fun schedule(snapshot: T, completion: ((Result<Unit>) -> Unit)? = null) {
         synchronized(lock) {
-            latestSnapshot = snapshot
+            latestSnapshot = Pending(snapshot, completion)
             pendingTask?.cancel(false)
             val token = ++generation
             pendingTask = executor.schedule(task@{
@@ -228,7 +251,7 @@ class DebouncedSessionSaver<T>(
                     pendingTask = null
                     current
                 }
-                if (toWrite != null) writer(toWrite)
+                if (toWrite != null) writePending(toWrite)
             }, debounceMs, java.util.concurrent.TimeUnit.MILLISECONDS)
         }
     }
@@ -242,7 +265,7 @@ class DebouncedSessionSaver<T>(
         val snapshot = latestSnapshot
         latestSnapshot = null
         if (snapshot != null && !executor.isShutdown) {
-            executor.execute { writer(snapshot) }
+            executor.execute { writePending(snapshot) }
         }
     }
 
@@ -321,8 +344,41 @@ class ChatUiState {
     internal val historyLoaded: Boolean get() = historyHydrated && !historyInteractionBlocked
     internal val canClearHistory: Boolean get() = historyHydrated && !historyClearPending
 
+    private var historySaveGeneration = 0L
+    internal var historySavePending by mutableStateOf(false)
+        private set
+    internal var historySaveFailure by mutableStateOf<HistorySaveFailure?>(null)
+        private set
+    internal val canRetryHistorySave: Boolean
+        get() = historyLoaded && !historySavePending && historySaveFailure != null && !isStreaming
+
+    internal fun beginHistorySave(): Long {
+        historySavePending = true
+        return ++historySaveGeneration
+    }
+
+    internal fun finishHistorySave(generation: Long, failure: HistorySaveFailure?) {
+        if (generation != historySaveGeneration || !historySavePending) return
+        historySavePending = false
+        historySaveFailure = failure
+    }
+
+    internal fun historySaveStatusLabel(isArabic: Boolean): String = when {
+        historySavePending -> if (isArabic) "جارٍ حفظ السجل والتحقق منه. لا تغلق التطبيق قبل انتهاء الحفظ."
+            else "Saving and verifying history. Keep the app open until saving finishes."
+        historySaveFailure == HistorySaveFailure.TOO_LARGE -> if (isArabic)
+            "السجل الحالي أكبر من حد الحفظ الآمن. لم يُستبدل آخر سجل محفوظ. التغييرات المعروضة لم تُحفظ وقد تُفقد عند إغلاق التطبيق. احذف فقط المحادثات التي لا تحتاجها لتقليل حجمه، ثم أعد الحفظ."
+            else "Current history exceeds the safe save limit. The last saved history was not replaced. Displayed changes are not saved and may be lost if you close the app. Remove only conversations you no longer need, then retry."
+        else -> if (isArabic)
+            "تعذّر تأكيد حفظ السجل. التغييرات المعروضة قد تُفقد عند إغلاق التطبيق. تحقّق من مساحة التطبيق وأعد الحفظ."
+            else "History saving could not be confirmed. Displayed changes may be lost if you close the app. Check app storage and retry."
+    }
+
     internal fun beginHistoryClear(): Boolean {
         if (!canClearHistory) return false
+        // Ignore a delayed ordinary-save result while the ordered clear owns the history.
+        ++historySaveGeneration
+        historySavePending = false
         historyClearPending = true
         historyClearFailed = false
         return true
@@ -333,6 +389,7 @@ class ChatUiState {
         historyClearFailed = !success
         historyClearPending = false
         if (!success) return
+        historySaveFailure = null
         sessions.clear()
         messages.clear()
         activeSessionId = UUID.randomUUID().toString()

@@ -93,7 +93,7 @@ class TaskCheckpointBudgetTest {
         assertTrue(TaskStateStore.retireFromPreferences(fake.prefs, exact))
     }
 
-    @Test fun validAndMalformedOversizedOldSlotsRemainPreserveOnlyWithoutMigrationOrMutation() {
+    @Test fun validAndMalformedOversizedOldSlotsRemainReadOnlyBeforeExplicitFileIsolation() {
         val ordinary = state(modelFree = false).copy(stepHistory = listOf("x".repeat(limit)))
         val modelFree = ordinary.copy(modelFree = true)
         val cases = listOf(
@@ -115,8 +115,8 @@ class TaskCheckpointBudgetTest {
                 it.commit()
             })
             val recovery = checkNotNull(TaskStateStore.unreadableRecoveryFromPreferences(fake.prefs))
-            assertEquals(UnreadableTaskKind.PRESERVE_ONLY, recovery.kind)
-            assertNull(recovery.handleId)
+            assertEquals(UnreadableTaskKind.ISOLATABLE, recovery.kind)
+            val handle = checkNotNull(recovery.handleId)
             assertEquals(EmptyTaskSaveResult.UNREADABLE,
                 TaskStateStore.saveIfEmptyToPreferences(fake.prefs, state("fresh")) {
                     mutationAttempted = true
@@ -131,7 +131,7 @@ class TaskCheckpointBudgetTest {
                 it.commit()
             })
             assertEquals(TaskQuarantineResult.CHANGED,
-                TaskStateStore.quarantineUnreadableFromPreferences(fake.prefs, "unknown") {
+                TaskStateStore.quarantineUnreadableFromPreferences(fake.prefs, handle) {
                     mutationAttempted = true
                     it.commit()
                 })
@@ -139,9 +139,9 @@ class TaskCheckpointBudgetTest {
             assertEquals(0, fake.edits)
             assertEquals(before, fake.values)
             assertNull(TaskStateStore.cleanupRetryFromPreferences(fake.prefs))
-            // Repeated reads retain the same preserve-only state; no replay.
+            // Repeated reads still require explicit file isolation; no replay.
             assertNull(TaskStateStore.loadFromPreferences(fake.prefs))
-            assertEquals(UnreadableTaskKind.PRESERVE_ONLY,
+            assertEquals(UnreadableTaskKind.ISOLATABLE,
                 TaskStateStore.unreadableRecoveryFromPreferences(fake.prefs)?.kind)
         }
     }

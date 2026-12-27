@@ -92,6 +92,58 @@ class YouTubeCheckpointAdmissionTest {
         assertEquals(raw, prefs.all["unreadable_task_quarantine_raw_v1"])
     }
 
+
+    @Test fun oversizedLegacyCheckpointPreservesExactPrivateFileBeforeFreshAgentAdmission() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "test_youtube_large_checkpoint_${UUID.randomUUID()}"
+        val archiveDir = java.io.File(target.noBackupFilesDir, name)
+        assertTrue(archiveDir.mkdir())
+        val ctx = object : ContextWrapper(target) {
+            override fun getSharedPreferences(nameIgnored: String?, mode: Int): SharedPreferences =
+                target.getSharedPreferences(name, mode)
+            override fun getNoBackupFilesDir(): java.io.File = archiveDir
+        }
+        val slot = "active_model_free_task_v1_json"
+        val raw = "مهمة قديمة 🧪" + "!".repeat(TaskStateStore.MAX_CHECKPOINT_ENCODED_CHARS)
+        try {
+            val prefs = ctx.getSharedPreferences("fixture", Context.MODE_PRIVATE)
+            assertTrue(prefs.edit().putString(slot, raw).commit())
+            assertEquals(raw, prefs.all[slot])
+            assertTrue((runAgent(agent(ctx) { _, _, _ -> error("Unconfirmed dispatch") }) as AgentTraceEvent.Failed)
+                .message.contains("unreadable"))
+            val recovery = checkNotNull(TaskStateStore.unreadableRecovery(ctx))
+            assertEquals(UnreadableTaskKind.ISOLATABLE, recovery.kind)
+            val handle = checkNotNull(recovery.handleId)
+            val file = archiveDir.resolve(LegacyCheckpointArchive.FILE_NAME)
+            assertFalse(file.exists())
+            assertEquals(TaskQuarantineResult.ISOLATED, TaskStateStore.quarantineUnreadable(ctx, handle))
+            assertFalse(prefs.all.containsKey(slot))
+            assertFalse(prefs.all.containsKey("unreadable_task_quarantine_raw_v1"))
+            assertTrue(file.isFile)
+            val header = ("SilentExec checkpoint UTF-16 v2\u0000" + slot + "\u0000").toByteArray(Charsets.UTF_8)
+            java.io.DataInputStream(java.io.BufferedInputStream(file.inputStream())).use { input ->
+                val readHeader = ByteArray(header.size)
+                input.readFully(readHeader)
+                assertArrayEquals(header, readHeader)
+                assertEquals(raw.length, input.readInt())
+                raw.forEach { expected -> assertEquals(expected.code, input.readUnsignedShort()) }
+                assertEquals(-1, input.read())
+            }
+            var calls = 0
+            val fresh = agent(ctx) { _, _, _ -> calls++; false }
+            assertTrue((runAgent(fresh) as AgentTraceEvent.Failed).message.contains("no browser was opened"))
+            assertEquals(1, calls)
+            assertNull(TaskStateStore.load(ctx))
+            assertTrue(file.isFile)
+            assertEquals(LegacyCheckpointArchive.FILE_NAME, prefs.all["unreadable_task_quarantine_file_v2"])
+        } finally {
+            TaskStateStore.clear(ctx)
+            target.deleteSharedPreferences(name)
+            archiveDir.listFiles()?.forEach { it.delete() }
+            archiveDir.delete()
+        }
+    }
+
     @Test fun unavailableIntentRetiresOnlyItsOwnFreshRecord() = fixture { ctx ->
         var calls = 0
         val runner = agent(ctx) { _, _, _ ->
