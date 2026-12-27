@@ -62,6 +62,7 @@ import com.silentexec.android.voice.VoicePhase
 fun VoiceModeOverlay(
     voiceController: VoiceController,
     isArabic: Boolean,
+    allowSettingsSheet: Boolean = true,
     onClose: () -> Unit
 ) {
     val state = voiceController.state
@@ -280,7 +281,7 @@ fun VoiceModeOverlay(
         }
     }
 
-    if (showVoiceSettings) {
+    if (showVoiceSettings && allowSettingsSheet) {
         val voices = remember(showVoiceSettings) { voiceController.availableVoices() }
         ModalBottomSheet(
             onDismissRequest = { showVoiceSettings = false },
