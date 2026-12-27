@@ -23,6 +23,72 @@
 static std::mutex g_llama_mutex;
 // Monotonic process-wide cancellation generation. A new call samples this before admission.
 static std::atomic<uint64_t> g_cancel_epoch{1};
+// A context's CPU abort callback may run on a backend worker. Only atomics are
+// read here; the process-wide llama mutex still owns model/KV lifetime. The
+// scoped epoch is published for one locked generation, never for model load.
+class GenerationAbortState {
+    std::atomic<uint64_t> epoch_{0};
+    std::atomic<bool> active_{false};
+
+public:
+    class Scope {
+        GenerationAbortState& state_;
+
+    public:
+        Scope(GenerationAbortState& state, uint64_t epoch) noexcept : state_(state) {
+            state_.epoch_.store(epoch, std::memory_order_relaxed);
+            state_.active_.store(true, std::memory_order_release);
+        }
+        ~Scope() { state_.active_.store(false, std::memory_order_release); }
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+    };
+
+    bool active() const noexcept { return active_.load(std::memory_order_acquire); }
+
+    bool should_abort(const std::atomic<uint64_t>& cancellation_epoch) const noexcept {
+        if (!active()) return false;
+        return epoch_.load(std::memory_order_relaxed) != cancellation_epoch.load(std::memory_order_acquire);
+    }
+};
+static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<bool>::is_always_lock_free,
+              "Generation abort callback requires lock-free atomics");
+static GenerationAbortState g_generation_abort;
+
+#ifndef NDEBUG
+// Test-only synchronization inside a real CPU prefill callback. The callback
+// normally does only atomic loads; the explicitly armed debug fixture waits
+// briefly for Stop, with a hard timeout, no locks or JNI callbacks.
+enum DebugAbortProbeState { ProbeIdle, ProbeArmed, ProbeEntered, ProbeReturnedAbort, ProbeDecodeAborted, ProbeTimedOut };
+static std::atomic<int> g_abort_probe_state{ProbeIdle};
+static std::atomic<bool> g_abort_probe_prefill{false};
+class DebugPrefillProbeScope {
+public:
+    DebugPrefillProbeScope() { g_abort_probe_prefill.store(true); }
+    ~DebugPrefillProbeScope() { g_abort_probe_prefill.store(false); }
+};
+#endif
+
+static bool generation_abort_callback(void*) noexcept {
+#ifndef NDEBUG
+    int armed = ProbeArmed;
+    if (g_abort_probe_prefill.load() &&
+        g_abort_probe_state.compare_exchange_strong(armed, ProbeEntered)) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        while (!g_generation_abort.should_abort(g_cancel_epoch)) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                g_abort_probe_state.store(ProbeTimedOut);
+                return g_generation_abort.should_abort(g_cancel_epoch);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        g_abort_probe_state.store(ProbeReturnedAbort);
+        return true;
+    }
+#endif
+    return g_generation_abort.should_abort(g_cancel_epoch);
+}
+
 static std::atomic<bool> g_is_loaded{false};
 static std::atomic<int> g_active_ctx{0};
 static llama_model* g_model = nullptr;
@@ -76,6 +142,9 @@ static bool init_context_with_config_locked(
         p.n_ubatch = 256;
         p.n_threads = safe_threads;
         p.n_threads_batch = safe_threads;
+        // Pinned llama.cpp supports abort callbacks for CPU decode (including prefill).
+        p.abort_callback = generation_abort_callback;
+        p.abort_callback_data = nullptr;
         if (q_mode == 2) {
             p.type_k = GGML_TYPE_Q4_0;
             p.type_v = GGML_TYPE_Q4_0;
@@ -283,6 +352,65 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeCancelGeneration(
     LOGI("nativeCancelGeneration requested");
 }
 
+#ifndef NDEBUG
+JNIEXPORT jboolean JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeVerifyAbortStateForTest(
+    JNIEnv*, jobject
+) {
+    GenerationAbortState state;
+    std::atomic<uint64_t> epoch{7};
+    if (state.active() || state.should_abort(epoch)) return JNI_FALSE;
+    {
+        GenerationAbortState::Scope scope(state, 7);
+        if (!state.active() || state.should_abort(epoch)) return JNI_FALSE;
+        epoch.fetch_add(1);
+        if (!state.should_abort(epoch)) return JNI_FALSE;
+    }
+    if (state.active() || state.should_abort(epoch)) return JNI_FALSE;
+    {
+        GenerationAbortState::Scope fresh(state, epoch.load());
+        if (state.should_abort(epoch)) return JNI_FALSE;
+    }
+    {
+        // Stop before scope activation must not be missed.
+        GenerationAbortState::Scope stale(state, 7);
+        if (!state.should_abort(epoch)) return JNI_FALSE;
+    }
+    try {
+        GenerationAbortState::Scope unwind(state, epoch.load());
+        throw 1; // Verify retirement on exceptional return, independently of JNI.
+    } catch (int) {
+        if (state.active() || state.should_abort(epoch)) return JNI_FALSE;
+    }
+    return !state.active() && !state.should_abort(epoch) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeArmPrefillAbortProbeForTest(
+    JNIEnv*, jobject
+) {
+    int idle = ProbeIdle;
+    return !g_generation_abort.active() && g_is_loaded.load() &&
+        g_abort_probe_state.compare_exchange_strong(idle, ProbeArmed) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativePrefillAbortProbeStateForTest(
+    JNIEnv*, jobject
+) {
+    return static_cast<jint>(g_abort_probe_state.load());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeResetPrefillAbortProbeForTest(
+    JNIEnv*, jobject
+) {
+    if (g_generation_abort.active()) return JNI_FALSE;
+    g_abort_probe_state.store(ProbeIdle);
+    return JNI_TRUE;
+}
+#endif
+
 JNIEXPORT void JNICALL
 Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeUnload(
     JNIEnv* /* env */,
@@ -391,6 +519,10 @@ static std::string run_generation_locked(
 #else
         const auto trace_json_stage = [](const char*) {};
 #endif
+        // Both JSON and streaming callers hold g_llama_mutex for this scope.
+        // A Stop racing admission is observed by the first CPU callback or the
+        // existing before/after-decode epoch checks. No model-load cancellation.
+        GenerationAbortState::Scope abort_scope(g_generation_abort, static_cast<uint64_t>(expected_cancel_epoch));
         trace_json_stage("entered");
 
         if (g_model == nullptr || g_ctx == nullptr || g_vocab == nullptr) {
@@ -505,12 +637,31 @@ static std::string run_generation_locked(
             }
             batch.n_tokens = static_cast<int32_t>(cur_eval);
 
-            if (llama_decode(g_ctx, batch) != 0) {
-                llama_batch_free(batch);
+            int decode_res;
+            {
+#ifndef NDEBUG
+                DebugPrefillProbeScope probe_scope;
+#endif
+                decode_res = llama_decode(g_ctx, batch);
+            }
+#ifndef NDEBUG
+            // The pinned API returns 2 on an aborted CPU graph. Require this
+            // direct result in the opt-in fixture, not merely callback entry.
+            if (decode_res == 2) {
+                int returned = ProbeReturnedAbort;
+                g_abort_probe_state.compare_exchange_strong(returned, ProbeDecodeAborted);
+            }
+#endif
+            llama_batch_free(batch);
+            if (decode_res != 0) {
+                // Abort/fatal decode may leave partially processed ubatches.
                 clear_kv_cache_locked();
+                if (cancelled()) {
+                    trace_json_stage("cancelled");
+                    return "{\"error\":\"Generation cancelled\"}";
+                }
                 return "{\"error\":\"Prompt decode failed\"}";
             }
-            llama_batch_free(batch);
             if (cancelled()) {
                 clear_kv_cache_locked();
                 return "{\"error\":\"Generation cancelled\"}";
