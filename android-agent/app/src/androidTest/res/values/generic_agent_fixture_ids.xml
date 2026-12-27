@@ -1,0 +1,5 @@
+<resources>
+    <item type="id" name="generic_agent_fixture_state" />
+    <item type="id" name="generic_agent_fixture_catalog" />
+    <item type="id" name="generic_agent_fixture_details" />
+</resources>
