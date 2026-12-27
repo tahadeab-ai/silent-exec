@@ -104,6 +104,16 @@ internal object ExplicitAppIdentitySelector {
      * A whole label requires an all-launcher lookup; a valid package never does. */
     fun exactPackageScope(goal: String): String? = parseName(goal)?.takeIf(::validPackage)
 
+    /** Recheck the original whole phrase against the actually reviewed local
+     * label/package. This verifies name matching, not user consent/eligibility. */
+    fun matchesReviewedName(goal: String, identity: LocalLauncherIdentity, displayedLabel: String): Boolean {
+        val name = parseName(goal) ?: return false
+        if (FastIntentRouter.select(goal, enabled = true, resumed = false) != null) return false
+        if (validPackage(name)) return name == identity.packageName
+        val expected = normalizeLabel(name) ?: return false
+        return normalizeLabel(displayedLabel) == expected
+    }
+
     /** Null means the local shape/policy check permits a later bounded lookup.
      * No app inventory is needed to evaluate this gate. */
     fun preflight(

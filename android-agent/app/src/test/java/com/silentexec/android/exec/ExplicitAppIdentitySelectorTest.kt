@@ -55,6 +55,16 @@ class ExplicitAppIdentitySelectorTest {
         assertEquals(ExplicitAppIdentityResult.ExistingTypedRoute, select("open phone settings", listOf(row())))
     }
 
+    @Test fun reviewedLabelOrPackageMustStillMatchTheOriginalWholeRequest() {
+        val id = LocalLauncherIdentity("com.example.notes", "com.example.notes.MainActivity")
+        assertTrue(ExplicitAppIdentitySelector.matchesReviewedName("open NOTES", id, "Notes"))
+        assertFalse(ExplicitAppIdentitySelector.matchesReviewedName("open Notes", id, "Renamed Notes"))
+        assertTrue(ExplicitAppIdentitySelector.matchesReviewedName("open com.example.notes", id, "Renamed Notes"))
+        assertFalse(ExplicitAppIdentitySelector.matchesReviewedName("open com.example.other", id, "com.example.other"))
+        assertFalse(ExplicitAppIdentitySelector.matchesReviewedName("open YouTube", id, "YouTube"))
+        assertFalse(ExplicitAppIdentitySelector.matchesReviewedName("open Notes and search", id, "Notes and search"))
+    }
+
     @Test fun malformedDottedTokensCannotFallBackToSpoofLabels() {
         for (label in listOf("com.example-notes", "com.exa\u0301mple.notes", "com.example_notes+app",
             "com..example", "com.example/notes", "com.example:notes")) {

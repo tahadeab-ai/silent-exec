@@ -21,6 +21,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import android.os.SystemClock
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
@@ -67,6 +69,7 @@ import com.silentexec.android.core.SkillManifest
 import com.silentexec.android.core.SkillRegistry
 import com.silentexec.android.core.PersistedTaskState
 import com.silentexec.android.core.TaskStateStore
+import com.silentexec.android.core.FreshLocalLaunchAdmission
 import com.silentexec.android.core.TaskCleanupRetry
 import com.silentexec.android.core.TaskCleanupResult
 import com.silentexec.android.core.TaskQuarantineResult
@@ -84,6 +87,13 @@ import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.FastIntentRouter
 import com.silentexec.android.exec.ExplicitLaunchBlock
+import com.silentexec.android.exec.ExplicitAppIdentitySelector
+import com.silentexec.android.exec.ExplicitAppIdentityResult
+import com.silentexec.android.exec.LocalLauncherLookup
+import com.silentexec.android.exec.LocalLauncherLookupRequest
+import com.silentexec.android.exec.LocalLauncherReviewStamp
+import com.silentexec.android.exec.ConfirmedExplicitAppLaunch
+import com.silentexec.android.exec.AndroidExplicitAppLaunchDriver
 import com.silentexec.android.exec.AgentAdmissionDiagnostics
 import com.silentexec.android.exec.WhatsAppSearchPlanner
 import com.silentexec.android.exec.YouTubeSearchHarness
@@ -121,7 +131,7 @@ import com.silentexec.android.nlp.RuntimeMessage
 import com.silentexec.android.nlp.ThinkStreamParser
 import com.silentexec.android.ui.screens.AgentScreen
 import com.silentexec.android.ui.screens.ChatScreen
-import com.silentexec.android.ui.screens.youTubeCheckpointReviewOnlyNotice
+import com.silentexec.android.ui.screens.checkpointReviewOnlyNotice
 import com.silentexec.android.ui.screens.ModelsProvidersScreen
 import com.silentexec.android.ui.screens.SettingsScreen
 import com.silentexec.android.ui.theme.SilentExecTheme
@@ -132,6 +142,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -186,6 +197,26 @@ class MainActivity : AppCompatActivity() {
     private var incomingReviewDialog: AlertDialog? = null
     private var historyRecoveryConfirmation: AlertDialog? = null
     private var incomingReviewForeground = false
+
+    // Ephemeral, owned by this Activity, never placed in a retained VM/Bundle.
+    private class PendingLocalLaunchReview(
+        val origin: LocalLauncherConfirmationScope,
+        val request: LocalLauncherLookupRequest
+    ) {
+        val focusFence = LocalLauncherReviewFocusFence()
+        var token: LocalLauncherConfirmation? = null
+        var dialog: AlertDialog? = null
+        var dialogFocusView: android.view.View? = null
+        var dialogFocusListener: android.view.ViewTreeObserver.OnWindowFocusChangeListener? = null
+        var work: Job? = null
+        var watch: Job? = null
+        var expiry: Job? = null
+    }
+    private var pendingLocalLaunchReview: PendingLocalLaunchReview? = null
+    private var localLaunchMutationRevision = 0L
+    private var localLaunchLookupWork: Job? = null
+    private var activeExplicitLaunchConsent: AtomicBoolean? = null
+    private var activeExplicitLaunchStop: AtomicBoolean? = null
 
     private fun activeRuntimeEngine(): ModelRuntimeEngine {
         return when {
@@ -329,6 +360,7 @@ class MainActivity : AppCompatActivity() {
 
     /** A final recognition result is draft input, never a chat submission or a task command. */
     internal fun acceptVoiceTranscript(transcript: String) {
+        beforeLocalLaunchScopeMutation()
         val before = chatState.composerText
         if (voiceDraftWouldExceedLimit(before, transcript)) {
             chatState.reportComposerLimitExceeded()
@@ -450,14 +482,11 @@ class MainActivity : AppCompatActivity() {
                     onForegroundAgentDecision = ::resolveForegroundAgentDecision,
                     drawerFilterState = sessionVm.drawerFilterState,
                     onUpdateDrawerSessions = sessionVm::updateDrawerSessions,
-                    onOpenAccessibility = { openAccessibilitySettings() },
-                    onOpenOverlay = { openOverlaySettings() },
-                    onSendGoal = { goal ->
-                        if (chatState.isAgentMode && isAraReasonChatSelected()) {
-                            sendChatMessage(goal)
-                            false
-                        } else runAgentGoal(goal)
-                    },
+                    onOpenAccessibility = { beforeLocalLaunchScopeMutation(); openAccessibilitySettings() },
+                    onOpenOverlay = { beforeLocalLaunchScopeMutation(); openOverlaySettings() },
+                    onSendGoal = { goal -> submitAgentUiGoal(goal, freshComposerSend = false) },
+                    onSendComposerGoal = { goal -> submitAgentUiGoal(goal, freshComposerSend = true) },
+                    onBeforeScopeMutation = ::beforeLocalLaunchScopeMutation,
                     onStop = { stopAgent() },
                     onVoiceClick = { onVoiceButtonClicked() },
                     onSelectPreset = { preset -> selectPreset(preset) },
@@ -469,26 +498,35 @@ class MainActivity : AppCompatActivity() {
                     onResumeModel = { model -> startModelDownload(model) },
                     onCancelModel = { model -> sessionVm.cancelModelDownload(model.release.filename) },
                     onActivateModel = { model -> activateLocalModel(model) },
-                    onDeleteModel = { model -> if (!warnIfRuntimeBusy()) { modelDownloader.deleteModel(model.release.filename); refreshModelsList() } },
+                    onDeleteModel = { model -> if (!warnIfRuntimeBusy()) {
+                        beforeLocalLaunchScopeMutation()
+                        modelDownloader.deleteModel(model.release.filename)
+                        refreshModelsList()
+                    } },
                     onSetLanguage = { isAr ->
+                        beforeLocalLaunchScopeMutation()
                         settings.setLanguageAndApply(if (isAr) "ar" else "en")
                         uiState.isArabic = isAr
                     },
                     onSetTheme = { mode ->
+                        beforeLocalLaunchScopeMutation()
                         settings.themeMode = mode
                         uiState.themeMode = mode
                     },
                     onSetExecutionMode = onSetExecutionMode@{ mode ->
                         if (warnIfRuntimeBusy()) return@onSetExecutionMode
+                        beforeLocalLaunchScopeMutation()
                         settings.executionMode = mode
                         uiState.executionMode = mode
                     },
                     onSetFastRouterEnabled = onSetFastRouterEnabled@{ enabled ->
                         if (warnIfRuntimeBusy()) return@onSetFastRouterEnabled
+                        beforeLocalLaunchScopeMutation()
                         settings.fastRouterEnabled = enabled
                         uiState.fastRouterEnabled = settings.fastRouterEnabled
                     },
                     onToggleDeveloperDebugOverlay = { enabled ->
+                        beforeLocalLaunchScopeMutation()
                         settings.developerDebugOverlay = enabled
                         uiState.developerDebugOverlay = enabled
                     },
@@ -499,21 +537,25 @@ class MainActivity : AppCompatActivity() {
                     },
                     onSetExecutionEngine = onSetExecutionEngine@{ engineName ->
                         if (warnIfRuntimeBusy()) return@onSetExecutionEngine
+                        beforeLocalLaunchScopeMutation()
                         settings.executionEngine = engineName
                         uiState.executionEngine = engineName
                     },
                     onSetThinkingMode = onSetThinkingMode@{ enabled ->
                         if (warnIfRuntimeBusy()) return@onSetThinkingMode
+                        beforeLocalLaunchScopeMutation()
                         settings.thinkingModeEnabled = enabled
                         uiState.thinkingModeEnabled = enabled
                     },
                     onSetSafeMode = onSetSafeMode@{ enabled ->
                         if (warnIfRuntimeBusy()) return@onSetSafeMode
+                        beforeLocalLaunchScopeMutation()
                         settings.safeModeEnabled = enabled
                         uiState.safeModeEnabled = enabled
                     },
                     onSetStrictGbnfGrammar = onSetStrictGbnfGrammar@{ enabled ->
                         if (warnIfRuntimeBusy()) return@onSetStrictGbnfGrammar
+                        beforeLocalLaunchScopeMutation()
                         settings.strictGbnfGrammar = enabled
                         uiState.strictGbnfGrammar = enabled
                         llamaEngine.strictGbnfGrammar = enabled
@@ -541,30 +583,36 @@ class MainActivity : AppCompatActivity() {
                     },
                     onAttachDocument = { uri -> attachDocumentUri(uri) },
                     onAttachImage = { uri -> attachImageUri(uri) },
-                    onRemoveAttachment = { id -> chatState.pendingAttachments.removeAll { it.id == id } },
-                    onSetContextWindow = { nCtx -> updateContextWindow(nCtx) },
-                    onSetMaxOutputTokens = { maxTok -> updateMaxOutputTokens(maxTok) },
-                    onSetKvCacheQuant = { quant -> updateKvCacheQuant(quant) },
-                    onSetTemperature = { temp -> updateChatTemperature(temp) },
-                    onSetSystemPrompt = { sys -> updateChatSystemPrompt(sys) },
+                    onRemoveAttachment = { id ->
+                        beforeLocalLaunchScopeMutation()
+                        chatState.pendingAttachments.removeAll { it.id == id }
+                    },
+                    onSetContextWindow = { nCtx -> beforeLocalLaunchScopeMutation(); updateContextWindow(nCtx) },
+                    onSetMaxOutputTokens = { maxTok -> beforeLocalLaunchScopeMutation(); updateMaxOutputTokens(maxTok) },
+                    onSetKvCacheQuant = { quant -> beforeLocalLaunchScopeMutation(); updateKvCacheQuant(quant) },
+                    onSetTemperature = { temp -> beforeLocalLaunchScopeMutation(); updateChatTemperature(temp) },
+                    onSetSystemPrompt = { sys -> beforeLocalLaunchScopeMutation(); updateChatSystemPrompt(sys) },
                     onDownloadCustomModel = { release -> downloadCustomHuggingFaceModel(release) },
                     onImportLocalModel = { uri -> importLocalModelUri(uri) },
                     onSelectLocalEngine = onSelectLocalEngine@{
                         if (warnIfRuntimeBusy()) return@onSelectLocalEngine
+                        beforeLocalLaunchScopeMutation()
                         settings.inferenceSource = InferenceSource.OFFLINE
                         uiState.inferenceSource = InferenceSource.OFFLINE
                         uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
                     },
                     onSelectCloudEngine = onSelectCloudEngine@{
                         if (warnIfRuntimeBusy()) return@onSelectCloudEngine
+                        beforeLocalLaunchScopeMutation()
                         settings.inferenceSource = InferenceSource.OPENAI_COMPAT
                         uiState.inferenceSource = InferenceSource.OPENAI_COMPAT
                         uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
                     },
-                    onRequestShizuku = { requestShizukuPermission() },
-                    onRequestBatteryUnrestricted = { requestBatteryOptimizationExemption() },
-                    onRequestNotifications = { requestNotificationsPermission() },
+                    onRequestShizuku = { beforeLocalLaunchScopeMutation(); requestShizukuPermission() },
+                    onRequestBatteryUnrestricted = { beforeLocalLaunchScopeMutation(); requestBatteryOptimizationExemption() },
+                    onRequestNotifications = { beforeLocalLaunchScopeMutation(); requestNotificationsPermission() },
                     onRequestMicrophone = {
+                        beforeLocalLaunchScopeMutation()
                         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                             recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         } else {
@@ -573,6 +621,7 @@ class MainActivity : AppCompatActivity() {
                     },
                     checkpointCleanupRetryId = checkpointCleanupRetry?.id,
                     onIsolateUnreadableCheckpoint = { shownId ->
+                        beforeLocalLaunchScopeMutation()
                         if (ownedActivityInitialized && activeInstance === this && !isDestroyed &&
                             sessionVm.hasRuntimeAdmission() && !uiState.isRunning &&
                             checkpointIsolationJob?.isCompleted != false) {
@@ -594,6 +643,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     },
                     onRetryCheckpointCleanup = { shownId ->
+                        beforeLocalLaunchScopeMutation()
                         if (!uiState.isRunning) {
                             val result = TaskStateStore.retryCleanup(this, TaskCleanupRetry(shownId))
                             reloadInterruptedTask()
@@ -606,6 +656,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     },
                     onResumeInterruptedTask = { shown ->
+                        beforeLocalLaunchScopeMutation()
                         if (!uiState.isRunning) {
                             reloadInterruptedTask()
                             val current = uiState.resumableTask
@@ -616,6 +667,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     },
                     onDismissResumableTask = { shown ->
+                        beforeLocalLaunchScopeMutation()
                         if (!uiState.isRunning) {
                             val cleared = TaskStateStore.clearIfCurrent(this, shown)
                             reloadInterruptedTask()
@@ -631,6 +683,7 @@ class MainActivity : AppCompatActivity() {
                     },
                     onSaveBridgeConfig = onSaveBridgeConfig@{
                         if (warnIfRuntimeBusy()) return@onSaveBridgeConfig
+                        beforeLocalLaunchScopeMutation()
                         settings.bridgeHost = uiState.bridgeHost.trim()
                         settings.bridgePort = uiState.bridgePort.toIntOrNull() ?: 8765
                         settings.bridgeToken = uiState.bridgeToken.trim()
@@ -712,7 +765,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshPermissionStates() {
-        uiState.accessibilityEnabled = SilentExecAccessibilityService.get() != null
+        val connected = SilentExecAccessibilityService.get() != null
+        if (uiState.accessibilityEnabled != connected) beforeLocalLaunchScopeMutation()
+        uiState.accessibilityEnabled = connected
         uiState.overlayEnabled = Settings.canDrawOverlays(this)
         val pm = getSystemService(POWER_SERVICE) as? PowerManager
         uiState.batteryUnrestricted = pm?.isIgnoringBatteryOptimizations(packageName) == true
@@ -731,7 +786,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Admission is not retained after leaving our actual host window.
+        // A target launch may itself remove focus only after the core claim.
+        if (!hasFocus) invalidateExplicitLaunchConsent()
+        pendingLocalLaunchReview?.let { review ->
+            if (!review.focusFence.hostFocusChanged(hasFocus))
+                releaseLocalLaunchReview(review, cancelWork = true)
+        }
+    }
+
     override fun onPause() {
+        cancelPendingLocalLaunchReview()
+        invalidateExplicitLaunchConsent()
         // Remove only the foreground presentation; leaving the app does not decide the pending action.
         foregroundAgentApprovalVisible = false
         incomingReviewForeground = false
@@ -750,6 +818,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        cancelPendingLocalLaunchReview()
+        invalidateExplicitLaunchConsent()
         super.onNewIntent(intent)
         // Preserve the accepted share in the editable composer even while this
         // Activity is waiting for native resources. This never starts inference.
@@ -783,6 +853,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelPendingLocalLaunchReview()
+        invalidateExplicitLaunchConsent()
+        stopExplicitLaunchDriver()
         incomingReviewForeground = false
         incomingReviewDialog?.dismiss()
         historyRecoveryConfirmation?.dismiss()
@@ -963,8 +1036,395 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    private fun runAgentGoal(goal: String, resumedTask: PersistedTaskState? = null): Boolean {
+    private fun isUnknownExplicitLaunchShape(goal: String): Boolean =
+        ExplicitAppIdentitySelector.preflight(goal, offline = true, interactive = true,
+            fastEnabled = true, freshUserSend = true) == null
+
+    private fun submitAgentUiGoal(goal: String, freshComposerSend: Boolean): Boolean {
+        // Keep Ara-Reason a chat-only model. A new explicit app launch must
+        // never silently turn into a chat request/model fallback.
+        val localExplicit = settings.inferenceSource == InferenceSource.OFFLINE &&
+            settings.executionMode != ExecutionMode.DRY_RUN && isUnknownExplicitLaunchShape(goal)
+        if (chatState.isAgentMode && isAraReasonChatSelected() && !localExplicit) {
+            sendChatMessage(goal)
+            return false
+        }
+        return runAgentGoal(goal, freshComposerSend = freshComposerSend)
+    }
+
+    private fun localLaunchScope(): LocalLauncherConfirmationScope {
+        val checkpoint = when (TaskStateStore.freshLocalLaunchAdmission(this)) {
+            FreshLocalLaunchAdmission.EMPTY -> LocalLauncherConfirmationScope.Checkpoint.EMPTY
+            FreshLocalLaunchAdmission.OCCUPIED -> LocalLauncherConfirmationScope.Checkpoint.OCCUPIED
+            FreshLocalLaunchAdmission.UNKNOWN -> LocalLauncherConfirmationScope.Checkpoint.UNKNOWN
+        }
+        return LocalLauncherConfirmationScope(
+            owner = this,
+            sessionId = chatState.activeSessionId,
+            exactDraft = chatState.composerText,
+            source = settings.inferenceSource,
+            mode = settings.executionMode,
+            fastPathEnabled = settings.fastRouterEnabled,
+            currentOwner = ownedActivityInitialized && activeInstance === this &&
+                !isFinishing && !isDestroyed && sessionVm.hasRuntimeAdmission(),
+            resumed = lifecycle.currentState == Lifecycle.State.RESUMED,
+            agentMode = chatState.isAgentMode &&
+                (uiState.activeTab == AgentTab.AGENT || uiState.activeTab == AgentTab.CHAT),
+            historyReady = chatState.historyLoaded && !chatState.historyInteractionBlocked,
+            composerModeReviewed = !chatState.requiresComposerModeReview,
+            attachmentsEmpty = chatState.pendingAttachments.isEmpty(),
+            runtimeIdle = !uiState.isRunning && activeEngine == null &&
+                !sessionVm.agentModelWork.blocksRuntimeMutation(false,
+                    chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork) &&
+                sessionVm.pendingIncomingDraft.review == null &&
+                incomingReviewDialog?.isShowing != true && cloudAttachmentConfirmation?.isShowing != true &&
+                historyRecoveryConfirmation?.isShowing != true && appUpdateConsent?.isShowing != true &&
+                !uiState.showPermissionsHub && !uiState.showEngineSwitcherSheet &&
+                voiceController?.state?.isOverlayOpen != true,
+            checkpoint = checkpoint,
+            serviceConnected = SilentExecAccessibilityService.get() != null,
+            mutationRevision = localLaunchMutationRevision
+        )
+    }
+
+    private fun invalidateExplicitLaunchConsent() {
+        activeExplicitLaunchConsent?.set(false)
+        activeExplicitLaunchConsent = null
+    }
+
+    private fun stopExplicitLaunchDriver() {
+        activeExplicitLaunchStop?.set(true)
+        activeExplicitLaunchStop = null
+    }
+
+    // Invoke synchronously BEFORE unrelated edits and navigation, rather
+    // than rely on a Compose snapshotFlow that may coalesce A -> B -> A.
+    // Do not call for the intentional post-consent composer clear.
+    private fun beforeLocalLaunchScopeMutation() {
+        if (localLaunchMutationRevision < Long.MAX_VALUE) localLaunchMutationRevision++
+        cancelPendingLocalLaunchReview()
+        invalidateExplicitLaunchConsent()
+    }
+
+    private fun cancelPendingLocalLaunchReview() {
+        pendingLocalLaunchReview?.let { releaseLocalLaunchReview(it, cancelWork = true) }
+    }
+
+    private fun detachLocalLaunchDialogFocus(review: PendingLocalLaunchReview) {
+        val listener = review.dialogFocusListener
+        val observer = review.dialogFocusView?.viewTreeObserver
+        if (listener != null && observer?.isAlive == true) observer.removeOnWindowFocusChangeListener(listener)
+        review.dialogFocusListener = null
+        review.dialogFocusView = null
+    }
+
+    private fun releaseLocalLaunchReview(review: PendingLocalLaunchReview, cancelWork: Boolean) {
+        if (pendingLocalLaunchReview !== review) return
+        pendingLocalLaunchReview = null
+        review.focusFence.invalidate()
+        review.token?.cancel()
+        review.token = null
+        review.watch?.cancel()
+        review.expiry?.cancel()
+        if (cancelWork) review.work?.cancel()
+        detachLocalLaunchDialogFocus(review)
+        review.dialog?.dismiss()
+        review.dialog = null
+    }
+
+    private fun localLaunchNotice(en: String, ar: String) {
+        if (ownedActivityInitialized && activeInstance === this && !isDestroyed && !isFinishing &&
+            lifecycle.currentState == Lifecycle.State.RESUMED) {
+            Toast.makeText(this, if (uiState.isArabic) ar else en, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showLocalLaunchAdmissionNotice(scope: LocalLauncherConfirmationScope) {
+        when {
+            !scope.fastPathEnabled -> localLaunchNotice(
+                "Fast Path is off. Enable Fast Path in Settings or open the app manually. Your draft is preserved.",
+                "المسار السريع متوقف. فعّله من الإعدادات أو افتح التطبيق يدويًا. تم حفظ مسودتك.")
+            scope.mode != ExecutionMode.INTERACTIVE -> localLaunchNotice(
+                "For a local app launch, select Interactive execution, then send the draft manually.",
+                "لفتح تطبيق محلي، اختر التنفيذ التفاعلي ثم أرسل المسودة يدويًا.")
+            !scope.serviceConnected -> localLaunchNotice(
+                "Screen control is not connected. Enable SilentExec in Manage permissions and send this draft manually.",
+                "التحكم بالشاشة غير متصل. فعّل خدمة SilentExec من إدارة الأذونات وأرسل المسودة يدويًا.")
+            scope.checkpoint != LocalLauncherConfirmationScope.Checkpoint.EMPTY -> localLaunchNotice(
+                "Review the saved task before opening another app. Your draft is preserved.",
+                "راجع المهمة المحفوظة قبل فتح تطبيق آخر. تم حفظ مسودتك.")
+            else -> localLaunchNotice(
+                "Send a fresh app-open request from the Agent composer while SilentExec is active, or open the app manually.",
+                "أرسل طلب فتح تطبيق جديدًا من محرر الوكيل عندما يكون SilentExec نشطًا، أو افتح التطبيق يدويًا.")
+        }
+    }
+
+    private fun localLaunchReviewChanged() = localLaunchNotice(
+        "The app review is no longer current. No app was opened. Review the draft and send it again.",
+        "لم تعد مراجعة التطبيق سارية. لم يُفتح أي تطبيق. راجع المسودة وأرسلها مرة أخرى.")
+
+    /** Only an actual fresh composer Send can call this; lookup does not execute a task. */
+    private fun requestLocalLaunchReview(clean: String, origin: LocalLauncherConfirmationScope) {
+        if (pendingLocalLaunchReview != null || localLaunchLookupWork?.isCompleted == false) {
+            localLaunchNotice("Wait for the current app lookup or review.", "انتظر انتهاء البحث عن التطبيق أو مراجعته.")
+            return
+        }
+        val request = LocalLauncherLookupRequest(clean, offline = true, interactive = true,
+            fastEnabled = true, freshUserSend = true, localLookupApproved = true)
+        val review = PendingLocalLaunchReview(origin, request)
+        pendingLocalLaunchReview = review
+        // The modal prevents normal edits; also invalidate on observable scope
+        // mutations while lookup or post-dismiss continuation is in progress.
+        review.watch = lifecycleScope.launch {
+            snapshotFlow {
+                listOf(chatState.activeSessionId, chatState.composerText, chatState.isAgentMode,
+                    uiState.activeTab, uiState.inferenceSource, uiState.executionMode,
+                    uiState.fastRouterEnabled, chatState.historyLoaded, chatState.historyInteractionBlocked,
+                    chatState.requiresComposerModeReview, chatState.pendingAttachments.size,
+                    uiState.isRunning, chatState.isStreaming, chatState.isModelLoading,
+                    uiState.accessibilityEnabled, uiState.resumableTask != null,
+                    uiState.unreadableCheckpoint != null, checkpointCleanupRetry != null)
+            }.collect {
+                if (pendingLocalLaunchReview === review && !localLaunchScope().matchesOrigin(review.origin))
+                    cancelPendingLocalLaunchReview()
+            }
+        }
+        val app = applicationContext
+        val work = lifecycleScope.launch(start = CoroutineStart.LAZY) {
+            val response = withTimeoutOrNull(8_000L) {
+                withContext(Dispatchers.IO) {
+                    val result = LocalLauncherLookup.forApplication(app).resolve(request)
+                    val stamp = (result as? ExplicitAppIdentityResult.Candidate)?.let {
+                        AndroidExplicitAppLaunchDriver.captureReviewStamp(app, request, it.identity)
+                    }
+                    result to stamp
+                }
+            }
+            if (pendingLocalLaunchReview !== review) return@launch
+            review.expiry?.cancel()
+            val scope = localLaunchScope()
+            if (!scope.matchesOrigin(review.origin) || !hasWindowFocus()) {
+                releaseLocalLaunchReview(review, cancelWork = false)
+                localLaunchReviewChanged()
+                return@launch
+            }
+            val stamp = response?.second
+            if (stamp == null) {
+                releaseLocalLaunchReview(review, cancelWork = false)
+                when (response?.first) {
+                    ExplicitAppIdentityResult.Ambiguous -> localLaunchNotice(
+                        "More than one launcher matches. Use the exact package name or open the app manually.",
+                        "يوجد أكثر من تطبيق مطابق. استخدم اسم الحزمة الدقيق أو افتح التطبيق يدويًا.")
+                    ExplicitAppIdentityResult.NoExactMatch -> localLaunchNotice(
+                        "No exact app match was found. Check the app name or open it manually.",
+                        "لم يُعثر على تطبيق مطابق بالضبط. تحقق من الاسم أو افتحه يدويًا.")
+                    else -> localLaunchNotice(
+                        "A safe app identity could not be verified. Open the app manually.",
+                        "تعذّر التحقق من هوية تطبيق آمنة. افتح التطبيق يدويًا.")
+                }
+                return@launch
+            }
+            showLocalLaunchReview(review, stamp)
+        }
+        review.work = work
+        localLaunchLookupWork = work // canceled Binder work cannot publish or admit another lookup until drained
+        work.invokeOnCompletion {
+            mainHandler.post { if (localLaunchLookupWork === work) localLaunchLookupWork = null }
+        }
+        review.expiry = lifecycleScope.launch {
+            delay(8_000L)
+            if (pendingLocalLaunchReview === review && review.token == null) {
+                releaseLocalLaunchReview(review, cancelWork = true)
+                localLaunchNotice("App lookup timed out. Your draft is preserved.",
+                    "انتهت مهلة البحث عن التطبيق. تم حفظ مسودتك.")
+            }
+        }
+        work.start()
+    }
+
+    private fun showLocalLaunchReview(review: PendingLocalLaunchReview, stamp: LocalLauncherReviewStamp) {
+        if (pendingLocalLaunchReview !== review || !localLaunchScope().matchesOrigin(review.origin)) {
+            releaseLocalLaunchReview(review, cancelWork = false)
+            return
+        }
+        val token = LocalLauncherConfirmation.begin(review.origin, stamp, hasWindowFocus(),
+            SystemClock.elapsedRealtime())
+        if (token == null) {
+            releaseLocalLaunchReview(review, cancelWork = false)
+            localLaunchReviewChanged()
+            return
+        }
+        review.token = token
+        if (!review.focusFence.beginOwnDialog()) {
+            releaseLocalLaunchReview(review, cancelWork = false)
+            localLaunchReviewChanged()
+            return
+        }
+        val ar = uiState.isArabic
+        // The only returned row is the exact selected identity. No launcher
+        // inventory, install stamp, signature or local label is sent to a model.
+        val packageLine = "\u2066${stamp.identity.packageName}\u2069"
+        val componentLine = "\u2066${stamp.identity.activityName}\u2069"
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (ar) "فتح هذا التطبيق؟" else "Open this app?")
+            .setMessage(if (ar)
+                "${stamp.displayedLabel}\n\nالحزمة: $packageLine\nالمكوّن: $componentLine\n\nسيفتح هذا التطبيق فقط، دون تنفيذ إجراءات أخرى."
+                else "${stamp.displayedLabel}\n\nPackage: $packageLine\nComponent: $componentLine\n\nOnly this app will be opened. No other actions will be attempted.")
+            .setNegativeButton(if (ar) "إلغاء" else "Cancel", null)
+            .setPositiveButton(if (ar) "فتح" else "Open", null)
+            .create()
+        review.dialog = dialog
+        val decor = dialog.window?.decorView
+        if (decor == null) {
+            releaseLocalLaunchReview(review, cancelWork = false)
+            localLaunchReviewChanged()
+            return
+        }
+        val listener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+            if (pendingLocalLaunchReview === review && review.dialog === dialog &&
+                !review.focusFence.ownDialogFocusChanged(focused)) {
+                releaseLocalLaunchReview(review, cancelWork = true)
+            }
+        }
+        review.dialogFocusView = decor
+        review.dialogFocusListener = listener
+        try {
+            val observer = decor.viewTreeObserver
+            if (!observer.isAlive) {
+                releaseLocalLaunchReview(review, cancelWork = false)
+                return
+            }
+            observer.addOnWindowFocusChangeListener(listener)
+        } catch (_: Exception) {
+            releaseLocalLaunchReview(review, cancelWork = false)
+            return
+        }
+        dialog.setOnDismissListener {
+            if (pendingLocalLaunchReview === review && review.dialog === dialog) {
+                detachLocalLaunchDialogFocus(review)
+                review.dialog = null
+                review.expiry?.cancel()
+                if (token.onDialogDismissed(SystemClock.elapsedRealtime())) continueLocalLaunchReview(review, stamp)
+                else releaseLocalLaunchReview(review, cancelWork = true)
+            }
+        }
+        try {
+            dialog.show()
+        } catch (_: Exception) {
+            releaseLocalLaunchReview(review, cancelWork = false)
+            localLaunchReviewChanged()
+            return
+        }
+        if (pendingLocalLaunchReview !== review) return
+        if (decor.hasWindowFocus()) review.focusFence.ownDialogFocusChanged(true)
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            if (pendingLocalLaunchReview !== review || review.dialog !== dialog) return@setOnClickListener
+            val focused = decor.hasWindowFocus()
+            if (!token.approve(localLaunchScope(), focused, SystemClock.elapsedRealtime()) ||
+                !review.focusFence.approveOwnDialog(focused)) {
+                token.cancel()
+                localLaunchReviewChanged()
+            }
+            dialog.dismiss()
+        }
+        review.expiry = lifecycleScope.launch {
+            delay(LocalLauncherConfirmation.CONFIRM_WINDOW_MS)
+            if (pendingLocalLaunchReview === review && review.dialog === dialog) {
+                releaseLocalLaunchReview(review, cancelWork = true)
+                localLaunchReviewChanged()
+            }
+        }
+    }
+
+    private fun continueLocalLaunchReview(review: PendingLocalLaunchReview, stamp: LocalLauncherReviewStamp) {
+        val token = review.token ?: return
+        val app = applicationContext
+        val work = lifecycleScope.launch(start = CoroutineStart.LAZY) {
+            // Wait only for the same Activity to regain focus, not for a new
+            // session/window. The token's original approval deadline never extends.
+            while (!hasWindowFocus()) {
+                if (pendingLocalLaunchReview !== review) return@launch
+                // A focus loss after the first true callback is terminal even
+                // if the final focus would later look identical.
+                if (review.focusFence.isHostRegained()) {
+                    releaseLocalLaunchReview(review, cancelWork = false)
+                    return@launch
+                }
+                val waiting = token.consumeAfterDismiss(localLaunchScope(), false, null, SystemClock.elapsedRealtime())
+                if (waiting != LocalLauncherConfirmation.AfterDismiss.WaitingForHost) {
+                    releaseLocalLaunchReview(review, cancelWork = false)
+                    localLaunchReviewChanged()
+                    return@launch
+                }
+                delay(50L)
+            }
+            if (pendingLocalLaunchReview !== review || !localLaunchScope().matchesOrigin(review.origin) ||
+                !review.focusFence.hostFocusChanged(true) || !review.focusFence.isHostRegained()) {
+                releaseLocalLaunchReview(review, cancelWork = false)
+                return@launch
+            }
+            val rechecked = withContext(Dispatchers.IO) {
+                AndroidExplicitAppLaunchDriver.captureReviewStamp(app, review.request, stamp.identity)
+            }
+            if (pendingLocalLaunchReview !== review) return@launch
+            // A fresh local read after the modal closes must match all reviewed
+            // install/label/signing fields. Do not poll or reuse it if focus changed.
+            val consumed = if (hasWindowFocus() && review.focusFence.isHostRegained()) token.consumeAfterDismiss(
+                localLaunchScope(), true, rechecked, SystemClock.elapsedRealtime())
+            else LocalLauncherConfirmation.AfterDismiss.Rejected
+            if (consumed !is LocalLauncherConfirmation.AfterDismiss.Consumed) {
+                releaseLocalLaunchReview(review, cancelWork = false)
+                localLaunchReviewChanged()
+                return@launch
+            }
+            val expectedDraft = review.origin.exactDraft
+            val goal = review.request.goal
+            releaseLocalLaunchReview(review, cancelWork = false)
+            val consent = AtomicBoolean(true)
+            val stopped = AtomicBoolean(false)
+            activeExplicitLaunchConsent = consent
+            activeExplicitLaunchStop = stopped
+            val driver = AndroidExplicitAppLaunchDriver.forApplication(app, review.request, consumed.stamp,
+                hostOwnedAndFocused = { consent.get() && activeInstance === this@MainActivity },
+                cancelled = { stopped.get() })
+            val launch = ConfirmedExplicitAppLaunch(goal, consumed.stamp.identity, driver,
+                strictHostObservation = {
+                    SilentExecAccessibilityService.get()?.observeFastLaunchForeground() ?: ScreenObservation("", emptyList())
+                }, consentCurrent = { consent.get() })
+            if (runAgentGoal(goal, freshComposerSend = true, confirmedLaunch = launch)) {
+                if (chatState.composerText == expectedDraft) chatState.composerText = ""
+            } else {
+                invalidateExplicitLaunchConsent()
+                stopExplicitLaunchDriver()
+                localLaunchReviewChanged()
+            }
+        }
+        review.work = work
+        localLaunchLookupWork = work
+        work.invokeOnCompletion {
+            mainHandler.post { if (localLaunchLookupWork === work) localLaunchLookupWork = null }
+        }
+        review.expiry = lifecycleScope.launch {
+            delay(LocalLauncherConfirmation.RETURN_FOCUS_WINDOW_MS)
+            if (pendingLocalLaunchReview === review) {
+                releaseLocalLaunchReview(review, cancelWork = true)
+                localLaunchReviewChanged()
+            }
+        }
+        work.start()
+    }
+
+    private fun runAgentGoal(
+        goal: String,
+        resumedTask: PersistedTaskState? = null,
+        freshComposerSend: Boolean = false,
+        confirmedLaunch: ConfirmedExplicitAppLaunch? = null
+    ): Boolean {
         if (!sessionVm.hasRuntimeAdmission()) return false
+        pendingLocalLaunchReview?.let { pending ->
+            if (!localLaunchScope().matchesOrigin(pending.origin)) cancelPendingLocalLaunchReview()
+            else return false
+        }
         if (chatState.historyInteractionBlocked && !requireChatHistory()) return false
         if (resumedTask == null && chatState.requiresComposerModeReview) {
             Toast.makeText(this, composerModeReviewMessage(), Toast.LENGTH_LONG).show()
@@ -979,7 +1439,7 @@ class MainActivity : AppCompatActivity() {
         // Match the recovery card even for a stale Resume callback from an
         // older model-backed compound task. Never replay it through the fresh route.
         val reviewOnlyNotice = resumedTask?.let {
-            youTubeCheckpointReviewOnlyNotice(it.goal, it.modelFree, uiState.isArabic)
+            checkpointReviewOnlyNotice(it, uiState.isArabic)
         }
         if (reviewOnlyNotice != null) {
             Toast.makeText(this, reviewOnlyNotice, Toast.LENGTH_LONG).show()
@@ -1099,7 +1559,34 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, compoundNotice, Toast.LENGTH_LONG).show()
             return false
         }
-        val usesDeterministic = fastIntent != null || deterministicSearch || youtubeSearch
+        // A fresh explicit unknown-app launch never falls back to a generic
+        // local model on this self-window. Legacy remote/preview routes are unchanged.
+        val explicitLocalShape = inferenceSource == InferenceSource.OFFLINE &&
+            executionMode != ExecutionMode.DRY_RUN && fastIntent == null && !deterministicSearch &&
+            !youtubeSearch && isUnknownExplicitLaunchShape(clean)
+        if (confirmedLaunch != null && (!explicitLocalShape || confirmedLaunch.exactGoal != clean ||
+                !confirmedLaunch.consentCurrent() || !freshComposerSend ||
+                !localLaunchScope().isEligible() || !hasWindowFocus() || resumedTask != null)) return false
+        if (explicitLocalShape && confirmedLaunch == null) {
+            val scope = localLaunchScope()
+            if (!freshComposerSend || resumedTask != null || scope.exactDraft.trim() != clean ||
+                !scope.isEligible() || !hasWindowFocus()) {
+                recordRoute(AgentAdmissionDiagnostics.Route.UNAVAILABLE)
+                recordDenial(when {
+                    !fastPathEnabled -> AgentAdmissionDiagnostics.Denial.FAST_PATH_DISABLED
+                    executionMode != ExecutionMode.INTERACTIVE -> AgentAdmissionDiagnostics.Denial.INTERACTIVE_REQUIRED
+                    !scope.serviceConnected -> AgentAdmissionDiagnostics.Denial.SERVICE_DISCONNECTED
+                    scope.checkpoint != LocalLauncherConfirmationScope.Checkpoint.EMPTY ->
+                        AgentAdmissionDiagnostics.Denial.SAVED_TASK_REVIEW_REQUIRED
+                    else -> AgentAdmissionDiagnostics.Denial.FRESH_TASK_REQUIRED
+                })
+                showLocalLaunchAdmissionNotice(scope)
+                return false
+            }
+            requestLocalLaunchReview(clean, scope)
+            return false // the actual composer retains the exact editable draft
+        }
+        val usesDeterministic = fastIntent != null || deterministicSearch || youtubeSearch || confirmedLaunch != null
         if (modelFreeResume && !usesDeterministic) {
             recordRoute(AgentAdmissionDiagnostics.Route.UNAVAILABLE)
             recordDenial(when {
@@ -1117,7 +1604,7 @@ class MainActivity : AppCompatActivity() {
         recordRoute(when {
             youtubeSearch -> AgentAdmissionDiagnostics.Route.ONE_SHOT_SEARCH
             deterministicSearch -> AgentAdmissionDiagnostics.Route.DETERMINISTIC_SEARCH
-            fastIntent != null -> AgentAdmissionDiagnostics.Route.EXACT_LAUNCH
+            fastIntent != null || confirmedLaunch != null -> AgentAdmissionDiagnostics.Route.EXACT_LAUNCH
             else -> AgentAdmissionDiagnostics.Route.GENERIC
         })
         // Model-free routes still require live screen control for real device actions.
@@ -1157,7 +1644,7 @@ class MainActivity : AppCompatActivity() {
                     SilentExecAccessibilityService.get()?.observeDeterministicSearch()
                         ?: ScreenObservation("", emptyList())
                 }
-                fastIntent != null || youtubeSearch -> ScreenObserver {
+                fastIntent != null || youtubeSearch || confirmedLaunch != null -> ScreenObserver {
                     SilentExecAccessibilityService.get()?.observeFastLaunchForeground()
                         ?: ScreenObservation("", emptyList())
                 }
@@ -1189,7 +1676,8 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             youtubeSearchIntent = if (youtubeSearch) executor::dispatchExactYouTubeSearch else null,
-            screenControlAvailable = connectedScreenControl
+            screenControlAvailable = connectedScreenControl,
+            explicitAppLaunch = confirmedLaunch
         )
         activeEngine = engine
         overlayController.show(
@@ -1466,6 +1954,8 @@ class MainActivity : AppCompatActivity() {
     // Clear the exact live engine before late callbacks; route the terminal
     // trace and close any confirmation while its origin is still owned.
     private fun finishAgentRun(originSessionId: String) {
+        invalidateExplicitLaunchConsent()
+        stopExplicitLaunchDriver()
         activeEngine = null
         stopThinkingTicker()
         activeAgentJob = null
@@ -1493,6 +1983,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopAgent(reason: String? = null) {
+        cancelPendingLocalLaunchReview()
+        invalidateExplicitLaunchConsent()
+        stopExplicitLaunchDriver()
         if (!sessionVm.hasRuntimeAdmission()) return
         val engine = activeEngine ?: return
         val originSessionId = uiState.runningSessionId
@@ -1502,6 +1995,9 @@ class MainActivity : AppCompatActivity() {
         val stopNotice = reason ?: if (uiState.isArabic) "تم إيقاف المهمة" else "Task cancelled"
         val handoffWarning = if (engine.mayHaveDispatchedLanExecution()) {
             " " + com.silentexec.android.exec.lanExecutionUncertainNotice(uiState.isArabic)
+        } else if (engine.mayHaveDispatchedExplicitAppLaunch()) {
+            if (uiState.isArabic) " قد يكون طلب فتح التطبيق قد نُفّذ. راجع الهاتف قبل إعادة المحاولة."
+            else " The app launch may have taken effect. Check the phone before retrying."
         } else if (engine.mayHaveDispatchedYouTubeSearch()) {
             if (uiState.isArabic) " قد يكون طلب بحث يوتيوب قد أُرسل. راجع التطبيق قبل إعادة المحاولة."
             else " YouTube search may have been dispatched. Check the app before retrying."
@@ -1525,6 +2021,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onVoiceButtonClicked() {
+        beforeLocalLaunchScopeMutation()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
@@ -1536,6 +2033,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectPreset(preset: ProviderPreset) {
+        beforeLocalLaunchScopeMutation()
         uiState.selectedPresetId = preset.id
         uiState.apiBaseUrl = preset.baseUrl
         uiState.apiModel = preset.defaultModel
@@ -1544,6 +2042,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveCloudConfig() {
         if (warnIfRuntimeBusy()) return
+        beforeLocalLaunchScopeMutation()
         settings.providerPreset = uiState.selectedPresetId
         settings.inferenceSource = InferenceSource.OPENAI_COMPAT
         settings.openAiApiBase = uiState.apiBaseUrl.trim()
@@ -1666,6 +2165,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun activateLocalModel(model: ModelCardState) {
         if (warnIfRuntimeBusy()) return
+        beforeLocalLaunchScopeMutation()
         val file = modelDownloader.listDownloadedModels().firstOrNull { it.name == model.release.filename }
         if (file == null) {
             refreshModelsList()
@@ -1819,6 +2319,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun importLocalModelUri(uri: Uri) {
         if (warnIfRuntimeBusy()) return
+        beforeLocalLaunchScopeMutation()
         if (!sessionVm.startModelImport(applicationContext, uri, settings.modelSelectionStamp())) {
             val notice = if (sessionVm.isModelImportCleanupBlocked()) {
                 if (uiState.isArabic) "تعذّر حذف ملف استيراد مؤقت. أعد تشغيل التطبيق قبل المحاولة."
@@ -1862,6 +2363,7 @@ class MainActivity : AppCompatActivity() {
                                     uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork
                                 )
                             if (maySelect) {
+                                beforeLocalLaunchScopeMutation()
                                 settings.providerPreset = "LOCAL_GGUF"
                                 settings.inferenceSource = InferenceSource.OFFLINE
                                 settings.activeModelFile = dest.name
@@ -2048,6 +2550,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyIncomingDraft(draft: IncomingDraft?) {
         if (draft == null || draft.text.isBlank()) return
+        beforeLocalLaunchScopeMutation()
         val before = chatState.composerText
         val pending = sessionVm.pendingIncomingDraft
         if (pending.review != null) {
@@ -2080,7 +2583,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showIncomingReview() {
         if (!incomingReviewForeground || isFinishing || isDestroyed ||
-            incomingReviewDialog?.isShowing == true || cloudAttachmentConfirmation?.isShowing == true) return
+            incomingReviewDialog?.isShowing == true || cloudAttachmentConfirmation?.isShowing == true ||
+            pendingLocalLaunchReview != null) return
         val pending = sessionVm.pendingIncomingDraft
         val review = pending.review ?: return
         val ar = settings.language != "en"
@@ -2101,6 +2605,7 @@ class MainActivity : AppCompatActivity() {
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             if (!incomingReviewForeground || pending.review !== review) return@setOnClickListener
             val accepted = pending.acceptReview(review, chatState.composerText) { merged ->
+                beforeLocalLaunchScopeMutation()
                 chatState.acceptComposerText(merged)
             }
             if (accepted) dialog.dismiss() else warnIncomingDraftLimit()
@@ -2255,6 +2760,7 @@ class MainActivity : AppCompatActivity() {
             !isDestroyed && !isFinishing && chatState.historyRecoveryAvailable
 
     private fun retryChatHistoryLoad() {
+        beforeLocalLaunchScopeMutation()
         if (ownsHistoryRecovery()) {
             sessionVm.loadChatHistory(applicationContext, retry = true)
             return
@@ -2266,6 +2772,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun confirmHistoryRecovery() {
+        beforeLocalLaunchScopeMutation()
         if (!ownsHistoryRecovery() || historyRecoveryConfirmation?.isShowing == true) return
         if (uiState.isRunning || chatState.isStreaming || chatState.isModelLoading) {
             Toast.makeText(this, if (uiState.isArabic) "أوقف المهمة قبل استرداد سجل المحادثات."
@@ -2320,6 +2827,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun newChatSession() {
+        beforeLocalLaunchScopeMutation()
         if (!requireChatHistory()) return
         stopChatStreaming()
         persistCurrentChatSession()
@@ -2330,6 +2838,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectChatSession(sessionId: String) {
+        beforeLocalLaunchScopeMutation()
         if (!requireChatHistory()) return
         stopChatStreaming()
         persistCurrentChatSession()
@@ -2341,6 +2850,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deleteChatSession(sessionId: String) {
+        beforeLocalLaunchScopeMutation()
         if (!requireChatHistory()) return
         // An active run must keep an origin to receive its final trace. Other
         // conversations can still be deleted normally, including the visible one.
@@ -2362,6 +2872,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun clearChatSessions() {
+        beforeLocalLaunchScopeMutation()
         if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
         // Failure permits explicit retry but not unrelated history mutations.
         if (!chatState.canClearHistory) {
@@ -2488,11 +2999,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun attachDocumentUri(uri: Uri) {
+        beforeLocalLaunchScopeMutation()
         lifecycleScope.launch(Dispatchers.IO) {
             val res = AttachmentExtractor.extractDocument(this@MainActivity, uri)
             postOwned {
                 res.fold(
-                    onSuccess = { chatState.pendingAttachments.add(it) },
+                    onSuccess = {
+                        beforeLocalLaunchScopeMutation()
+                        chatState.pendingAttachments.add(it)
+                    },
                     onFailure = { err ->
                         Toast.makeText(this@MainActivity, err.message ?: "Failed to read document", Toast.LENGTH_SHORT).show()
                     }
@@ -2502,11 +3017,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun attachImageUri(uri: Uri) {
+        beforeLocalLaunchScopeMutation()
         lifecycleScope.launch(Dispatchers.IO) {
             val res = AttachmentExtractor.extractImage(this@MainActivity, uri)
             postOwned {
                 res.fold(
-                    onSuccess = { chatState.pendingAttachments.add(it) },
+                    onSuccess = {
+                        beforeLocalLaunchScopeMutation()
+                        chatState.pendingAttachments.add(it)
+                    },
                     onFailure = { err ->
                         Toast.makeText(this@MainActivity, err.message ?: "Failed to read image", Toast.LENGTH_SHORT).show()
                     }
@@ -2529,6 +3048,7 @@ class MainActivity : AppCompatActivity() {
 
     @androidx.annotation.MainThread
     internal fun regenerateChatMessage(assistantMsgId: String) {
+        beforeLocalLaunchScopeMutation()
         if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
         if (!requireChatHistory()) return
         if (chatState.isStreaming || sessionVm.chatModelWork.hasOutstandingWork() ||
@@ -2553,6 +3073,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendChatMessage(userText: String, confirmedCloudAttachments: Boolean = false) {
+        beforeLocalLaunchScopeMutation()
         if (activeInstance !== this || isDestroyed) return
         if (chatState.requiresComposerModeReview) {
             Toast.makeText(this, composerModeReviewMessage(), Toast.LENGTH_LONG).show()
@@ -2640,6 +3161,7 @@ class MainActivity : AppCompatActivity() {
                     if (destinationUnchanged && draftUnchanged &&
                         !chatState.requiresComposerModeReview && !chatState.isAgentMode && !chatState.isStreaming
                     ) {
+                        beforeLocalLaunchScopeMutation()
                         chatState.composerText = ""
                         sendChatMessage(userText, confirmedCloudAttachments = true)
                     }
@@ -3075,7 +3597,9 @@ private fun SilentExecApp(
     onCancelUpdate: () -> Unit,
     onToggleAutoUpdateDiscovery: (Boolean) -> Unit,
     voiceController: VoiceController? = null,
-    onReadAloud: (String) -> Unit = {}
+    onReadAloud: (String) -> Unit = {},
+    onSendComposerGoal: (String) -> Boolean = onSendGoal,
+    onBeforeScopeMutation: () -> Unit = {}
 ) {
     val ar = state.isArabic
     val foregroundPrompt = state.activeTakeOverPrompt.takeIf { showForegroundAgentApproval && state.isRunning }
@@ -3094,7 +3618,10 @@ private fun SilentExecApp(
             if (!typing) CompactNavigationBar(
                 activeTab = state.activeTab,
                 isArabic = ar,
-                onSelect = { state.activeTab = it }
+                onSelect = {
+                    if (state.activeTab != it) onBeforeScopeMutation()
+                    state.activeTab = it
+                }
             )
         }
     ) { innerPadding ->
@@ -3105,7 +3632,10 @@ private fun SilentExecApp(
                     chatState = chatState,
                     drawerFilterState = drawerFilterState,
                     onUpdateDrawerSessions = onUpdateDrawerSessions,
-                    onOpenEngineSwitcher = { state.showEngineSwitcherSheet = true },
+                    onOpenEngineSwitcher = {
+                        onBeforeScopeMutation()
+                        state.showEngineSwitcherSheet = true
+                    },
                     onSendMessage = onSendChatMessage,
                     onStopStreaming = onStopChatStreaming,
                     onRegenerateMessage = onRegenerateChatMessage,
@@ -3127,10 +3657,13 @@ private fun SilentExecApp(
                     onSetTemperature = onSetTemperature,
                     onSetSystemPrompt = onSetSystemPrompt,
                     onOpenSkillsManager = {
+                        onBeforeScopeMutation()
                         skillsList = SkillRegistry.listSkills()
                         showSkillsSheet = true
                     },
                     onSendAgentGoal = onSendGoal,
+                    onSendAgentComposerGoal = onSendComposerGoal,
+                    onBeforeScopeMutation = onBeforeScopeMutation,
                     onStopAgent = onStop,
                     onReadAloud = onReadAloud,
                     checkpointCleanupRetryId = checkpointCleanupRetryId,
@@ -3183,7 +3716,10 @@ private fun SilentExecApp(
                 onSaveBridgeConfig = onSaveBridgeConfig,
                 onOpenAccessibilitySettings = onOpenAccessibility,
                 onOpenOverlaySettings = onOpenOverlay,
-                onOpenPermissionsHub = { state.showPermissionsHub = true },
+                onOpenPermissionsHub = {
+                    onBeforeScopeMutation()
+                    state.showPermissionsHub = true
+                },
                 onOpenSkillsManager = {
                     skillsList = SkillRegistry.listSkills()
                     showSkillsSheet = true
@@ -3204,7 +3740,10 @@ private fun SilentExecApp(
                 state = state,
                 onSelectLocal = onSelectLocalEngine,
                 onSelectCloud = onSelectCloudEngine,
-                onOpenModelsTab = { state.activeTab = AgentTab.MODELS },
+                onOpenModelsTab = {
+                    onBeforeScopeMutation()
+                    state.activeTab = AgentTab.MODELS
+                },
                 onDismiss = { state.showEngineSwitcherSheet = false }
             )
         }
