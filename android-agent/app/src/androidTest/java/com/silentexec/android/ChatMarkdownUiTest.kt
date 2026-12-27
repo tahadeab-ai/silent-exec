@@ -57,56 +57,126 @@ class VoiceOverlayUiTest {
     fun voiceOverlayKeepsControlsVisibleWithLongTranscript() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
-        Log.i("VoiceOverlayFixture", "launch")
-        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
-        val arabic = mutableStateOf(false)
-        val closed = mutableStateOf(false)
-        var fixtureController: VoiceController? = null
-        try {
-            inst.runOnMainSync {
-                // No microphone or speech playback: exercise only overlay layout and actions.
-                val controller = VoiceController(activity) { error("Unexpected voice transcript") }
-                fixtureController = controller
-                controller.state.recognitionAvailability = LocalRecognitionAvailability.AVAILABLE
-                controller.state.phase = VoicePhase.LISTENING
-                controller.state.liveTranscript = "Synthetic voice transcript. ".repeat(80)
-                activity.setContent {
-                    if (!closed.value) {
-                        SilentExecTheme(ThemeMode.DARK, arabic.value) {
-                            Box(Modifier.fillMaxWidth().height(400.dp)) {
-                                VoiceModeOverlay(controller, arabic.value) { closed.value = true }
+        val transcript = "Synthetic voice transcript. ".repeat(80)
+        withFixtureLocale(inst, "en") {
+            AppSettings(context).onboardingReadinessShown = true
+            Log.i("VoiceOverlayFixture", "launch")
+            val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+            val arabic = mutableStateOf(false)
+            val closed = mutableStateOf(false)
+            var fixtureController: VoiceController? = null
+            try {
+                awaitUiFixtureOwner(inst, activity)
+                inst.runOnMainSync {
+                    assertEquals("en", activity.resources.configuration.locales[0].language)
+                    // No microphone or speech playback: exercise only overlay layout and actions.
+                    val controller = VoiceController(activity) { error("Unexpected voice transcript") }
+                    fixtureController = controller
+                    controller.state.recognitionAvailability = LocalRecognitionAvailability.AVAILABLE
+                    controller.state.phase = VoicePhase.LISTENING
+                    controller.state.liveTranscript = transcript
+                    activity.setContent {
+                        if (!closed.value) {
+                            SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                                Box(Modifier.fillMaxWidth().height(400.dp)) {
+                                    VoiceModeOverlay(controller, arabic.value) { closed.value = true }
+                                }
                             }
                         }
                     }
                 }
-            }
-            Log.i("VoiceOverlayFixture", "find EN actions")
-            awaitAction(inst, context.packageName, "Finish recording")
-            awaitAction(inst, context.packageName, "Stop")
-            awaitAction(inst, context.packageName, "Close")
-            Log.i("VoiceOverlayFixture", "find AR actions")
-            inst.runOnMainSync { arabic.value = true }
-            awaitAction(inst, context.packageName, "أنهِ التسجيل")
-            Log.i("VoiceOverlayFixture", "tap Stop")
-            tap(inst, awaitAction(inst, context.packageName, "إيقاف"), sync = false)
-            awaitAction(inst, context.packageName, "ابدأ التحدث")
-            inst.runOnMainSync {
-                assertEquals("Stop must end the synthetic listening state",
-                    VoicePhase.IDLE, checkNotNull(fixtureController).state.phase)
-            }
-            Log.i("VoiceOverlayFixture", "tap Close")
-            tap(inst, awaitAction(inst, context.packageName, "إغلاق"), sync = false)
-            val closeDeadline = SystemClock.uptimeMillis() + 4_000
-            while (!closed.value && SystemClock.uptimeMillis() < closeDeadline) {
-                SystemClock.sleep(50)
-            }
-            assertTrue("Closing the overlay should remain possible", closed.value)
-            Log.i("VoiceOverlayFixture", "controls verified")
-        } finally {
-            inst.runOnMainSync {
-                fixtureController?.destroy()
-                activity.finish()
+                val minPx = 48 * activity.resources.displayMetrics.density
+                fun action(label: String): AccessibilityNodeInfo {
+                    // The redesigned fixed Stop button exposes visible text; the
+                    // central and close icons expose content descriptions.
+                    val named = awaitText(inst, context.packageName, label, waitForIdle = false, exactLabel = true)
+                    val target = generateSequence(named) { it.parent }.firstOrNull {
+                        it.packageName?.toString() == context.packageName && it.isVisibleToUser && it.isClickable && it.isEnabled
+                    } ?: error("No enabled visible voice action: $label")
+                    val bounds = Rect().also(target::getBoundsInScreen)
+                    assertTrue("Voice action $label must be reachable at 48dp: $bounds",
+                        bounds.width() >= minPx - 1 && bounds.height() >= minPx - 1)
+                    return target
+                }
+                Log.i("VoiceOverlayFixture", "find EN actions")
+                action("Finish recording")
+                action("Stop")
+                action("Close")
+                awaitText(inst, context.packageName, "Synthetic voice transcript.", waitForIdle = false)
+                Log.i("VoiceOverlayFixture", "find AR actions")
+                inst.runOnMainSync { arabic.value = true }
+                val central = action("أنهِ التسجيل")
+                val closeBounds = Rect().also(action("إغلاق")::getBoundsInScreen)
+                val stopBounds = Rect().also(action("إيقاف")::getBoundsInScreen)
+                // Only the middle transcript body scrolls; the fixed Stop and Close
+                // must remain visible at the same reached positions after scrolling.
+                val voiceBodyTop = closeBounds.bottom + 8
+                val voiceBodyBottom = stopBounds.top - 8
+                assertTrue("Voice body viewport too small to scroll", voiceBodyBottom - voiceBodyTop >= minPx)
+                fun swipeBody(forward: Boolean) {
+                    // A real touch gesture stays strictly between the pinned controls.
+                    val x = stopBounds.centerX()
+                    val start = if (forward) voiceBodyBottom else voiceBodyTop
+                    val end = if (forward) voiceBodyTop else voiceBodyBottom
+                    android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(
+                        "input swipe $x $start $x $end 500"
+                    )).use { it.readBytes() }
+                    inst.waitForIdleSync()
+                    SystemClock.sleep(350)
+                }
+                val originalCentral = Rect().also(central::getBoundsInScreen)
+                swipeBody(forward = true)
+                val currentlyVisibleCentral = inst.uiAutomation.rootInActiveWindow?.let { root ->
+                    val queue = ArrayDeque<AccessibilityNodeInfo>()
+                    queue.add(root)
+                    var current: Rect? = null
+                    while (queue.isNotEmpty()) {
+                        val node = queue.removeFirst()
+                        if (node.packageName?.toString() == context.packageName && node.isVisibleToUser &&
+                            node.contentDescription?.toString() == "أنهِ التسجيل") {
+                            current = Rect().also(node::getBoundsInScreen)
+                            break
+                        }
+                        for (index in 0 until node.childCount) node.getChild(index)?.let(queue::add)
+                    }
+                    current
+                }
+                assertTrue("Real swipe did not move the scrollable voice body",
+                    currentlyVisibleCentral == null || currentlyVisibleCentral.top < originalCentral.top)
+                assertEquals(closeBounds, Rect().also(action("إغلاق")::getBoundsInScreen))
+                assertEquals(stopBounds, Rect().also(action("إيقاف")::getBoundsInScreen))
+                inst.runOnMainSync {
+                    assertEquals(transcript, checkNotNull(fixtureController).state.liveTranscript)
+                    assertEquals(VoicePhase.LISTENING, checkNotNull(fixtureController).state.phase)
+                }
+                Log.i("VoiceOverlayFixture", "tap Stop")
+                tap(inst, action("إيقاف"), sync = false)
+                // After stopping, the fixed Speak control must be enabled even
+                // if the central Start speaking icon is above the scroll viewport.
+                action("تحدث")
+                // Return to the beginning and retain the original central icon
+                // assertion as well as the always-reachable fixed footer.
+                swipeBody(forward = false)
+                swipeBody(forward = false)
+                action("ابدأ التحدث")
+                inst.runOnMainSync {
+                    assertEquals("Stop must end the synthetic listening state",
+                        VoicePhase.IDLE, checkNotNull(fixtureController).state.phase)
+                }
+                Log.i("VoiceOverlayFixture", "tap Close")
+                tap(inst, action("إغلاق"), sync = false)
+                val closeDeadline = SystemClock.uptimeMillis() + 4_000
+                while (!closed.value && SystemClock.uptimeMillis() < closeDeadline) {
+                    SystemClock.sleep(50)
+                }
+                assertTrue("Closing the overlay should remain possible", closed.value)
+                Log.i("VoiceOverlayFixture", "controls verified")
+            } finally {
+                inst.runOnMainSync {
+                    fixtureController?.destroy()
+                    activity.finish()
+                }
             }
         }
     }
@@ -1102,6 +1172,7 @@ class ChatComposerImeUiTest {
             return null
         }
         try {
+            awaitUiFixtureOwner(inst, activity)
             inst.runOnMainSync {
                 val state = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
                 vm[0] = state
@@ -1418,7 +1489,24 @@ class ChatPermissionScaledUiTest {
     }
 }
 
-private fun withFixtureLocale(inst: Instrumentation, language: String, block: () -> Unit) {
+internal fun awaitUiFixtureOwner(inst: Instrumentation, activity: MainActivity) {
+    val deadline = SystemClock.uptimeMillis() + 15_000
+    while (SystemClock.uptimeMillis() < deadline) {
+        var ready = false
+        inst.runOnMainSync {
+            ready = !activity.isDestroyed && !activity.isFinishing &&
+                MainActivity.activeInstance === activity &&
+                androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED).contains(activity) &&
+                ViewModelProvider(activity)[SilentExecSessionViewModel::class.java].hasRuntimeAdmission()
+        }
+        if (ready) return
+        SystemClock.sleep(100)
+    }
+    error("Fixture did not obtain the actual resumed runtime owner")
+}
+
+internal fun withFixtureLocale(inst: Instrumentation, language: String, block: () -> Unit) {
     val prefs = inst.targetContext.getSharedPreferences(AppSettings.PREFS_NAME, android.content.Context.MODE_PRIVATE)
     val savedLanguage = prefs.getString(AppSettings.KEY_LANGUAGE, null)
     val savedLocales = AppCompatDelegate.getApplicationLocales()
