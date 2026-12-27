@@ -126,8 +126,9 @@ class AgentStopBoundaryTest {
         val actions = mutableListOf<ActionType>()
         val events = mutableListOf<AgentTraceEvent>()
         var decisions = 0
+        var recoveryPrompt: String? = null
         AgentOrchestrator(
-            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            settings = AppSettings().apply { language = "en"; executionMode = ExecutionMode.DRY_RUN },
             observer = ScreenObserver {
                 ScreenObservation("fixture", listOf("2:Current target(btn)"), indexedTargets = setOf(2))
             },
@@ -139,7 +140,9 @@ class AgentStopBoundaryTest {
                 when (++decisions) {
                     1 -> """{"action":"tap","id":7}"""
                     2 -> {
-                        assertTrue(prompt.contains("That element ID is not in the current observation"))
+                        // Capture instead of asserting inside the callback:
+                        // the runtime treats callback exceptions as inference failure.
+                        recoveryPrompt = prompt
                         """{"action":"reply","target":"fixture recovered"}"""
                     }
                     else -> error("Unexpected extra planning step")
@@ -148,8 +151,16 @@ class AgentStopBoundaryTest {
             maxSteps = 2,
             settleDelayMs = 0L
         ).run("Inspect the current test screen") { events.add(it) }
+        // The absent target was also never offered in the grounded prompt.
+        // A different, safe non-UI reply remains an allowed recovery.
+        assertEquals(2, decisions)
+        assertTrue(checkNotNull(recoveryPrompt).contains("That element ID was not offered in the model prompt."))
         assertEquals(listOf(ActionType.REPLY), actions)
-        assertTrue(events.last() is AgentTraceEvent.Finished)
+        assertEquals(listOf(ActionType.REPLY), events.filterIsInstance<AgentTraceEvent.Acted>().map { it.command.action })
+        assertTrue(events.none { it is AgentTraceEvent.Failed || it == AgentTraceEvent.Cancelled })
+        val terminal = events.last() as AgentTraceEvent.Finished
+        assertEquals(AgentCompletionSource.SIMULATED_REPLY, terminal.source)
+        assertEquals("fixture recovered", terminal.summary)
     }
 
     @Test
@@ -158,7 +169,7 @@ class AgentStopBoundaryTest {
         var decisions = 0
         var dispatches = 0
         AgentOrchestrator(
-            settings = AppSettings().apply { executionMode = ExecutionMode.DRY_RUN },
+            settings = AppSettings().apply { language = "en"; executionMode = ExecutionMode.DRY_RUN },
             observer = ScreenObserver {
                 ScreenObservation("fixture", listOf("2:Result ready(txt)"),
                     indexedTargets = setOf(2), clickableTargets = emptySet())
@@ -168,15 +179,29 @@ class AgentStopBoundaryTest {
                 ActionExecutionResult.Success("unexpected dispatch", verified = true)
             },
             customDecider = { prompt ->
-                if (++decisions > 1) assertTrue(prompt.contains("not a clickable element"))
-                """{"action":"tap","id":2}"""
+                when (++decisions) {
+                    1 -> """{"action":"tap","id":2}"""
+                    2 -> {
+                        assertTrue(prompt.contains("not a clickable element"))
+                        // A different spelling/confidence still targets the
+                        // same rejected read-only element on this unchanged screen.
+                        """{"action":"ui_click","target":"[2]","confidence":0.99}"""
+                    }
+                    else -> error("Repeated rejected target should have stopped")
+                }
             },
             maxSteps = 6,
             settleDelayMs = 0L
         ).run("Read the synthetic result") { events.add(it) }
+        // No click, Back, Home or other action was dispatched, and neither an
+        // unchanged screen nor the repeated model proposal is verified success.
         assertEquals(0, dispatches)
-        assertEquals(AgentOrchestrator.MAX_RECOVERY_RETRIES, decisions)
-        assertTrue(events.last() is AgentTraceEvent.Failed)
+        assertEquals(2, decisions)
+        assertTrue(events.none { it is AgentTraceEvent.Acted || it is AgentTraceEvent.Finished })
+        val failure = events.last() as AgentTraceEvent.Failed
+        assertEquals(2, failure.step)
+        assertTrue(failure.message.contains("the same action was proposed again on an unchanged screen"))
+        assertTrue(failure.message.contains("No repeat action was dispatched"))
     }
 
     private fun terminalFor(json: String, result: ActionExecutionResult): AgentTraceEvent {

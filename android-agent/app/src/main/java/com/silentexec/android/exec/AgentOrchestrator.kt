@@ -29,6 +29,8 @@ import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.nlp.PlanOrAction
 import com.silentexec.android.nlp.PromptFormatter
 import com.silentexec.android.nlp.PreparedCompactAgentPrompt
+import com.silentexec.android.nlp.CompactAgentUiRecord
+import com.silentexec.android.nlp.CompactAgentTargetAdmission
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -170,7 +172,10 @@ class AgentOrchestrator(
     private val deterministicSearchEnabled: Boolean = false,
     private val phaseObserver: (AgentPhase) -> Unit = {},
     // Fresh-only one-shot route. It never claims search results or allows replay.
-    private val youtubeSearchIntent: ((ActionCommand, Boolean, () -> Boolean) -> Boolean)? = null
+    private val youtubeSearchIntent: ((ActionCommand, Boolean, () -> Boolean) -> Boolean)? = null,
+    // Production supplies the live service probe. Injected synthetic adapters
+    // may supply their own capability rather than use Android services.
+    private val screenControlAvailable: (() -> Boolean)? = null
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -477,6 +482,28 @@ class AgentOrchestrator(
             return
         }
 
+        val requireLiveScreen = direct == null && deterministicName == null &&
+            settings.executionMode != ExecutionMode.DRY_RUN && screenControlAvailable != null
+        fun screenAdmission(step: Int = 0, observation: ScreenObservation? = null): Boolean {
+            if (!requireLiveScreen) return true
+            if (isCancelled) { onEvent(AgentTraceEvent.Cancelled); return false }
+            val connected = runCatching { screenControlAvailable?.invoke() == true }.getOrDefault(false)
+            if (connected && (observation == null || observation.packageName.isNotBlank())) return true
+            val en = settings.language == "en"
+            val reason = if (!connected) {
+                if (en) "Screen control is not connected. Enable SilentExec in Manage permissions."
+                else "التحكم بالشاشة غير متصل. فعّل خدمة SilentExec من إدارة الأذونات."
+            } else {
+                if (en) "No screen observation is available. Open the intended app and retry manually."
+                else "لا تتوفر معلومات عن الشاشة. افتح التطبيق المطلوب وأعد المحاولة يدوياً."
+            }
+            val suffix = if (en) " No further action was dispatched. Review the phone and any saved task before retrying."
+                else " لم يُنفّذ إجراء إضافي. راجع الهاتف وأي مهمة محفوظة قبل المحاولة."
+            onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(reason + suffix, step = step))
+            return false
+        }
+        if (!screenAdmission()) return
+
         // Neither deterministic route needs model preparation.
         if (direct == null && deterministicName == null && settings.inferenceSource == InferenceSource.OFFLINE &&
             runtimeEngine?.runtimeType != ModelRuntimeType.LITERT_LM) {
@@ -529,6 +556,7 @@ class AgentOrchestrator(
         var uncertainEffects = resumedCheckpoint != null
         val pendingPlanQueue = ArrayDeque<ActionCommand>()
         var queuedPlanObservation: ScreenObservation? = null
+        var queuedPlanAdmission: CompactAgentTargetAdmission? = null
         val journal = ScreenJournal()
         val workingMemory = AgentWorkingMemory(goal = cleanGoal, maxSteps = maxSteps)
         val subGoals = parseSubGoals(cleanGoal)
@@ -590,6 +618,7 @@ class AgentOrchestrator(
                 return
             }
 
+            if (!screenAdmission(step)) return
             // 1. Observe
             phaseObserver(AgentPhase.OBSERVING)
             val obsStartMs = System.currentTimeMillis()
@@ -598,6 +627,7 @@ class AgentOrchestrator(
                 onEvent(AgentTraceEvent.Cancelled)
                 return
             }
+            if (!screenAdmission(step, beforeObs)) return
             if (direct != null && beforeObs.packageName.isBlank()) {
                 onEvent(AgentTraceEvent.Failed("Cannot verify current foreground; no direct launch dispatched.", step = step))
                 return
@@ -623,19 +653,33 @@ class AgentOrchestrator(
                 onEvent(AgentTraceEvent.Cancelled)
                 return
             }
-            val compactScreen = beforeObs.elements
-                .take(TreeCompressor.MAX_AGENT_ELEMENTS)
-                .joinToString(" ")
-            val preparedPrompt = if (deterministicName != null) null else PromptFormatter.prepareCompactAgentPrompt(
-                userGoal = cleanGoal,
-                foregroundPkg = beforeObs.packageName,
-                compactScreen = compactScreen,
-                recentHistory = stepHistory.takeLast(3),
-                guardNote = recoveryDirective,
-                jsonPrefill = true,
-                maxTotalChars = PROMPT_CHAR_CAP,
-                clickableElementIds = beforeObs.clickableTargets
-            )
+            val screenRecords = beforeObs.elements.take(TreeCompressor.MAX_AGENT_ELEMENTS)
+            val preparedPrompt = when {
+                deterministicName != null -> null
+                beforeObs.indexedTargets != null -> PromptFormatter.prepareCompactAgentPrompt(
+                    userGoal = cleanGoal,
+                    foregroundPkg = beforeObs.packageName,
+                    screenRecords = screenRecords.map { CompactAgentUiRecord.fromObservation(it) },
+                    indexedTargets = beforeObs.indexedTargets,
+                    clickableElementIds = beforeObs.clickableTargets.orEmpty(),
+                    editableElementIds = beforeObs.editableTargets.orEmpty(),
+                    recentHistory = stepHistory.takeLast(3),
+                    guardNote = recoveryDirective,
+                    jsonPrefill = true,
+                    maxTotalChars = PROMPT_CHAR_CAP
+                )
+                // Legacy injected observations without a local indexed map.
+                else -> PromptFormatter.prepareCompactAgentPrompt(
+                    userGoal = cleanGoal,
+                    foregroundPkg = beforeObs.packageName,
+                    compactScreen = screenRecords.joinToString(" "),
+                    recentHistory = stepHistory.takeLast(3),
+                    guardNote = recoveryDirective,
+                    jsonPrefill = true,
+                    maxTotalChars = PROMPT_CHAR_CAP,
+                    clickableElementIds = beforeObs.clickableTargets
+                )
+            }
             // Existing plain-text interfaces (including cloud/bridge) retain
             // their legacy serialized text. Local GGUF receives the typed request.
             val prompt = preparedPrompt?.render().orEmpty()
@@ -650,9 +694,12 @@ class AgentOrchestrator(
             }
             // A queued suffix was generated for one snapshot. A reused numeric ID may
             // name a different element after a transition, even if it is still clickable.
-            if (pendingPlanQueue.isNotEmpty() && queuedPlanObservation?.hasSamePlanningTargets(beforeObs) != true) {
+            if (pendingPlanQueue.isNotEmpty() &&
+                (queuedPlanObservation?.hasSamePlanningTargets(beforeObs) != true ||
+                    queuedPlanAdmission != preparedPrompt?.targetAdmission)) {
                 pendingPlanQueue.clear()
                 queuedPlanObservation = null
+                queuedPlanAdmission = null
             }
             val deterministicAdvance = deterministicName?.let { name ->
                 when (val decision = WhatsAppSearchPlanner.plan(name, deterministicPhase, beforeObs)) {
@@ -684,6 +731,7 @@ class AgentOrchestrator(
                 )
                 inferStartMs = System.currentTimeMillis()
                 phaseObserver(AgentPhase.INFERENCE)
+                if (!screenAdmission(step)) return
                 val initialRaw = try {
                     decideNextJsonWithTimeout(inferenceWorker, prompt, stepTimeoutMs, preparedPrompt)
                 } catch (t: Throwable) {
@@ -695,6 +743,7 @@ class AgentOrchestrator(
                     onEvent(AgentTraceEvent.Cancelled)
                     return
                 }
+                if (!screenAdmission(step)) return
                 CrashDiagnosticStore.recordEvent("AGENT_OUTPUT", "Step $step output received")
 
                 val firstParsed = runCatching { PromptFormatter.parsePlanOrSingleAction(initialRaw) }
@@ -709,8 +758,9 @@ class AgentOrchestrator(
                         return
                     }
                     // 1 in-loop JSON repair retry before failing
-                    val repairPrompt = "Fix malformed JSON and reply ONLY 1 valid ActionCommand JSON. " +
-                        "Invalid output: ${initialRaw.take(240)}\n$prompt"
+                    val repairPrompt = preparedPrompt?.repair()?.render()
+                        ?: "Fix malformed JSON and reply ONLY 1 valid ActionCommand JSON. $prompt"
+                    if (!screenAdmission(step)) return
                     val repairedRaw = try {
                         decideNextJsonWithTimeout(inferenceWorker, repairPrompt, stepTimeoutMs, preparedPrompt?.repair())
                     } catch (t: Throwable) {
@@ -758,10 +808,12 @@ class AgentOrchestrator(
                         }
                         steps.drop(1).forEach { pendingPlanQueue.addLast(it) }
                         queuedPlanObservation = beforeObs.takeIf { pendingPlanQueue.isNotEmpty() }
+                        queuedPlanAdmission = preparedPrompt?.targetAdmission.takeIf { pendingPlanQueue.isNotEmpty() }
                         steps.first()
                     }
                 }
             }
+            if (!screenAdmission(step)) return
             // Validate the proposed operation against the current screen and user intent.
             val cmd = if (direct != null || deterministicAdvance != null || (searchName == null && !whatsappOnly)) proposed else {
                 pendingPlanQueue.clear()
@@ -803,6 +855,7 @@ class AgentOrchestrator(
                 return
             }
 
+            if (!screenAdmission(step)) return
             // Done and Reply carry model claims, not proof that an action achieved its goal.
             if (cmd.action == ActionType.DONE) {
                 if (isReplyPlaceholder(cmd.target)) {
@@ -934,39 +987,48 @@ class AgentOrchestrator(
                 continue
             }
 
-            // 3. Safety Confirmation
-            phaseObserver(AgentPhase.APPROVAL)
-            val approval = if (isCancelled) StepApproval.DENIED else confirmIfSensitive(step, cmd, onEvent)
-            if (approval == StepApproval.DENIED || isCancelled) {
-                onEvent(AgentTraceEvent.Cancelled)
-                return
-            }
-
             // Numeric IDs are local to the exact observation used for planning.
             // UI_TYPE.target is the text, not the field ID. Validate the same
             // explicit field/id argument that the Android executor will use.
-            val indexedValue = when (cmd.action) {
-                ActionType.UI_CLICK -> cmd.target
-                ActionType.UI_TYPE -> (cmd.args as? JsonObject)?.let { args ->
+            fun indexedValue(command: ActionCommand): String? = when (command.action) {
+                ActionType.UI_CLICK -> command.target
+                ActionType.UI_TYPE -> (command.args as? JsonObject)?.let { args ->
                     (args["field"] as? JsonPrimitive)?.contentOrNull
                         ?: (args["id"] as? JsonPrimitive)?.contentOrNull
                 }
                 else -> null
             }
-            val indexedTarget = indexedValue?.trim()?.let { OBSERVATION_ELEMENT_ID.matchEntire(it) }
+            fun numericTarget(command: ActionCommand) =
+                indexedValue(command)?.trim()?.let { OBSERVATION_ELEMENT_ID.matchEntire(it) }
+            val indexedTarget = numericTarget(cmd)
+            val modelOrigin = direct == null && deterministicAdvance == null
+            // A model batch cannot ground numeric children across screen changes:
+            // this executor lacks per-child observation/replanning. Explicit executor
+            // batch callers retain their own contract; only model proposals stop here.
+            if (modelOrigin && cmd.action == ActionType.BATCH_ACTIONS &&
+                cmd.effectiveBatchActions().orEmpty().any { numericTarget(it) != null }) {
+                pendingPlanQueue.clear()
+                stopWithoutProgress(step,
+                    "A model batch cannot use numeric UI IDs without fresh per-action observation. No batch was dispatched.",
+                    "لا يمكن تنفيذ دفعة من النموذج بمعرّفات الشاشة دون قراءة جديدة لكل إجراء. لم تُنفّذ الدفعة.")
+                return
+            }
             // Invalid IDs/roles are already known from the planning observation.
             // Reject before writing a new checkpoint: an explicit Resume of an
             // ambiguous earlier action must keep its original recovery record
             // if no new dispatch is even admissible.
             if (indexedTarget != null) {
                 val id = indexedTarget.groupValues[1].toIntOrNull()
-                val isUnknownId = id == null || beforeObs.indexedTargets?.contains(id) == false
+                val offered = preparedPrompt?.targetAdmission.takeIf { modelOrigin }
+                val isNotOffered = id != null && offered?.visibleIds?.contains(id) == false
+                val isUnknownId = id == null || beforeObs.indexedTargets?.contains(id) == false || isNotOffered
                 val isReadOnlyTarget = id != null && cmd.action == ActionType.UI_CLICK &&
-                    beforeObs.clickableTargets?.contains(id) == false
+                    (beforeObs.clickableTargets?.contains(id) == false || offered?.clickableIds?.contains(id) == false)
                 val isNonEditableTarget = id != null && cmd.action == ActionType.UI_TYPE &&
-                    beforeObs.editableTargets?.contains(id) == false
+                    (beforeObs.editableTargets?.contains(id) == false || offered?.editableIds?.contains(id) == false)
                 if (isUnknownId || isReadOnlyTarget || isNonEditableTarget) {
                     val fresh = observer.observe()
+                    if (!screenAdmission(step, fresh)) return
                     if (isCancelled) {
                         onEvent(AgentTraceEvent.Cancelled)
                         return
@@ -982,6 +1044,7 @@ class AgentOrchestrator(
                     if (!screenChanged) noProgress.recordRejected(cmd)
                     val reason = when {
                         screenChanged -> "The screen changed before dispatch."
+                        isNotOffered -> "That element ID was not offered in the model prompt."
                         isUnknownId -> "That element ID is not in the current observation."
                         isNonEditableTarget -> "That ID is not an editable field."
                         else -> "That ID is not a clickable element. Read visible text without tapping it."
@@ -998,6 +1061,16 @@ class AgentOrchestrator(
                 }
             }
 
+            if (!screenAdmission(step)) return
+            // 3. Safety Confirmation
+            phaseObserver(AgentPhase.APPROVAL)
+            val approval = if (isCancelled) StepApproval.DENIED else confirmIfSensitive(step, cmd, onEvent)
+            if (approval == StepApproval.DENIED || isCancelled) {
+                onEvent(AgentTraceEvent.Cancelled)
+                return
+            }
+
+            if (!screenAdmission(step)) return
             val checkpointSaved = context?.let { ctx ->
                 workingMemory.scratchpad["last_step"] = "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""})"
                 synchronized(checkpointLock) {
@@ -1026,6 +1099,7 @@ class AgentOrchestrator(
             // immediately before dispatch; do not admit a stale ID.
             if (indexedTarget != null) {
                 val dispatchObs = observer.observe()
+                if (!screenAdmission(step, dispatchObs)) return
                 if (isCancelled) {
                     onEvent(AgentTraceEvent.Cancelled)
                     return
@@ -1066,6 +1140,7 @@ class AgentOrchestrator(
                 }
             }
 
+            if (!screenAdmission(step)) return
             // 4. Act
             phaseObserver(AgentPhase.DISPATCH)
             val actStartMs = System.currentTimeMillis()
@@ -1241,6 +1316,7 @@ class AgentOrchestrator(
                     }
 
                     val afterObs = observer.observe()
+                    if (!screenAdmission(step, afterObs)) return
                     val verifyMs = System.currentTimeMillis() - verifyStartMs
                     PerformanceMetrics.recordAgentStep(step, observeMs, inferMs, actMs, verifyMs)
                     val changed = if (cmd.action in NON_UI_CONTENT_ACTIONS) {
