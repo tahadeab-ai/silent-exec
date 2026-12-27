@@ -135,6 +135,26 @@ internal fun settleYouTubeCheckpoint(
     return if (retire()) YouTubeCheckpointSettlement.RETIRED else YouTubeCheckpointSettlement.CLEANUP_UNCERTAIN
 }
 
+/** One monotonic wait budget for a logical inference step, including JSON repair.
+ * Native cancellation/draining may outlive this deadline; no new model request
+ * is admitted with an expired budget. */
+internal class AgentInferenceStepDeadline(
+    budgetMs: Long,
+    private val nowNanos: () -> Long
+) {
+    private val startedAt = nowNanos()
+    private val budgetNanos = TimeUnit.MILLISECONDS.toNanos(budgetMs.also { require(it > 0L) })
+
+    private fun remainingNanos(): Long {
+        val elapsed = (nowNanos() - startedAt).coerceAtLeast(0L)
+        return (budgetNanos - elapsed).coerceAtLeast(0L)
+    }
+
+    // Floor sub-millisecond remainder rather than extending the original deadline.
+    fun remainingMillis(): Long = TimeUnit.NANOSECONDS.toMillis(remainingNanos())
+    fun isExpired(): Boolean = remainingNanos() == 0L
+}
+
 typealias AccessibilityAgentEngine = AgentOrchestrator
 
 /**
@@ -175,7 +195,8 @@ class AgentOrchestrator(
     private val youtubeSearchIntent: ((ActionCommand, Boolean, () -> Boolean) -> Boolean)? = null,
     // Production supplies the live service probe. Injected synthetic adapters
     // may supply their own capability rather than use Android services.
-    private val screenControlAvailable: (() -> Boolean)? = null
+    private val screenControlAvailable: (() -> Boolean)? = null,
+    private val inferenceClockNanos: () -> Long = System::nanoTime
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -732,11 +753,27 @@ class AgentOrchestrator(
                 inferStartMs = System.currentTimeMillis()
                 phaseObserver(AgentPhase.INFERENCE)
                 if (!screenAdmission(step)) return
+                val deadline = AgentInferenceStepDeadline(stepTimeoutMs, inferenceClockNanos)
+                fun reportInferenceDeadline() {
+                    onEvent(if (isCancelled || Thread.currentThread().isInterrupted) AgentTraceEvent.Cancelled
+                    else AgentTraceEvent.Failed(
+                        if (settings.language == "en")
+                            "The inference time budget expired. No further action was dispatched. Review the phone before retrying."
+                        else "انتهت مهلة الاستدلال. لم يُنفّذ إجراء إضافي. راجع الهاتف قبل المحاولة.",
+                        step = step
+                    ))
+                }
+                val initialTimeoutMs = deadline.remainingMillis()
+                if (initialTimeoutMs <= 0L) {
+                    reportInferenceDeadline()
+                    return
+                }
                 val initialRaw = try {
-                    decideNextJsonWithTimeout(inferenceWorker, prompt, stepTimeoutMs, preparedPrompt)
+                    decideNextJsonWithTimeout(inferenceWorker, prompt, deadline, preparedPrompt)
                 } catch (t: Throwable) {
-                    if (isCancelled) onEvent(AgentTraceEvent.Cancelled)
-                    else onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
+                    if (isCancelled || Thread.currentThread().isInterrupted || deadline.remainingMillis() <= 0L) {
+                        reportInferenceDeadline()
+                    } else onEvent(AgentTraceEvent.Failed(t.message ?: "Inference failed", step = step))
                     return
                 }
                 if (isCancelled) {
@@ -744,6 +781,10 @@ class AgentOrchestrator(
                     return
                 }
                 if (!screenAdmission(step)) return
+                if (deadline.isExpired()) {
+                    reportInferenceDeadline()
+                    return
+                }
                 CrashDiagnosticStore.recordEvent("AGENT_OUTPUT", "Step $step output received")
 
                 val firstParsed = runCatching { PromptFormatter.parsePlanOrSingleAction(initialRaw) }
@@ -753,19 +794,27 @@ class AgentOrchestrator(
                 } else {
                     // Stop may arrive while parsing a completed first result;
                     // do not start repair after cancellation.
-                    if (isCancelled) {
+                    if (isCancelled || Thread.currentThread().isInterrupted) {
                         onEvent(AgentTraceEvent.Cancelled)
                         return
                     }
                     // 1 in-loop JSON repair retry before failing
-                    val repairPrompt = preparedPrompt?.repair()?.render()
+                    val preparedRepair = preparedPrompt?.repair()
+                    val repairPrompt = preparedRepair?.render()
                         ?: "Fix malformed JSON and reply ONLY 1 valid ActionCommand JSON. $prompt"
                     if (!screenAdmission(step)) return
+                    // JSON repair consumes only the original step's unspent time.
+                    val repairTimeoutMs = deadline.remainingMillis()
+                    if (repairTimeoutMs <= 0L) {
+                        reportInferenceDeadline()
+                        return
+                    }
                     val repairedRaw = try {
-                        decideNextJsonWithTimeout(inferenceWorker, repairPrompt, stepTimeoutMs, preparedPrompt?.repair())
+                        decideNextJsonWithTimeout(inferenceWorker, repairPrompt, deadline, preparedRepair)
                     } catch (t: Throwable) {
-                        if (isCancelled) onEvent(AgentTraceEvent.Cancelled)
-                        else onEvent(
+                        if (isCancelled || Thread.currentThread().isInterrupted || deadline.remainingMillis() <= 0L) {
+                            reportInferenceDeadline()
+                        } else onEvent(
                             AgentTraceEvent.Failed(
                                 message = "Invalid action JSON at Step $step: ${firstParsed.exceptionOrNull()?.message}",
                                 rawOutput = initialRaw,
@@ -776,6 +825,10 @@ class AgentOrchestrator(
                     }
                     if (isCancelled) {
                         onEvent(AgentTraceEvent.Cancelled)
+                        return
+                    }
+                    if (deadline.isExpired()) {
+                        reportInferenceDeadline()
                         return
                     }
                     rawOutput = repairedRaw
@@ -794,8 +847,10 @@ class AgentOrchestrator(
                     }
                 }
 
-                if (isCancelled) {
-                    onEvent(AgentTraceEvent.Cancelled)
+                // Parsing is part of this logical inference step too. A valid
+                // result must not become an admitted proposal after its deadline.
+                if (isCancelled || Thread.currentThread().isInterrupted || deadline.isExpired()) {
+                    reportInferenceDeadline()
                     return
                 }
                 proposed = when (parsed) {
@@ -1478,25 +1533,36 @@ class AgentOrchestrator(
     private fun decideNextJsonWithTimeout(
         inferenceWorker: ExecutorService,
         prompt: String,
-        timeoutMs: Long,
+        deadline: AgentInferenceStepDeadline,
         preparedPrompt: PreparedCompactAgentPrompt?
     ): String {
-        if (isCancelled) throw CancellationException("Agent cancelled")
+        // Recheck immediately before submission: prompt construction, parsing
+        // and caller scheduling all consume the one shared logical deadline.
+        if (isCancelled || Thread.currentThread().isInterrupted) throw CancellationException("Agent cancelled")
+        if (deadline.remainingMillis() <= 0L) throw IllegalStateException("Inference step deadline reached")
+        if (isCancelled || Thread.currentThread().isInterrupted) throw CancellationException("Agent cancelled")
         customDecider?.let { return it(prompt) }
         val stepAborted = AtomicBoolean(false)
-        val requestCancelled = { isCancelled || stepAborted.get() }
+        val requestCancelled = {
+            isCancelled || stepAborted.get() || Thread.currentThread().isInterrupted || deadline.isExpired()
+        }
         val future = inferenceWorker.submit<String> {
-            // Carry this logical request's cancellation through native admission and retries.
-            if (requestCancelled()) throw CancellationException("Agent cancelled")
+            // Queue delay and internal native retry admission use the same absolute
+            // deadline, independently of when the outer waiter notices timeout.
+            if (requestCancelled()) throw CancellationException("Inference request no longer admitted")
             decideNextJson(prompt, requestCancelled, preparedPrompt)
         }
+        var waitMs = 0L
         return try {
-            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+            // Submission itself can consume time. Never grant a new full wait.
+            waitMs = deadline.remainingMillis()
+            if (waitMs <= 0L) throw TimeoutException()
+            future.get(waitMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
             stepAborted.set(true)
             cancelInference()
             future.cancel(false)
-            throw IllegalStateException("Step timed out after ${timeoutMs / 1000}s")
+            throw IllegalStateException("Step timed out after ${waitMs / 1000}s")
         } catch (interrupted: InterruptedException) {
             stepAborted.set(true)
             cancelInference()
@@ -1511,6 +1577,10 @@ class AgentOrchestrator(
         requestCancelled: () -> Boolean,
         preparedPrompt: PreparedCompactAgentPrompt?
     ): String {
+        fun requireRequestActive() {
+            if (requestCancelled()) throw CancellationException("Inference request no longer admitted")
+        }
+        requireRequestActive()
         customDecider?.let { return it(prompt) }
 
         if (settings.inferenceSource == InferenceSource.OPENAI_COMPAT) {
@@ -1519,6 +1589,7 @@ class AgentOrchestrator(
                 model = settings.openAiApiModel,
                 apiKey = settings.openAiApiKey
             )
+            requireRequestActive()
             return client.generateCompletion(
                 systemPrompt = PromptFormatter.DEFAULT_SYSTEM_PROMPT,
                 userPrompt = prompt,
@@ -1528,6 +1599,7 @@ class AgentOrchestrator(
 
         if (settings.inferenceSource == InferenceSource.LAN_BRIDGE) {
             val client = bridgeClient ?: LanBridgeClient()
+            requireRequestActive()
             val res = client.executeRemote(
                 host = settings.bridgeHost,
                 port = settings.bridgePort,
@@ -1546,6 +1618,7 @@ class AgentOrchestrator(
         }
 
         if (runtimeEngine != null && runtimeEngine.isLoaded()) {
+            requireRequestActive()
             if (runtimeEngine is LlamaCppRuntime) {
                 return runtimeEngine.generatePreparedActionJsonCancellable(
                     prepared = checkNotNull(preparedPrompt) { "Missing local Agent prompt" },
@@ -1564,6 +1637,7 @@ class AgentOrchestrator(
 
         val engine = inferenceEngine ?: llamaEngine
             ?: throw IllegalStateException("Local GGUF engine not initialized")
+        requireRequestActive()
         if (engine is OnDeviceLlamaEngine) {
             return engine.inferPlanOrActionJsonCancellable(
                 userQuery = checkNotNull(preparedPrompt) { "Missing local Agent prompt" }.render(),
