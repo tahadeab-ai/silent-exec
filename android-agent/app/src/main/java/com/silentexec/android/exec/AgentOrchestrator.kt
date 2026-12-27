@@ -111,6 +111,28 @@ sealed interface AgentTraceEvent {
     data object Cancelled : AgentTraceEvent
 }
 
+internal enum class YouTubeCheckpointSettlement { RETIRED, REVIEW_ONLY, CLEANUP_UNCERTAIN }
+
+/** No current one-shot outcome verifies the requested search results (or playback).
+ * Keep the recovery record if any external effect is possible; do not call its
+ * retirement callback until a clean pre-admission outcome is established. */
+internal fun settleYouTubeCheckpoint(
+    handoffClaimed: Boolean,
+    outcome: YouTubeSearchDispatch.Outcome,
+    retire: () -> Boolean
+): YouTubeCheckpointSettlement {
+    val clean = !handoffClaimed && when (outcome) {
+        YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE,
+        YouTubeSearchDispatch.Outcome.CANCELLED_BEFORE_DISPATCH,
+        YouTubeSearchDispatch.Outcome.UNAVAILABLE -> true
+        YouTubeSearchDispatch.Outcome.DISPATCH_ATTEMPT_UNCERTAIN,
+        YouTubeSearchDispatch.Outcome.DISPATCHED_UNVERIFIED,
+        YouTubeSearchDispatch.Outcome.DISPATCHED_APP_VISIBLE -> false
+    }
+    if (!clean) return YouTubeCheckpointSettlement.REVIEW_ONLY
+    return if (retire()) YouTubeCheckpointSettlement.RETIRED else YouTubeCheckpointSettlement.CLEANUP_UNCERTAIN
+}
+
 typealias AccessibilityAgentEngine = AgentOrchestrator
 
 /**
@@ -257,6 +279,10 @@ class AgentOrchestrator(
         if (isCancelled) { onEvent(AgentTraceEvent.Cancelled); return }
         phaseObserver(AgentPhase.OBSERVING)
         val before = observer.observe()
+        if (isCancelled || Thread.currentThread().isInterrupted) {
+            onEvent(AgentTraceEvent.Cancelled)
+            return
+        }
         val query = request.query
         val cmd = ActionCommand(ActionType.OPEN_ANDROID_APP, target = YouTubeSearchHarness.PACKAGE,
             args = JsonObject(mapOf("query" to JsonPrimitive(query))),
@@ -348,42 +374,43 @@ class AgentOrchestrator(
             // Once logical admission wins, even a false adapter acknowledgement
             // cannot prove that the external activity did not start.
             handoffClaimed && (attempt == YouTubeSearchDispatch.Outcome.CANCELLED_BEFORE_DISPATCH ||
-                attempt == YouTubeSearchDispatch.Outcome.UNAVAILABLE) ->
+                attempt == YouTubeSearchDispatch.Outcome.UNAVAILABLE ||
+                attempt == YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE) ->
                 YouTubeSearchDispatch.Outcome.DISPATCH_ATTEMPT_UNCERTAIN
             handoffRejected && !handoffClaimed && attempt == YouTubeSearchDispatch.Outcome.UNAVAILABLE ->
                 YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE
             else -> attempt
         }
-        // On process death this checkpoint remains model-free and is intentionally
-        // rejected by fresh-only admission. Normal return retires only our exact record.
-        val retired = context?.let { TaskStateStore.retireIfCurrent(it, pending) } ?: true
-        if (!retired) {
-            if (handoffClaimed) {
-                fail("Task checkpoint changed or cleanup is uncertain. Review the saved task and phone before retrying; no automatic replay.",
-                    "تغيّرت نقطة المهمة أو تعذّر التأكد من تنظيفها. راجع المهمة المحفوظة والهاتف قبل إعادة المحاولة؛ لن يُعاد التنفيذ تلقائياً.")
-            } else {
-                fail("Task checkpoint changed or cleanup is uncertain. Review the saved task; no search was dispatched.",
-                    "تغيّرت نقطة المهمة أو تعذّر التأكد من تنظيفها. راجع المهمة المحفوظة؛ لم يُرسل البحث.")
-            }
+        // The exact model-free record stays review-only on process death AND
+        // normal return with any possible external effect. The route cannot
+        // verify results or playback, even when YouTube is visible.
+        val settlement = settleYouTubeCheckpoint(handoffClaimed, outcome) {
+            context?.let { TaskStateStore.retireIfCurrent(it, pending) } ?: true
+        }
+        if (settlement == YouTubeCheckpointSettlement.CLEANUP_UNCERTAIN) {
+            fail("Task checkpoint changed or cleanup is uncertain. Review the saved task; no search was dispatched.",
+                "تغيّرت نقطة المهمة أو تعذّر التأكد من تنظيفها. راجع المهمة المحفوظة؛ لم يُرسل البحث.")
             return
         }
+        val reviewEn = " Review the phone and any saved task before retrying; no automatic replay."
+        val reviewAr = " راجع الهاتف وأي مهمة محفوظة قبل إعادة المحاولة؛ لن يُعاد التنفيذ تلقائياً."
         when (outcome) {
             YouTubeSearchDispatch.Outcome.CANCELLED_BEFORE_DISPATCH -> onEvent(AgentTraceEvent.Cancelled)
             YouTubeSearchDispatch.Outcome.NOT_ELIGIBLE -> fail("Screen, settings or task checkpoint changed; no search was dispatched.",
                 "تغيّرت الشاشة أو الإعدادات أو نقطة المهمة؛ لم يُرسل البحث.")
             YouTubeSearchDispatch.Outcome.UNAVAILABLE -> fail("YouTube search intent unavailable. Search manually; no browser was opened.",
                 "أمر بحث يوتيوب غير متاح. ابحث يدوياً؛ لم يُفتح المتصفح.")
-            YouTubeSearchDispatch.Outcome.DISPATCH_ATTEMPT_UNCERTAIN -> fail("Search dispatch is uncertain. Check YouTube before trying again.",
-                "إرسال البحث غير مؤكد. راجع يوتيوب قبل إعادة المحاولة.")
-            YouTubeSearchDispatch.Outcome.DISPATCHED_UNVERIFIED -> fail("Search dispatched; foreground and results were not verified. Check the phone.",
-                "أُرسل طلب البحث؛ لم يتم التحقق من التطبيق النشط أو النتائج. راجع الهاتف.")
+            YouTubeSearchDispatch.Outcome.DISPATCH_ATTEMPT_UNCERTAIN -> fail("Search dispatch is uncertain. Check YouTube before trying again." + reviewEn,
+                "إرسال البحث غير مؤكد. راجع يوتيوب قبل إعادة المحاولة." + reviewAr)
+            YouTubeSearchDispatch.Outcome.DISPATCHED_UNVERIFIED -> fail("Search dispatched; foreground and results were not verified. Check the phone." + reviewEn,
+                "أُرسل طلب البحث؛ لم يتم التحقق من التطبيق النشط أو النتائج. راجع الهاتف." + reviewAr)
             YouTubeSearchDispatch.Outcome.DISPATCHED_APP_VISIBLE -> if (request.openFirstVideo) {
                 // No reviewed YouTube results/player profile on this device.
                 // Do not fall back to model guesses or cross the consent boundary.
-                fail("Search request dispatched and YouTube is visible. Search results and the first video could not be verified; open the first video manually.",
-                    "أُرسل طلب البحث وظهر يوتيوب. تعذّر التحقق من النتائج والفيديو الأول؛ افتح الفيديو الأول يدوياً.")
-            } else fail("Search dispatched and YouTube is visible. Search results were not verified.",
-                "أُرسل طلب البحث وظهر يوتيوب. لم يتم التحقق من نتائج البحث.")
+                fail("Search request dispatched and YouTube is visible. Search results and the first video could not be verified; open the first video manually." + reviewEn,
+                    "أُرسل طلب البحث وظهر يوتيوب. تعذّر التحقق من النتائج والفيديو الأول؛ افتح الفيديو الأول يدوياً." + reviewAr)
+            } else fail("Search dispatched and YouTube is visible. Search results were not verified." + reviewEn,
+                "أُرسل طلب البحث وظهر يوتيوب. لم يتم التحقق من نتائج البحث." + reviewAr)
         }
     }
 

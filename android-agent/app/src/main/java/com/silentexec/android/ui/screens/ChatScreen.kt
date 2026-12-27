@@ -678,7 +678,8 @@ fun ChatScreen(
         } else if (unreadable != null && !agentState.isRunning) {
             UnreadableCheckpointControls(unreadable, ar, onIsolateUnreadableCheckpoint)
         } else if (resumable != null && !agentState.isRunning) {
-            val oneShot = YouTubeSearchHarness.isNonReplayableCheckpoint(resumable.goal, resumable.modelFree)
+            val reviewOnlyNotice = youTubeCheckpointReviewOnlyNotice(resumable.goal, resumable.modelFree, ar)
+            val reviewOnly = reviewOnlyNotice != null
             Surface(
                 shape = DesignTokens.CardShape,
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -688,8 +689,7 @@ fun ChatScreen(
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Column {
-                    val notice = if (oneShot) oneShotCheckpointNotice(ar)
-                        else modelFreeResumeNotice(resumable.modelFree, ar)
+                    val notice = reviewOnlyNotice ?: modelFreeResumeNotice(resumable.modelFree, ar)
                     notice?.let { notice ->
                         Text(
                             text = notice,
@@ -704,7 +704,7 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
                     ) {
                         Text(
-                            text = if (oneShot) {
+                            text = if (reviewOnly) {
                                 if (ar) "راجع مهمة البحث السابقة" else "Review interrupted search"
                             } else if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
                             style = MaterialTheme.typography.labelMedium,
@@ -727,7 +727,7 @@ fun ChatScreen(
                                 isArabic = ar,
                                 onResume = { onResumeInterruptedTask(resumable) },
                                 onDismiss = { onDismissResumableTask(resumable) },
-                                reviewOnly = oneShot
+                                reviewOnly = reviewOnly
                             )
                         }
                     }
@@ -1335,6 +1335,21 @@ internal fun modelFreeResumeNotice(modelFree: Boolean, isArabic: Boolean): Strin
 internal fun oneShotCheckpointNotice(isArabic: Boolean): String =
     if (isArabic) "قد يكون طلب البحث السابق قد أُرسل. راجع يوتيوب ثم احذف نقطة المهمة فقط؛ الحذف لا يتراجع عن الإجراء ولا يستأنفه."
     else "The previous search may have been dispatched. Check YouTube, then dismiss the checkpoint only; this neither undoes nor resumes the action."
+
+/** Same decision for the real recovery card and the MainActivity admission guard.
+ * An older model-backed compound search cannot safely use the new fresh-only
+ * route. Keep it visible until the user reviews and explicitly dismisses it.
+ * Ordinary model-backed single searches and other tasks keep their resume policy.
+ */
+internal fun youTubeCheckpointReviewOnlyNotice(goal: String, modelFree: Boolean, isArabic: Boolean): String? {
+    if (YouTubeSearchHarness.isNonReplayableCheckpoint(goal, modelFree)) {
+        return oneShotCheckpointNotice(isArabic)
+    }
+    if (YouTubeSearchHarness.parseCompound(goal, enabled = true, resumed = false) == null) return null
+    return if (isArabic)
+        "لا يمكن استئناف مهمة يوتيوب القديمة بأمان. ربما نُفّذت إجراءات سابقة. راجع يوتيوب وأكمل المتبقي يدوياً؛ حذف نقطة الاستئناف لا يتراجع عن الإجراءات ولا يعيد تنفيذها."
+        else "This older YouTube task cannot be resumed safely. Previous actions may have taken effect. Check YouTube and finish manually; dismissing the checkpoint neither undoes nor replays any action."
+}
 
 @Composable
 internal fun UnreadableCheckpointControls(

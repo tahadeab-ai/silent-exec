@@ -56,6 +56,7 @@ internal object YouTubeFirstVideoPlanner {
         val topMarkerId: String?,
         val orderedRows: List<Row>
     )
+    /** Player-surface identity only; no playing, paused, buffering or progress state. */
     data class Playback(
         val rootId: String,
         val titleId: String,
@@ -111,8 +112,11 @@ internal object YouTubeFirstVideoPlanner {
     fun stillCurrent(query: String, decision: Decision.Click, fresh: Snapshot, profile: Profile?): Boolean =
         plan(query, fresh, profile) == decision
 
-    /** Verify the exact selected title in the reviewed player, not merely app visibility. */
-    fun playbackVerified(decision: Decision.Click, after: Snapshot, profile: Profile?): Boolean {
+    /** Verify the exact selected title in the reviewed player, not merely app visibility.
+     * This establishes player identity only. It cannot prove playback started,
+     * is currently playing, or completed; a separate reviewed playback-state
+     * observation would be required before claiming any of those outcomes. */
+    fun playerIdentityVerified(decision: Decision.Click, after: Snapshot, profile: Profile?): Boolean {
         if (profile == null || !safe(after, profile) || !safe(decision.snapshot, profile)) return false
         if (after.results != null || after.window.orientation != decision.snapshot.window.orientation ||
             after.window.revision <= decision.snapshot.window.revision) return false

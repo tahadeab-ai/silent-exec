@@ -119,6 +119,7 @@ import com.silentexec.android.nlp.RuntimeMessage
 import com.silentexec.android.nlp.ThinkStreamParser
 import com.silentexec.android.ui.screens.AgentScreen
 import com.silentexec.android.ui.screens.ChatScreen
+import com.silentexec.android.ui.screens.youTubeCheckpointReviewOnlyNotice
 import com.silentexec.android.ui.screens.ModelsProvidersScreen
 import com.silentexec.android.ui.screens.SettingsScreen
 import com.silentexec.android.ui.theme.SilentExecTheme
@@ -967,12 +968,13 @@ class MainActivity : AppCompatActivity() {
         if (resumedTask != null && !isCurrentResumeGoal(goal, resumedTask, TaskStateStore.load(this))) {
             return false
         }
-        if (resumedTask != null && YouTubeSearchHarness.isNonReplayableCheckpoint(
-                resumedTask.goal, resumedTask.modelFree)) {
-            Toast.makeText(this, if (uiState.isArabic)
-                "راجع يوتيوب؛ قد يكون طلب البحث السابق قد أُرسل. احذف نقطة المهمة فقط، ولا تستأنفها."
-                else "Check YouTube for the previous search request. Dismiss the checkpoint only; it cannot be resumed.",
-                Toast.LENGTH_LONG).show()
+        // Match the recovery card even for a stale Resume callback from an
+        // older model-backed compound task. Never replay it through the fresh route.
+        val reviewOnlyNotice = resumedTask?.let {
+            youTubeCheckpointReviewOnlyNotice(it.goal, it.modelFree, uiState.isArabic)
+        }
+        if (reviewOnlyNotice != null) {
+            Toast.makeText(this, reviewOnlyNotice, Toast.LENGTH_LONG).show()
             return false
         }
         if (resumedTask == null && goal.length > MAX_COMPOSER_CHARS) {

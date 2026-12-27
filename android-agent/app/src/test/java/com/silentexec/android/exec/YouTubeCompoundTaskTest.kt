@@ -93,7 +93,7 @@ class YouTubeCompoundTaskTest {
     private fun snapshot(vararg rows: YouTubeFirstVideoPlanner.Row) = YouTubeFirstVideoPlanner.Snapshot(window, true,
         YouTubeFirstVideoPlanner.Results(id("query"), "llms", id("results"), id("top"), rows.toList()))
 
-    @Test fun semanticFirstVideoSkipsOnlyVerifiedAdAndRequiresVerifiedPlayback() {
+    @Test fun semanticFirstVideoSkipsOnlyVerifiedAdAndRequiresVerifiedPlayerIdentity() {
         val initial = snapshot(ad, row(1, "Synthetic first video"), row(2, "Synthetic second video"))
         val selected = YouTubeFirstVideoPlanner.plan("llms", initial, profile) as YouTubeFirstVideoPlanner.Decision.Click
         assertEquals(1, selected.row.semanticIndex)
@@ -102,12 +102,12 @@ class YouTubeCompoundTaskTest {
             initial.copy(window = window.copy(revision = 11)), profile))
         assertFalse(YouTubeFirstVideoPlanner.stillCurrent("llms", selected,
             initial.copy(results = initial.results!!.copy(exactQuery = "other")), profile))
-        val playback = YouTubeFirstVideoPlanner.Snapshot(window.copy(revision = 11), true,
+        val playerIdentity = YouTubeFirstVideoPlanner.Snapshot(window.copy(revision = 11), true,
             playback = YouTubeFirstVideoPlanner.Playback(id("player"), id("title"), "Synthetic first video", false))
-        assertTrue(YouTubeFirstVideoPlanner.playbackVerified(selected, playback, profile))
-        assertFalse(YouTubeFirstVideoPlanner.playbackVerified(selected,
-            playback.copy(playback = playback.playback!!.copy(adOrAmbiguous = true)), profile))
-        assertFalse(YouTubeFirstVideoPlanner.playbackVerified(selected, initial, profile))
+        assertTrue(YouTubeFirstVideoPlanner.playerIdentityVerified(selected, playerIdentity, profile))
+        assertFalse(YouTubeFirstVideoPlanner.playerIdentityVerified(selected,
+            playerIdentity.copy(playback = playerIdentity.playback!!.copy(adOrAmbiguous = true)), profile))
+        assertFalse(YouTubeFirstVideoPlanner.playerIdentityVerified(selected, initial, profile))
     }
 
     @Test fun noProfilePermissionResultsIdentityOrderOrUnambiguousVideoStops() {
