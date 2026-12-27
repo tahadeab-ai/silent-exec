@@ -1055,6 +1055,18 @@ class MainActivity : AppCompatActivity() {
             return false
         }
 
+        // Unstructured real device-control tasks require a live service.
+        val requiresScreenControl = !usesDeterministic && settings.executionMode != ExecutionMode.DRY_RUN
+        val connectedScreenControl = { SilentExecAccessibilityService.get() != null }
+        val screenControlUnavailable = if (uiState.isArabic)
+            "التحكم بالشاشة غير متصل. فعّل خدمة SilentExec من إدارة الأذونات ثم أعد المحاولة يدوياً. للمحادثة أو المحاكاة لا تحتاج إلى هذه الصلاحية."
+            else "Screen control is not connected. Enable SilentExec in Manage permissions, then retry manually. Chat and simulation do not need this permission."
+        uiState.accessibilityEnabled = connectedScreenControl()
+        if (requiresScreenControl && !uiState.accessibilityEnabled) {
+            Toast.makeText(this, screenControlUnavailable, Toast.LENGTH_LONG).show()
+            return false
+        }
+
         val originSessionId = chatState.activeSessionId
         uiState.composerText = ""
         uiState.currentPhase = AgentPhase.PREPARING
@@ -1110,7 +1122,8 @@ class MainActivity : AppCompatActivity() {
                     if (activeEngine === engine && uiState.ownsRunTrace(originSessionId)) uiState.currentPhase = phase
                 }
             },
-            youtubeSearchIntent = if (youtubeSearch) executor::dispatchExactYouTubeSearch else null
+            youtubeSearchIntent = if (youtubeSearch) executor::dispatchExactYouTubeSearch else null,
+            screenControlAvailable = connectedScreenControl
         )
         activeEngine = engine
         overlayController.show(
@@ -1121,12 +1134,16 @@ class MainActivity : AppCompatActivity() {
         val usesLocalModel = !usesDeterministic && settings.inferenceSource == InferenceSource.OFFLINE
         val agentJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             var preparation = LocalModelPreparation.READY
+            val screenControlRejected = java.util.concurrent.atomic.AtomicBoolean(false)
             // The waiter can time out while its native preparation still owns
             // the runtime. Retire only after both actual worker and outer job end.
             val phaseRetirement = AgentPhaseRetirement { phaseRecorder?.retire() }
             val reportUnavailable = {
                 postOwned {
-                    val message = if (preparation == LocalModelPreparation.TIMED_OUT) {
+                    val message = if (screenControlRejected.get()) {
+                        uiState.accessibilityEnabled = connectedScreenControl()
+                        screenControlUnavailable
+                    } else if (preparation == LocalModelPreparation.TIMED_OUT) {
                         localModelWaitTimeoutMessage()
                     } else if (uiState.isArabic) {
                         "تعذّر تحميل النموذج المحلي. اختر نموذجًا متوافقًا من تبويب النماذج."
@@ -1140,17 +1157,21 @@ class MainActivity : AppCompatActivity() {
                 phaseRecorder = AgentPhaseJournal.begin(applicationContext, phaseRuntime)
                 val ran = runAgentWhenModelIsReady(
                     prepare = {
-                        if (usesLocalModel) {
+                        screenControlRejected.set(requiresScreenControl && !connectedScreenControl())
+                        if (!screenControlRejected.get() && usesLocalModel) {
                             phaseRetirement.beginPreparation()
                             preparation = awaitTrackedLocalModelPreparation(
                                 modelLoadExecutor,
                                 sessionVm.agentModelWork,
                                 onPreparationDrained = phaseRetirement::preparationDrained
                             ) {
-                                ensureLocalModelLoadedBlocking(publishChatUi = false, forAgent = true)
+                                if (requiresScreenControl && !connectedScreenControl()) {
+                                    screenControlRejected.set(true)
+                                    false
+                                } else ensureLocalModelLoadedBlocking(publishChatUi = false, forAgent = true)
                             }
                         }
-                        preparation == LocalModelPreparation.READY
+                        !screenControlRejected.get() && preparation == LocalModelPreparation.READY
                     },
                     run = {
                         engine.run(clean) { event ->
@@ -1345,6 +1366,7 @@ class MainActivity : AppCompatActivity() {
                 overlayController.hide()
             }
             is AgentTraceEvent.Failed -> {
+                uiState.accessibilityEnabled = SilentExecAccessibilityService.get() != null
                 CrashDiagnosticStore.recordEvent("AGENT_ERR", "Agent task failed")
                 val details = CrashDiagnosticStore.getEvents().takeLast(5).joinToString("\n") { it.formatLine() }
                 uiState.appendRunTrace(originSessionId,

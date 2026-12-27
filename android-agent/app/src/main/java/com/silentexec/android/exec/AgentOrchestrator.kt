@@ -148,7 +148,10 @@ class AgentOrchestrator(
     private val deterministicSearchEnabled: Boolean = false,
     private val phaseObserver: (AgentPhase) -> Unit = {},
     // Fresh-only one-shot route. It never claims search results or allows replay.
-    private val youtubeSearchIntent: ((ActionCommand, Boolean, () -> Boolean) -> Boolean)? = null
+    private val youtubeSearchIntent: ((ActionCommand, Boolean, () -> Boolean) -> Boolean)? = null,
+    // Production supplies the live service probe. Injected synthetic adapters
+    // may supply their own capability rather than use Android services.
+    private val screenControlAvailable: (() -> Boolean)? = null
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -450,6 +453,28 @@ class AgentOrchestrator(
             return
         }
 
+        val requireLiveScreen = direct == null && deterministicName == null &&
+            settings.executionMode != ExecutionMode.DRY_RUN && screenControlAvailable != null
+        fun screenAdmission(step: Int = 0, observation: ScreenObservation? = null): Boolean {
+            if (!requireLiveScreen) return true
+            if (isCancelled) { onEvent(AgentTraceEvent.Cancelled); return false }
+            val connected = runCatching { screenControlAvailable?.invoke() == true }.getOrDefault(false)
+            if (connected && (observation == null || observation.packageName.isNotBlank())) return true
+            val en = settings.language == "en"
+            val reason = if (!connected) {
+                if (en) "Screen control is not connected. Enable SilentExec in Manage permissions."
+                else "التحكم بالشاشة غير متصل. فعّل خدمة SilentExec من إدارة الأذونات."
+            } else {
+                if (en) "No screen observation is available. Open the intended app and retry manually."
+                else "لا تتوفر معلومات عن الشاشة. افتح التطبيق المطلوب وأعد المحاولة يدوياً."
+            }
+            val suffix = if (en) " No further action was dispatched. Review the phone and any saved task before retrying."
+                else " لم يُنفّذ إجراء إضافي. راجع الهاتف وأي مهمة محفوظة قبل المحاولة."
+            onEvent(if (isCancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(reason + suffix, step = step))
+            return false
+        }
+        if (!screenAdmission()) return
+
         // Neither deterministic route needs model preparation.
         if (direct == null && deterministicName == null && settings.inferenceSource == InferenceSource.OFFLINE &&
             runtimeEngine?.runtimeType != ModelRuntimeType.LITERT_LM) {
@@ -563,6 +588,7 @@ class AgentOrchestrator(
                 return
             }
 
+            if (!screenAdmission(step)) return
             // 1. Observe
             phaseObserver(AgentPhase.OBSERVING)
             val obsStartMs = System.currentTimeMillis()
@@ -571,6 +597,7 @@ class AgentOrchestrator(
                 onEvent(AgentTraceEvent.Cancelled)
                 return
             }
+            if (!screenAdmission(step, beforeObs)) return
             if (direct != null && beforeObs.packageName.isBlank()) {
                 onEvent(AgentTraceEvent.Failed("Cannot verify current foreground; no direct launch dispatched.", step = step))
                 return
@@ -657,6 +684,7 @@ class AgentOrchestrator(
                 )
                 inferStartMs = System.currentTimeMillis()
                 phaseObserver(AgentPhase.INFERENCE)
+                if (!screenAdmission(step)) return
                 val initialRaw = try {
                     decideNextJsonWithTimeout(inferenceWorker, prompt, stepTimeoutMs, preparedPrompt)
                 } catch (t: Throwable) {
@@ -668,6 +696,7 @@ class AgentOrchestrator(
                     onEvent(AgentTraceEvent.Cancelled)
                     return
                 }
+                if (!screenAdmission(step)) return
                 CrashDiagnosticStore.recordEvent("AGENT_OUTPUT", "Step $step output received")
 
                 val firstParsed = runCatching { PromptFormatter.parsePlanOrSingleAction(initialRaw) }
@@ -684,6 +713,7 @@ class AgentOrchestrator(
                     // 1 in-loop JSON repair retry before failing
                     val repairPrompt = "Fix malformed JSON and reply ONLY 1 valid ActionCommand JSON. " +
                         "Invalid output: ${initialRaw.take(240)}\n$prompt"
+                    if (!screenAdmission(step)) return
                     val repairedRaw = try {
                         decideNextJsonWithTimeout(inferenceWorker, repairPrompt, stepTimeoutMs, preparedPrompt?.repair())
                     } catch (t: Throwable) {
@@ -735,6 +765,7 @@ class AgentOrchestrator(
                     }
                 }
             }
+            if (!screenAdmission(step)) return
             // Validate the proposed operation against the current screen and user intent.
             val cmd = if (direct != null || deterministicAdvance != null || (searchName == null && !whatsappOnly)) proposed else {
                 pendingPlanQueue.clear()
@@ -776,6 +807,7 @@ class AgentOrchestrator(
                 return
             }
 
+            if (!screenAdmission(step)) return
             // Done and Reply carry model claims, not proof that an action achieved its goal.
             if (cmd.action == ActionType.DONE) {
                 if (isReplyPlaceholder(cmd.target)) {
@@ -940,6 +972,7 @@ class AgentOrchestrator(
                     beforeObs.editableTargets?.contains(id) == false
                 if (isUnknownId || isReadOnlyTarget || isNonEditableTarget) {
                     val fresh = observer.observe()
+                    if (!screenAdmission(step, fresh)) return
                     if (isCancelled) {
                         onEvent(AgentTraceEvent.Cancelled)
                         return
@@ -971,6 +1004,7 @@ class AgentOrchestrator(
                 }
             }
 
+            if (!screenAdmission(step)) return
             val checkpointSaved = context?.let { ctx ->
                 workingMemory.scratchpad["last_step"] = "Step $step: ${cmd.action.wireName}(${cmd.target ?: ""})"
                 synchronized(checkpointLock) {
@@ -999,6 +1033,7 @@ class AgentOrchestrator(
             // immediately before dispatch; do not admit a stale ID.
             if (indexedTarget != null) {
                 val dispatchObs = observer.observe()
+                if (!screenAdmission(step, dispatchObs)) return
                 if (isCancelled) {
                     onEvent(AgentTraceEvent.Cancelled)
                     return
@@ -1039,6 +1074,7 @@ class AgentOrchestrator(
                 }
             }
 
+            if (!screenAdmission(step)) return
             // 4. Act
             phaseObserver(AgentPhase.DISPATCH)
             val actStartMs = System.currentTimeMillis()
@@ -1214,6 +1250,7 @@ class AgentOrchestrator(
                     }
 
                     val afterObs = observer.observe()
+                    if (!screenAdmission(step, afterObs)) return
                     val verifyMs = System.currentTimeMillis() - verifyStartMs
                     PerformanceMetrics.recordAgentStep(step, observeMs, inferMs, actMs, verifyMs)
                     val changed = if (cmd.action in NON_UI_CONTENT_ACTIONS) {

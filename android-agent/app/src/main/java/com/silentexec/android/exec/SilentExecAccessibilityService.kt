@@ -2,6 +2,7 @@ package com.silentexec.android.exec
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
@@ -121,9 +122,16 @@ class SilentExecAccessibilityService : AccessibilityService() {
         // Service interrupted
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        // Stop publishing this connection as soon as the system unbinds it,
+        // rather than leaving a stale live-service probe until onDestroy.
+        if (instance.get() === this) instance = WeakReference(null)
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
+        if (instance.get() === this) instance = WeakReference(null)
         super.onDestroy()
-        instance.clear()
     }
 
     private fun isSelfPackage(pkg: String): Boolean {
@@ -1067,7 +1075,7 @@ class SilentExecAccessibilityService : AccessibilityService() {
     companion object {
         const val VISION_FALLBACK_NODE_THRESHOLD = 3
         val lastAccessibilityEventAtMs = AtomicLong(0L)
-        private var instance: WeakReference<SilentExecAccessibilityService> = WeakReference(null)
+        @Volatile private var instance: WeakReference<SilentExecAccessibilityService> = WeakReference(null)
 
         fun get(): SilentExecAccessibilityService? = instance.get()
 
