@@ -1,6 +1,7 @@
 package com.silentexec.android.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -37,7 +38,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.core.AgentPhase
 import com.silentexec.android.core.ExecutionMode
@@ -45,7 +45,6 @@ import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.TraceItem
 import com.silentexec.android.ui.displayLabel
 import com.silentexec.android.ui.theme.DesignTokens
-import com.silentexec.android.ui.theme.SilentExecColors
 
 /**
  * Inline animated Live Agent Mission Card rendered inside the unified Chat-First stream
@@ -72,12 +71,13 @@ fun LiveAgentMissionCard(
 
     Surface(
         shape = DesignTokens.CardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Keep cancellation in the app bar and composer; the mission card explains the mode.
             Row(
@@ -94,12 +94,12 @@ fun LiveAgentMissionCard(
                         imageVector = Icons.Default.AutoAwesome,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                     Text(
                         text = if (ar) "مهمة الوكيل" else "Agent Mission",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -113,7 +113,7 @@ fun LiveAgentMissionCard(
                     Text(
                         text = status,
                         modifier = Modifier.padding(start = 8.dp),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -123,7 +123,7 @@ fun LiveAgentMissionCard(
             if (goalText.isNotBlank()) {
                 Text(
                     text = goalText,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
@@ -133,7 +133,7 @@ fun LiveAgentMissionCard(
                     text = missionPhaseLabel(agentState.currentPhase, agentState.activeTakeOverPrompt != null,
                         agentState.executionMode, ar),
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.Medium
                 )
@@ -141,15 +141,15 @@ fun LiveAgentMissionCard(
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
+                        .height(4.dp)
                         .clip(RoundedCornerShape(4.dp)),
-                    color = if (errorItem != null) SilentExecColors.Error else MaterialTheme.colorScheme.primary,
+                    color = if (errorItem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
             }
 
             // Live step-by-step table
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 reasons.forEachIndexed { idx, r ->
                     val res = results.firstOrNull { it.step == r.step }
                     val isCurrent = isRunningForThisSession && res == null && idx == reasons.lastIndex
@@ -163,8 +163,8 @@ fun LiveAgentMissionCard(
                     }
                     val statusColor = when {
                         simulated -> MaterialTheme.colorScheme.tertiary
-                        res != null && res.success -> SilentExecColors.Success
-                        res != null && !res.success -> SilentExecColors.Error
+                        res != null && res.success -> MaterialTheme.colorScheme.primary
+                        res != null && !res.success -> MaterialTheme.colorScheme.error
                         isCurrent -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
@@ -177,39 +177,39 @@ fun LiveAgentMissionCard(
                             imageVector = statusIcon,
                             contentDescription = null,
                             tint = statusColor,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                         Text(
                             text = "${r.actionWire}(${r.target.ifBlank { "…" }})",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         if (res != null) {
                             Text(
-                                text = if (simulated) (if (ar) "محاكاة" else "Preview") else if (res.success) "✓" else "✕",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = if (simulated) (if (ar) "محاكاة" else "Preview")
+                                    else if (res.success) (if (ar) "تم" else "Done")
+                                    else (if (ar) "تعذّر" else "Failed"),
+                                style = MaterialTheme.typography.labelMedium,
                                 color = statusColor
                             )
                         }
                     }
                     AnimatedVisibility(visible = expandedDetails) {
                         Column(
-                            modifier = Modifier.padding(start = 23.dp, top = 2.dp, bottom = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            modifier = Modifier.padding(start = 28.dp, top = 2.dp, bottom = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
                                 text = r.thought,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (res != null) {
                                 Text(
                                     text = res.message,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = statusColor
                                 )
                             }
@@ -221,15 +221,15 @@ fun LiveAgentMissionCard(
             if (summary != null) {
                 Text(
                     text = summary.source.displayLabel(ar) + "\n" + summary.text,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Medium
                 )
             } else if (errorItem != null) {
                 Text(
                     text = errorItem.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SilentExecColors.Error
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
                 )
             }
 
@@ -248,7 +248,7 @@ fun LiveAgentMissionCard(
                         } else {
                             if (ar) "عرض التفكير والتحقق" else "Reasoning & verification"
                         },
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.size(4.dp))
@@ -256,7 +256,7 @@ fun LiveAgentMissionCard(
                         imageVector = if (expandedDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

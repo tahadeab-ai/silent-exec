@@ -1,19 +1,7 @@
 package com.silentexec.android.ui.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,10 +10,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,6 +24,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -40,6 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -53,25 +47,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.silentexec.android.ui.theme.DesignTokens
-import com.silentexec.android.ui.theme.SilentExecColors
 import com.silentexec.android.voice.LocalRecognitionAvailability
 import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.voice.VoicePhase
-import kotlin.math.cos
-import kotlin.math.sin
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,300 +69,214 @@ fun VoiceModeOverlay(
     val canListen = state.recognitionAvailability == LocalRecognitionAvailability.AVAILABLE
     val requestedArabic = state.requestedArabic ?: isArabic
     val showSetup = state.recognitionAvailability == LocalRecognitionAvailability.PROVIDER_UNAVAILABLE || state.languageUnavailable
-
-    val smoothAmp by animateFloatAsState(
-        targetValue = state.rmsAmplitude,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "voice_rms"
-    )
-    val infiniteTransition = rememberInfiniteTransition(label = "orb_breathe")
-    val breathe by infiniteTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "orb_breathe_val"
-    )
-    val phaseRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(9000),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "orb_rot"
-    )
-
+    val isActive = state.phase == VoicePhase.LISTENING || state.phase == VoicePhase.SPEAKING
+    val canStart = state.phase == VoicePhase.IDLE && canListen
     val statusText = when (state.phase) {
         VoicePhase.LISTENING -> if (isArabic) "أستمع إليك..." else "Listening..."
         VoicePhase.PAUSED_GENERATING -> if (isArabic) "متوقف مؤقتاً أثناء التوليد..." else "Paused while generating..."
         VoicePhase.SPEAKING -> if (isArabic) "يتحدث..." else "Speaking..."
         VoicePhase.IDLE -> if (!canListen) {
             if (isArabic) "الإملاء المحلي غير متاح" else "Offline dictation unavailable"
-        } else if (isArabic) "اضغط على الدائرة للتحدث" else "Tap orb to speak"
+        } else if (isArabic) "اضغط على الميكروفون للتحدث" else "Tap the microphone to speak"
     }
-
-    val closeLabel = if (isArabic) "إغلاق" else "Close"
-    val stopLabel = if (isArabic) "إيقاف" else "Stop"
-
-    val orbActionLabel = when (state.phase) {
-        VoicePhase.IDLE -> if (!canListen) null else if (isArabic) "ابدأ التحدث" else "Start speaking"
+    val actionLabel = when (state.phase) {
         VoicePhase.LISTENING -> if (isArabic) "أنهِ التسجيل" else "Finish recording"
         VoicePhase.SPEAKING -> if (isArabic) "أوقف القراءة الصوتية" else "Stop reading aloud"
-        VoicePhase.PAUSED_GENERATING -> null
+        else -> if (isArabic) "ابدأ التحدث" else "Start speaking"
+    }
+    val onVoiceAction: () -> Unit = {
+        when (state.phase) {
+            VoicePhase.LISTENING -> voiceController.stopListening()
+            VoicePhase.SPEAKING -> voiceController.stopSpeaking()
+            VoicePhase.IDLE -> if (canListen) voiceController.startListening(isArabic) else Unit
+            VoicePhase.PAUSED_GENERATING -> Unit
+        }
     }
 
-    Box(
+    // Solid, theme-aware surface rather than a painted translucent full-screen orb.
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(DesignTokens.OledObsidian.copy(alpha = 0.97f))
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
-        AmbientRadialGlow(
-            isActive = state.phase != VoicePhase.IDLE,
-            accentColor = DesignTokens.IndigoAccent,
-            secondaryColor = DesignTokens.VioletAccent
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = { showVoiceSettings = true },
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    Icons.Default.Tune,
+                    contentDescription = if (isArabic) "إعدادات الصوت" else "Voice Settings",
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Text(
+                text = if (isArabic) "وضع الصوت التفاعلي" else "Voice Mode",
+                style = MaterialTheme.typography.titleMedium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+            )
+            IconButton(
+                onClick = {
+                    voiceController.cancelListening()
+                    voiceController.stopSpeaking()
+                    onClose()
+                },
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = if (isArabic) "إغلاق" else "Close",
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
 
+        // The status/transcript can scroll independently; controls do not disappear at large font size.
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top bar: Settings + Close
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.size(80.dp)
             ) {
-                IconButton(
-                    onClick = { showVoiceSettings = true },
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = if (isArabic) "إعدادات الصوت" else "Voice Settings",
-                        tint = SilentExecColors.TextPrimaryDark
-                    )
+                Box(contentAlignment = Alignment.Center) {
+                    FilledIconButton(
+                        onClick = onVoiceAction,
+                        enabled = canStart || isActive,
+                        modifier = Modifier.size(56.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = if (isActive) MaterialTheme.colorScheme.errorContainer
+                            else MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = if (isActive) MaterialTheme.colorScheme.onErrorContainer
+                            else MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (isActive) Icons.Default.Stop else Icons.Default.Mic,
+                            contentDescription = actionLabel,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
+            }
+            Text(
+                text = statusText,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center
+            )
+
+            if (state.phase == VoicePhase.IDLE) {
                 Text(
-                    text = if (isArabic) "وضع الصوت التفاعلي" else "Voice Mode",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = SilentExecColors.TextPrimaryDark
+                    text = if (isArabic) "لغة الإملاء" else "Dictation language",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                IconButton(
-                    onClick = {
-                        voiceController.cancelListening()
-                        voiceController.stopSpeaking()
-                        onClose()
-                    },
-                    modifier = Modifier.size(48.dp).semantics { contentDescription = closeLabel }
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = null,
-                        tint = SilentExecColors.TextPrimaryDark
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(true to "العربية", false to "English").forEach { (arabic, label) ->
+                        val selected = requestedArabic == arabic
+                        Row(
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = { if (!selected) voiceController.selectRecognitionLanguage(arabic, isArabic) }
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                 }
             }
 
-            // Give transcript and status their own scroll area so Stop and Close stay visible.
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(24.dp)
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(230.dp)
-                        .then(
-                            if (orbActionLabel == null) Modifier else Modifier
-                                .semantics { contentDescription = orbActionLabel }
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    role = Role.Button,
-                                    onClickLabel = orbActionLabel
-                                ) {
-                                    when (state.phase) {
-                                        VoicePhase.SPEAKING -> voiceController.stopSpeaking()
-                                        VoicePhase.LISTENING -> voiceController.stopListening()
-                                        VoicePhase.IDLE -> voiceController.startListening(isArabic)
-                                        VoicePhase.PAUSED_GENERATING -> Unit
-                                    }
-                                }
-                        )
+            if (state.liveTranscript.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val cx = size.width / 2f
-                        val cy = size.height / 2f
-                        val ampBoost = 1f + smoothAmp * 0.42f
-                        val baseR = size.minDimension * 0.28f * breathe * ampBoost
-
-                        // Outer ambient halo
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    DesignTokens.IndigoAccent.copy(alpha = 0.36f),
-                                    DesignTokens.VioletAccent.copy(alpha = 0.14f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(cx, cy),
-                                radius = baseR * 1.9f
-                            ),
-                            radius = baseR * 1.9f,
-                            center = Offset(cx, cy)
-                        )
-
-                        // Concentric pulse rings
-                        for (ring in 1..3) {
-                            val ringR = baseR * (1.0f + ring * 0.22f + smoothAmp * 0.12f * ring)
-                            drawCircle(
-                                color = DesignTokens.VioletAccent.copy(alpha = (0.35f / ring).coerceIn(0.05f, 0.35f)),
-                                radius = ringR,
-                                center = Offset(cx, cy),
-                                style = Stroke(width = 2.dp.toPx())
-                            )
-                        }
-
-                        // Orbiting luminous particles
-                        val particleCount = 12
-                        for (i in 0 until particleCount) {
-                            val angleRad = Math.toRadians((phaseRotation + i * (360f / particleCount)).toDouble())
-                            val orbitR = baseR * (1.28f + smoothAmp * 0.25f)
-                            val px = cx + (cos(angleRad) * orbitR).toFloat()
-                            val py = cy + (sin(angleRad) * orbitR).toFloat()
-                            drawCircle(
-                                color = DesignTokens.VioletAccent.copy(alpha = 0.7f),
-                                radius = (2.5f + smoothAmp * 2.5f).dp.toPx(),
-                                center = Offset(px, py)
-                            )
-                        }
-
-                        // Core orb
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFFA5B4FC),
-                                    DesignTokens.IndigoAccent,
-                                    Color(0xFF312E81)
-                                ),
-                                center = Offset(cx - baseR * 0.2f, cy - baseR * 0.2f),
-                                radius = baseR * 1.15f
-                            ),
-                            radius = baseR,
-                            center = Offset(cx, cy)
-                        )
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(if (isArabic) "النص الملتقط" else "Transcript", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(state.liveTranscript, style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
-
-                Text(
-                    text = statusText,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = SilentExecColors.TextPrimaryDark
-                )
-
-                if (state.phase == VoicePhase.IDLE) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TextButton(onClick = { voiceController.selectRecognitionLanguage(true, isArabic) }, enabled = !requestedArabic) {
-                            Text("العربية")
-                        }
-                        TextButton(onClick = { voiceController.selectRecognitionLanguage(false, isArabic) }, enabled = requestedArabic) {
-                            Text("English")
-                        }
-                    }
-                }
-
-                if (state.liveTranscript.isNotBlank()) {
-                    Surface(
-                        shape = DesignTokens.CardShape,
-                        color = DesignTokens.GlassCard,
-                        border = BorderStroke(DesignTokens.HairlineBorder, DesignTokens.GlassBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = state.liveTranscript,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SilentExecColors.TextPrimaryDark,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    }
-                }
-
-                if (!state.errorMessage.isNullOrBlank()) {
+            }
+            if (!state.errorMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text(
                         text = state.errorMessage.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SilentExecColors.Error,
-                        textAlign = TextAlign.Center
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite }
                     )
                 }
-                if (showSetup && state.phase == VoicePhase.IDLE) {
-                    TextButton(onClick = { voiceController.openVoiceInputSettings(isArabic) }) {
-                        Text(if (isArabic) "فتح إعدادات الإدخال الصوتي" else "Open voice input settings")
-                    }
-                    TextButton(onClick = { voiceController.refreshRecognitionAvailability(isArabic) }) {
-                        Text(if (isArabic) "إعادة التحقق" else "Recheck offline recognizer")
-                    }
+            }
+            if (showSetup && state.phase == VoicePhase.IDLE) {
+                OutlinedButton(
+                    onClick = { voiceController.openVoiceInputSettings(isArabic) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text(if (isArabic) "فتح إعدادات الإدخال الصوتي" else "Open voice input settings")
+                }
+                TextButton(
+                    onClick = { voiceController.refreshRecognitionAvailability(isArabic) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text(if (isArabic) "إعادة التحقق" else "Recheck offline recognizer")
                 }
             }
+        }
 
-            // Bottom Controls: Mic / Stop
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(bottom = 16.dp)
-            ) {
-                if (state.phase == VoicePhase.LISTENING || state.phase == VoicePhase.SPEAKING) {
-                    FilledIconButton(
-                        onClick = {
-                            voiceController.stopListening()
-                            voiceController.stopSpeaking()
-                        },
-                        shape = CircleShape,
-                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = SilentExecColors.Error),
-                        modifier = Modifier
-                            .size(64.dp)
-                            .springPressScale()
-                            .semantics { contentDescription = stopLabel }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Stop,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                } else {
-                    FilledIconButton(
-                        onClick = { voiceController.startListening(isArabic) },
-                        enabled = state.phase == VoicePhase.IDLE && canListen,
-                        shape = CircleShape,
-                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = DesignTokens.IndigoAccent),
-                        modifier = Modifier
-                            .size(64.dp)
-                            .springPressScale()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Mic,
-                            contentDescription = if (isArabic) "تحدث" else "Speak",
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                }
-            }
+        // Keep a clearly labelled primary action within reach even when content is scrolled.
+        Button(
+            onClick = if (isActive) {
+                { voiceController.stopListening(); voiceController.stopSpeaking() }
+            } else {
+                onVoiceAction
+            },
+            enabled = canStart || isActive,
+            colors = if (isActive) ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer
+            ) else ButtonDefaults.buttonColors(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Icon(
+                if (isActive) Icons.Default.Stop else Icons.Default.Mic,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                if (isActive) { if (isArabic) "إيقاف" else "Stop" }
+                else { if (isArabic) "تحدث" else "Speak" },
+                modifier = Modifier.padding(start = 8.dp)
+            )
         }
     }
 
@@ -386,42 +284,38 @@ fun VoiceModeOverlay(
         val voices = remember(showVoiceSettings) { voiceController.availableVoices() }
         ModalBottomSheet(
             onDismissRequest = { showVoiceSettings = false },
-            containerColor = DesignTokens.GlassCard
+            containerColor = MaterialTheme.colorScheme.surface
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
                     text = if (isArabic) "إعدادات الصوت" else "Voice Settings",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    style = MaterialTheme.typography.titleMedium
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = if (isArabic) "النطق التلقائي للردود" else "Auto-Speak Replies (TTS)",
-                        style = MaterialTheme.typography.bodyMedium
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
                     )
                     Switch(
                         checked = state.autoSpeakEnabled,
                         onCheckedChange = { state.autoSpeakEnabled = it }
                     )
                 }
-
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = if (isArabic) {
-                            "سرعة النطق: ${String.format("%.2fx", state.speechRate)}"
-                        } else {
-                            "Speech Rate: ${String.format("%.2fx", state.speechRate)}"
-                        },
+                        if (isArabic) "سرعة النطق: ${String.format("%.2fx", state.speechRate)}"
+                        else "Speech Rate: ${String.format("%.2fx", state.speechRate)}",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Slider(
@@ -439,25 +333,27 @@ fun VoiceModeOverlay(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     voices.take(8).forEach { v ->
+                        val selected = state.selectedVoiceName == v.name
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { state.selectedVoiceName = v.name }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = { state.selectedVoiceName = v.name }
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            RadioButton(
-                                selected = state.selectedVoiceName == v.name,
-                                onClick = { state.selectedVoiceName = v.name }
-                            )
+                            RadioButton(selected = selected, onClick = null)
                             Text(
                                 text = "${v.locale.displayLanguage} (${v.name.takeLast(16)})",
-                                style = MaterialTheme.typography.bodySmall
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
