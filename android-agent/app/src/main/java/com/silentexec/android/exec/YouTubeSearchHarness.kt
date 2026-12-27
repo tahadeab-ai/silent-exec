@@ -13,6 +13,12 @@ internal object YouTubeSearchHarness {
         """(?:open\s+youtube\s+and\s+search\s+for|[اأإ]فتح\s+(?:ال)?يوتيوب\s*و\s*[اأإ]بحث\s+عن)\s+([\p{L}\p{M}\p{Nd}]+(?: +[\p{L}\p{M}\p{Nd}]+){0,4})[.!؟]?""",
         RegexOption.IGNORE_CASE
     )
+    // Exact compound suffix only; a second unconstrained command is never
+    // interpreted as query text or delegated to the generic model.
+    private val compoundRequest = Regex(
+        """(?:open\s+youtube\s+and\s+search\s+for|[اأإ]فتح\s+(?:ال)?يوتيوب\s*و\s*[اأإ]بحث\s+عن)\s+([\p{L}\p{M}\p{Nd}]+(?: +[\p{L}\p{M}\p{Nd}]+){0,4})\s+(?:and\s+open\s+(?:the\s+)?first\s+video|ثم\s*[اأإ]فتح\s+[أا]ول\s+(?:فيديو|مقطع(?:\s+فيديو)?)|و\s*[اأإ]فتح\s+[أا]ول\s+(?:فيديو|مقطع(?:\s+فيديو)?))[.!؟]?""",
+        RegexOption.IGNORE_CASE
+    )
     private val denied = setOf("and", "then", "or", "open", "search", "send", "call", "click",
         "delete", "play", "subscribe", "like", "share", "comment", "buy", "download",
         "و", "ثم", "أو", "او", "افتح", "ابحث", "ارسل", "اتصل", "اضغط", "احذف",
@@ -20,10 +26,23 @@ internal object YouTubeSearchHarness {
     private val marks = Regex("""\p{M}+""")
     private val alef = Regex("[أإآ]")
 
-    /** Model-free checkpoints for the exact one-shot grammar are review-only.
+    data class LocalRequest(val query: String, val openFirstVideo: Boolean)
+
+    fun parseCompound(goal: String, enabled: Boolean, resumed: Boolean): LocalRequest? {
+        if (!enabled || resumed || goal.length > 200) return null
+        val query = compoundRequest.matchEntire(goal.trim())?.groupValues?.get(1) ?: return null
+        if (parse("open YouTube and search for $query", true, false) != query) return null
+        return LocalRequest(query, openFirstVideo = true)
+    }
+
+    fun parseTask(goal: String, enabled: Boolean, resumed: Boolean): LocalRequest? =
+        parse(goal, enabled, resumed)?.let { LocalRequest(it, openFirstVideo = false) }
+            ?: parseCompound(goal, enabled, resumed)
+
+    /** Model-free checkpoints for either exact fresh-only grammar are review-only.
      * Ordinary model-backed and other local routes retain their resume policy. */
     fun isNonReplayableCheckpoint(goal: String, modelFree: Boolean): Boolean =
-        modelFree && parse(goal, enabled = true, resumed = false) != null
+        modelFree && parseTask(goal, enabled = true, resumed = false) != null
 
     fun parse(goal: String, enabled: Boolean, resumed: Boolean): String? {
         if (!enabled || resumed || goal.length > 200) return null

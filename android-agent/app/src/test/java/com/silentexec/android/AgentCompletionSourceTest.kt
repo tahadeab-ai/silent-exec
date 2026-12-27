@@ -166,7 +166,7 @@ class AgentCompletionSourceTest {
             settleDelayMs = 0L
         ).run("Open the fixture details") { events.add(it) }
         assertEquals(listOf(ActionType.UI_CLICK), dispatched)
-        assertTrue("Recovery reconsults the planner", proposals > 2)
+        assertEquals("One bounded recovery proposal; no repeated inference loop", 2, proposals)
         assertTrue(events.last() is AgentTraceEvent.Failed)
         assertTrue(events.none { it is AgentTraceEvent.Finished })
     }

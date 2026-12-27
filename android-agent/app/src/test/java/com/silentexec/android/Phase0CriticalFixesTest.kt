@@ -336,16 +336,22 @@ class Phase0CriticalFixesTest {
     @Test
     fun slice3_inLoopJsonRepairAnd4RotatingRecoveryRetries() {
         val deciderPrompts = mutableListOf<String>()
+        val attemptedTargets = mutableListOf<String?>()
         var callCount = 0
         val orchestrator = AgentOrchestrator(
             settings = AppSettings().apply {
+                language = "en"
                 inferenceSource = InferenceSource.OFFLINE
                 executionMode = ExecutionMode.SILENT
             },
             observer = ScreenObserver {
-                ScreenObservation("com.example.app", listOf("[1] b:Btn"), signatureHash = "static_sig")
+                ScreenObservation("com.example.app", listOf("[9] b:Btn A", "[10] b:Btn B", "[11] b:Btn C", "[12] b:Btn D"),
+                    signatureHash = "static_sig", indexedTargets = setOf(9, 10, 11, 12), clickableTargets = setOf(9, 10, 11, 12))
             },
-            verifiedPerformer = { _, _ -> ActionExecutionResult.TargetNotFound("#9") },
+            verifiedPerformer = { command, _ ->
+                attemptedTargets.add(command.target)
+                ActionExecutionResult.TargetNotFound(command.target.orEmpty())
+            },
             customDecider = { prompt ->
                 deciderPrompts.add(prompt)
                 callCount++
@@ -353,7 +359,9 @@ class Phase0CriticalFixesTest {
                     // Malformed JSON on first call -> triggers 1 in-loop JSON repair retry
                     "{bad json without closing"
                 } else {
-                    """{"action":"ui_click","target":"#9","platform":"android","confidence":0.8}"""
+                    // Four distinct targets exhaust the ordinary recovery budget;
+                    // an identical rejected action now stops before another dispatch.
+                    """{"action":"ui_click","target":"#${callCount + 7}","platform":"android","confidence":0.8}"""
                 }
             },
             settleDelayMs = 0L
@@ -362,13 +370,15 @@ class Phase0CriticalFixesTest {
         val events = mutableListOf<AgentTraceEvent>()
         orchestrator.run("Click missing button") { events.add(it) }
 
-        // 1 initial malformed + 1 repair retry (step 1) + 3 more retries (steps 2, 3, 4) = 5 decider calls total
+        // Malformed initial call + repair + three distinct recovery choices.
         assertEquals(5, deciderPrompts.size)
+        assertEquals(listOf("#9", "#10", "#11", "#12"), attemptedTargets)
         assertTrue("Repair prompt must be issued on malformed JSON", deciderPrompts[1].contains("Fix malformed JSON"))
+        for (retry in 1..3) assertTrue(deciderPrompts[retry + 1].contains("Recovery $retry"))
         assertTrue(events.none { it is AgentTraceEvent.Finished })
         val failure = events.filterIsInstance<AgentTraceEvent.Failed>().single()
         assertEquals(4, failure.step)
-        assertTrue(failure.message.contains("after 4 recovery retries"))
+        assertTrue(failure.message.contains("bounded recovery without verified progress"))
     }
 
     // =========================================================================
