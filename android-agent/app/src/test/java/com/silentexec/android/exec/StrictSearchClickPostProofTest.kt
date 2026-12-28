@@ -23,7 +23,7 @@ class StrictSearchClickPostProofTest {
         lease.observe(StrictSearchEventLease.Event.CONTENT, target, window)
         assertFalse(lease.cleanTarget())
         var reads = 0
-        val result = StrictSearchClickPostProof.verify(lease, budget(), lease::isLive, sample = {
+        val result = StrictSearchClickPostProof.verify<String>(lease, budget(), lease::isLive, sample = {
             assertFalse(lease.cleanTarget())
             reads++
             candidate()
@@ -48,7 +48,7 @@ class StrictSearchClickPostProofTest {
             val lease = lease()
             var reads = 0
             var denial: StrictSearchClickPostProof.Denial? = null
-            val result = StrictSearchClickPostProof.verify(lease, budget(), lease::isLive,
+            val result = StrictSearchClickPostProof.verify<String>(lease, budget(), lease::isLive,
                 sample = {
                     reads++
                     lease.observe(event, pkg, id)
@@ -65,7 +65,7 @@ class StrictSearchClickPostProofTest {
 
     @Test fun targetHostTargetAbaAndExplicitRevocationCannotBeRepairedBySample() {
         val aba = lease()
-        val result = StrictSearchClickPostProof.verify(aba, budget(), aba::isLive, sample = {
+        val result = StrictSearchClickPostProof.verify<String>(aba, budget(), aba::isLive, sample = {
             aba.observe(StrictSearchEventLease.Event.STATE, target, window)
             aba.observe(StrictSearchEventLease.Event.STATE, host, window)
             aba.observe(StrictSearchEventLease.Event.STATE, target, window)
@@ -78,7 +78,7 @@ class StrictSearchClickPostProofTest {
         val revoked = lease()
         var reads = 0
         revoked.close()
-        assertNull(StrictSearchClickPostProof.verify(revoked, budget(), revoked::isLive, sample = {
+        assertNull(StrictSearchClickPostProof.verify<String>(revoked, budget(), revoked::isLive, sample = {
             reads++
             candidate()
         }))
@@ -92,18 +92,18 @@ class StrictSearchClickPostProofTest {
             sample = { null }))
         assertFalse(incomplete.cleanTarget())
         val wrong = lease()
-        assertNull(StrictSearchClickPostProof.verify(wrong, budget(), wrong::isLive,
+        assertNull(StrictSearchClickPostProof.verify<String>(wrong, budget(), wrong::isLive,
             sample = { StrictSearchClickPostProof.Candidate("foreign.app", window, "fixture") }))
         assertFalse(wrong.cleanTarget())
         val invalidWindow = lease()
-        assertNull(StrictSearchClickPostProof.verify(invalidWindow, budget(), invalidWindow::isLive,
+        assertNull(StrictSearchClickPostProof.verify<String>(invalidWindow, budget(), invalidWindow::isLive,
             sample = { StrictSearchClickPostProof.Candidate(target, -1, "fixture") }))
         assertFalse(invalidWindow.cleanTarget())
 
         val stopped = lease()
         var stop = false
         var reads = 0
-        assertNull(StrictSearchClickPostProof.verify(stopped, budget(), { !stop && stopped.isLive() },
+        assertNull(StrictSearchClickPostProof.verify<String>(stopped, budget(), { !stop && stopped.isLive() },
             sample = { reads++; stop = true; candidate() }))
         assertEquals(1, reads)
         assertFalse(stopped.cleanTarget())
@@ -113,7 +113,7 @@ class StrictSearchClickPostProofTest {
         var sawAcceptance = false
         var denial: StrictSearchClickPostProof.Denial? = null
         reads = 0
-        val result = StrictSearchClickPostProof.verify(expired, StrictGenericObservationBudget(nowNanos = {
+        val result = StrictSearchClickPostProof.verify<String>(expired, StrictGenericObservationBudget(nowNanos = {
             if (expired.cleanTarget()) {
                 sawAcceptance = true
                 2_500_000_000L
@@ -131,7 +131,7 @@ class StrictSearchClickPostProofTest {
         var reads = 0
         var retries = 0
         var stampChecks = 0
-        val result = StrictSearchClickPostProof.verify(l, budget(), l::isLive,
+        val result = StrictSearchClickPostProof.verify<String>(l, budget(), l::isLive,
             sample = { previous ->
                 reads++
                 if (previous == null) {
@@ -162,7 +162,7 @@ class StrictSearchClickPostProofTest {
                 val l = lease()
                 var reads = 0
                 var retries = 0
-                val result = StrictSearchClickPostProof.verify(l, budget(), l::isLive, sample = {
+                val result = StrictSearchClickPostProof.verify<String>(l, budget(), l::isLive, sample = {
                     reads++
                     l.observe(StrictSearchEventLease.Event.CONTENT, target, window)
                     if (!duringGap) {
@@ -190,7 +190,7 @@ class StrictSearchClickPostProofTest {
             var reads = 0
             var retries = 0
             var denial: StrictSearchClickPostProof.Denial? = null
-            val result = StrictSearchClickPostProof.verify(l, budget(), l::isLive, sample = { previous ->
+            val result = StrictSearchClickPostProof.verify<String>(l, budget(), l::isLive, sample = { previous ->
                 reads++
                 if (previous == null || !mismatch)
                     l.observe(StrictSearchEventLease.Event.CONTENT, target, window)
@@ -214,7 +214,7 @@ class StrictSearchClickPostProofTest {
             var now = 0L
             var reads = 0
             var retries = 0
-            val result = StrictSearchClickPostProof.verify(l, StrictGenericObservationBudget(nowNanos = { now }),
+            val result = StrictSearchClickPostProof.verify<String>(l, StrictGenericObservationBudget(nowNanos = { now }),
                 { !stopped && l.isLive() }, sample = { previous ->
                     reads++
                     if (previous == null) {
@@ -282,7 +282,7 @@ class StrictSearchClickPostProofTest {
         var checks = 0
         var compared = false
         var denial: StrictSearchClickPostProof.Denial? = null
-        val result = StrictSearchClickPostProof.verify(l, budget(), l::isLive, sample = { previous ->
+        val result = StrictSearchClickPostProof.verify<String>(l, budget(), l::isLive, sample = { previous ->
             reads++
             if (previous == null) l.observe(StrictSearchEventLease.Event.CONTENT, target, window)
             candidate()

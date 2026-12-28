@@ -494,7 +494,7 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             diagnostic(reason)
             return null
         }
-        val candidate = StrictSearchClickPostProof.verify(lease, time, ::current, sample = sample@{ previous ->
+        val candidate = StrictSearchClickPostProof.verify<MarkedPostCandidate>(lease, time, ::current, sample = sample@{ previous ->
             val beforeWindow = binding.ready.planningWindow
             val observed = if (previous == null) service.observeStrictGenericDetailedWithWitness(
                 beforeWindow.packageName, beforeWindow.orientation, goal, time)
