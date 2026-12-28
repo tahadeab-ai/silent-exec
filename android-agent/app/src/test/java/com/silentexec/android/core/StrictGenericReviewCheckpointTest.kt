@@ -168,6 +168,41 @@ class StrictGenericReviewCheckpointTest {
         }
     }
 
+    @Test fun ordinaryLegacySentinelTextRemainsReadableWithoutBecomingAStrictMarker() {
+        val combinations = listOf(
+            PersistedTaskState(STRICT_GENERIC_REVIEW_GOAL, AgentWorkingMemory(STRICT_GENERIC_REVIEW_GOAL)),
+            PersistedTaskState("ordinary synthetic task", AgentWorkingMemory(STRICT_GENERIC_REVIEW_GOAL))
+        )
+        for (legacy in combinations) {
+            val backing = MemoryPrefs()
+            assertFalse(legacy.modelFree)
+            assertFalse(legacy.isLocalReviewOnly())
+            assertTrue(TaskStateStore.saveToPreferences(backing.prefs, legacy))
+            assertEquals(setOf(ordinary), backing.values.keys)
+            assertEquals(legacy, TaskStateStore.loadFromPreferences(backing.prefs))
+            assertFalse(TaskStateStore.strictGenericReviewRequiredFromPreferences(backing.prefs))
+            assertEquals(FreshLocalLaunchAdmission.OCCUPIED, TaskStateStore.freshLocalLaunchAdmissionFromPreferences(backing.prefs))
+            assertTrue(TaskStateStore.retireFromPreferences(backing.prefs, legacy))
+            assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmissionFromPreferences(backing.prefs))
+            assertEquals(EmptyTaskSaveResult.SAVED, TaskStateStore.saveIfEmptyToPreferences(backing.prefs, legacy))
+            assertEquals(legacy, TaskStateStore.loadFromPreferences(backing.prefs))
+            assertTrue(TaskStateStore.retireFromPreferences(backing.prefs, legacy))
+        }
+        // Changing provenance only cannot turn the local strict sentinel into
+        // an ordinary/resumable record. No migration, claim or retirement.
+        val stripped = strictGenericReviewCheckpoint().copy(routeProvenance = TaskRouteProvenance.LEGACY)
+        val backing = MemoryPrefs()
+        backing.values[local] = json.encodeToString(stripped)
+        assertNull(TaskStateStore.loadFromPreferences(backing.prefs))
+        assertTrue(TaskStateStore.strictGenericReviewRequiredFromPreferences(backing.prefs))
+        assertEquals(FreshLocalLaunchAdmission.UNKNOWN, TaskStateStore.freshLocalLaunchAdmissionFromPreferences(backing.prefs))
+        var claims = 0
+        assertFalse(TaskStateStore.claimIfCurrentFromPreferences(backing.prefs, stripped) { claims++ })
+        assertEquals(0, claims)
+        assertFalse(TaskStateStore.retireFromPreferences(backing.prefs, stripped))
+        assertEquals(0, backing.edits)
+    }
+
     @Test fun exactFullStateOwnershipRejectsSameIdChangedRecord() {
         val backing = MemoryPrefs()
         val state = strictGenericReviewCheckpoint()

@@ -57,10 +57,32 @@ class StrictGenericRecoveryPresentationTest {
         }
     }
 
+    @Test fun ordinaryReservedGoalIsHonestlyDismissOnlyButMemoryOnlyCollisionCanResume() {
+        val exact = PersistedTaskState(STRICT_GENERIC_REVIEW_GOAL, AgentWorkingMemory(STRICT_GENERIC_REVIEW_GOAL))
+        val memoryOnly = PersistedTaskState("Inspect catalog", AgentWorkingMemory(STRICT_GENERIC_REVIEW_GOAL))
+        for (arabic in listOf(false, true)) {
+            for (legacy in listOf(exact, exact.copy(goal = " $STRICT_GENERIC_REVIEW_GOAL "))) {
+                assertFalse(legacy.isStrictGenericReviewOnly())
+                val card = checkpointRecoveryPresentation(legacy, arabic)
+                assertTrue(card.reviewOnly)
+                assertEquals(if (arabic) "راجع المهمة المحفوظة" else "Review saved task", card.title)
+                assertEquals(legacy.goal, card.goal)
+                assertEquals(checkpointReviewOnlyNotice(legacy, arabic), card.notice)
+                assertTrue(card.notice.orEmpty().contains(if (arabic) "لا يمكن استئنافها" else "cannot be resumed"))
+                assertFalse(card.notice == strictGenericCheckpointReviewNotice(arabic))
+            }
+            val ordinary = checkpointRecoveryPresentation(memoryOnly, arabic)
+            assertFalse(ordinary.reviewOnly)
+            assertEquals(memoryOnly.goal, ordinary.goal)
+            assertNull(ordinary.notice)
+        }
+    }
+
     @Test fun reservedGoalAndStaleStrictResumeCannotReachObservationModelOrAction() {
         val marker = strictGenericReviewCheckpoint()
         for ((goal, resumed) in listOf(
             STRICT_GENERIC_REVIEW_GOAL to null,
+            STRICT_GENERIC_REVIEW_GOAL to PersistedTaskState(STRICT_GENERIC_REVIEW_GOAL, AgentWorkingMemory(STRICT_GENERIC_REVIEW_GOAL)),
             "Inspect catalog" to marker,
             "Inspect catalog" to marker.copy(routeProvenance = TaskRouteProvenance.LEGACY)
         )) {

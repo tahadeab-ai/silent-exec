@@ -1,6 +1,8 @@
 package com.silentexec.android.ui.screens
 
 import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.STRICT_GENERIC_REVIEW_GOAL
+import com.silentexec.android.core.TaskRouteProvenance
 import com.silentexec.android.core.UnreadableTaskRecovery
 import com.silentexec.android.core.UnreadableTaskKind
 import com.silentexec.android.exec.YouTubeSearchHarness
@@ -1349,6 +1351,10 @@ internal fun strictGenericCheckpointReviewNotice(isArabic: Boolean): String =
     if (isArabic) "قد تكون إجراءات الشاشة السابقة نُفّذت. راجع الهاتف يدويًا، ثم احذف نقطة المهمة فقط؛ الحذف لا يعيد التنفيذ ولا يتراجع عن الإجراءات."
     else "Previous screen actions may have taken effect. Review the phone manually, then dismiss the checkpoint only; this neither replays nor undoes any action."
 
+private fun isOrdinaryLegacyReservedStrictGoal(task: PersistedTaskState): Boolean =
+    task.routeProvenance == TaskRouteProvenance.LEGACY && !task.modelFree &&
+        task.goal.trim() == STRICT_GENERIC_REVIEW_GOAL
+
 /** Same decision for the real recovery card and the MainActivity admission guard.
  * An older model-backed compound search cannot safely use the new fresh-only
  * route. Keep it visible until the user reviews and explicitly dismisses it.
@@ -1356,6 +1362,9 @@ internal fun strictGenericCheckpointReviewNotice(isArabic: Boolean): String =
  */
 internal fun checkpointReviewOnlyNotice(task: PersistedTaskState, isArabic: Boolean): String? {
     if (task.isStrictGenericReviewOnly()) return strictGenericCheckpointReviewNotice(isArabic)
+    if (isOrdinaryLegacyReservedStrictGoal(task)) return if (isArabic)
+        "نص هذه المهمة المحفوظة أصبح محجوزًا للاسترداد الداخلي، لذا لا يمكن استئنافها. راجع الهاتف ثم احذف نقطة المهمة؛ الحذف لا يتراجع عن أي إجراء سابق."
+    else "This saved task uses text now reserved for internal recovery, so it cannot be resumed. Check the phone, then dismiss the checkpoint; this does not undo any prior action."
     if (task.isExplicitAppLaunchReviewOnly()) return if (isArabic)
         "قد يكون طلب فتح التطبيق السابق نُفّذ. راجع الهاتف، ثم احذف نقطة المهمة فقط؛ لن يُعاد التنفيذ ولن يُتراجع عنه."
     else "The previous app launch may have taken effect. Check the phone, then dismiss the checkpoint only; this neither replays nor undoes the launch."
@@ -1376,6 +1385,7 @@ internal fun checkpointRecoveryPresentation(task: PersistedTaskState, isArabic: 
     val title = when {
         task.isStrictGenericReviewOnly() -> if (isArabic) "راجع مهمة الشاشة السابقة" else "Review interrupted screen task"
         task.isExplicitAppLaunchReviewOnly() -> if (isArabic) "راجع فتح التطبيق السابق" else "Review interrupted app launch"
+        isOrdinaryLegacyReservedStrictGoal(task) -> if (isArabic) "راجع المهمة المحفوظة" else "Review saved task"
         reviewNotice != null -> if (isArabic) "راجع مهمة البحث السابقة" else "Review interrupted search"
         else -> if (isArabic) "استئناف المهمة المتوقفة" else "Resume interrupted task"
     }

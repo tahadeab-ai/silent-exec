@@ -560,8 +560,11 @@ object TaskStateStore {
 
     private fun validProvenance(state: PersistedTaskState): Boolean = when (state.routeProvenance) {
         TaskRouteProvenance.LEGACY ->
-            state.goal != EXPLICIT_APP_LAUNCH_REVIEW_GOAL && state.goal != STRICT_GENERIC_REVIEW_GOAL &&
-                state.workingMemory.goal != STRICT_GENERIC_REVIEW_GOAL
+            // Old ordinary checkpoints may contain the new reserved text as
+            // user-authored data. Preserve their readable/dismissible state.
+            // Local model-free records must still reject a stripped strict marker.
+            state.goal != EXPLICIT_APP_LAUNCH_REVIEW_GOAL && (!state.modelFree ||
+                (state.goal != STRICT_GENERIC_REVIEW_GOAL && state.workingMemory.goal != STRICT_GENERIC_REVIEW_GOAL))
         TaskRouteProvenance.EXPLICIT_APP_LAUNCH_REVIEW_ONLY ->
             !state.checkpointId.isNullOrBlank() && state.checkpointId.length <= 128 &&
                 emptyReviewShape(state, EXPLICIT_APP_LAUNCH_REVIEW_GOAL)
