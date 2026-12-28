@@ -20,6 +20,7 @@ import com.silentexec.android.core.ScreenJournal
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.explicitAppLaunchReviewCheckpoint
 import com.silentexec.android.core.EXPLICIT_APP_LAUNCH_REVIEW_GOAL
+import com.silentexec.android.core.STRICT_GENERIC_REVIEW_GOAL
 import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.InferenceEngine
@@ -733,6 +734,37 @@ class AgentOrchestrator(
         inferenceWorker: ExecutorService,
         onEvent: (AgentTraceEvent) -> Unit
     ) {
+        if (resumedCheckpoint?.isStrictGenericReviewOnly() == true ||
+            resumedCheckpoint?.goal == STRICT_GENERIC_REVIEW_GOAL || cleanGoal == STRICT_GENERIC_REVIEW_GOAL) {
+            val knownReview = resumedCheckpoint?.isStrictGenericReviewOnly() == true
+            onEvent(AgentTraceEvent.Failed(if (knownReview) {
+                if (settings.language == "en")
+                    "This saved screen task is review-only. Check the phone manually; it will not be replayed."
+                else "مهمة الشاشة المحفوظة للمراجعة فقط. تحقّق من الهاتف يدويًا؛ لن يُعاد تنفيذها."
+            } else {
+                if (settings.language == "en")
+                    "This internal recovery marker is not a runnable command. Review the recovery card if present."
+                else "علامة الاسترداد الداخلية ليست أمرًا قابلًا للتنفيذ. راجع بطاقة الاسترداد إن ظهرت."
+            }))
+            return
+        }
+        // MainActivity is not the only caller. A protected persisted screen
+        // checkpoint must also fence a fresh direct core run before Started,
+        // observation, model inference or dispatch. The null-context test
+        // harness intentionally has no persistent Android slot.
+        if (context != null && TaskStateStore.strictGenericReviewRequired(context)) {
+            val knownReview = TaskStateStore.load(context)?.isStrictGenericReviewOnly() == true
+            onEvent(AgentTraceEvent.Failed(if (knownReview) {
+                if (settings.language == "en")
+                    "This saved screen task is review-only. Check the phone manually; it will not be replayed."
+                else "مهمة الشاشة المحفوظة للمراجعة فقط. تحقّق من الهاتف يدويًا؛ لن يُعاد تنفيذها."
+            } else {
+                if (settings.language == "en")
+                    "The saved checkpoint cannot be verified. Review recovery before starting a new task."
+                else "تعذّر التحقق من نقطة المهمة المحفوظة. راجع خيارات الاسترداد قبل بدء مهمة جديدة."
+            }))
+            return
+        }
         if (resumedCheckpoint?.isExplicitAppLaunchReviewOnly() == true ||
             cleanGoal == EXPLICIT_APP_LAUNCH_REVIEW_GOAL) {
             onEvent(AgentTraceEvent.Failed(if (settings.language == "en")
