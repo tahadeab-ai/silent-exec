@@ -238,13 +238,18 @@ class AppUpdater private constructor(context: Context) {
     private fun maintainPriorProcess(installed: ApkIdentity, checkpoint: () -> Unit): AppUpdateStatus.CleanupRequired? {
         if (!firstMaintenance) return null
         val failures = cache.maintainPriorProcess(installed.versionCode, checkpoint) { (file, code, hash) ->
-            val correctArchive = runCatching { archiveIdentity(file) }.getOrNull()
             try {
-                file.length() in 1..OtaManifest.MAX_APK &&
-                    correctArchive?.let { archive ->
-                        archive.packageName == OtaManifest.APP_ID && archive.versionCode == code &&
-                            archive.signerHashes == setOf(OtaManifest.SIGNER) && !archive.debuggable
-                    } == true && fileHash(file, checkpoint) == hash
+                if (file.length() !in 1..OtaManifest.MAX_APK) false
+                else {
+                    checkpoint()
+                    val correctArchive = runCatching { archiveIdentity(file) }.getOrNull()
+                    checkpoint()
+                    file.length() in 1..OtaManifest.MAX_APK &&
+                        correctArchive?.let { archive ->
+                            archive.packageName == OtaManifest.APP_ID && archive.versionCode == code &&
+                                archive.signerHashes == setOf(OtaManifest.SIGNER) && !archive.debuggable
+                        } == true && fileHash(file, checkpoint) == hash
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (metered: MeteredNetwork) { throw metered }
             catch (_: Exception) { false }
