@@ -27,7 +27,9 @@ internal object AgentAdmissionDiagnostics {
         SERVICE_DISCONNECTED, ROOT_UNAVAILABLE, NON_APPLICATION_WINDOW, INACTIVE_WINDOW,
         EMPTY_ROOT, SELF_WINDOW, SENSITIVE_OR_PASSWORD, TREE_LIMIT, WINDOW_CHANGED,
         EMPTY_TREE, INDEXED_READY, FALLBACK_UNINDEXED, IDENTITY_READY, SEARCH_READY,
-        OBSERVATION_ERROR
+        OBSERVATION_ERROR, WINDOW_UNAVAILABLE, PACKAGE_IDENTITY_UNAVAILABLE,
+        WINDOW_IDENTITY_MISMATCH, NODE_IDENTITY_MISMATCH, SEARCH_TARGET_UNUSABLE,
+        SEARCH_TARGET_AMBIGUOUS, NO_ELIGIBLE_OBSERVATION
     }
 
     data class Configuration(
@@ -57,4 +59,23 @@ internal object AgentAdmissionDiagnostics {
      */
     fun observed(observer: Observer, result: Observation): String =
         "observer=${observer.name} result=${result.name}"
+
+    /** The generic resolver does not report individual root rejection reasons. */
+    fun genericObservation(
+        noService: Boolean,
+        hasIdentity: Boolean,
+        hasElements: Boolean,
+        indexed: Boolean
+    ): Observation = when {
+        noService -> Observation.SERVICE_DISCONNECTED
+        !hasIdentity -> Observation.NO_ELIGIBLE_OBSERVATION
+        !hasElements -> Observation.EMPTY_TREE
+        indexed -> Observation.INDEXED_READY
+        else -> Observation.FALLBACK_UNINDEXED
+    }
+
+    /** Diagnostic delivery is best-effort and must never change observer authority or result. */
+    fun recordObserved(observer: Observer, result: Observation, sink: (String) -> Unit) {
+        runCatching { sink(observed(observer, result)) }
+    }
 }

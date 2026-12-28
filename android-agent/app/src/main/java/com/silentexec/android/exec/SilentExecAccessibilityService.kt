@@ -13,6 +13,9 @@ import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.silentexec.android.core.CrashDiagnosticStore
+import com.silentexec.android.exec.AgentAdmissionDiagnostics.Observation
+import com.silentexec.android.exec.AgentAdmissionDiagnostics.Observer
 import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
@@ -318,13 +321,21 @@ class SilentExecAccessibilityService : AccessibilityService() {
     internal fun observeDeterministicSearch(): ScreenObservation {
         val unavailable = ScreenObservation("", emptyList())
         lastPlanningWindow = null
-        return runCatching {
-            val root = rootInActiveWindow ?: return@runCatching unavailable
-            val window = root.window ?: return@runCatching unavailable
+        var outcome = Observation.OBSERVATION_ERROR
+        fun reject(reason: Observation): ScreenObservation {
+            outcome = reason
+            return unavailable
+        }
+        val result = runCatching {
+            val root = rootInActiveWindow ?: return@runCatching reject(Observation.ROOT_UNAVAILABLE)
+            val window = root.window ?: return@runCatching reject(Observation.WINDOW_UNAVAILABLE)
             val pkg = root.packageName?.toString().orEmpty()
             val orientation = resources.configuration.orientation
-            if (pkg.isBlank() || root.childCount == 0 || window.id != root.windowId ||
-                window.type != AccessibilityWindowInfo.TYPE_APPLICATION || !window.isActive) return@runCatching unavailable
+            if (pkg.isBlank()) return@runCatching reject(Observation.PACKAGE_IDENTITY_UNAVAILABLE)
+            if (root.childCount == 0) return@runCatching reject(Observation.EMPTY_ROOT)
+            if (window.id != root.windowId) return@runCatching reject(Observation.WINDOW_IDENTITY_MISMATCH)
+            if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) return@runCatching reject(Observation.NON_APPLICATION_WINDOW)
+            if (!window.isActive) return@runCatching reject(Observation.INACTIVE_WINDOW)
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             queue.add(root)
             val visible = mutableListOf<UiElementInfo>()
@@ -334,11 +345,12 @@ class SilentExecAccessibilityService : AccessibilityService() {
             var exactFieldText: String? = null
             var visited = 0
             while (queue.isNotEmpty()) {
-                if (++visited > 256) return@runCatching unavailable
+                if (++visited > 256) return@runCatching reject(Observation.TREE_LIMIT)
                 val node = queue.removeFirst()
                 if (!node.isVisibleToUser) continue
-                if (node.isPassword || node.packageName?.toString() != pkg ||
-                    node.windowId != window.id) return@runCatching unavailable
+                if (node.isPassword) return@runCatching reject(Observation.SENSITIVE_OR_PASSWORD)
+                if (node.packageName?.toString() != pkg || node.windowId != window.id)
+                    return@runCatching reject(Observation.NODE_IDENTITY_MISMATCH)
                 val bounds = Rect()
                 node.getBoundsInScreen(bounds)
                 val id = node.viewIdResourceName.orEmpty()
@@ -357,23 +369,28 @@ class SilentExecAccessibilityService : AccessibilityService() {
                     }
                     if (!node.isEnabled || bounds.width() <= 0 || bounds.height() <= 0 ||
                         (WhatsAppSearchPlanner.isSearchButtonId(id) && (!node.isClickable || node.isEditable)) ||
-                        (WhatsAppSearchPlanner.isSearchFieldId(id) && !node.isEditable)) return@runCatching unavailable
+                        (WhatsAppSearchPlanner.isSearchFieldId(id) && !node.isEditable))
+                        return@runCatching reject(Observation.SEARCH_TARGET_UNUSABLE)
                     relevant.add(UiNodeSnapshot(id = visited, className = clazz, text = text, contentDescription = desc,
                         resourceId = id, left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom,
                         isClickable = node.isClickable, isEditable = node.isEditable))
                 }
                 for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
             }
-            if (visible.isEmpty() || buttonCount > 1 || fieldCount > 1 ||
-                SensitiveScreenGuard.evaluate(1, null, null, uiElements = visible) != null)
-                return@runCatching unavailable
-            val current = rootInActiveWindow ?: return@runCatching unavailable
-            val active = current.window ?: return@runCatching unavailable
+            if (visible.isEmpty()) return@runCatching reject(Observation.EMPTY_TREE)
+            if (buttonCount > 1 || fieldCount > 1) return@runCatching reject(Observation.SEARCH_TARGET_AMBIGUOUS)
+            if (SensitiveScreenGuard.evaluate(1, null, null, uiElements = visible) != null)
+                return@runCatching reject(Observation.SENSITIVE_OR_PASSWORD)
+            val current = rootInActiveWindow ?: return@runCatching reject(Observation.ROOT_UNAVAILABLE)
+            val active = current.window ?: return@runCatching reject(Observation.WINDOW_UNAVAILABLE)
             if (current.packageName?.toString() != pkg || current.windowId != window.id ||
-                active.id != window.id || !active.isActive || active.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
-                resources.configuration.orientation != orientation) return@runCatching unavailable
+                active.id != window.id) return@runCatching reject(Observation.WINDOW_CHANGED)
+            if (!active.isActive) return@runCatching reject(Observation.INACTIVE_WINDOW)
+            if (active.type != AccessibilityWindowInfo.TYPE_APPLICATION) return@runCatching reject(Observation.NON_APPLICATION_WINDOW)
+            if (resources.configuration.orientation != orientation) return@runCatching reject(Observation.WINDOW_CHANGED)
             val identity = "$pkg|${window.id}|$orientation"
             if (pkg != "com.whatsapp") return@runCatching ScreenObservation(pkg, emptyList(), signatureHash = identity)
+                .also { outcome = Observation.IDENTITY_READY }
             val elements = TreeCompressor.compress(relevant, maxElements = TreeCompressor.MAX_AGENT_ELEMENTS)
             val planned = IndexedPlanningWindow(pkg, window.id, orientation, elements, foldChildLabels = false)
             lastPlanningWindow = planned
@@ -383,10 +400,16 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 planningWindow = planned,
                 editableTargets = elements.filter { it.isEditable }.map { it.index }.toSet(),
                 exactSearchFieldText = exactFieldText)
+                .also { outcome = if (elements.isEmpty()) Observation.IDENTITY_READY else Observation.SEARCH_READY }
         }.getOrElse {
             lastPlanningWindow = null
+            outcome = Observation.OBSERVATION_ERROR
             unavailable
         }
+        AgentAdmissionDiagnostics.recordObserved(Observer.STRICT_SEARCH, outcome) {
+            CrashDiagnosticStore.recordEvent("AGENT_OBSERVATION", it)
+        }
+        return result
     }
 
     fun extractCompressedUiTree(goal: String = ""): List<CompressedUiElement> =
@@ -742,23 +765,30 @@ class SilentExecAccessibilityService : AccessibilityService() {
      * Only return package/window identity and a local signature, not screen text.
      */
     fun observeFastLaunchForeground(): ScreenObservation {
-        return runCatching {
+        var outcome = Observation.OBSERVATION_ERROR
+        val result = runCatching {
             val unavailable = ScreenObservation("", emptyList())
-            val root = rootInActiveWindow ?: return unavailable
-            val win = root.window ?: return unavailable
+            fun reject(reason: Observation): ScreenObservation {
+                outcome = reason
+                return unavailable
+            }
+            val root = rootInActiveWindow ?: return@runCatching reject(Observation.ROOT_UNAVAILABLE)
+            val win = root.window ?: return@runCatching reject(Observation.WINDOW_UNAVAILABLE)
             val pkg = root.packageName?.toString().orEmpty()
-            if (pkg.isBlank() || win.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
-                !win.isActive || root.childCount == 0) return unavailable
+            if (pkg.isBlank()) return@runCatching reject(Observation.PACKAGE_IDENTITY_UNAVAILABLE)
+            if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) return@runCatching reject(Observation.NON_APPLICATION_WINDOW)
+            if (!win.isActive) return@runCatching reject(Observation.INACTIVE_WINDOW)
+            if (root.childCount == 0) return@runCatching reject(Observation.EMPTY_ROOT)
 
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             queue.add(root)
             val visible = mutableListOf<UiElementInfo>()
             var visited = 0
             while (queue.isNotEmpty()) {
-                if (++visited > 256) return unavailable
+                if (++visited > 256) return@runCatching reject(Observation.TREE_LIMIT)
                 val node = queue.removeFirst()
                 if (!node.isVisibleToUser) continue
-                if (node.isPassword) return unavailable
+                if (node.isPassword) return@runCatching reject(Observation.SENSITIVE_OR_PASSWORD)
                 val text = node.text?.toString().orEmpty()
                 val description = node.contentDescription?.toString().orEmpty()
                 visible.add(UiElementInfo(
@@ -770,14 +800,22 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 ))
                 for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
             }
-            if (visible.isEmpty() ||
-                SensitiveScreenGuard.evaluate(1, null, null, uiElements = visible) != null) {
-                return unavailable
+            if (visible.isEmpty()) return@runCatching reject(Observation.EMPTY_TREE)
+            if (SensitiveScreenGuard.evaluate(1, null, null, uiElements = visible) != null) {
+                return@runCatching reject(Observation.SENSITIVE_OR_PASSWORD)
             }
             // This launch never targets screen coordinates or node IDs. The window
             // identity is sufficient; the sensitive-content guard runs again before dispatch.
             ScreenObservation(pkg, emptyList(), signatureHash = "$pkg|${win.id}")
-        }.getOrElse { ScreenObservation("", emptyList()) }
+                .also { outcome = Observation.IDENTITY_READY }
+        }.getOrElse {
+            outcome = Observation.OBSERVATION_ERROR
+            ScreenObservation("", emptyList())
+        }
+        AgentAdmissionDiagnostics.recordObserved(Observer.STRICT_LAUNCH, outcome) {
+            CrashDiagnosticStore.recordEvent("AGENT_OBSERVATION", it)
+        }
+        return result
     }
 
     /**
