@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="strict_direct_marker" type="id" />
+    <item name="strict_direct_toggle" type="id" />
+    <item name="strict_direct_field" type="id" />
+    <item name="strict_direct_alternate" type="id" />
+</resources>
