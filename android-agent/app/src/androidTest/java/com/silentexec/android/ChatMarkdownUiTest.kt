@@ -1628,16 +1628,161 @@ class ChatPermissionScaledUiTest {
  * grant, no remote provider and no actual external action. The synthetic
  * running engine is installed solely for the Stop ownership assertion.
  */
+/**
+ * Immutable values captured during one complete owned-root traversal.
+ * No AccessibilityNodeInfo handle is retained here; movement verification never
+ * asks the provider for a child a second time. Live handles in ActiveWindow
+ * remain for the existing fresh target/semantic scroll admission only.
+ */
+private data class AgentCapturedBounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val empty: Boolean get() = left >= right || top >= bottom
+    fun contains(other: AgentCapturedBounds): Boolean = !other.empty &&
+        left <= other.left && top <= other.top && right >= other.right && bottom >= other.bottom
+    fun intersects(other: AgentCapturedBounds): Boolean = !empty && !other.empty &&
+        left < other.right && other.left < right && top < other.bottom && other.top < bottom
+}
+private fun Rect.agentCapturedBounds(): AgentCapturedBounds = AgentCapturedBounds(left, top, right, bottom)
+
+private data class AgentCapturedNode(
+    val parentIndex: Int,
+    val childCount: Int,
+    val windowId: Int,
+    val packageName: String,
+    val viewId: String?,
+    val text: String?,
+    val description: String?,
+    val visible: Boolean,
+    val area: AgentCapturedBounds
+)
+
+private fun immutableAgentScrollSignature(
+    captured: List<AgentCapturedNode>,
+    windowId: Int,
+    packageName: String,
+    root: AgentCapturedBounds,
+    viewportIndex: Int,
+    pinnedViewport: AgentCapturedBounds
+): List<String> {
+    check(captured.isNotEmpty() && captured.size <= 512) { "Invalid complete Agent descriptor budget" }
+    check(!root.empty && captured.first().parentIndex == -1 && captured.first().area == root) {
+        "Invalid Agent descriptor root"
+    }
+    val actualChildren = IntArray(captured.size)
+    captured.forEachIndexed { index, node ->
+        check(node.windowId == windowId && node.packageName == packageName) {
+            "Agent descriptor left owned window"
+        }
+        check(if (index == 0) node.parentIndex == -1 else node.parentIndex in 0 until index) {
+            "Agent descriptor has invalid parent membership"
+        }
+        check(node.childCount in 0..512) { "Invalid Agent descriptor declared child count" }
+        if (index > 0) actualChildren[node.parentIndex]++
+    }
+    captured.forEachIndexed { index, node ->
+        check(node.childCount == actualChildren[index]) { "Incomplete Agent descriptor membership" }
+    }
+    check(viewportIndex in 1 until captured.size) { "Missing exact Agent descriptor viewport" }
+    val viewport = captured[viewportIndex]
+    check(viewport.viewId == "silentexec_agent_workspace_scroll" && viewport.visible &&
+        viewport.area == pinnedViewport && root.contains(viewport.area)) {
+        "Agent descriptor viewport no longer matches pin"
+    }
+    fun isDescendant(index: Int): Boolean {
+        var parent = captured[index].parentIndex
+        while (parent >= 0) {
+            if (parent == viewportIndex) return true
+            parent = captured[parent].parentIndex
+        }
+        return false
+    }
+    val evidence = captured.indices.filter { index ->
+        val node = captured[index]
+        isDescendant(index) && node.visible && root.contains(node.area) && pinnedViewport.intersects(node.area)
+    }.map { index ->
+        val node = captured[index]
+        "${node.viewId}|${node.text}|${node.description}|${node.area}"
+    }
+    check(evidence.isNotEmpty()) { "No visible content evidence in tagged Agent scroll descriptor" }
+    return evidence.sorted()
+}
+
+/** Pure membership and ownership checks for the immutable movement proof. */
+class AgentScrollDescriptorTest {
+    private val root = AgentCapturedBounds(0, 0, 480, 420)
+    private val viewport = AgentCapturedBounds(0, 128, 480, 279)
+    private val pkg = "synthetic.fixture"
+    private val window = 17
+    private fun item(parent: Int, label: String?, area: AgentCapturedBounds,
+                     tag: String? = null, visible: Boolean = true, childCount: Int = 0): AgentCapturedNode =
+        AgentCapturedNode(parent, childCount, window, pkg, tag, label, null, visible, area)
+
+    private fun sample(): List<AgentCapturedNode> = listOf(
+        item(-1, "root", root, childCount = 2),
+        item(0, null, viewport, tag = "silentexec_agent_workspace_scroll", childCount = 3),
+        item(0, "unrelated sibling", AgentCapturedBounds(12, 134, 200, 182)),
+        item(1, "model", AgentCapturedBounds(16, 136, 464, 184), childCount = 1),
+        item(3, "nested model label", AgentCapturedBounds(28, 144, 180, 168)),
+        item(1, "outside", AgentCapturedBounds(16, 280, 464, 328)),
+        item(1, "invisible", AgentCapturedBounds(16, 200, 464, 248), visible = false)
+    )
+
+    private fun sig(nodes: List<AgentCapturedNode> = sample(), pin: AgentCapturedBounds = viewport): List<String> =
+        immutableAgentScrollSignature(nodes, window, pkg, root, 1, pin)
+
+    @Test
+    fun includesOnlyVisibleViewportDescendantsAndDetectsMotion() {
+        val before = sig()
+        assertEquals(2, before.size)
+        assertTrue(before.any { it.contains("|model|") })
+        assertTrue(before.any { it.contains("|nested model label|") })
+        assertTrue(before.none { it.contains("unrelated sibling") || it.contains("|outside|") || it.contains("|invisible|") })
+        val moved = sample().toMutableList()
+        moved[3] = moved[3].copy(area = AgentCapturedBounds(16, 148, 464, 196))
+        assertTrue(sig(moved) != before)
+    }
+
+    @Test
+    fun invalidOwnerMembershipOrViewportNeverProducesEvidence() {
+        fun rejects(index: Int, replacement: AgentCapturedNode) {
+            val invalid = sample().toMutableList()
+            invalid[index] = replacement
+            assertTrue(runCatching { sig(invalid) }.isFailure)
+        }
+        val nodes = sample()
+        rejects(2, nodes[2].copy(windowId = 999))
+        rejects(2, nodes[2].copy(packageName = "foreign.fixture"))
+        rejects(3, nodes[3].copy(parentIndex = 3))
+        rejects(2, nodes[2].copy(parentIndex = -1))
+        rejects(0, nodes[0].copy(parentIndex = 0))
+        rejects(1, nodes[1].copy(viewId = "other_scroll_surface"))
+        rejects(1, nodes[1].copy(childCount = 4))
+        assertTrue(runCatching { sig(nodes.dropLast(1)) }.isFailure)
+        assertTrue(runCatching { sig(pin = AgentCapturedBounds(0, 129, 480, 279)) }.isFailure)
+        val hidden = nodes.map { if (it.parentIndex >= 1) it.copy(visible = false) else it }
+        assertTrue(runCatching { sig(hidden) }.isFailure)
+        assertTrue(runCatching { sig(List(513) { nodes.first() }) }.isFailure)
+    }
+}
+
 class AgentWorkspaceUiTest {
     private var fixtureActivity: MainActivity? = null
     private var fixtureVm: SilentExecSessionViewModel? = null
-    private data class ActiveWindow(val id: Int, val area: Rect, val nodes: List<AccessibilityNodeInfo>)
+    private data class ActiveWindow(
+        val id: Int,
+        val area: Rect,
+        val packageName: String,
+        val nodes: List<AccessibilityNodeInfo>,
+        val captured: List<AgentCapturedNode>
+    )
+    private data class AgentViewportPin(val windowId: Int, val windowArea: Rect, val viewport: Rect)
     private data class Target(
         val window: Int,
         val area: Rect,
         val match: (AccessibilityNodeInfo) -> Boolean,
         val actionable: Boolean,
-        val viewport: Rect? = null
+        val viewport: Rect? = null,
+        val minTouchPx: Int = 0,
+        val requiredCompactLabel: String? = null
     )
     @Test
     fun separatedAgentWorkspacePreservesDraftAndDoesNotExecuteOnNavigation() {
@@ -1665,7 +1810,16 @@ class AgentWorkspaceUiTest {
             settings.onboardingReadinessShown = true
             check(TaskStateStore.load(ctx) == null) { "Expected an isolated emulator without a saved task" }
             assertOffline(inst)
-            for (language in listOf("en", "ar")) withFixtureLocale(inst, language) {
+            val compact = checkNotNull(expectedCompactIme)
+            val representativeLocale = InstrumentationRegistry.getArguments().getString("workspaceRepresentativeLocale")
+            val languages = if (compact) {
+                check(representativeLocale == null)
+                listOf("en", "ar")
+            } else {
+                check(expectedScale == 1f && representativeLocale == (if (dark) "ar" else "en"))
+                listOf(checkNotNull(representativeLocale))
+            }
+            for (language in languages) withFixtureLocale(inst, language) {
                 val ar = language == "ar"
                 val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
@@ -1710,6 +1864,7 @@ class AgentWorkspaceUiTest {
                         expectedScale?.let { expected ->
                             assertTrue(kotlin.math.abs(activity.resources.configuration.fontScale - expected) < 0.015f)
                         }
+                        assertEquals(compact, activity.resources.configuration.screenHeightDp in 1..400)
                     }
                     awaitPresent(inst) { it.text?.toString() == chatText }
                     tapTab(inst, "agent")
@@ -1720,6 +1875,8 @@ class AgentWorkspaceUiTest {
                     }
                     assertAbsent(inst, "Ordinary chat history displayed in Agent") { it.text?.toString() == chatText }
                     assertIdle(inst, vm, draft)
+                    val start = if (ar) "بدء المهمة" else "Start task"
+                    if (compact) awaitPinnedCompactStart(inst, start, enabled = false)
                     marker(inst, language, dark, "review-preserves-draft")
 
                     val choose = if (ar) "اختيار الوكيل للمسودة المستعادة" else "Choose Agent for restored draft"
@@ -1736,18 +1893,25 @@ class AgentWorkspaceUiTest {
                         assertTrue(!vm.chatState.requiresComposerModeReview)
                     }
                     awaitTarget(inst, { exact(it, choose) }, actionable = true, scroll = false)
-                    val blockedSend = if (ar) "إرسال" else "Send"
-                    val blockedDeadline = SystemClock.uptimeMillis() + 8_000
-                    var sendBlocked = false
-                    while (SystemClock.uptimeMillis() < blockedDeadline) {
-                        val node = snapshot(inst)?.let { window -> select(window, { exact(it, blockedSend) }, false) }
-                        if (node != null && !node.isEnabled) {
-                            sendBlocked = true
-                            break
+                    if (compact) {
+                        awaitPinnedCompactStart(inst, start, enabled = false)
+                    } else {
+                        val blockedSend = if (ar) "إرسال" else "Send"
+                        val blockedDeadline = SystemClock.uptimeMillis() + 8_000
+                        var sendBlocked = false
+                        while (SystemClock.uptimeMillis() < blockedDeadline) {
+                            val node = snapshot(inst)?.let { window -> select(window, { exact(it, blockedSend) }, false) }
+                            if (node != null && !node.isEnabled) {
+                                sendBlocked = true
+                                break
+                            }
+                            SystemClock.sleep(100)
                         }
-                        SystemClock.sleep(100)
+                        assertTrue("Mismatched current mode must disable Send", sendBlocked)
+                        assertAbsent(inst, "Tall Agent must keep the original composer") {
+                            it.viewIdResourceName == "silentexec_agent_compact_start"
+                        }
                     }
-                    assertTrue("Mismatched current mode must disable Send", sendBlocked)
                     assertIdle(inst, vm, draft)
                     clickLabel(inst, choose, scroll = false)
                     waitState(inst, "Explicit repair of mismatch did not preserve draft") {
@@ -1758,10 +1922,26 @@ class AgentWorkspaceUiTest {
                     // or dismissing it must neither load a model nor execute a draft.
                     var modelLabel = ""
                     inst.runOnMainSync { modelLabel = vm.uiState.activeProviderLabel }
-                    clickLabel(inst, modelLabel.ifBlank { if (ar) "اختر نموذجًا" else "Choose model" }, scroll = true)
-                    waitState(inst, "Agent model selector did not open engine switcher") { vm.uiState.showEngineSwitcherSheet }
-                    assertTrue(inst.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
-                    waitState(inst, "Engine switcher did not dismiss") { !vm.uiState.showEngineSwitcherSheet }
+                    if (compact) {
+                        val initialLabels = listOf(modelLabel.ifBlank { if (ar) "اختر نموذجًا" else "Choose model" },
+                            if (ar) "تفاعلي" else "Interactive", if (ar) "العربية" else "English")
+                        awaitInitialCompactSelectors(inst, initialLabels)
+                        awaitPinnedCompactStart(inst, start, enabled = true)
+                        inst.runOnMainSync { vm.chatState.acceptComposerText("") }
+                        awaitPinnedCompactStart(inst, start, enabled = false)
+                        assertIdle(inst, vm, "")
+                        inst.runOnMainSync { vm.chatState.acceptComposerText(draft) }
+                        awaitPinnedCompactStart(inst, start, enabled = true)
+                        assertIdle(inst, vm, draft)
+                        marker(inst, language, dark, "compact-pinned-start-geometry")
+                    }
+                    val modelTarget = awaitTarget(inst,
+                        { exact(it, modelLabel.ifBlank { if (ar) "اختر نموذجًا" else "Choose model" }) }, true, true)
+                    checkTouchTarget(activity, modelTarget)
+                    click(inst, modelTarget, sync = false)
+                    check(guardedEngineModalBack(inst, activity, vm, draft, modelTarget.window, ar) == "READY_BACK_DISMISSED") {
+                        "Guarded engine modal dismissal not proven"
+                    }
                     assertIdle(inst, vm, draft)
                     val interactive = if (ar) "تفاعلي" else "Interactive"
                     val preview = if (ar) "معاينة" else "Preview"
@@ -1789,9 +1969,9 @@ class AgentWorkspaceUiTest {
                     // Generic command, missing model and absent real screen permission.
                     // Start must reach existing admission, then preserve exact draft.
                     inst.runOnMainSync { vm.chatState.acceptComposerText(draft) }
-                    val start = if (ar) "بدء المهمة" else "Start task"
                     val screenDenied = if (ar) "التحكم بالشاشة غير متصل" else "Screen control is not connected"
-                    val startControl = awaitTarget(inst, { exact(it, start) }, actionable = true, scroll = true)
+                    val startControl = if (compact) awaitPinnedCompactStart(inst, start, enabled = true)
+                        else awaitTarget(inst, { exact(it, start) }, actionable = true, scroll = true)
                     checkTouchTarget(activity, startControl)
                     inst.uiAutomation.executeAndWaitForEvent(
                         { click(inst, startControl, sync = false) },
@@ -1825,7 +2005,10 @@ class AgentWorkspaceUiTest {
                         // do not mistake an inaccessible/foreign keyboard window for hidden navigation.
                         val window = snapshot(inst)
                         val field = window?.let { select(it, { n -> n.isEditable && n.text?.toString() == draft }, false) }
-                        val control = window?.let { select(it, { n -> n.contentDescription?.toString() == send }, true) }
+                        val control = window?.let {
+                            if (compact) compactStartNode(it, start, true, minimumTouchPx(inst))
+                            else select(it, { n -> n.contentDescription?.toString() == send }, true)
+                        }
                         val navVisible = window?.nodes?.any {
                             it.isVisibleToUser && !bounds(it).isEmpty && it.viewIdResourceName == "silentexec_nav_agent"
                         }
@@ -1834,7 +2017,7 @@ class AgentWorkspaceUiTest {
                             val target = bounds(control)
                             val min = 48 * activity.resources.displayMetrics.density
                             if (!fieldBounds.isEmpty && fieldBounds.bottom <= top + 2 &&
-                                !target.isEmpty && target.bottom <= top + 2 &&
+                                !target.isEmpty && target.bottom <= top + (if (compact) 0 else 2) &&
                                 target.width() + 2 >= min && target.height() + 2 >= min) {
                                 imeVerified = true
                                 break
@@ -1842,7 +2025,7 @@ class AgentWorkspaceUiTest {
                         }
                         SystemClock.sleep(100)
                     }
-                    assertTrue("Agent composer Send must remain fully above the visible keyboard", imeVerified)
+                    assertTrue("Agent composer action must remain fully above the visible keyboard", imeVerified)
                     expectedCompactIme?.let { expected ->
                         inst.runOnMainSync {
                             val actual = activity.resources.configuration.screenHeightDp in 1..400
@@ -1941,6 +2124,1749 @@ class AgentWorkspaceUiTest {
         }
     }
 
+
+    @Test
+    fun compactLargeTextRunningChatGeometryAndStopDiagnostic() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        check(ctx.packageName == "com.silentexec.android.debug")
+        val settings = AppSettings(ctx)
+        val ui = inst.uiAutomation
+        val oldFlags = ui.serviceInfo.flags
+        val oldSource = settings.inferenceSource
+        val oldModel = settings.activeModelFile
+        val oldMode = settings.executionMode
+        val oldOnboarding = settings.onboardingReadinessShown
+        val draft = "Read the local fixture screen label"
+        val chatText = "Synthetic chat history en"
+        val fixtureGoal = "Isolated stop fixture en"
+        val stopLabel = "Stop agent task"
+        fun report(kind: String, value: String) {
+            assertOffline(inst)
+            inst.sendStatus(2, Bundle().apply { putString(kind, value) })
+        }
+        try {
+            ui.serviceInfo = ui.serviceInfo.apply {
+                flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
+            settings.inferenceSource = InferenceSource.OFFLINE
+            settings.executionMode = com.silentexec.android.core.ExecutionMode.INTERACTIVE
+            settings.activeModelFile = "workspace-running-chat-missing-${java.util.UUID.randomUUID()}.gguf"
+            settings.onboardingReadinessShown = true
+            assertOffline(inst)
+            withFixtureLocale(inst, "en") {
+                val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+                fixtureActivity = activity
+                try {
+                    awaitUiFixtureOwner(inst, activity)
+                    lateinit var vm: SilentExecSessionViewModel
+                    inst.runOnMainSync {
+                        vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                        fixtureVm = vm
+                    }
+                    waitState(inst, "History hydration required") { vm.chatState.historyLoaded }
+                    val message = ChatMessage(role = ChatRole.USER, content = chatText)
+                    var sessionId = ""
+                    inst.runOnMainSync {
+                        check(!vm.uiState.isArabic && activity.resources.configuration.locales[0].language == "en")
+                        check(activity.resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_LTR)
+                        check(kotlin.math.abs(activity.resources.configuration.fontScale - 1.3f) < 0.015f)
+                        check(activity.resources.configuration.screenHeightDp in 1..400)
+                        check(!vm.uiState.showEngineSwitcherSheet && vm.chatState.messages.isEmpty() &&
+                            vm.chatState.pendingAttachments.isEmpty())
+                        vm.uiState.showPermissionsHub = false
+                        vm.uiState.themeMode = ThemeMode.LIGHT
+                        vm.chatState.chooseComposerMode(true)
+                        vm.uiState.activeTab = AgentTab.AGENT
+                        vm.chatState.messages.add(message)
+                        vm.chatState.acceptComposerText(draft)
+                        sessionId = vm.chatState.activeSessionId
+                    }
+                    assertIdle(inst, vm, draft)
+                    check(sessionId.isNotBlank())
+                    val engine = com.silentexec.android.exec.AgentOrchestrator(
+                        settings = AppSettings().apply { executionMode = com.silentexec.android.core.ExecutionMode.DRY_RUN },
+                        observer = com.silentexec.android.exec.ScreenObserver {
+                            com.silentexec.android.exec.ScreenObservation("isolated.fixture", emptyList())
+                        },
+                        customDecider = { error("Diagnostic must never infer") },
+                        verifiedPerformer = { _, _ -> error("Diagnostic must never dispatch") }
+                    )
+                    inst.runOnMainSync {
+                        vm.uiState.traceItems.add(com.silentexec.android.ui.TraceItem.UserGoal(text = fixtureGoal))
+                        vm.activeEngine = engine
+                        vm.uiState.runningSessionId = sessionId
+                        vm.uiState.isRunning = true
+                    }
+                    awaitTarget(inst, { exact(it, fixtureGoal) }, actionable = false, scroll = true)
+                    tapTab(inst, "chat")
+                    waitState(inst, "Running Chat destination not retained") {
+                        vm.uiState.activeTab == AgentTab.CHAT && vm.activeEngine === engine && vm.uiState.isRunning &&
+                            vm.chatState.requiresComposerModeReview && vm.chatState.composerText == draft
+                    }
+                    var renderedModelLabel = ""
+                    inst.runOnMainSync { renderedModelLabel = vm.uiState.activeProviderLabel.ifBlank { "Choose model" } }
+                    data class ChatGeometry(
+                        val window: Int, val root: AgentCapturedBounds,
+                        val regions: List<String>, val gap: Int,
+                        val messageVisible: Boolean, val missionVisible: Boolean,
+                        val stop: Rect?, val stopEligible: Boolean, val keyboardHidden: Boolean,
+                        val toolbarFull: Boolean, val inlineStop: Boolean, val reviewFull: Boolean,
+                        val headerBottom: Int?, val reviewTop: Int?, val messageBounds: AgentCapturedBounds?
+                    )
+                    fun stateMatches(running: Boolean): Boolean {
+                        var matches = false
+                        inst.runOnMainSync {
+                            matches = vm.uiState.activeTab == AgentTab.CHAT && vm.chatState.activeSessionId == sessionId &&
+                                vm.chatState.requiresComposerModeReview && vm.chatState.composerText == draft &&
+                                vm.chatState.messages.size == 1 && vm.chatState.messages.singleOrNull()?.id == message.id &&
+                                vm.chatState.messages.singleOrNull()?.content == chatText &&
+                                vm.chatState.messages.singleOrNull()?.role == ChatRole.USER &&
+                                vm.chatState.pendingAttachments.isEmpty() && vm.activeAgentJob == null &&
+                                !vm.chatState.isStreaming && !vm.chatState.isModelLoading && !vm.agentModelWork.hasOutstandingWork() &&
+                                !vm.uiState.showPermissionsHub && !vm.uiState.showEngineSwitcherSheet &&
+                                (if (running) vm.activeEngine === engine && vm.uiState.isRunning && vm.uiState.runningSessionId == sessionId
+                                else vm.activeEngine == null && !vm.uiState.isRunning && vm.uiState.runningSessionId == null)
+                        }
+                        return matches && TaskStateStore.load(ctx) == null
+                    }
+                    fun stateRow(phase: String) {
+                        var scalar = ""
+                        inst.runOnMainSync {
+                            scalar = "session=${if (vm.chatState.activeSessionId == sessionId) 1 else 0}," +
+                                "message=${if (vm.chatState.messages.size == 1 && vm.chatState.messages.singleOrNull()?.id == message.id &&
+                                    vm.chatState.messages.singleOrNull()?.content == chatText && vm.chatState.messages.singleOrNull()?.role == ChatRole.USER) 1 else 0}," +
+                                "draft=${if (vm.chatState.composerText == draft && vm.chatState.requiresComposerModeReview) 1 else 0}," +
+                                "chatTab=${if (vm.uiState.activeTab == AgentTab.CHAT) 1 else 0}," +
+                                "running=${if (vm.uiState.isRunning) 1 else 0}," +
+                                "exactEngine=${if (vm.activeEngine === engine) 1 else 0},retired=${if (vm.activeEngine == null &&
+                                    vm.activeAgentJob == null && vm.uiState.runningSessionId == null) 1 else 0}"
+                        }
+                        report("agent_running_chat_state", "$phase,$scalar,checkpointNull=${if (TaskStateStore.load(ctx) == null) 1 else 0}")
+                    }
+                    fun safeWindow(id: Int): Boolean {
+                        val windows = ui.windows
+                        if (windows.isEmpty() || windows.size > 16 || windows.map { it.id }.distinct().size != windows.size) return false
+                        val active = windows.singleOrNull { it.isActive && it.isFocused &&
+                            it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+                            it.id == id && it.root?.packageName?.toString() == ctx.packageName } ?: return false
+                        return windows.all {
+                            if (it.id == active.id) true else {
+                                val pkg = it.root?.packageName?.toString()
+                                !it.isActive && !it.isFocused &&
+                                    it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM &&
+                                    pkg in setOf("android", "com.android.systemui")
+                            }
+                        }
+                    }
+                    fun observe(): ChatGeometry? {
+                        assertOffline(inst)
+                        val hidden = keyboardTop(inst, activity) == null
+                        val window = snapshot(inst) ?: return null
+                        val root = window.area.agentCapturedBounds()
+                        val visible = window.captured.filter { it.visible && root.contains(it.area) }
+                        fun exactCaptured(n: AgentCapturedNode, label: String) = n.text == label || n.description == label
+                        fun region(name: String, entries: List<AgentCapturedNode>): String {
+                            val rects = entries.map { it.area }.distinct()
+                            val box = if (rects.isEmpty()) "NONE" else
+                                "${rects.minOf { it.left }}:${rects.minOf { it.top }}:${rects.maxOf { it.right }}:${rects.maxOf { it.bottom }}"
+                            return "$name=${rects.size}:$box"
+                        }
+                        val toolbar = visible.filter { exactCaptured(it, "Chat History") || exactCaptured(it, "New Chat") ||
+                            exactCaptured(it, "More chat options") }
+                        val context = visible.filter { exactCaptured(it, "Context") || it.text?.startsWith("Active:") == true }
+                        val review = visible.filter { exactCaptured(it, "Choose a destination for this draft before sending. Its text is unchanged.") ||
+                            exactCaptured(it, "Choose Chat for restored draft") || exactCaptured(it, "Choose Agent for restored draft") }
+                        val nav = visible.filter { it.viewId in setOf("silentexec_nav_chat", "silentexec_nav_agent",
+                            "silentexec_nav_models", "silentexec_nav_settings") }
+                        val editable = window.nodes.withIndex().filter { (_, node) -> node.isEditable && node.text?.toString() == draft }
+                            .map { window.captured[it.index] }.filter { it in visible }
+                        val msg = visible.filter { exactCaptured(it, chatText) }
+                        val mission = visible.filter { exactCaptured(it, fixtureGoal) }
+                        val stopNodes = visible.filter { exactCaptured(it, stopLabel) }
+                        // No generic scroll action. These are merely passive candidate bounds,
+                        // not an identified Chat LazyColumn when no exact message is visible.
+                        val scrollCandidates = window.nodes.withIndex().filter { (_, node) -> node.isScrollable }
+                            .map { window.captured[it.index] }.filter { it in visible }
+                        val stopNode = select(window, { exact(it, stopLabel) }, true)
+                        val stop = stopNode?.let { bounds(it) }
+                        val minimumTouch = minimumTouchPx(inst)
+                        fun fullTargets(labels: List<String>): List<Rect>? {
+                            val targets = labels.map { label ->
+                                val node = select(window, { exact(it, label) }, true) ?: return null
+                                val rect = bounds(node)
+                                if (!window.area.contains(rect) || rect.width() < minimumTouch ||
+                                    rect.height() < minimumTouch) return null
+                                rect
+                            }
+                            if (targets.indices.any { i ->
+                                    (0 until i).any { j -> Rect.intersects(targets[i], targets[j]) }
+                                }) return null
+                            return targets
+                        }
+                        // Preserve the existing four toolbar targets and the two explicit
+                        // review choices; do not interact with any during the inert run.
+                        val toolbarTargets = fullTargets(listOf("Chat History", renderedModelLabel, "More chat options", "New Chat"))
+                        val reviewTargets = fullTargets(listOf("Choose Chat for restored draft", "Choose Agent for restored draft"))
+                        val eligible = stop != null && stop.width() >= minimumTouch && stop.height() >= minimumTouch &&
+                            stopNodes.map { it.area }.distinct().size == 1
+                        val inlineStop = eligible && stop != null && toolbarTargets != null &&
+                            toolbarTargets.all { target ->
+                                !Rect.intersects(stop, target) && stop.centerY() in target.top until target.bottom
+                            }
+                        val bottomOfHeader = toolbarTargets?.maxOfOrNull { it.bottom }?.let { toolbarBottom ->
+                            maxOf(toolbarBottom, context.maxOfOrNull { it.area.bottom } ?: toolbarBottom)
+                        }
+                        val topOfReview = review.minOfOrNull { it.area.top }
+                        val gap = if (bottomOfHeader != null && topOfReview != null) topOfReview - bottomOfHeader else Int.MIN_VALUE
+                        // A clipped fragment is not evidence of readable history.
+                        // Require the single exact synthetic label inside the
+                        // available header-to-review message viewport, and later
+                        // compare its dimensions to the stopped state.
+                        val readableMessage = msg.map { it.area }.distinct().singleOrNull()?.takeIf { area ->
+                            !area.empty && context.isNotEmpty() &&
+                                review.any { exactCaptured(it, "Choose a destination for this draft before sending. Its text is unchanged.") } &&
+                                bottomOfHeader != null && topOfReview != null &&
+                                area.top >= bottomOfHeader && area.bottom <= topOfReview
+                        }
+                        return ChatGeometry(window.id, root,
+                            listOf(region("toolbar", toolbar), region("context", context), region("review", review),
+                                region("composer", editable), region("nav", nav), region("stopLabel", stopNodes),
+                                region("message", msg), region("mission", mission), region("scrollCandidates", scrollCandidates)),
+                            gap, readableMessage != null, mission.isNotEmpty(), stop, eligible, hidden,
+                            toolbarTargets != null, inlineStop, reviewTargets != null,
+                            bottomOfHeader, topOfReview, readableMessage)
+                    }
+                    fun sameMessageSize(a: ChatGeometry, b: ChatGeometry): Boolean {
+                        val first = a.messageBounds ?: return false
+                        val second = b.messageBounds ?: return false
+                        return !first.empty && !second.empty &&
+                            first.right - first.left == second.right - second.left &&
+                            first.bottom - first.top == second.bottom - second.top
+                    }
+                    fun row(phase: String, sample: ChatGeometry) {
+                        val stop = sample.stop?.let { "${it.left}:${it.top}:${it.right}:${it.bottom}" } ?: "NONE"
+                        val message = sample.messageBounds?.let { "${it.left}:${it.top}:${it.right}:${it.bottom}" } ?: "NONE"
+                        report("agent_running_chat_geometry",
+                            "$phase,window=${sample.window},root=${sample.root.left}:${sample.root.top}:${sample.root.right}:${sample.root.bottom}," +
+                                "gap=${sample.gap},message=${if (sample.messageVisible) 1 else 0},mission=${if (sample.missionVisible) 1 else 0}," +
+                                "stopFull=${if (sample.stopEligible) 1 else 0},imeHidden=${if (sample.keyboardHidden) 1 else 0},stop=$stop," +
+                                "toolbarFull=${if (sample.toolbarFull) 1 else 0},inlineStop=${if (sample.inlineStop) 1 else 0},reviewFull=${if (sample.reviewFull) 1 else 0}," +
+                                "gapTop=${sample.headerBottom ?: -1},gapBottom=${sample.reviewTop ?: -1},messageRect=$message," +
+                                sample.regions.joinToString(","))
+                    }
+                    fun stable(phase: String, running: Boolean, emit: Boolean = true): ChatGeometry? {
+                        val until = SystemClock.uptimeMillis() + 5_000
+                        var previous: ChatGeometry? = null
+                        for (index in 0 until 12) {
+                            if (SystemClock.uptimeMillis() >= until) break
+                            if (!stateMatches(running)) return null
+                            val current = observe()
+                            if (current != null) {
+                                if (emit) row(phase, current)
+                                if (current == previous && current.keyboardHidden) return current
+                            }
+                            previous = current
+                            SystemClock.sleep(120)
+                        }
+                        return null
+                    }
+                    // Exercise the real app-owned History drawer without mutating
+                    // the draft or synthetic task. The old global Stop must be
+                    // available while the drawer obscures the conversation.
+                    fun ownedRunningWindow(root: AgentCapturedBounds, id: Int): ActiveWindow? {
+                        assertOffline(inst)
+                        if (!stateMatches(true) || keyboardTop(inst, activity) != null || !safeWindow(id)) return null
+                        val fresh = snapshot(inst) ?: return null
+                        return fresh.takeIf { it.id == id && it.area.agentCapturedBounds() == root }
+                    }
+                    fun fullStop(window: ActiveWindow): Rect? {
+                        val node = select(window, { exact(it, stopLabel) }, true) ?: return null
+                        val rect = bounds(node)
+                        return rect.takeIf { window.area.contains(it) && it.width() >= minimumTouchPx(inst) &&
+                            it.height() >= minimumTouchPx(inst) }
+                    }
+                    fun openDrawerGlobalStop(initial: ChatGeometry): Rect? {
+                        val w = ownedRunningWindow(initial.root, initial.window) ?: return null
+                        val history = select(w, { exact(it, "Chat History") }, true) ?: return null
+                        val hr = bounds(history)
+                        if (hr.width() < minimumTouchPx(inst) || hr.height() < minimumTouchPx(inst) ||
+                            fullStop(w) != initial.stop || !safeWindow(w.id) || !stateMatches(true) ||
+                            keyboardTop(inst, activity) != null) return null
+                        val active = ui.rootInActiveWindow ?: return null
+                        if (active.windowId != w.id || active.packageName?.toString() != ctx.packageName ||
+                            bounds(active) != w.area || bounds(history) != hr) return null
+                        tap(inst, history, sync = false)
+                        val until = SystemClock.uptimeMillis() + 5_000
+                        var previous: Rect? = null
+                        while (SystemClock.uptimeMillis() < until) {
+                            val open = ownedRunningWindow(initial.root, initial.window)
+                            val entry = open?.let { select(it, { n -> exact(n, "+ New Chat") }, true) }
+                            val scrim = open?.let { select(it, { n -> exact(n, "Close navigation menu") }, true) }
+                                ?.takeIf { exact(it, "Close navigation menu") }
+                            val stop = open?.let { fullStop(it) }
+                            val scrimBounds = scrim?.let { bounds(it) }
+                            val globalOutside = open != null && entry != null && scrimBounds != null && stop != null &&
+                                stop != initial.stop && open.area.contains(scrimBounds) &&
+                                scrimBounds.width() >= minimumTouchPx(inst) && scrimBounds.height() >= minimumTouchPx(inst) &&
+                                stop.bottom <= scrimBounds.top && bounds(entry).top >= stop.bottom
+                            if (globalOutside && stop == previous) return stop
+                            previous = if (globalOutside) stop else null
+                            SystemClock.sleep(100)
+                        }
+                        return null
+                    }
+                    fun closeDrawer(initial: ChatGeometry, globalStop: Rect): Boolean {
+                        val w = ownedRunningWindow(initial.root, initial.window) ?: return false
+                        val scrim = select(w, { exact(it, "Close navigation menu") }, true) ?: return false
+                        val scrimBounds = bounds(scrim)
+                        if (!exact(scrim, "Close navigation menu") || scrim.windowId != w.id ||
+                            scrim.packageName?.toString() != ctx.packageName || !scrim.isClickable || !scrim.isEnabled ||
+                            !scrim.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } ||
+                            !w.area.contains(scrimBounds) || scrimBounds.width() < minimumTouchPx(inst) ||
+                            scrimBounds.height() < minimumTouchPx(inst) || globalStop.bottom > scrimBounds.top ||
+                            fullStop(w) != globalStop ||
+                            !safeWindow(w.id) || !stateMatches(true) || keyboardTop(inst, activity) != null) return false
+                        // The semantic action is bound to the unique owned scrim,
+                        // not an arbitrary coordinate that may hit a history row.
+                        val active = ui.rootInActiveWindow ?: return false
+                        if (active.windowId != w.id || active.packageName?.toString() != ctx.packageName ||
+                            bounds(active) != w.area || bounds(scrim) != scrimBounds ||
+                            !exact(scrim, "Close navigation menu") || scrim.windowId != w.id ||
+                            scrim.packageName?.toString() != ctx.packageName ||
+                            !scrim.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false
+                        val until = SystemClock.uptimeMillis() + 5_000
+                        var drawerGone = false
+                        while (SystemClock.uptimeMillis() < until) {
+                            val closed = ownedRunningWindow(initial.root, initial.window)
+                            if (closed != null && closed.nodes.none { n -> fullyVisible(closed, n) &&
+                                    (exact(n, "+ New Chat") || exact(n, "Close navigation menu")) }) {
+                                drawerGone = true
+                                break
+                            }
+                            SystemClock.sleep(100)
+                        }
+                        return drawerGone && stable("PRE", true, emit = false)?.let { it.inlineStop && it.toolbarFull &&
+                            it.reviewFull && it.messageVisible && it.stop == initial.stop && sameMessageSize(initial, it) } == true
+                    }
+                    stateRow("PRE")
+                    if (!stateMatches(true)) {
+                        report("agent_running_chat_result", "PRE_STATE_NOT_PROVEN")
+                        return@withFixtureLocale
+                    }
+                    val initial = stable("PRE", true)
+                    if (initial == null || !initial.messageVisible || initial.missionVisible || !initial.stopEligible ||
+                        !initial.toolbarFull || !initial.inlineStop || !initial.reviewFull) {
+                        report("agent_running_chat_result", "PRE_WINDOW_OR_STOP_NOT_PROVEN")
+                        return@withFixtureLocale
+                    }
+                    report("agent_drawer_stop_state", "CLOSED_INLINE")
+                    val globalStop = openDrawerGlobalStop(initial)
+                    if (globalStop == null) {
+                        report("agent_running_chat_result", "PRE_DRAWER_GLOBAL_STOP_NOT_PROVEN")
+                        return@withFixtureLocale
+                    }
+                    report("agent_drawer_stop_state", "OPEN_GLOBAL")
+                    if (!closeDrawer(initial, globalStop)) {
+                        report("agent_running_chat_result", "PRE_DRAWER_RECLOSED_NOT_PROVEN")
+                        return@withFixtureLocale
+                    }
+                    report("agent_drawer_stop_state", "RECLOSED_INLINE")
+                    val before = stable("PRE", true)
+                    if (before == null || !before.messageVisible || before.missionVisible || !before.stopEligible ||
+                        !before.toolbarFull || !before.inlineStop || !before.reviewFull || !sameMessageSize(initial, before)) {
+                        report("agent_running_chat_result", "PRE_WINDOW_OR_STOP_NOT_PROVEN")
+                        return@withFixtureLocale
+                    }
+                    assertOffline(inst)
+                    if (!stateMatches(true)) {
+                        report("agent_running_chat_result", "PRE_STATE_NOT_PROVEN")
+                        return@withFixtureLocale
+                    }
+                    val fresh = observe()
+                    if (fresh == null || fresh != before || fresh.stop == null || !fresh.stopEligible || !fresh.keyboardHidden ||
+                        !safeWindow(fresh.window)) {
+                        report("agent_running_chat_result", "PRE_WINDOW_CHANGED")
+                        return@withFixtureLocale
+                    }
+                    // Reacquire exact owned Stop immediately before its single use.
+                    val current = snapshot(inst)
+                    val stopNode = current?.let { select(it, { n -> exact(n, stopLabel) }, true) }
+                    if (current == null || current.id != fresh.window || current.area.agentCapturedBounds() != fresh.root ||
+                        stopNode == null || bounds(stopNode) != fresh.stop ||
+                        bounds(stopNode).width() < minimumTouchPx(inst) || bounds(stopNode).height() < minimumTouchPx(inst)) {
+                        report("agent_running_chat_result", "PRE_WINDOW_CHANGED")
+                        return@withFixtureLocale
+                    }
+                    // Recheck the exact inert run and window after selecting Stop;
+                    // no telemetry or unrelated input between these guards and tap.
+                    assertOffline(inst)
+                    if (!stateMatches(true) || keyboardTop(inst, activity) != null || !safeWindow(current.id)) {
+                        report("agent_running_chat_result", "PRE_WINDOW_CHANGED")
+                        return@withFixtureLocale
+                    }
+                    val activeRoot = ui.rootInActiveWindow
+                    if (activeRoot == null || activeRoot.windowId != current.id ||
+                        activeRoot.packageName?.toString() != ctx.packageName ||
+                        bounds(activeRoot) != current.area || bounds(stopNode) != fresh.stop) {
+                        report("agent_running_chat_result", "PRE_WINDOW_CHANGED")
+                        return@withFixtureLocale
+                    }
+                    tap(inst, stopNode, sync = false)
+                    val until = SystemClock.uptimeMillis() + 12_000
+                    while (!stateMatches(false) && SystemClock.uptimeMillis() < until) SystemClock.sleep(100)
+                    stateRow("POST")
+                    if (!stateMatches(false)) {
+                        report("agent_running_chat_result", "STOP_STATE_NOT_PROVEN")
+                        return@withFixtureLocale
+                    }
+                    val after = stable("POST", false)
+                    if (after == null || after.window != before.window || after.missionVisible || after.stop != null || !after.messageVisible ||
+                        after.root != before.root || !sameMessageSize(before, after) ||
+                        !after.toolbarFull || after.inlineStop || !after.reviewFull ||
+                        !stateMatches(false) || keyboardTop(inst, activity) != null || !safeWindow(after.window)) {
+                        report("agent_running_chat_result", "STOP_RETIRED_CHAT_VISIBILITY_NOT_PROVEN")
+                        return@withFixtureLocale
+                    }
+                    report("agent_running_chat_result", if (before.messageVisible) "RUNNING_AND_STOPPED_CHAT_VISIBLE"
+                        else "RUNNING_CHAT_HIDDEN_STOP_RESTORED")
+                } finally {
+                    inst.runOnMainSync { activity.finish() }
+                    inst.waitForIdleSync()
+                    fixtureActivity = null
+                    fixtureVm = null
+                    assertOffline(inst)
+                }
+            }
+        } finally {
+            ui.serviceInfo = ui.serviceInfo.apply { flags = oldFlags }
+            settings.inferenceSource = oldSource
+            settings.activeModelFile = oldModel
+            settings.executionMode = oldMode
+            settings.onboardingReadinessShown = oldOnboarding
+        }
+    }
+
+    @Test
+    fun runningChatStopPlacementFallbacks() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        check(ctx.packageName == "com.silentexec.android.debug")
+        val args = InstrumentationRegistry.getArguments()
+        val language = args.getString("stop_language") ?: error("Missing locale")
+        val profile = args.getString("stop_profile") ?: error("Missing profile")
+        val scenario = args.getString("stop_scenario") ?: error("Missing scenario")
+        check(language in setOf("en", "ar") && profile in setOf("wide", "minimum", "narrow"))
+        check(if (profile == "wide") scenario in setOf("partial", "ime", "tabs") else scenario == "geometry")
+        val ar = language == "ar"
+        val expectedFont = if (profile == "minimum") 2.0f else 1.3f
+        val settings = AppSettings(ctx)
+        val ui = inst.uiAutomation
+        val oldFlags = ui.serviceInfo.flags
+        val oldSource = settings.inferenceSource
+        val oldModel = settings.activeModelFile
+        val oldMode = settings.executionMode
+        val oldOnboarding = settings.onboardingReadinessShown
+        val draft = if (ar) "اقرأ تسمية الشاشة" else "Read screen label"
+        val chatText = if (ar) "سجل تجريبي" else "History fixture"
+        val fixtureGoal = if (ar) "مهمة تجريبية" else "Isolated fixture goal"
+        val stopLabel = if (ar) "إيقاف مهمة الوكيل" else "Stop agent task"
+        fun marker(value: String) {
+            assertOffline(inst)
+            inst.sendStatus(2, Bundle().apply { putString("agent_stop_fallback", "$language,$profile,$scenario,$value") })
+        }
+        fun scalar(value: String) {
+            assertOffline(inst)
+            inst.sendStatus(2, Bundle().apply { putString("agent_stop_fallback_geometry", "$language,$profile,$scenario,$value") })
+        }
+        try {
+            ui.serviceInfo = ui.serviceInfo.apply {
+                flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                    android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
+            settings.inferenceSource = InferenceSource.OFFLINE
+            settings.executionMode = com.silentexec.android.core.ExecutionMode.INTERACTIVE
+            settings.activeModelFile = "workspace-stop-fallback-missing-${java.util.UUID.randomUUID()}.gguf"
+            settings.onboardingReadinessShown = true
+            assertOffline(inst)
+            withFixtureLocale(inst, language) {
+                val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+                fixtureActivity = activity
+                try {
+                    awaitUiFixtureOwner(inst, activity)
+                    lateinit var vm: SilentExecSessionViewModel
+                    inst.runOnMainSync {
+                        vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                        fixtureVm = vm
+                    }
+                    waitState(inst, "History hydration required") { vm.chatState.historyLoaded }
+                    val message = ChatMessage(role = ChatRole.USER, content = chatText)
+                    var sessionId = ""
+                    inst.runOnMainSync {
+                        val config = activity.resources.configuration
+                        check(vm.uiState.isArabic == ar && config.locales[0].language == language)
+                        check(config.layoutDirection == if (ar) android.view.View.LAYOUT_DIRECTION_RTL else android.view.View.LAYOUT_DIRECTION_LTR)
+                        check(kotlin.math.abs(config.fontScale - expectedFont) < 0.015f)
+                        check(config.screenHeightDp in 1..400)
+                        check(when (profile) {
+                            "wide" -> config.screenWidthDp >= 440
+                            "minimum" -> config.screenWidthDp in 360..362
+                            else -> config.screenWidthDp in 1..359
+                        }) { "Requested width band not exercised" }
+                        check(!vm.uiState.showEngineSwitcherSheet && vm.chatState.messages.isEmpty() &&
+                            vm.chatState.pendingAttachments.isEmpty())
+                        vm.uiState.showPermissionsHub = false
+                        vm.uiState.themeMode = ThemeMode.LIGHT
+                        vm.chatState.chooseComposerMode(true)
+                        vm.uiState.activeTab = AgentTab.AGENT
+                        vm.chatState.messages.add(message)
+                        vm.chatState.acceptComposerText(draft)
+                        sessionId = vm.chatState.activeSessionId
+                    }
+                    assertIdle(inst, vm, draft)
+                    val engine = com.silentexec.android.exec.AgentOrchestrator(
+                        settings = AppSettings().apply { executionMode = com.silentexec.android.core.ExecutionMode.DRY_RUN },
+                        observer = com.silentexec.android.exec.ScreenObserver {
+                            com.silentexec.android.exec.ScreenObservation("isolated.fixture", emptyList())
+                        },
+                        customDecider = { error("Fallback fixture must never infer") },
+                        verifiedPerformer = { _, _ -> error("Fallback fixture must never dispatch") }
+                    )
+                    inst.runOnMainSync {
+                        vm.uiState.traceItems.add(com.silentexec.android.ui.TraceItem.UserGoal(text = fixtureGoal))
+                        vm.activeEngine = engine
+                        vm.uiState.runningSessionId = sessionId
+                        vm.uiState.isRunning = true
+                    }
+                    fun matches(tab: AgentTab, review: Boolean, running: Boolean = true): Boolean {
+                        var ok = false
+                        inst.runOnMainSync {
+                            ok = vm.uiState.activeTab == tab && vm.chatState.activeSessionId == sessionId &&
+                                vm.chatState.requiresComposerModeReview == review && vm.chatState.composerText == draft &&
+                                vm.chatState.messages.size == 1 && vm.chatState.messages.singleOrNull()?.id == message.id &&
+                                vm.chatState.messages.singleOrNull()?.content == chatText &&
+                                vm.chatState.messages.singleOrNull()?.role == ChatRole.USER &&
+                                vm.chatState.pendingAttachments.isEmpty() && vm.activeAgentJob == null &&
+                                !vm.chatState.isStreaming && !vm.chatState.isModelLoading && !vm.agentModelWork.hasOutstandingWork() &&
+                                !vm.uiState.showPermissionsHub && !vm.uiState.showEngineSwitcherSheet &&
+                                !vm.chatState.showParametersSheet && vm.uiState.activeTakeOverPrompt == null &&
+                                (if (running) vm.activeEngine === engine && vm.uiState.isRunning && vm.uiState.runningSessionId == sessionId
+                                else vm.activeEngine == null && !vm.uiState.isRunning && vm.uiState.runningSessionId == null)
+                        }
+                        return ok && TaskStateStore.load(ctx) == null
+                    }
+                    val rootDeadline = SystemClock.uptimeMillis() + 5_000
+                    var initialWindow: ActiveWindow? = null
+                    while (initialWindow == null && SystemClock.uptimeMillis() < rootDeadline) {
+                        assertOffline(inst)
+                        initialWindow = snapshot(inst)
+                        if (initialWindow == null) SystemClock.sleep(100)
+                    }
+                    val rootId = checkNotNull(initialWindow) { "Missing initial owned window" }.id
+                    val minTouch = minimumTouchPx(inst)
+                    val configuredImePackage = android.provider.Settings.Secure.getString(
+                        ctx.contentResolver, android.provider.Settings.Secure.DEFAULT_INPUT_METHOD
+                    )?.let { android.content.ComponentName.unflattenFromString(it)?.packageName }
+                    fun safeWindow(expectIme: Boolean): Boolean {
+                        val windows = ui.windows
+                        if (windows.isEmpty() || windows.size > 16 || windows.map { it.id }.distinct().size != windows.size) return false
+                        val active = windows.singleOrNull { it.isActive &&
+                            it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+                            it.id == rootId && it.root?.packageName?.toString() == ctx.packageName } ?: return false
+                        if (!active.isFocused) return false
+                        var imeCount = 0
+                        for (w in windows) {
+                            if (w.id == active.id) continue
+                            val pkg = w.root?.packageName?.toString()
+                            when {
+                                expectIme && w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
+                                    !configuredImePackage.isNullOrBlank() && pkg == configuredImePackage && !w.isActive -> imeCount++
+                                !w.isActive && !w.isFocused && w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM &&
+                                    pkg in setOf("android", "com.android.systemui") -> Unit
+                                else -> return false
+                            }
+                        }
+                        return imeCount == if (expectIme) 1 else 0
+                    }
+                    fun owned(tab: AgentTab, review: Boolean, ime: Boolean = false, running: Boolean = true): ActiveWindow? {
+                        assertOffline(inst)
+                        if (!matches(tab, review, running) || (keyboardTop(inst, activity) != null) != ime || !safeWindow(ime)) return null
+                        return snapshot(inst)?.takeIf { it.id == rootId && it.packageName == ctx.packageName }
+                    }
+                    fun fullRect(window: ActiveWindow, label: String): Rect? {
+                        val node = select(window, { exact(it, label) }, true) ?: return null
+                        val rect = bounds(node)
+                        return rect.takeIf { window.area.contains(it) && it.width() >= minTouch && it.height() >= minTouch }
+                    }
+                    fun stopRect(window: ActiveWindow): Rect? {
+                        val labels = window.captured.filter { it.visible && window.area.agentCapturedBounds().contains(it.area) &&
+                            (it.text == stopLabel || it.description == stopLabel) }.map { it.area }.distinct()
+                        if (labels.size != 1) return null
+                        return fullRect(window, stopLabel)
+                    }
+                    fun awaitStop(tab: AgentTab, review: Boolean, ime: Boolean = false,
+                                   accept: (ActiveWindow, Rect) -> Boolean = { _, _ -> true }): Rect {
+                        val deadline = SystemClock.uptimeMillis() + 8_000
+                        var previous: Rect? = null
+                        while (SystemClock.uptimeMillis() < deadline) {
+                            val w = owned(tab, review, ime)
+                            val rect = w?.let { stopRect(it) }
+                            if (w != null && rect != null && accept(w, rect)) {
+                                if (rect == previous) return rect
+                                previous = rect
+                            } else previous = null
+                            SystemClock.sleep(120)
+                        }
+                        error("Canonical Stop placement not proven: tab=$tab ime=$ime")
+                    }
+                    fun tapOwned(tab: AgentTab, review: Boolean, match: (AccessibilityNodeInfo) -> Boolean,
+                                 actionable: Boolean = true, required: Rect? = null) {
+                        val w = checkNotNull(owned(tab, review)) { "Unsafe window before fixture tap" }
+                        val node = checkNotNull(select(w, match, actionable)) { "Exact fixture target not available" }
+                        val rect = bounds(node)
+                        check(w.area.contains(rect) && !rect.isEmpty && (!actionable ||
+                            (rect.width() >= minTouch && rect.height() >= minTouch)))
+                        check(required == null || rect == required)
+                        check(matches(tab, review) && keyboardTop(inst, activity) == null && safeWindow(false))
+                        val active = checkNotNull(ui.rootInActiveWindow)
+                        check(active.windowId == rootId && active.packageName?.toString() == ctx.packageName &&
+                            bounds(active) == w.area && bounds(node) == rect && node.windowId == rootId &&
+                            node.packageName?.toString() == ctx.packageName && node.isVisibleToUser &&
+                            (!actionable || (node.isClickable && node.isEnabled &&
+                                node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })))
+                        tap(inst, node, sync = false)
+                    }
+                    fun awaitState(tab: AgentTab, review: Boolean, running: Boolean = true) {
+                        val deadline = SystemClock.uptimeMillis() + 12_000
+                        while (SystemClock.uptimeMillis() < deadline) {
+                            if (matches(tab, review, running)) return
+                            SystemClock.sleep(100)
+                        }
+                        error("Exact fixture state not retained: tab=$tab running=$running")
+                    }
+                    fun nav(from: AgentTab, to: AgentTab, review: Boolean) {
+                        val key = when (to) {
+                            AgentTab.CHAT -> "chat"
+                            AgentTab.AGENT -> "agent"
+                            AgentTab.MODELS -> "models"
+                            AgentTab.SETTINGS -> "settings"
+                            else -> error("Unsupported fixture destination")
+                        }
+                        tapOwned(from, review, { it.viewIdResourceName == "silentexec_nav_$key" })
+                        awaitState(to, true)
+                    }
+                    val globalStop = awaitStop(AgentTab.AGENT, false)
+                    marker("AGENT_GLOBAL")
+                    nav(AgentTab.AGENT, AgentTab.CHAT, false)
+                    var modelLabel = ""
+                    inst.runOnMainSync { modelLabel = vm.uiState.activeProviderLabel.ifBlank { if (ar) "اختر نموذجًا" else "Choose model" } }
+                    val toolbarLabels = listOf(if (ar) "سجل المحادثات" else "Chat History", modelLabel,
+                        if (ar) "المزيد من خيارات المحادثة" else "More chat options",
+                        if (ar) "محادثة جديدة" else "New Chat")
+                    fun inlineFull(w: ActiveWindow, stop: Rect): Boolean {
+                        val targets = toolbarLabels.map { fullRect(w, it) ?: return false }
+                        return stop != globalStop && targets.indices.none { i ->
+                            (0 until i).any { j -> Rect.intersects(targets[i], targets[j]) }
+                        } && targets.all { !Rect.intersects(it, stop) && stop.centerY() in it.top until it.bottom }
+                    }
+                    val inline = profile != "narrow"
+                    val chatStop = awaitStop(AgentTab.CHAT, true) { w, stop ->
+                        if (inline) inlineFull(w, stop) else stop == globalStop
+                    }
+                    marker(if (inline) "CHAT_INLINE_FULL_TOOLBAR" else "NARROW_CHAT_GLOBAL")
+                    scalar("CHAT_STOP,${chatStop.left}:${chatStop.top}:${chatStop.right}:${chatStop.bottom},GLOBAL,${globalStop.left}:${globalStop.top}:${globalStop.right}:${globalStop.bottom},MIN,$minTouch")
+                    if (scenario == "partial") {
+                        // Actual held partial swipe, mirrored by locale. The path
+                        // stays in the synthetic message's empty opposite gutter.
+                        val w = checkNotNull(owned(AgentTab.CHAT, true))
+                        check(stopRect(w) == chatStop)
+                        fun messageArea(window: ActiveWindow): AgentCapturedBounds? =
+                            window.captured.filter { it.visible && !it.area.empty &&
+                                window.area.agentCapturedBounds().contains(it.area) &&
+                                (it.text == chatText || it.description == chatText) }.map { it.area }.distinct().singleOrNull()
+                        val expectedMessage = checkNotNull(messageArea(w)) { "Exact synthetic message gutter not proven" }
+                        val mr = Rect(expectedMessage.left, expectedMessage.top, expectedMessage.right, expectedMessage.bottom)
+                        val sx = if (ar) w.area.right - 2 * minTouch else w.area.left + 2 * minTouch
+                        val ex = sx + (if (ar) -1 else 1) * minTouch * 3 / 2
+                        val y = mr.centerY()
+                        val guardHalfHeight = maxOf(1, minTouch / 4)
+                        val sweep = Rect(minOf(sx, ex), y - guardHalfHeight, maxOf(sx, ex) + 1, y + guardHalfHeight + 1)
+                        val immutableSweep = sweep.agentCapturedBounds()
+                        fun sweepIsSafe(sample: ActiveWindow): Boolean {
+                            if (sample.id != rootId || sample.packageName != ctx.packageName ||
+                                sample.area != w.area || !sample.area.contains(sweep) || messageArea(sample) != expectedMessage ||
+                                !(if (ar) ex > mr.right + minTouch else ex < mr.left - minTouch) ||
+                                sample.nodes.size != sample.captured.size) return false
+                            // All visible intersecting nodes count, including
+                            // partially clipped or out-of-root action targets.
+                            return sample.nodes.indices.none { i ->
+                                val node = sample.nodes[i]
+                                val captured = sample.captured[i]
+                                captured.visible && !captured.area.empty && captured.area.intersects(immutableSweep) &&
+                                    (node.isClickable || node.isLongClickable || node.isEditable ||
+                                        node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK ||
+                                            it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK })
+                            }
+                        }
+                        fun gestureOwner(): Boolean {
+                            if (!matches(AgentTab.CHAT, true) || keyboardTop(inst, activity) != null || !safeWindow(false)) return false
+                            val active = ui.rootInActiveWindow ?: return false
+                            return active.windowId == rootId && active.packageName?.toString() == ctx.packageName &&
+                                bounds(active) == w.area
+                        }
+                        check(sweepIsSafe(w))
+                        val start = SystemClock.uptimeMillis()
+                        fun motion(kind: Int, x: Int): Boolean {
+                            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), kind, x.toFloat(), y.toFloat(), 0)
+                            return try {
+                                event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                                ui.injectInputEvent(event, true)
+                            } finally { event.recycle() }
+                        }
+                        var held = false
+                        var moved = false
+                        var partialWidth = 0
+                        var maxPaneCount = 0
+                        var maxClippedWidth = 0
+                        var globalSamples = 0
+                        try {
+                            // Reacquire the immutable same message and sweep
+                            // immediately before the single guarded DOWN.
+                            val fresh = checkNotNull(owned(AgentTab.CHAT, true))
+                            check(sweepIsSafe(fresh) && stopRect(fresh) == chatStop && gestureOwner())
+                            check(motion(MotionEvent.ACTION_DOWN, sx))
+                            held = true
+                            SystemClock.sleep(70)
+                            check(gestureOwner())
+                            check(motion(MotionEvent.ACTION_MOVE, sx + (ex - sx) / 2))
+                            moved = true
+                            SystemClock.sleep(70)
+                            check(gestureOwner())
+                            check(motion(MotionEvent.ACTION_MOVE, ex))
+                            val deadline = SystemClock.uptimeMillis() + 1_800
+                            var previous: Rect? = null
+                            val sheetPx = kotlin.math.round(304f * activity.resources.displayMetrics.density).toInt()
+                            while (SystemClock.uptimeMillis() < deadline) {
+                                val sample = owned(AgentTab.CHAT, true)
+                                val panes = sample?.nodes?.filter { n ->
+                                    n.isVisibleToUser && android.os.Build.VERSION.SDK_INT >= 28 &&
+                                        !n.paneTitle.isNullOrBlank()
+                                }.orEmpty()
+                                maxPaneCount = maxOf(maxPaneCount, panes.size)
+                                val pane = panes.singleOrNull()
+                                val clipped = if (sample != null && pane != null) Rect(bounds(pane)).takeIf { it.intersect(sample.area) } else null
+                                maxClippedWidth = maxOf(maxClippedWidth, clipped?.width() ?: 0)
+                                val actualPartial = sample != null && clipped != null && clipped.width() in 1 until sheetPx &&
+                                    (if (ar) clipped.right == sample.area.right else clipped.left == sample.area.left)
+                                val globalSeen = sample != null && stopRect(sample) == globalStop
+                                if (globalSeen) globalSamples++
+                                if (actualPartial && globalSeen) {
+                                    if (clipped == previous) {
+                                        partialWidth = clipped!!.width()
+                                        break
+                                    }
+                                    previous = clipped
+                                } else previous = null
+                                SystemClock.sleep(100)
+                            }
+                            if (partialWidth > 0) {
+                                SystemClock.sleep(300)
+                                check(gestureOwner())
+                                check(motion(MotionEvent.ACTION_MOVE, ex))
+                                SystemClock.sleep(100)
+                                check(gestureOwner())
+                                check(motion(MotionEvent.ACTION_UP, ex))
+                                held = false
+                            }
+                        } finally {
+                            if (held) check(motion(MotionEvent.ACTION_CANCEL, if (moved) ex else sx))
+                        }
+                        scalar("PARTIAL_OBSERVATIONS,$maxPaneCount,$maxClippedWidth,$globalSamples")
+                        check(partialWidth > 0) { "Actual partial drawer pane and global Stop not jointly proven" }
+                        val reclosed = awaitStop(AgentTab.CHAT, true) { win, r -> r == chatStop && inlineFull(win, r) }
+                        check(reclosed == chatStop)
+                        scalar("PARTIAL_WIDTH,$partialWidth,DIRECTION,${if (ar) "RTL" else "LTR"}")
+                        marker("PARTIAL_GLOBAL_THEN_RECLOSED_INLINE")
+                    }
+                    if (scenario == "ime") {
+                        // Real keyboard: exact editable synthetic draft, trusted
+                        // OS IME window/inset, actual global Stop above its top.
+                        val preImeWindow = checkNotNull(owned(AgentTab.CHAT, true))
+                        val preImeField = checkNotNull(select(preImeWindow,
+                            { it.isEditable && it.text?.toString() == draft }, false))
+                        val preImeRect = bounds(preImeField)
+                        check(!preImeRect.isEmpty && preImeWindow.area.contains(preImeRect) &&
+                            preImeRect.width() >= minTouch && preImeRect.height() >= minTouch &&
+                            stopRect(preImeWindow) == chatStop)
+                        val warningLabel = if (ar) "اختر وجهة المسودة قبل الإرسال. لم يتغير نصها."
+                            else "Choose a destination for this draft before sending. Its text is unchanged."
+                        val chooseChatLabel = if (ar) "اختيار المحادثة للمسودة المستعادة" else "Choose Chat for restored draft"
+                        val chooseAgentLabel = if (ar) "اختيار الوكيل للمسودة المستعادة" else "Choose Agent for restored draft"
+                        fun warningBounds(win: ActiveWindow): Rect? =
+                            win.nodes.filter { n -> exact(n, warningLabel) && n.isVisibleToUser &&
+                                n.windowId == rootId && n.packageName?.toString() == ctx.packageName
+                            }.map { bounds(it) }.distinct().singleOrNull()?.takeIf { !it.isEmpty && win.area.contains(it) }
+                        val preWarning = checkNotNull(warningBounds(preImeWindow))
+                        val preChatChoice = checkNotNull(fullRect(preImeWindow, chooseChatLabel))
+                        val preAgentChoice = checkNotNull(fullRect(preImeWindow, chooseAgentLabel))
+                        check(!Rect.intersects(preChatChoice, preAgentChoice) &&
+                            !Rect.intersects(preWarning, preChatChoice) && !Rect.intersects(preWarning, preAgentChoice))
+                        fun rectCode(rect: Rect): String = "${rect.left}:${rect.top}:${rect.right}:${rect.bottom}"
+                        val requiredGlyphs = warningLabel.indices.filter { !warningLabel[it].isWhitespace() }
+                        val charKey = AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
+                        fun warningCharacterBounds(expectIme: Boolean, expectedRoot: Rect, expectedWarning: Rect,
+                                                   expectedTop: Int?): List<android.graphics.RectF?>? {
+                            val w = owned(AgentTab.CHAT, true, ime = expectIme) ?: return null
+                            val top = keyboardTop(inst, activity)
+                            if (w.area != expectedRoot || top != expectedTop) return null
+                            fun exactWarning(window: ActiveWindow): AccessibilityNodeInfo? =
+                                window.nodes.filter { n -> n.isVisibleToUser && n.text?.toString() == warningLabel &&
+                                    n.windowId == rootId && n.packageName?.toString() == ctx.packageName &&
+                                    !bounds(n).isEmpty && window.area.contains(bounds(n)) }.singleOrNull()
+                            val first = exactWarning(w) ?: return null
+                            val area = bounds(first)
+                            if (area != expectedWarning) return null
+                            val fresh = owned(AgentTab.CHAT, true, ime = expectIme) ?: return null
+                            val node = exactWarning(fresh) ?: return null
+                            val active = ui.rootInActiveWindow ?: return null
+                            if (fresh.area != w.area || bounds(node) != area ||
+                                active.windowId != rootId || active.packageName?.toString() != ctx.packageName ||
+                                bounds(active) != w.area || keyboardTop(inst, activity) != top ||
+                                !matches(AgentTab.CHAT, true) || !safeWindow(expectIme) ||
+                                charKey !in node.availableExtraData) return null
+                            val args = Bundle().apply {
+                                putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, 0)
+                                putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, warningLabel.length)
+                            }
+                            val values = try {
+                                if (!node.refreshWithExtraData(charKey, args)) return null
+                                node.extras.getParcelableArray(charKey)?.toList()
+                            } catch (_: Exception) {
+                                return null
+                            } ?: return null
+                            val verified = owned(AgentTab.CHAT, true, ime = expectIme) ?: return null
+                            val verifiedNode = exactWarning(verified) ?: return null
+                            if (verified.area != fresh.area || bounds(verifiedNode) != area || bounds(node) != area ||
+                                node.windowId != rootId || node.packageName?.toString() != ctx.packageName ||
+                                node.text?.toString() != warningLabel || values.size != warningLabel.length ||
+                                keyboardTop(inst, activity) != top) return null
+                            return values.map { value ->
+                                (value as? android.graphics.RectF)?.takeIf { r ->
+                                    r.left.isFinite() && r.top.isFinite() && r.right.isFinite() && r.bottom.isFinite() &&
+                                    !r.isEmpty && r.left >= area.left - 1f && r.top >= area.top - 1f &&
+                                    r.right <= area.right + 1f && r.bottom <= area.bottom + 1f &&
+                                    (top == null || r.bottom <= top + 1f)
+                                }?.let { android.graphics.RectF(it) }
+                            }
+                        }
+                        val preChars = warningCharacterBounds(false, preImeWindow.area, preWarning, null)
+                        val preGlyphCount = requiredGlyphs.count { preChars?.get(it) != null }
+                        scalar("PRE_IME_GLYPHS,${requiredGlyphs.size},$preGlyphCount")
+                        scalar("PRE_IME_FIELD,${rectCode(preImeRect)}")
+                        scalar("PRE_IME_REVIEW,${rectCode(preWarning)},${rectCode(preChatChoice)},${rectCode(preAgentChoice)}")
+                        // Distinct input method: one exact app-owned accessibility
+                        // focus request, not a physical tap and not a popup exemption.
+                        // The keyboard and strict original window gate must still be
+                        // independently established before any following action.
+                        val focusWindow = owned(AgentTab.CHAT, true)
+                        val focusNode = focusWindow?.let { w ->
+                            w.nodes.filter { n -> n.isVisibleToUser && n.isEditable &&
+                                n.text?.toString() == draft && n.windowId == rootId &&
+                                n.packageName?.toString() == ctx.packageName }.singleOrNull()
+                        }
+                        val focusRoot = ui.rootInActiveWindow
+                        val focusReady = focusWindow != null && focusWindow.area == preImeWindow.area &&
+                            focusNode != null && focusRoot != null && focusRoot.windowId == rootId &&
+                            focusRoot.packageName?.toString() == ctx.packageName && bounds(focusRoot) == focusWindow.area &&
+                            bounds(focusNode) == preImeRect && focusWindow.area.contains(preImeRect) &&
+                            focusNode.isEnabled && focusNode.isFocusable && !focusNode.isFocused &&
+                            focusNode.actionList.any { it.id == AccessibilityNodeInfo.ACTION_FOCUS } &&
+                            matches(AgentTab.CHAT, true) && keyboardTop(inst, activity) == null && safeWindow(false)
+                        if (!focusReady || !focusNode!!.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
+                            inst.sendStatus(2, Bundle().apply {
+                                putString("agent_ime_result", "$language,$profile,$scenario,FOCUS_ACTION_NOT_PROVEN")
+                            })
+                            return@withFixtureLocale
+                        }
+                        marker("EXACT_SEMANTIC_FOCUS_REQUESTED")
+                        data class ImeGateSample(
+                            val row: String, val reason: String, val passStop: Rect?, val top: Int?, val rootRect: Rect?,
+                            val glyphMatched: Boolean, val geometry: List<Rect?>
+                        )
+                        fun bit(value: Boolean): Int = if (value) 1 else 0
+                        fun rectText(rect: Rect?): String = rect?.let { "${it.left}:${it.top}:${it.right}:${it.bottom}" } ?: "NONE"
+                        fun captureText(rect: AgentCapturedBounds?): String =
+                            rect?.let { "${it.left}:${it.top}:${it.right}:${it.bottom}" } ?: "NONE"
+                        fun capturedUnion(entries: List<AgentCapturedNode>): String {
+                            val areas = entries.filter { it.visible && !it.area.empty }.map { it.area }
+                            return if (areas.isEmpty()) "NONE" else
+                                "${areas.minOf { it.left }}:${areas.minOf { it.top }}:${areas.maxOf { it.right }}:${areas.maxOf { it.bottom }}"
+                        }
+                        fun navVisible(win: ActiveWindow): Boolean = win.nodes.any {
+                            it.isVisibleToUser && !bounds(it).isEmpty && it.viewIdResourceName == "silentexec_nav_agent"
+                        }
+                        // Retain every original acceptance condition exactly. The
+                        // independent scalar probes below never grant permission
+                        // to touch anything when the existing owner gate fails.
+                        fun originalImeStop(win: ActiveWindow, top: Int?): Rect? {
+                            val r = stopRect(win) ?: return null
+                            val field = select(win, { n -> n.isEditable && n.text?.toString() == draft }, false)
+                            return r.takeIf { top != null && field != null && !bounds(field).isEmpty &&
+                                bounds(field).bottom <= top && r == globalStop && r.bottom <= top && !navVisible(win) }
+                        }
+                        fun panelIndex(win: ActiveWindow): Int? {
+                            if (win.nodes.size != win.captured.size) return null
+                            val index = win.captured.indices.filter { i ->
+                                val entry = win.captured[i]
+                                entry.viewId == "silentexec_compact_review_composer_scroll" && entry.visible &&
+                                    entry.windowId == rootId && entry.packageName == ctx.packageName && !entry.area.empty
+                            }.singleOrNull() ?: return null
+                            val node = win.nodes[index]
+                            val area = bounds(node)
+                            return index.takeIf { node.viewIdResourceName == "silentexec_compact_review_composer_scroll" &&
+                                node.isVisibleToUser && node.isEnabled && node.isScrollable &&
+                                node.windowId == rootId && node.packageName?.toString() == ctx.packageName &&
+                                !area.isEmpty && win.area.contains(area) &&
+                                area.agentCapturedBounds() == win.captured[index].area }
+                        }
+                        fun panelNode(win: ActiveWindow): AccessibilityNodeInfo? = panelIndex(win)?.let { win.nodes[it] }
+                        fun belongsToPanel(win: ActiveWindow, target: Int, panel: Int): Boolean {
+                            if (target !in win.captured.indices || panel !in 0 until target) return false
+                            var index = target
+                            while (index > 0) {
+                                val parent = win.captured[index].parentIndex
+                                if (parent !in 0 until index) return false
+                                if (parent == panel) return true
+                                index = parent
+                            }
+                            return false
+                        }
+                        data class ReviewLayout(val warning: Rect?, val chat: Rect?, val agent: Rect?, val field: Rect?, val panel: Rect?)
+                        fun reviewLayout(win: ActiveWindow): ReviewLayout = ReviewLayout(
+                            warningBounds(win), fullRect(win, chooseChatLabel), fullRect(win, chooseAgentLabel),
+                            win.nodes.filter { n -> n.isVisibleToUser && n.isEditable && n.isFocused &&
+                                n.text?.toString() == draft && n.windowId == rootId &&
+                                n.packageName?.toString() == ctx.packageName }.singleOrNull()?.let { bounds(it) },
+                            panelNode(win)?.let { bounds(it) }
+                        )
+                        fun layoutFull(layout: ReviewLayout, stop: Rect?, top: Int?): Boolean {
+                            val warning = layout.warning ?: return false
+                            val chat = layout.chat ?: return false
+                            val agent = layout.agent ?: return false
+                            val field = layout.field ?: return false
+                            val panel = layout.panel ?: return false
+                            val mirroredOrder = if (ar) agent.right <= chat.left && chat.right <= warning.left
+                                else warning.right <= chat.left && chat.right <= agent.left
+                            if (stop == null || top == null || warning.isEmpty || panel.isEmpty || panel.bottom > top ||
+                                panel.top < stop.bottom || warning.width() >= preWarning.width() || warning.height() < preWarning.height() ||
+                                !mirroredOrder || minOf(chat.bottom, agent.bottom) <= maxOf(chat.top, agent.top) ||
+                                !listOf(warning, chat, agent, field).all { panel.contains(it) } ||
+                                field.width() < minTouch || field.height() < minTouch ||
+                                chat.width() < minTouch || chat.height() < minTouch ||
+                                agent.width() < minTouch || agent.height() < minTouch) return false
+                            val regions = listOf(stop, warning, chat, agent, field)
+                            return regions.all { !it.isEmpty && it.bottom <= top } &&
+                                regions.indices.none { i -> (0 until i).any { j -> Rect.intersects(regions[i], regions[j]) } }
+                        }
+                        fun productImeStop(win: ActiveWindow, top: Int?): Rect? {
+                            val stop = originalImeStop(win, top) ?: return null
+                            return stop.takeIf { layoutFull(reviewLayout(win), stop, top) }
+                        }
+                        fun observeIme(): ImeGateSample {
+                            assertOffline(inst)
+                            val state = matches(AgentTab.CHAT, true)
+                            val top = keyboardTop(inst, activity)
+                            val windows = ui.windows
+                            val listOk = windows.isNotEmpty() && windows.size <= 16 &&
+                                windows.map { it.id }.distinct().size == windows.size
+                            var ownActive = 0
+                            var ownFocused = 0
+                            var imeCount = 0
+                            var trustedIme = 0
+                            var imeActive = 0
+                            var imeFocused = 0
+                            var infrastructure = 0
+                            var other = 0
+                            val inventory = mutableListOf<String>()
+                            if (listOk) for (window in windows) {
+                                // Window metadata only: never log package names,
+                                // titles, labels, or traverse foreign/IME content.
+                                val pkg = window.root?.packageName?.toString()
+                                val role = when {
+                                    pkg.isNullOrBlank() -> "MISSING"
+                                    pkg == ctx.packageName -> "OWN"
+                                    pkg == configuredImePackage && !configuredImePackage.isNullOrBlank() -> "CONFIGURED_IME"
+                                    pkg == "android" -> "ANDROID"
+                                    pkg == "com.android.systemui" -> "SYSTEMUI"
+                                    else -> "OTHER"
+                                }
+                                val type = when (window.type) {
+                                    android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION -> "APP"
+                                    android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "IME"
+                                    android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM -> "SYSTEM"
+                                    android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> "ACCESSIBILITY_OVERLAY"
+                                    android.view.accessibility.AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER -> "DIVIDER"
+                                    else -> "OTHER_TYPE"
+                                }
+                                val windowRect = Rect().also(window::getBoundsInScreen)
+                                inventory += "$type:$role:${bit(window.isActive)}:${bit(window.isFocused)}:${rectCode(windowRect)}"
+                                when {
+                                    window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+                                        window.id == rootId && pkg == ctx.packageName -> {
+                                        if (window.isActive) ownActive++
+                                        if (window.isFocused) ownFocused++
+                                    }
+                                    window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD -> {
+                                        imeCount++
+                                        if (!configuredImePackage.isNullOrBlank() && pkg == configuredImePackage) trustedIme++
+                                        if (window.isActive) imeActive++
+                                        if (window.isFocused) imeFocused++
+                                    }
+                                    window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM &&
+                                        pkg in setOf("android", "com.android.systemui") && !window.isActive && !window.isFocused -> infrastructure++
+                                    else -> other++
+                                }
+                            }
+                            val active = ui.rootInActiveWindow
+                            val activeRole = when (active?.packageName?.toString()) {
+                                null -> "NONE"
+                                ctx.packageName -> "OWN"
+                                configuredImePackage -> if (configuredImePackage.isNullOrBlank()) "OTHER" else "IME"
+                                "android", "com.android.systemui" -> "SYSTEM"
+                                else -> "OTHER"
+                            }
+                            val rootSame = activeRole == "OWN" && active?.windowId == rootId
+                            val rootRect = if (rootSame && active != null) bounds(active) else null
+                            // Read only a complete, active, app-owned synthetic
+                            // root. Never traverse a keyboard or foreign tree.
+                            val raw = if (rootSame) snapshot(inst)?.takeIf {
+                                it.id == rootId && it.packageName == ctx.packageName
+                            } else null
+                            val safe = safeWindow(true)
+                            val ownedIme = owned(AgentTab.CHAT, true, ime = true)
+                            val passCandidate = ownedIme?.let { originalImeStop(it, keyboardTop(inst, activity)) }
+                            val productCandidate = ownedIme?.let { productImeStop(it, keyboardTop(inst, activity)) }
+                            val stopEntries = raw?.captured?.filter { it.text == stopLabel || it.description == stopLabel }.orEmpty()
+                            val visibleStops = stopEntries.filter { it.visible && !it.area.empty }
+                            val stopRaw = visibleStops.map { it.area }.distinct().singleOrNull()
+                            val candidate = raw?.let { window ->
+                                if (visibleStops.map { it.area }.distinct().size == 1)
+                                    select(window, { exact(it, stopLabel) }, true)?.let { bounds(it) }
+                                else null
+                            }
+                            val full = raw?.let { stopRect(it) }
+                            val fieldEntries = raw?.let { window ->
+                                window.nodes.indices.filter { i ->
+                                    window.nodes[i].isEditable && window.nodes[i].text?.toString() == draft
+                                }.map { window.captured[it] }
+                            }.orEmpty()
+                            val visibleFields = fieldEntries.filter { it.visible && !it.area.empty }
+                            val fieldRaw = visibleFields.map { it.area }.distinct().singleOrNull()
+                            val fieldRect = raw?.let { window ->
+                                if (visibleFields.map { it.area }.distinct().size == 1)
+                                    select(window, { n -> n.isEditable && n.text?.toString() == draft }, false)?.let { bounds(it) }
+                                else null
+                            }
+                            val stopAbove = top != null && full != null && full.bottom <= top
+                            val fieldAbove = top != null && fieldRect != null && !fieldRect.isEmpty && fieldRect.bottom <= top
+                            val fieldSameSize = fieldRect != null && !fieldRect.isEmpty &&
+                                fieldRect.width() == preImeRect.width() && fieldRect.height() == preImeRect.height()
+                            val nav = raw?.let { navVisible(it) }
+                            val layout = raw?.let { reviewLayout(it) }
+                            val measuredLayoutFull = state && rootSame && raw != null && full == globalStop &&
+                                nav == false && stopAbove && fieldAbove && layout != null && layoutFull(layout, full, top)
+                            val original = passCandidate?.takeIf { state && top != null && safe &&
+                                raw != null && full == it && stopAbove && fieldAbove && nav == false }
+                            val pass = productCandidate?.takeIf { original == it && measuredLayoutFull }
+                            val postChars = if (ownedIme != null && safe && measuredLayoutFull && top != null)
+                                layout?.warning?.let { warningCharacterBounds(true, ownedIme.area, it, top) }
+                                else null
+                            val postGlyphCount = requiredGlyphs.count { postChars?.get(it) != null }
+                            val matchedGlyphs = requiredGlyphs.count { i ->
+                                val before = preChars?.get(i)
+                                val after = postChars?.get(i)
+                                before != null && after != null &&
+                                    kotlin.math.abs(before.height() - after.height()) <= 1f &&
+                                    after.width() >= before.width() - 1f
+                            }
+                            // Reflow and Arabic shaping invalidate per-character width equality
+                            // across the previous layout. Keep that comparison diagnostic only.
+                            // Compose exposes character boxes with the line's vertical bounds;
+                            // require complete positive post-layout coverage and full line bands.
+                            val postBands = requiredGlyphs.mapNotNull { postChars?.get(it) }
+                                .map { kotlin.math.round(it.top).toInt() to kotlin.math.round(it.bottom).toInt() }
+                                 .distinct().sortedWith(compareBy<Pair<Int, Int>> { it.first }.thenBy { it.second })
+                            // SilentExecTheme bodySmall is 12sp/18sp. Line-height
+                            // trimming and fallback fonts can differ; the actual
+                            // scaled font size is a conservative positive-band floor.
+                            val minGlyphBand = kotlin.math.floor(android.util.TypedValue.applyDimension(
+                                android.util.TypedValue.COMPLEX_UNIT_SP, 12f, activity.resources.displayMetrics
+                            )).toInt().coerceAtLeast(1) - 1
+                            val warningRect = layout?.warning
+                            val fullBands = warningRect != null && postBands.isNotEmpty() &&
+                                postBands.all { it.second - it.first >= minGlyphBand } &&
+                                kotlin.math.abs(postBands.first().first - warningRect.top) <= 1 &&
+                                kotlin.math.abs(postBands.last().second - warningRect.bottom) <= 1 &&
+                                postBands.zipWithNext().all { (a, b) -> kotlin.math.abs(a.second - b.first) <= 1 }
+                            val glyphStatus = when {
+                                !safe || ownedIme == null -> "NOT_TRUSTED"
+                                postChars == null -> "UNAVAILABLE"
+                                postGlyphCount != requiredGlyphs.size || !fullBands -> "INCOMPLETE"
+                                else -> "POST_LAYOUT_PROVEN"
+                            }
+                            val reviewLabels = if (ar) setOf("اختر وجهة المسودة قبل الإرسال. لم يتغير نصها.",
+                                "اختيار المحادثة للمسودة المستعادة", "اختيار الوكيل للمسودة المستعادة")
+                                else setOf("Choose a destination for this draft before sending. Its text is unchanged.",
+                                    "Choose Chat for restored draft", "Choose Agent for restored draft")
+                            val review = raw?.captured?.filter { it.text in reviewLabels || it.description in reviewLabels }.orEmpty()
+                            val toolbar = raw?.captured?.filter { it.visible && !it.area.empty &&
+                                (it.text in toolbarLabels || it.description in toolbarLabels) }.orEmpty()
+                            val reason = when {
+                                pass != null && glyphStatus == "POST_LAYOUT_PROVEN" -> "PRODUCT_IME_READY"
+                                pass != null -> "GEOMETRY_IME_READY"
+                                original != null && !measuredLayoutFull -> "REVIEW_FIELD_GEOMETRY_NOT_PROVEN"
+                                !state -> "STATE_NOT_PROVEN"
+                                top == null -> "IME_NOT_OBSERVED"
+                                !safe -> "OWNERSHIP_GATE_NOT_PROVEN"
+                                raw == null -> "OWNED_SNAPSHOT_NOT_PROVEN"
+                                full == null -> "STOP_NOT_PROVEN"
+                                full != globalStop -> "GLOBAL_RECT_MISMATCH"
+                                !stopAbove -> "STOP_ABOVE_NOT_PROVEN"
+                                fieldRect == null -> "FIELD_NOT_PROVEN"
+                                !fieldAbove -> "FIELD_ABOVE_NOT_PROVEN"
+                                nav != false -> "NAV_HIDDEN_NOT_PROVEN"
+                                else -> "ORIGINAL_GATE_NOT_PROVEN"
+                            }
+                            val row = listOf(
+                                "state=${bit(state)}", "imeTop=${top ?: -1}", "windows=${windows.size}", "unique=${bit(listOk)}",
+                                "configuredIme=${bit(!configuredImePackage.isNullOrBlank())}",
+                                "ownActive=$ownActive", "ownFocused=$ownFocused", "imeCount=$imeCount",
+                                "trustedIme=$trustedIme", "imeActive=$imeActive", "imeFocused=$imeFocused",
+                                "infra=$infrastructure", "other=$other", "safe=${bit(safe)}",
+                                "activeRole=$activeRole", "rootSame=${bit(rootSame)}", "rootRect=${rectText(rootRect)}",
+                                "snapshot=${bit(raw != null)}", "owned=${bit(ownedIme != null)}",
+                                "stopCount=${if (raw == null) -1 else stopEntries.size}",
+                                "stopVisible=${if (raw == null) -1 else visibleStops.size}",
+                                "stopRaw=${captureText(stopRaw)}", "stopCandidate=${rectText(candidate)}",
+                                "stopFull=${rectText(full)}", "sameGlobal=${bit(full == globalStop)}", "stopAbove=${bit(stopAbove)}",
+                                "fieldCount=${if (raw == null) -1 else fieldEntries.size}",
+                                "fieldVisible=${if (raw == null) -1 else visibleFields.size}",
+                                "fieldRaw=${captureText(fieldRaw)}", "fieldRect=${rectText(fieldRect)}", "fieldAbove=${bit(fieldAbove)}",
+                                "fieldSameSize=${bit(fieldSameSize)}", "navVisible=${if (nav == null) -1 else bit(nav)}", "reviewRect=${capturedUnion(review)}",
+                                "toolbarCount=${if (raw == null) -1 else toolbar.size}",
+                                "warningRect=${rectText(layout?.warning)}", "chatChoiceRect=${rectText(layout?.chat)}",
+                                "agentChoiceRect=${rectText(layout?.agent)}", "layoutFieldRect=${rectText(layout?.field)}",
+                                "panelRect=${rectText(layout?.panel)}",
+                                "layoutFull=${bit(measuredLayoutFull)}", "originalPass=${bit(original != null)}",
+                                "geometryPass=${bit(pass != null)}", "glyphStatus=$glyphStatus", "postGlyphCount=$postGlyphCount",
+                                "matchedGlyphs=$matchedGlyphs", "minGlyphBand=$minGlyphBand",
+                                "glyphBands=${if (postBands.isEmpty()) "NONE" else postBands.joinToString("|") { "${it.first}:${it.second}" }}",
+                                "fullGlyphBands=${bit(fullBands)}", "inventory=${if (listOk) inventory.sorted().joinToString("|") else "NONE"}",
+                                "reason=$reason"
+                            ).joinToString(",")
+                            return ImeGateSample(row, reason, pass, top, rootRect, glyphStatus == "POST_LAYOUT_PROVEN",
+                                listOf(rootRect, layout?.panel, layout?.warning, layout?.chat, layout?.agent, layout?.field, full))
+                        }
+                        fun imeResult(value: String) {
+                            assertOffline(inst)
+                            inst.sendStatus(2, Bundle().apply { putString("agent_ime_result", "$language,$profile,$scenario,$value") })
+                        }
+                        val imeDeadline = SystemClock.uptimeMillis() + 8_000
+                        var previous: ImeGateSample? = null
+                        var stable: ImeGateSample? = null
+                        var accepted: ImeGateSample? = null
+                        for (index in 1..20) {
+                            if (SystemClock.uptimeMillis() >= imeDeadline) break
+                            val sample = observeIme()
+                            inst.sendStatus(2, Bundle().apply {
+                                putString("agent_ime_gate", "$language,$profile,$scenario,$index,${sample.row}")
+                            })
+                            if (sample == previous) {
+                                stable = sample
+                                if (sample.passStop != null) {
+                                    accepted = sample
+                                    break
+                                }
+                            } else stable = null
+                            previous = sample
+                            SystemClock.sleep(250)
+                        }
+                        var proof = accepted
+                        if (proof == null) {
+                            // Diagnostic completion only, NOT acceptance. No
+                            // keyboard Back, Stop or other action after failure.
+                            imeResult(stable?.reason ?: "NO_STABLE_SAMPLE")
+                            return@withFixtureLocale
+                        }
+                        val initialReadability = proof!!.glyphMatched
+                        val initialGeometry = proof!!.geometry
+                        val initialTop = proof!!.top
+                        // The action row may sit below the keyboard viewport.
+                        // Prove it is reachable without invoking any of its actions.
+                        // All scrolls are semantic, bounded, exact own-panel actions.
+                        val actionLabels = if (ar) listOf("إرفاق ملف أو صورة", "التبديل إلى وضع الوكيل", "إدخال صوتي", "إيقاف")
+                            else listOf("Attach file or image", "Switch to Agent mode", "Voice input", "Stop")
+                        data class ScrollCheck(val window: ActiveWindow?, val reason: String)
+                        fun inspectScrollWindow(): ScrollCheck {
+                            val w = owned(AgentTab.CHAT, true, ime = true)
+                                ?: return ScrollCheck(null, "OWNED_GATE")
+                            val top = keyboardTop(inst, activity) ?: return ScrollCheck(w, "IME_TOP")
+                            val panel = panelNode(w) ?: return ScrollCheck(w, "PANEL_NODE")
+                            val reason = when {
+                                w.area != proof?.rootRect -> "ROOT_AREA"
+                                top != proof?.top -> "IME_CHANGED"
+                                stopRect(w) != globalStop -> "GLOBAL_STOP"
+                                globalStop.bottom > top -> "STOP_BELOW"
+                                bounds(panel).bottom > top || bounds(panel).top < globalStop.bottom -> "PANEL_BOUNDS"
+                                navVisible(w) -> "NAV_VISIBLE"
+                                else -> "READY"
+                            }
+                            return ScrollCheck(w, reason)
+                        }
+                        fun scrollWindow(): ActiveWindow? = inspectScrollWindow().let {
+                            it.window.takeIf { _ -> it.reason == "READY" }
+                        }
+                        // Fixed categorical diagnostics only. No raw text,
+                        // package names, keyboard nodes or foreign content.
+                        data class ModeActionNode(
+                            val depth: Int, val rect: Rect, val owned: Boolean, val visible: Boolean,
+                            val enabled: Boolean, val clickable: Boolean, val advertised: Boolean,
+                            val roleButton: Boolean, val stateMatches: Boolean, val descendant: Boolean, val same: Boolean
+                        )
+                        data class ModeActionProof(val label: ModeActionNode, val target: ModeActionNode)
+                        fun modeActionChain(w: ActiveWindow, panel: Int): List<ModeActionNode> {
+                            if (w.nodes.size != w.captured.size) return emptyList()
+                            val label = actionLabels[1]
+                            var index = w.captured.indices.filter { i ->
+                                val e = w.captured[i]
+                                e.visible && !e.area.empty && e.windowId == rootId && e.packageName == ctx.packageName &&
+                                    (e.text == label || e.description == label)
+                            }.singleOrNull() ?: return emptyList()
+                            if (!exact(w.nodes[index], label)) return emptyList()
+                            val result = mutableListOf<ModeActionNode>()
+                            for (depth in 0..8) {
+                                if (index !in w.captured.indices || index == panel || !belongsToPanel(w, index, panel)) break
+                                val e = w.captured[index]
+                                val n = w.nodes[index]
+                                val rect = bounds(n)
+                                val ownsNode = e.windowId == rootId && e.packageName == ctx.packageName &&
+                                    n.windowId == rootId && n.packageName?.toString() == ctx.packageName
+                                val same = !rect.isEmpty && rect.agentCapturedBounds() == e.area
+                                val visible = e.visible && n.isVisibleToUser
+                                result += ModeActionNode(depth, rect, ownsNode, visible, n.isEnabled, n.isClickable,
+                                    n.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK },
+                                    n.className?.toString() == "android.widget.Button",
+                                    android.os.Build.VERSION.SDK_INT >= 30 &&
+                                        n.stateDescription?.toString() == (if (ar) "محادثة" else "Chat"),
+                                    belongsToPanel(w, index, panel), same)
+                                if (!ownsNode || !visible || !same || n.isClickable ||
+                                    n.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) break
+                                val parent = e.parentIndex
+                                if (parent !in 0 until index) break
+                                index = parent
+                            }
+                            return result
+                        }
+                        fun modeActionProof(w: ActiveWindow, panelIndex: Int): ModeActionProof? {
+                            val chain = modeActionChain(w, panelIndex)
+                            val label = chain.firstOrNull() ?: return null
+                            val panel = bounds(w.nodes[panelIndex])
+                            if (label.rect.width() < minTouch || label.rect.height() < minTouch ||
+                                !panel.contains(label.rect) || Rect.intersects(globalStop, label.rect)) return null
+                            for (candidate in chain) {
+                                // No disabled, clipped, ambiguous or coarse ancestor
+                                // may stand in for the exact same mode control.
+                                if (!candidate.owned || !candidate.visible || !candidate.enabled ||
+                                    !candidate.descendant || !candidate.same || candidate.rect != label.rect) return null
+                                if (candidate.clickable || candidate.advertised) {
+                                    // The corrected production control must expose
+                                    // its label, role, state and action on one node.
+                                    // Ancestors remain diagnostic only.
+                                    return if (candidate.depth == 0 && candidate.clickable && candidate.advertised &&
+                                        candidate.roleButton && candidate.stateMatches)
+                                        ModeActionProof(label, candidate) else null
+                                }
+                            }
+                            return null
+                        }
+                        fun modeNodeCode(node: ModeActionNode): String =
+                            "${node.depth}:${bit(node.owned)}:${bit(node.visible)}:${bit(node.enabled)}:" +
+                                "${bit(node.clickable)}:${bit(node.advertised)}:${bit(node.roleButton)}:${bit(node.stateMatches)}:" +
+                                "${bit(node.descendant)}:${bit(node.same)}:${rectCode(node.rect)}"
+                        data class ScrollProbeSample(
+                            val reason: String, val row: String, val state: Boolean, val safe: Boolean,
+                            val top: Int?, val root: Rect?, val stop: Rect?, val panel: Rect?,
+                            val panelExact: Boolean, val forward: Boolean, val backward: Boolean
+                        )
+                        fun captureScrollProbe(check: ScrollCheck): ScrollProbeSample {
+                            assertOffline(inst)
+                            val w = check.window
+                            val panel = w?.let { panelIndex(it) }
+                            val node = if (w != null && panel != null) w.nodes[panel] else null
+                            val rawIndex = w?.let { window ->
+                                window.captured.indices.filter { i ->
+                                    val e = window.captured[i]
+                                    e.viewId == "silentexec_compact_review_composer_scroll" &&
+                                        e.windowId == rootId && e.packageName == ctx.packageName
+                                }.singleOrNull()
+                            }
+                            val rawNode = if (w != null && rawIndex != null) w.nodes[rawIndex].takeIf {
+                                it.windowId == rootId && it.packageName?.toString() == ctx.packageName &&
+                                    it.viewIdResourceName == "silentexec_compact_review_composer_scroll"
+                            } else null
+                            val rawRect = rawNode?.let { bounds(it) }
+                            val rawSame = w != null && rawIndex != null && rawRect != null &&
+                                rawRect.agentCapturedBounds() == w.captured[rawIndex].area
+                            fun explicitlyAdvertised(action: Int): Int =
+                                bit(rawNode?.actionList?.any { it.id == action } == true)
+                            val panelCandidates = w?.captured?.count { it.viewId == "silentexec_compact_review_composer_scroll" } ?: -1
+                            val actionRows = actionLabels.mapIndexed { i, label ->
+                                if (w == null) "$i:-1:-1:0:0:0:0:0:NONE"
+                                else {
+                                    val entries = w.captured.indices.filter { index ->
+                                        val e = w.captured[index]
+                                        e.windowId == rootId && e.packageName == ctx.packageName &&
+                                            (e.text == label || e.description == label)
+                                    }
+                                    val visible = entries.filter { index -> w.captured[index].visible && !w.captured[index].area.empty }
+                                    val index = visible.singleOrNull()
+                                    val target = index?.let { w.nodes[it] }
+                                    val rect = target?.let { bounds(it) }
+                                    val same = index != null && target != null && rect != null &&
+                                        exact(target, label) && target.isVisibleToUser && target.windowId == rootId &&
+                                        target.packageName?.toString() == ctx.packageName &&
+                                        rect.agentCapturedBounds() == w.captured[index].area
+                                    "$i:${entries.size}:${visible.size}:${bit(index != null && panel != null && belongsToPanel(w, index, panel))}:" +
+                                        "${bit(target?.isEnabled == true)}:${bit(target?.isClickable == true)}:" +
+                                        "${bit(target?.actionList?.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } == true)}:${bit(same)}:${rectText(rect)}"
+                                }
+                            }
+                            val state = matches(AgentTab.CHAT, true)
+                            val safe = safeWindow(true)
+                            val top = keyboardTop(inst, activity)
+                            val root = w?.area?.let { Rect(it) }
+                            val stop = w?.let { stopRect(it) }
+                            val panelRect = node?.let { bounds(it) }
+                            val visible = rawNode?.isVisibleToUser == true
+                            val enabled = rawNode?.isEnabled == true
+                            val scrollable = rawNode?.isScrollable == true
+                            val forward = explicitlyAdvertised(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == 1
+                            val backward = explicitlyAdvertised(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) == 1
+                            val row = "state=${bit(state)},safe=${bit(safe)},top=${top ?: -1},root=${rectText(root)}," +
+                                "stop=${rectText(stop)},panelCount=$panelCandidates,panel=${rectText(panelRect)}," +
+                                "rawPanel=${rectText(rawRect)},panelVisible=${bit(visible)},panelEnabled=${bit(enabled)}," +
+                                "panelScrollable=${bit(scrollable)},panelSame=${bit(rawSame)}," +
+                                "forward=${bit(forward)},backward=${bit(backward)}," +
+                                "down=${explicitlyAdvertised(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id)}," +
+                                "up=${explicitlyAdvertised(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id)}," +
+                                "actions=${actionRows.joinToString("|")}," +
+                                "modeChain=${if (w == null || panel == null) "NONE" else modeActionChain(w, panel).joinToString("|") { modeNodeCode(it) }.ifEmpty { "NONE" }}"
+                            return ScrollProbeSample(check.reason, row, state, safe, top, root, stop, panelRect,
+                                panelCandidates == 1 && panelRect != null && rawRect == panelRect &&
+                                    visible && enabled && scrollable && rawSame, forward, backward)
+                        }
+                        fun emitScrollProbe(phase: String, outcome: String, sample: ScrollProbeSample) {
+                            assertOffline(inst)
+                            inst.sendStatus(2, Bundle().apply {
+                                putString("agent_ime_scroll_probe", "$language,$profile,$scenario,$phase,$outcome,${sample.reason},${sample.row}")
+                            })
+                        }
+                        fun scrollProbe(phase: String, outcome: String, check: ScrollCheck = inspectScrollWindow()) =
+                            emitScrollProbe(phase, outcome, captureScrollProbe(check))
+                        fun probeOwnsCurrentPanel(sample: ScrollProbeSample): Boolean =
+                            sample.reason == "READY" && sample.state && sample.safe && sample.top == proof?.top &&
+                                sample.root == proof?.rootRect && sample.stop == globalStop && sample.panelExact &&
+                                sample.panel == proof?.geometry?.getOrNull(1) && sample.top != null &&
+                                globalStop.bottom <= sample.top && sample.panel != null &&
+                                sample.panel.top >= globalStop.bottom && sample.panel.bottom <= sample.top
+                        data class ActionRowProof(val areas: List<Rect>, val mode: ModeActionProof)
+                        fun actionGeometry(w: ActiveWindow): ActionRowProof? {
+                            val panelIndex = panelIndex(w) ?: return null
+                            val panel = bounds(w.nodes[panelIndex])
+                            val mode = modeActionProof(w, panelIndex) ?: return null
+                            val areas = actionLabels.mapIndexed { slot, label ->
+                                if (slot == 1) mode.target.rect
+                                else {
+                                    val index = w.captured.indices.filter { i ->
+                                        val entry = w.captured[i]
+                                        entry.visible && !entry.area.empty && entry.windowId == rootId &&
+                                            entry.packageName == ctx.packageName &&
+                                            (entry.text == label || entry.description == label)
+                                    }.singleOrNull() ?: return null
+                                    if (!belongsToPanel(w, index, panelIndex)) return null
+                                    val node = w.nodes[index]
+                                    val bounds = bounds(node)
+                                    if (!exact(node, label) || !node.isVisibleToUser || node.windowId != rootId ||
+                                        node.packageName?.toString() != ctx.packageName || !node.isEnabled || !node.isClickable ||
+                                        node.actionList.none { it.id == AccessibilityNodeInfo.ACTION_CLICK } ||
+                                        bounds.agentCapturedBounds() != w.captured[index].area ||
+                                        bounds.width() < minTouch || bounds.height() < minTouch ||
+                                        !panel.contains(bounds) || Rect.intersects(globalStop, bounds)) return null
+                                    bounds
+                                }
+                            }
+                            return if (areas.indices.none { i -> (0 until i).any { j -> Rect.intersects(areas[i], areas[j]) } })
+                                ActionRowProof(areas, mode) else null
+                        }
+                        var forwardScrolls = 0
+                        var backwardScrolls = 0
+                        fun scrollExact(action: Int): Boolean {
+                            val phase = if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) "FORWARD" else "BACKWARD"
+                            fun blocked(reason: String, observation: ScrollCheck = inspectScrollWindow()): Boolean {
+                                scrollProbe(phase, reason, observation)
+                                return false
+                            }
+                            if (action != AccessibilityNodeInfo.ACTION_SCROLL_FORWARD && action != AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+                                return blocked("UNSUPPORTED_ACTION")
+                            val before = inspectScrollWindow()
+                            val w = before.window?.takeIf { before.reason == "READY" } ?: return blocked("INITIAL_GATE", before)
+                            val panel = panelNode(w) ?: return blocked("INITIAL_PANEL", before)
+                            val area = bounds(panel)
+                            val top = keyboardTop(inst, activity) ?: return blocked("INITIAL_TOP", before)
+                            val freshCheck = inspectScrollWindow()
+                            val fresh = freshCheck.window?.takeIf { freshCheck.reason == "READY" }
+                                ?: return blocked("FRESH_GATE", freshCheck)
+                            val node = panelNode(fresh) ?: return blocked("FRESH_PANEL", freshCheck)
+                            // Freeze the diagnostic fields before the final
+                            // ownership/action recheck. No logging or further
+                            // input occurs between the final check and dispatch.
+                            val pre = captureScrollProbe(freshCheck)
+                            if (!probeOwnsCurrentPanel(pre)) {
+                                emitScrollProbe(phase, "PRE_SCALAR_BLOCKED", pre)
+                                return false
+                            }
+                            if (!(if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) pre.forward else pre.backward)) {
+                                emitScrollProbe(phase, "ACTION_NOT_ADVERTISED", pre)
+                                return false
+                            }
+                            val active = ui.rootInActiveWindow ?: return blocked("ACTIVE_ROOT", freshCheck)
+                            if (fresh.area != w.area || bounds(node) != area ||
+                                active.windowId != rootId || active.packageName?.toString() != ctx.packageName ||
+                                bounds(active) != w.area || keyboardTop(inst, activity) != top ||
+                                !matches(AgentTab.CHAT, true) || !safeWindow(true)) return blocked("FINAL_OWNER", freshCheck)
+                            if (node.actionList.none { it.id == action }) return blocked("ACTION_NOT_ADVERTISED", freshCheck)
+                            val acted = node.performAction(action)
+                            // Immediately inspect the new state after dispatch.
+                            // A blocked observation permanently ends this case.
+                            val post = captureScrollProbe(inspectScrollWindow())
+                            emitScrollProbe(phase, if (acted) "ACTION_TRUE" else "ACTION_FALSE", pre)
+                            val postReady = probeOwnsCurrentPanel(post)
+                            emitScrollProbe("POST_$phase", if (postReady) "POST_ACTION_READY" else "GATE_BLOCKED", post)
+                            if (!postReady) return false
+                            if (acted) {
+                                if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) forwardScrolls++ else backwardScrolls++
+                            }
+                            return acted
+                        }
+                        var scrollBlocked = false
+                        fun awaitActions(phase: String): ActionRowProof? {
+                            var previousRects: ActionRowProof? = null
+                            var last = inspectScrollWindow()
+                            val deadline = SystemClock.uptimeMillis() + 2_000
+                            while (SystemClock.uptimeMillis() < deadline) {
+                                last = inspectScrollWindow()
+                                val w = last.window?.takeIf { last.reason == "READY" }
+                                if (w == null) {
+                                    scrollBlocked = true
+                                    scrollProbe(phase, "GATE_BLOCKED", last)
+                                    return null
+                                }
+                                val rects = actionGeometry(w)
+                                if (rects != null && rects == previousRects) {
+                                    scrollProbe(phase, "FULL_ACTION_ROW", last)
+                                    return rects
+                                }
+                                previousRects = rects
+                                SystemClock.sleep(100)
+                            }
+                            scrollProbe(phase, "ACTION_ROW_NOT_FULL", last)
+                            return null
+                        }
+                        var reached = awaitActions("INITIAL_ACTIONS")
+                        if (reached == null) {
+                            if (scrollBlocked) {
+                                imeResult("SCROLL_REACHABILITY_NOT_PROVEN")
+                                return@withFixtureLocale
+                            }
+                            if (!scrollExact(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                                imeResult("SCROLL_REACHABILITY_NOT_PROVEN")
+                                return@withFixtureLocale
+                            }
+                            reached = awaitActions("AFTER_FORWARD")
+                        }
+                        val reachedRectangles = reached
+                        if (reachedRectangles == null) {
+                            imeResult("SCROLL_REACHABILITY_NOT_PROVEN")
+                            return@withFixtureLocale
+                        }
+                        val reachedWindow = scrollWindow()
+                        val reachedPanel = reachedWindow?.let { panelNode(it) }?.let { bounds(it) }
+                        val reachedStop = reachedWindow?.let { stopRect(it) }
+                        val reachedTop = keyboardTop(inst, activity)
+                        if (reachedPanel == null || reachedStop != globalStop || reachedTop == null ||
+                            reachedTop != proof?.top || actionGeometry(reachedWindow!!) != reachedRectangles ||
+                            !safeWindow(true) || !matches(AgentTab.CHAT, true)) {
+                            imeResult("SCROLL_REACHABILITY_NOT_PROVEN")
+                            return@withFixtureLocale
+                        }
+                        scalar("IME_ACTION_ROW,${rectCode(reachedPanel)},${rectCode(checkNotNull(reachedStop))},$reachedTop,${reachedRectangles.areas.joinToString(",") { rectCode(it) }}")
+                        scalar("IME_MODE_ACTION,${modeNodeCode(reachedRectangles.mode.label)},${modeNodeCode(reachedRectangles.mode.target)}")
+                        marker("IME_COMPOSER_ACTIONS_REACHABLE")
+                        var restoreSampleIndex = 0
+                        fun awaitRestored(): ImeGateSample? {
+                            var previousSample: ImeGateSample? = null
+                            val deadline = SystemClock.uptimeMillis() + 2_000
+                            while (SystemClock.uptimeMillis() < deadline) {
+                                val current = inspectScrollWindow()
+                                if (current.reason != "READY") {
+                                    scrollBlocked = true
+                                    scrollProbe("RESTORE", "GATE_BLOCKED", current)
+                                    return null
+                                }
+                                val sample = observeIme()
+                                restoreSampleIndex++
+                                inst.sendStatus(2, Bundle().apply {
+                                    putString("agent_ime_restored", "$language,$profile,$scenario,$restoreSampleIndex,${sample.row}")
+                                })
+                                if (sample.passStop != null && sample == previousSample &&
+                                    sample.geometry == initialGeometry && sample.top == initialTop) return sample
+                                previousSample = sample
+                                SystemClock.sleep(100)
+                            }
+                            return null
+                        }
+                        var restored = awaitRestored()
+                        if (restored == null) {
+                            if (scrollBlocked) {
+                                imeResult("SCROLL_REACHABILITY_NOT_PROVEN")
+                                return@withFixtureLocale
+                            }
+                            if (!scrollExact(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
+                                imeResult("SCROLL_REACHABILITY_NOT_PROVEN")
+                                return@withFixtureLocale
+                            }
+                            restored = awaitRestored()
+                        }
+                        scrollProbe("RESTORE", if (restored != null) "EXACT_RESTORED" else "RESTORE_NOT_PROVEN")
+                        proof = restored
+                        if (proof == null) {
+                            imeResult("SCROLL_REACHABILITY_NOT_PROVEN")
+                            return@withFixtureLocale
+                        }
+                        scalar("IME_SCROLL_COUNTS,$forwardScrolls,$backwardScrolls")
+                        marker("IME_REVIEW_AND_FOCUSED_FIELD_RESTORED")
+                        val imeStop = checkNotNull(proof!!.passStop)
+                        val imeTop = checkNotNull(proof!!.top)
+                        val fresh = observeIme()
+                        val imeWindow = owned(AgentTab.CHAT, true, ime = true)
+                        if (fresh != proof || imeWindow == null || imeWindow.area != proof!!.rootRect ||
+                            productImeStop(imeWindow, keyboardTop(inst, activity)) != imeStop ||
+                            !matches(AgentTab.CHAT, true) || !safeWindow(true) ||
+                            keyboardTop(inst, activity) != imeTop) {
+                            imeResult("PRE_BACK_WINDOW_CHANGED")
+                            return@withFixtureLocale
+                        }
+                        val imeRoot = ui.rootInActiveWindow
+                        if (imeRoot == null || imeRoot.windowId != rootId ||
+                            imeRoot.packageName?.toString() != ctx.packageName || bounds(imeRoot) != imeWindow.area) {
+                            imeResult("PRE_BACK_WINDOW_CHANGED")
+                            return@withFixtureLocale
+                        }
+                        check(ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+                        scalar("IME_TOP,$imeTop,STOP_BOTTOM,${imeStop.bottom}")
+                        marker("IME_GLOBAL_ABOVE_KEYBOARD")
+                        awaitStop(AgentTab.CHAT, true) { win, r -> r == chatStop && inlineFull(win, r) }
+                        marker("IME_DISMISSED_INLINE")
+                        imeResult(if (initialReadability && proof!!.glyphMatched) "PRODUCT_IME_READY"
+                            else "GEOMETRY_COMPLETE_READABILITY_UNPROVEN")
+                    }
+                    if (scenario == "tabs") {
+                        // Navigate genuine destination tabs; no task, model, or
+                        // permission changes. Only the exact existing Stop is used.
+                        nav(AgentTab.CHAT, AgentTab.AGENT, true)
+                        awaitStop(AgentTab.AGENT, true) { _, r -> r == globalStop }
+                        marker("AGENT_REVISIT_GLOBAL")
+                        nav(AgentTab.AGENT, AgentTab.MODELS, true)
+                        awaitStop(AgentTab.MODELS, true) { _, r -> r == globalStop }
+                        marker("MODELS_GLOBAL")
+                        nav(AgentTab.MODELS, AgentTab.SETTINGS, true)
+                        awaitStop(AgentTab.SETTINGS, true) { _, r -> r == globalStop }
+                        marker("SETTINGS_GLOBAL")
+                        tapOwned(AgentTab.SETTINGS, true, { exact(it, stopLabel) }, required = globalStop)
+                        awaitState(AgentTab.SETTINGS, true, running = false)
+                    } else {
+                        tapOwned(AgentTab.CHAT, true, { exact(it, stopLabel) }, required = chatStop)
+                        awaitState(AgentTab.CHAT, true, running = false)
+                    }
+                    val stoppedTab = if (scenario == "tabs") AgentTab.SETTINGS else AgentTab.CHAT
+                    val stoppedDeadline = SystemClock.uptimeMillis() + 5_000
+                    var absentCount = 0
+                    while (SystemClock.uptimeMillis() < stoppedDeadline) {
+                        val stopped = owned(stoppedTab, true, running = false)
+                        absentCount = if (stopped != null && stopped.nodes.none {
+                                fullyVisible(stopped, it) && exact(it, stopLabel)
+                            }) absentCount + 1 else 0
+                        if (absentCount >= 2) break
+                        SystemClock.sleep(100)
+                    }
+                    check(absentCount >= 2) { "Retired Stop still visible or owned window not stable" }
+                    marker("STOP_RETIRED_SAME_HISTORY_DRAFT")
+                } finally {
+                    inst.runOnMainSync { activity.finish() }
+                    inst.waitForIdleSync()
+                    fixtureActivity = null
+                    fixtureVm = null
+                    assertOffline(inst)
+                }
+            }
+        } finally {
+            ui.serviceInfo = ui.serviceInfo.apply { flags = oldFlags }
+            settings.inferenceSource = oldSource
+            settings.activeModelFile = oldModel
+            settings.executionMode = oldMode
+            settings.onboardingReadinessShown = oldOnboarding
+        }
+    }
+
+    private data class ModalSample(
+        val rootId: Int, val rootArea: Rect?, val complete: Boolean,
+        val ownApps: Int, val activeApps: Int, val focusedApps: Int,
+        val infrastructure: Int, val ime: Boolean, val foreign: Boolean,
+        val header: Int, val headerArea: AgentCapturedBounds?, val agentHeader: Int, val flag: Boolean,
+        val inventory: List<String>
+    )
+
+    // Exact readiness guard already exercised on Arabic compact API34.
+    private fun guardedEngineModalBack(
+        inst: Instrumentation, activity: MainActivity, vm: SilentExecSessionViewModel,
+        draft: String, pageId: Int, ar: Boolean
+    ): String {
+        val ui = inst.uiAutomation
+        val ctx = inst.targetContext
+        val header = if (ar) "تبديل محرك الذكاء الاصطناعي" else "Switch AI Engine"
+        val agentHeader = if (ar) "وكيل SilentExec" else "SilentExec Agent"
+        fun report(kind: String, value: String) {
+            assertOffline(inst)
+            inst.sendStatus(2, Bundle().apply { putString(kind, value) })
+        }
+        fun result(value: String): String {
+            report("agent_modal_result", value)
+            return value
+        }
+        // Inventory contains only numeric window identity, enum type and ownership flags;
+        // never emit titles, labels, screen contents, or arbitrary package names.
+        fun observe(): ModalSample {
+            assertIdle(inst, vm, draft)
+            assertOffline(inst)
+            var flag = false
+            inst.runOnMainSync {
+                check(vm.uiState.activeTab == AgentTab.AGENT && vm.chatState.isAgentMode)
+                check(!vm.uiState.showPermissionsHub)
+                flag = vm.uiState.showEngineSwitcherSheet
+            }
+            fun inventory(): List<String>? {
+                val windows = ui.windows
+                if (windows.isEmpty() || windows.size > 16 || windows.map { it.id }.distinct().size != windows.size) return null
+                return windows.map { window ->
+                    val pkg = window.root?.packageName?.toString()
+                    val own = pkg == ctx.packageName
+                    val infrastructure = window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM &&
+                        !window.isActive && !window.isFocused && pkg in setOf("android", "com.android.systemui")
+                    val role = when {
+                        own && window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION -> "APP"
+                        infrastructure -> "INFRA"
+                        window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "IME"
+                        else -> "OTHER"
+                    }
+                    "${window.id},${window.type},${if (window.isActive) 1 else 0},${if (window.isFocused) 1 else 0},$role"
+                }.sorted()
+            }
+            val before = inventory()
+            val root = snapshot(inst)
+            val after = inventory()
+            val complete = before != null && before == after && root != null
+            val inventory = if (complete) checkNotNull(after) else emptyList()
+            val entries = inventory.map { it.split(",") }
+            val own = entries.filter { it[4] == "APP" }
+            val active = own.filter { it[2] == "1" }
+            val focused = own.filter { it[3] == "1" }
+            val sameActive = root != null && active.singleOrNull()?.get(0) == root.id.toString()
+            val sameFocus = root != null && focused.singleOrNull()?.get(0) == root.id.toString()
+            val valid = complete && sameActive && sameFocus
+            fun matches(label: String): List<AgentCapturedNode>? = if (!valid || root == null) null else root.captured.filter {
+                it.visible && root.area.agentCapturedBounds().contains(it.area) &&
+                    (it.text == label || it.description == label)
+            }
+            val modalHeaders = matches(header)
+            return ModalSample(root?.id ?: -1, root?.area, valid, own.size, active.size, focused.size,
+                entries.count { it[4] == "INFRA" }, entries.any { it[4] == "IME" } || keyboardTop(inst, activity) != null,
+                !complete || entries.any { it[4] == "OTHER" }, modalHeaders?.size ?: -1,
+                modalHeaders?.singleOrNull()?.area, matches(agentHeader)?.size ?: -1, flag, inventory)
+        }
+        fun row(phase: String, elapsed: Long, sample: ModalSample) {
+            report("agent_modal_sample", "$phase,$elapsed,${sample.rootId},${if (sample.complete) 1 else 0}," +
+                "${sample.ownApps},${sample.activeApps},${sample.focusedApps},${sample.infrastructure}," +
+                "${if (sample.ime) 1 else 0},${if (sample.foreign) 1 else 0},${sample.header},${sample.agentHeader},${if (sample.flag) 1 else 0}," +
+                (sample.headerArea?.let { "${it.left}:${it.top}:${it.right}:${it.bottom}" } ?: "NONE") + "," +
+                sample.inventory.joinToString(";").ifBlank { "NONE" })
+        }
+        fun ready(s: ModalSample): Boolean =
+            s.complete && !s.ime && !s.foreign && s.flag && s.header == 1 && s.headerArea != null && s.agentHeader == 0 &&
+                s.rootId != pageId && s.rootArea?.isEmpty == false && s.ownApps in 1..2 &&
+                s.inventory.filter { it.endsWith(",APP") }.all { it.substringBefore(",").toInt() in setOf(pageId, s.rootId) }
+        val opened = SystemClock.uptimeMillis()
+        var previous: ModalSample? = null
+        var stable: ModalSample? = null
+        for (index in 0 until 12) {
+            if (index > 0 && SystemClock.uptimeMillis() - opened >= 3_000) break
+            val sample = observe()
+            row("OPEN", SystemClock.uptimeMillis() - opened, sample)
+            if (ready(sample) && sample == previous) {
+                stable = sample
+                break
+            }
+            previous = sample
+            SystemClock.sleep(120)
+        }
+        if (stable == null) {
+            return result("MOUNT_NOT_PROVEN")
+        }
+        assertOffline(inst)
+        val fresh = observe()
+        val preBackElapsed = SystemClock.uptimeMillis() - opened
+        if (!ready(fresh) || fresh != stable) {
+            row("PRE_BACK", preBackElapsed, fresh)
+            return result("MOUNT_CHANGED")
+        }
+        // No instrumentation/logging IPC between the final complete
+        // observation and the single guarded Back action.
+        val back = ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        val sent = SystemClock.uptimeMillis()
+        row("PRE_BACK", preBackElapsed, fresh)
+        if (!back) {
+            return result("BACK_NOT_ACKNOWLEDGED")
+        }
+        var previousClosed: ModalSample? = null
+        var closed = false
+        for (index in 0 until 30) {
+            if (index > 0 && SystemClock.uptimeMillis() - sent >= 6_000) break
+            val sample = observe()
+            row("POST_BACK", SystemClock.uptimeMillis() - sent, sample)
+            val restored = sample.complete && !sample.ime && !sample.foreign && !sample.flag &&
+                sample.rootId == pageId && sample.ownApps == 1 && sample.header == 0 && sample.agentHeader == 1
+            if (restored && sample == previousClosed) {
+                closed = true
+                break
+            }
+            previousClosed = sample
+            SystemClock.sleep(120)
+        }
+        return result(if (closed) "READY_BACK_DISMISSED" else "BACK_DISMISS_NOT_PROVEN")
+    }
+
     private fun assertIdle(inst: Instrumentation, vm: SilentExecSessionViewModel, draft: String) {
         inst.runOnMainSync {
             assertEquals(draft, vm.chatState.composerText)
@@ -2002,21 +3928,33 @@ class AgentWorkspaceUiTest {
         if (info.root?.packageName?.toString() != pkg) return null
         val area = bounds(root)
         if (area.isEmpty) return null
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         val nodes = mutableListOf<AccessibilityNodeInfo>()
-        queue.add(root)
+        val captured = mutableListOf<AgentCapturedNode>()
+        queue.add(root to -1)
         while (queue.isNotEmpty()) {
             if (nodes.size >= 512) error("Active application tree exceeded complete 512-node fixture budget")
-            val node = queue.removeFirst()
+            val (node, parentIndex) = queue.removeFirst()
             if (node.windowId != id || node.packageName?.toString() != pkg) return null
-            nodes.add(node)
+            val index = nodes.size
             val childCount = node.childCount
+            nodes.add(node)
             check(childCount <= 512 - nodes.size - queue.size) { "Active application tree exceeded complete 512-node fixture budget" }
-            for (index in 0 until childCount) queue.add(node.getChild(index) ?: return null)
+            captured.add(AgentCapturedNode(
+                parentIndex, childCount, id, pkg, node.viewIdResourceName, node.text?.toString(),
+                node.contentDescription?.toString(), node.isVisibleToUser, bounds(node).agentCapturedBounds()
+            ))
+            for (child in 0 until childCount) {
+                // Every provider child is queried exactly once. A null child
+                // invalidates the entire root snapshot, never a partial result.
+                queue.add((node.getChild(child) ?: return null) to index)
+            }
         }
         val latest = ui.rootInActiveWindow ?: return null
-        if (latest.windowId != id || latest.packageName?.toString() != pkg || !ownsActivity(inst)) return null
-        return ActiveWindow(id, area, nodes)
+        if (latest.windowId != id || latest.packageName?.toString() != pkg ||
+            bounds(latest) != area || !ownsActivity(inst)) return null
+        if (captured.first().area != area.agentCapturedBounds()) return null
+        return ActiveWindow(id, area, pkg, nodes.toList(), captured.toList())
     }
 
     private fun exact(node: AccessibilityNodeInfo, label: String): Boolean =
@@ -2056,26 +3994,59 @@ class AgentWorkspaceUiTest {
         })
     }
 
-    private fun signature(window: ActiveWindow, viewport: AccessibilityNodeInfo): List<String> {
-        val area = bounds(viewport)
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        val evidence = mutableListOf<String>()
-        var visited = 0
-        queue.add(viewport)
-        while (queue.isNotEmpty()) {
-            check(++visited <= 512) { "Agent scroll subtree exceeded complete scan budget" }
-            val node = queue.removeFirst()
-            check(node.windowId == window.id) { "Agent scroll subtree left owned window" }
-            if (node !== viewport && fullyVisible(window, node) && Rect.intersects(area, bounds(node))) {
-                evidence.add("${node.viewIdResourceName}|${node.text}|${node.contentDescription}|${bounds(node)}")
-            }
-            val childCount = node.childCount
-            check(childCount <= 512 - visited - queue.size) { "Agent scroll subtree exceeded complete scan budget" }
-            for (index in 0 until childCount) queue.add(
-                node.getChild(index) ?: error("Incomplete Agent scroll subtree"))
+    private fun signature(window: ActiveWindow, viewport: AccessibilityNodeInfo, pin: Rect): List<String> {
+        // select(..., actionable=false) yields the direct handle from this
+        // snapshot. Use it solely to find its immutable captured membership.
+        // No bounds, text, parent or child provider query in the signature.
+        val index = window.nodes.indexOfFirst { it === viewport }
+        check(window.nodes.size == window.captured.size) { "Incomplete Agent snapshot descriptor" }
+        return immutableAgentScrollSignature(
+            window.captured, window.id, window.packageName, window.area.agentCapturedBounds(),
+            index, pin.agentCapturedBounds()
+        )
+    }
+
+    private fun ownsAgentViewport(
+        inst: Instrumentation,
+        expectedActivity: MainActivity,
+        expectedVm: SilentExecSessionViewModel
+    ): Boolean {
+        if (fixtureActivity !== expectedActivity || fixtureVm !== expectedVm || !ownsActivity(inst)) return false
+        var agentVisible = false
+        inst.runOnMainSync {
+            agentVisible = expectedVm.uiState.activeTab == AgentTab.AGENT &&
+                !expectedVm.uiState.showPermissionsHub && !expectedVm.uiState.showEngineSwitcherSheet
         }
-        check(evidence.isNotEmpty()) { "No visible content evidence in tagged Agent scroll subtree" }
-        return evidence.sorted()
+        return agentVisible && fixtureActivity === expectedActivity && fixtureVm === expectedVm
+    }
+
+    /**
+     * A mode dropdown can still own the active application window while its
+     * dismissal transitions back to the Agent page. Do not pin that transient
+     * window. No interaction is permitted while acquiring the first viewport:
+     * both positive samples must be from the same owned Agent page, active
+     * window and exact viewport geometry. The original search deadline is used.
+     */
+    private fun awaitAgentViewportPin(
+        inst: Instrumentation,
+        deadline: Long,
+        expectedActivity: MainActivity,
+        expectedVm: SilentExecSessionViewModel
+    ): AgentViewportPin {
+        var previous: AgentViewportPin? = null
+        while (SystemClock.uptimeMillis() < deadline) {
+            val window = snapshot(inst)
+            val viewport = if (window != null && ownsAgentViewport(inst, expectedActivity, expectedVm)) {
+                select(window, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
+            } else null
+            val current = if (window != null && viewport != null) {
+                AgentViewportPin(window.id, Rect(window.area), bounds(viewport))
+            } else null
+            if (current != null && current == previous) return current
+            previous = current
+            SystemClock.sleep(120)
+        }
+        error("No stable complete owned Agent workspace viewport before semantic scroll")
     }
 
     private fun awaitTarget(
@@ -2085,9 +4056,13 @@ class AgentWorkspaceUiTest {
         scroll: Boolean
     ): Target {
         val deadline = SystemClock.uptimeMillis() + 15_000
+        val minTouchPx = if (scroll && actionable) {
+            kotlin.math.ceil(48.0 * inst.targetContext.resources.displayMetrics.density).toInt()
+        } else 0
+        fun fullTouch(rect: Rect): Boolean = rect.width() >= minTouchPx && rect.height() >= minTouchPx
         fun stable(window: ActiveWindow, node: AccessibilityNodeInfo, viewport: Rect? = null): Target? {
             val r = bounds(node)
-            if (viewport != null && !viewport.contains(r)) return null
+            if (!fullTouch(r) || (viewport != null && !viewport.contains(r))) return null
             SystemClock.sleep(120)
             val latest = snapshot(inst) ?: return null
             if (latest.id != window.id) return null
@@ -2097,7 +4072,9 @@ class AgentWorkspaceUiTest {
                     ?: return null
                 if (bounds(freshViewport) != viewport || !viewport.contains(bounds(next))) return null
             }
-            return if (bounds(next) == r) Target(window.id, r, match, actionable, viewport) else null
+            return if (bounds(next) == r && fullTouch(bounds(next))) {
+                Target(window.id, r, match, actionable, viewport, minTouchPx)
+            } else null
         }
         if (!scroll) {
             while (SystemClock.uptimeMillis() < deadline) {
@@ -2110,34 +4087,57 @@ class AgentWorkspaceUiTest {
 
         // The production Agent LazyColumn is the ONLY permitted scroll surface.
         // Never physically swipe a broad area containing task controls.
-        var initial = snapshot(inst)
-        while (initial == null && SystemClock.uptimeMillis() < deadline) {
-            SystemClock.sleep(100)
-            initial = snapshot(inst)
-        }
-        val expectedWindow = checkNotNull(initial) { "No complete owned window before scroll" }.id
+        val expectedActivity = checkNotNull(fixtureActivity) { "Agent owner missing before scroll" }
+        val expectedVm = checkNotNull(fixtureVm) { "Agent session missing before scroll" }
+        val pin = awaitAgentViewportPin(inst, deadline, expectedActivity, expectedVm)
+        val expectedWindow = pin.windowId
         for (action in listOf(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
             for (attempt in 0 until 8) {
                 check(SystemClock.uptimeMillis() < deadline) { "Bounded Agent semantic scroll deadline" }
+                check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent workspace owner or destination changed after pin" }
                 val window = checkNotNull(snapshot(inst)) { "Lost owned active window while scrolling" }
-                check(window.id == expectedWindow) { "Agent scroll window changed" }
+                check(window.id == expectedWindow && window.area == pin.windowArea) { "Agent scroll window changed" }
                 val viewport = select(window, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
                     ?: error("Missing unique Agent workspace scroll anchor")
                 val vp = bounds(viewport)
-                select(window, match, actionable)?.let { stable(window, it, vp)?.let { out -> return out } }
+                check(vp == pin.viewport) { "Agent scroll viewport moved after pin" }
+                val matched = select(window, match, actionable)
+                // Android may report a viewport-clipped rectangle as contained.
+                // Continue bounded owned scrolling until both dimensions are a full touch target.
+                if (matched != null && vp.contains(bounds(matched)) && fullTouch(bounds(matched))) {
+                    // A fully visible target already exists. If it moves while
+                    // confirming stability, never scroll using the earlier node.
+                    return checkNotNull(stable(window, matched, vp)) {
+                        "Agent target changed while confirming pinned viewport"
+                    }
+                }
                 if (viewport.actionList.none { it.id == action }) break
-                check(viewport.isScrollable) { "Agent scroll tag not a scrollable surface" }
-                val before = signature(window, viewport)
-                check(viewport.performAction(action)) { "Advertised Agent semantic scroll did not execute" }
+                // Reacquire the exact pinned surface immediately before each
+                // semantic operation, rather than use a previously sampled node.
+                check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent owner or destination changed before semantic scroll" }
+                val actionWindow = checkNotNull(snapshot(inst)) { "Lost active owned window before semantic scroll" }
+                check(actionWindow.id == expectedWindow && actionWindow.area == pin.windowArea) { "Agent window changed before semantic scroll" }
+                val actionViewport = select(actionWindow, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
+                    ?: error("Missing unique pinned viewport before semantic scroll")
+                check(bounds(actionViewport) == pin.viewport && actionViewport.isScrollable &&
+                    actionViewport.actionList.any { it.id == action }) { "Pinned Agent scroll control changed before semantic scroll" }
+                val before = signature(actionWindow, actionViewport, pin.viewport)
+                check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent owner changed immediately before semantic scroll" }
+                val activeNow = checkNotNull(inst.uiAutomation.rootInActiveWindow) { "Active window lost immediately before semantic scroll" }
+                check(activeNow.windowId == expectedWindow && activeNow.packageName?.toString() == inst.targetContext.packageName) {
+                    "Agent active window changed immediately before semantic scroll"
+                }
+                check(actionViewport.performAction(action)) { "Advertised Agent semantic scroll did not execute" }
                 val movementDeadline = minOf(deadline, SystemClock.uptimeMillis() + 2_000)
                 var changed = false
                 while (SystemClock.uptimeMillis() < movementDeadline) {
+                    check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent workspace owner or destination changed during scroll" }
                     val latest = checkNotNull(snapshot(inst)) { "Lost active owned window after semantic scroll" }
-                    check(latest.id == expectedWindow) { "Agent scroll retargeted a different window" }
+                    check(latest.id == expectedWindow && latest.area == pin.windowArea) { "Agent scroll retargeted a different window" }
                     val freshViewport = select(latest, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
                         ?: error("Agent scroll surface disappeared")
                     check(bounds(freshViewport) == vp) { "Agent scroll viewport moved" }
-                    if (signature(latest, freshViewport) != before) {
+                    if (signature(latest, freshViewport, pin.viewport) != before) {
                         changed = true
                         break
                     }
@@ -2153,7 +4153,17 @@ class AgentWorkspaceUiTest {
         val current = checkNotNull(snapshot(inst)) { "No complete active owned window before tap" }
         check(current.id == target.window) { "Refusing stale control in changed window" }
         val node = select(current, target.match, target.actionable) ?: error("Exact target disappeared before tap")
-        check(bounds(node) == target.area) { "Control moved before tap" }
+        target.requiredCompactLabel?.let { label ->
+            check(ownsAgentViewport(inst, checkNotNull(fixtureActivity), checkNotNull(fixtureVm)) &&
+                compactStartNode(current, label, true, target.minTouchPx) === node) {
+                "Canonical compact Start changed before tap"
+            }
+        }
+        val freshBounds = bounds(node)
+        check(freshBounds == target.area) { "Control moved before tap" }
+        check(freshBounds.width() >= target.minTouchPx && freshBounds.height() >= target.minTouchPx) {
+            "Refusing undersized Agent scroll control immediately before tap"
+        }
         target.viewport?.let { viewport ->
             val scrollView = select(current, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
                 ?: error("Agent scroll surface missing immediately before tap")
@@ -2173,6 +4183,97 @@ class AgentWorkspaceUiTest {
     }
 
     private fun bounds(node: AccessibilityNodeInfo): Rect = Rect().also(node::getBoundsInScreen)
+
+
+    private fun minimumTouchPx(inst: Instrumentation): Int =
+        kotlin.math.ceil(48.0 * inst.targetContext.resources.displayMetrics.density).toInt()
+
+    /**
+     * The canonical Start is a pinned composer control, not a scroll target.
+     * Require one exact tagged node and one visible localized label on that
+     * node or its captured descendant; reject duplicate labels or scroll membership.
+     */
+    private fun compactStartNode(window: ActiveWindow, label: String, enabled: Boolean, min: Int): AccessibilityNodeInfo? {
+        val captured = window.captured
+        val tag = "silentexec_agent_compact_start"
+        val index = captured.indices.filter { captured[it].viewId == tag }.singleOrNull() ?: return null
+        val node = window.nodes[index]
+        val entry = captured[index]
+        val area = bounds(node)
+        if (!entry.visible || entry.area != area.agentCapturedBounds() || !window.area.contains(area) ||
+            area.width() < min || area.height() < min || node.isEnabled != enabled) return null
+        if (enabled && (!node.isClickable || node.actionList.none { it.id == AccessibilityNodeInfo.ACTION_CLICK })) return null
+        val labelIndex = captured.indices.filter {
+            val n = captured[it]
+            n.visible && !n.area.empty && (n.text == label || n.description == label)
+        }.singleOrNull() ?: return null
+        if (!entry.area.contains(captured[labelIndex].area)) return null
+        fun ancestry(from: Int): List<Int> {
+            val chain = mutableListOf<Int>()
+            var current = from
+            while (current >= 0 && chain.size < 512) {
+                if (current !in captured.indices || current in chain) return emptyList()
+                chain.add(current)
+                current = captured[current].parentIndex
+            }
+            return if (current == -1) chain else emptyList()
+        }
+        if (index !in ancestry(labelIndex)) return null
+        val ancestors = ancestry(index)
+        if (ancestors.isEmpty() || ancestors.any { captured[it].viewId == "silentexec_agent_workspace_scroll" }) return null
+        val viewport = captured.filter { it.viewId == "silentexec_agent_workspace_scroll" && it.visible }
+        if (viewport.size > 1 || viewport.any { it.area.intersects(entry.area) }) return null
+        return node
+    }
+
+    private fun awaitPinnedCompactStart(inst: Instrumentation, label: String, enabled: Boolean): Target {
+        val activity = checkNotNull(fixtureActivity)
+        val vm = checkNotNull(fixtureVm)
+        val min = minimumTouchPx(inst)
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        var previous: Pair<Int, Rect>? = null
+        while (SystemClock.uptimeMillis() < deadline) {
+            val window = snapshot(inst)
+            val node = if (window != null && ownsAgentViewport(inst, activity, vm)) {
+                compactStartNode(window, label, enabled, min)
+            } else null
+            val current = if (node != null && window != null) window.id to bounds(node) else null
+            if (current != null && current == previous) {
+                return Target(current.first, current.second,
+                    { it.viewIdResourceName == "silentexec_agent_compact_start" },
+                    enabled, minTouchPx = min, requiredCompactLabel = label)
+            }
+            previous = current
+            SystemClock.sleep(120)
+        }
+        error("Canonical compact Start not uniquely visible with full touch target and expected enabled state")
+    }
+
+    private fun awaitInitialCompactSelectors(inst: Instrumentation, labels: List<String>) {
+        val activity = checkNotNull(fixtureActivity)
+        val vm = checkNotNull(fixtureVm)
+        val min = minimumTouchPx(inst)
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        var previous: Pair<Int, List<Rect>>? = null
+        while (SystemClock.uptimeMillis() < deadline) {
+            val window = snapshot(inst)
+            val current = if (window != null && ownsAgentViewport(inst, activity, vm)) {
+                val viewport = select(window, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
+                val controls = labels.map { label -> select(window, { exact(it, label) }, true) }
+                if (viewport != null && controls.all { it != null }) {
+                    val rectangles = controls.map { bounds(checkNotNull(it)) }
+                    val vp = bounds(viewport)
+                    if (rectangles.distinct().size == labels.size && rectangles.all {
+                        vp.contains(it) && it.width() >= min && it.height() >= min
+                    }) window.id to (listOf(vp) + rectangles) else null
+                } else null
+            } else null
+            if (current != null && current == previous) return
+            previous = current
+            SystemClock.sleep(120)
+        }
+        error("Compact model, mode and language controls not initially fully visible")
+    }
 
     private fun checkTouchTarget(activity: MainActivity, target: Target) {
         val min = 48 * activity.resources.displayMetrics.density
