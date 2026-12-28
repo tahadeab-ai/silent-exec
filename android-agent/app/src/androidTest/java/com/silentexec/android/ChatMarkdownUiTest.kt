@@ -1632,6 +1632,7 @@ class AgentWorkspaceUiTest {
     private var fixtureActivity: MainActivity? = null
     private var fixtureVm: SilentExecSessionViewModel? = null
     private data class ActiveWindow(val id: Int, val area: Rect, val nodes: List<AccessibilityNodeInfo>)
+    private data class AgentViewportPin(val windowId: Int, val windowArea: Rect, val viewport: Rect)
     private data class Target(
         val window: Int,
         val area: Rect,
@@ -2078,6 +2079,49 @@ class AgentWorkspaceUiTest {
         return evidence.sorted()
     }
 
+    private fun ownsAgentViewport(
+        inst: Instrumentation,
+        expectedActivity: MainActivity,
+        expectedVm: SilentExecSessionViewModel
+    ): Boolean {
+        if (fixtureActivity !== expectedActivity || fixtureVm !== expectedVm || !ownsActivity(inst)) return false
+        var agentVisible = false
+        inst.runOnMainSync {
+            agentVisible = expectedVm.uiState.activeTab == AgentTab.AGENT &&
+                !expectedVm.uiState.showPermissionsHub && !expectedVm.uiState.showEngineSwitcherSheet
+        }
+        return agentVisible && fixtureActivity === expectedActivity && fixtureVm === expectedVm
+    }
+
+    /**
+     * A mode dropdown can still own the active application window while its
+     * dismissal transitions back to the Agent page. Do not pin that transient
+     * window. No interaction is permitted while acquiring the first viewport:
+     * both positive samples must be from the same owned Agent page, active
+     * window and exact viewport geometry. The original search deadline is used.
+     */
+    private fun awaitAgentViewportPin(
+        inst: Instrumentation,
+        deadline: Long,
+        expectedActivity: MainActivity,
+        expectedVm: SilentExecSessionViewModel
+    ): AgentViewportPin {
+        var previous: AgentViewportPin? = null
+        while (SystemClock.uptimeMillis() < deadline) {
+            val window = snapshot(inst)
+            val viewport = if (window != null && ownsAgentViewport(inst, expectedActivity, expectedVm)) {
+                select(window, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
+            } else null
+            val current = if (window != null && viewport != null) {
+                AgentViewportPin(window.id, Rect(window.area), bounds(viewport))
+            } else null
+            if (current != null && current == previous) return current
+            previous = current
+            SystemClock.sleep(120)
+        }
+        error("No stable complete owned Agent workspace viewport before semantic scroll")
+    }
+
     private fun awaitTarget(
         inst: Instrumentation,
         match: (AccessibilityNodeInfo) -> Boolean,
@@ -2110,30 +2154,51 @@ class AgentWorkspaceUiTest {
 
         // The production Agent LazyColumn is the ONLY permitted scroll surface.
         // Never physically swipe a broad area containing task controls.
-        var initial = snapshot(inst)
-        while (initial == null && SystemClock.uptimeMillis() < deadline) {
-            SystemClock.sleep(100)
-            initial = snapshot(inst)
-        }
-        val expectedWindow = checkNotNull(initial) { "No complete owned window before scroll" }.id
+        val expectedActivity = checkNotNull(fixtureActivity) { "Agent owner missing before scroll" }
+        val expectedVm = checkNotNull(fixtureVm) { "Agent session missing before scroll" }
+        val pin = awaitAgentViewportPin(inst, deadline, expectedActivity, expectedVm)
+        val expectedWindow = pin.windowId
         for (action in listOf(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
             for (attempt in 0 until 8) {
                 check(SystemClock.uptimeMillis() < deadline) { "Bounded Agent semantic scroll deadline" }
+                check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent workspace owner or destination changed after pin" }
                 val window = checkNotNull(snapshot(inst)) { "Lost owned active window while scrolling" }
-                check(window.id == expectedWindow) { "Agent scroll window changed" }
+                check(window.id == expectedWindow && window.area == pin.windowArea) { "Agent scroll window changed" }
                 val viewport = select(window, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
                     ?: error("Missing unique Agent workspace scroll anchor")
                 val vp = bounds(viewport)
-                select(window, match, actionable)?.let { stable(window, it, vp)?.let { out -> return out } }
+                check(vp == pin.viewport) { "Agent scroll viewport moved after pin" }
+                val matched = select(window, match, actionable)
+                if (matched != null && vp.contains(bounds(matched))) {
+                    // A fully visible target already exists. If it moves while
+                    // confirming stability, never scroll using the earlier node.
+                    return checkNotNull(stable(window, matched, vp)) {
+                        "Agent target changed while confirming pinned viewport"
+                    }
+                }
                 if (viewport.actionList.none { it.id == action }) break
-                check(viewport.isScrollable) { "Agent scroll tag not a scrollable surface" }
-                val before = signature(window, viewport)
-                check(viewport.performAction(action)) { "Advertised Agent semantic scroll did not execute" }
+                // Reacquire the exact pinned surface immediately before each
+                // semantic operation, rather than use a previously sampled node.
+                check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent owner or destination changed before semantic scroll" }
+                val actionWindow = checkNotNull(snapshot(inst)) { "Lost active owned window before semantic scroll" }
+                check(actionWindow.id == expectedWindow && actionWindow.area == pin.windowArea) { "Agent window changed before semantic scroll" }
+                val actionViewport = select(actionWindow, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
+                    ?: error("Missing unique pinned viewport before semantic scroll")
+                check(bounds(actionViewport) == pin.viewport && actionViewport.isScrollable &&
+                    actionViewport.actionList.any { it.id == action }) { "Pinned Agent scroll control changed before semantic scroll" }
+                val before = signature(actionWindow, actionViewport)
+                check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent owner changed immediately before semantic scroll" }
+                val activeNow = checkNotNull(inst.uiAutomation.rootInActiveWindow) { "Active window lost immediately before semantic scroll" }
+                check(activeNow.windowId == expectedWindow && activeNow.packageName?.toString() == inst.targetContext.packageName) {
+                    "Agent active window changed immediately before semantic scroll"
+                }
+                check(actionViewport.performAction(action)) { "Advertised Agent semantic scroll did not execute" }
                 val movementDeadline = minOf(deadline, SystemClock.uptimeMillis() + 2_000)
                 var changed = false
                 while (SystemClock.uptimeMillis() < movementDeadline) {
+                    check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent workspace owner or destination changed during scroll" }
                     val latest = checkNotNull(snapshot(inst)) { "Lost active owned window after semantic scroll" }
-                    check(latest.id == expectedWindow) { "Agent scroll retargeted a different window" }
+                    check(latest.id == expectedWindow && latest.area == pin.windowArea) { "Agent scroll retargeted a different window" }
                     val freshViewport = select(latest, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
                         ?: error("Agent scroll surface disappeared")
                     check(bounds(freshViewport) == vp) { "Agent scroll viewport moved" }
