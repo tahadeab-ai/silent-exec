@@ -59,7 +59,9 @@ internal enum class StrictGenericDirectDiagnostic {
     POST_PROOF_STALE, POST_FINAL_OWNER_OR_DIRTY, POST_TIME_BUDGET, POST_EXCEPTION,
     POST_STRICT_UNAVAILABLE, POST_WINDOW_MISMATCH, POST_MARKER_MISMATCH,
     POST_FIELD_UNAVAILABLE, POST_FIELD_REPROOF_DENIED, POST_FIELD_CAPABILITY_DENIED,
-    POST_CONTINUATION_DENIED, POST_PUBLICATION_DENIED, POST_READY
+    POST_CONTINUATION_DENIED, POST_PUBLICATION_DENIED, POST_READY,
+    POST_RETRY_ENTERED, POST_RETRY_CURRENT_DENIED, POST_RETRY_PROOF_DENIED,
+    POST_RETRY_WITNESS_MISMATCH, POST_RETRY_PROOF_STALE
 }
 
 /**
@@ -124,6 +126,13 @@ internal class StrictGenericAndroidDirectDriver private constructor(
     }
 
     private val pendingSearchInput = AtomicReference<ActualVerifiedSearchInput?>(null)
+    private var gatedPostRetryCurrent: (() -> Boolean)? = null
+
+    /** Only the actual marked, leased mission supplies its exact stamp check. */
+    internal fun attachGatedPostRetryCurrent(current: () -> Boolean) {
+        if (eventLease != null && searchEntryMarker != null &&
+            expectedTicket.kind == Kind.CLICK && !preparedOnce.get()) gatedPostRetryCurrent = current
+    }
 
     /**
      * Exactly the result referent returned by the same actual runner unlocks
@@ -442,9 +451,37 @@ internal class StrictGenericAndroidDirectDriver private constructor(
 
     private class MarkedPostCandidate(
         val post: PostObservation,
-        val input: ActualVerifiedSearchInput
+        val input: ActualVerifiedSearchInput,
+        val frame: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
+        val field: StrictGenericRawBinding<AccessibilityNodeInfo>
     ) {
         override fun toString() = "MarkedPostCandidate(redacted)"
+    }
+
+    private fun sameMarkedPostWitness(first: MarkedPostCandidate, second: MarkedPostCandidate,
+                                      time: StrictGenericObservationBudget): Boolean {
+        val a = first.frame
+        val b = second.frame
+        val aw = a.geometryWitness ?: return false
+        val bw = b.geometryWitness ?: return false
+        // Full normalized structural witness includes invisible source handles;
+        // exact visible raw inventory/plan/bindings includes actual geometry.
+        // This is deliberately stricter than the pre-CLICK geometry replan.
+        if (!aw.matches(bw, time) || a.planningWindow != b.planningWindow ||
+            a.offeredSourceIds != b.offeredSourceIds ||
+            a.visibleRecognitionInventory.size != b.visibleRecognitionInventory.size ||
+            a.preDedupBindings.size != b.preDedupBindings.size ||
+            !exactOriginal(first.field, second.field)) return false
+        for (index in a.visibleRecognitionInventory.indices) {
+            time.check()
+            if (a.visibleRecognitionInventory[index] != b.visibleRecognitionInventory[index]) return false
+        }
+        for (index in a.preDedupBindings.indices) {
+            time.check()
+            if (!exactOriginal(a.preDedupBindings[index], b.preDedupBindings[index])) return false
+        }
+        time.check()
+        return true
     }
 
     private fun observeGatedSearchClick(
@@ -457,11 +494,19 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             diagnostic(reason)
             return null
         }
-        val candidate = StrictSearchClickPostProof.verify(lease, time, ::current, sample = sample@{
-            val detailed = service.observeStrictGenericDetailed(goal, time) as?
-                StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
-                ?: return@sample sampleDenied(StrictGenericDirectDiagnostic.POST_STRICT_UNAVAILABLE)
+        val candidate = StrictSearchClickPostProof.verify(lease, time, ::current, sample = sample@{ previous ->
             val beforeWindow = binding.ready.planningWindow
+            val observed = if (previous == null) service.observeStrictGenericDetailedWithWitness(
+                beforeWindow.packageName, beforeWindow.orientation, goal, time)
+            else {
+                val oldWindow = previous.value.frame.planningWindow
+                service.observeStrictGenericDetailedForIdentity(
+                    StrictGenericWindowIdentity(oldWindow.packageName, oldWindow.windowId, oldWindow.orientation), goal, time)
+            }
+            val detailed = observed as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
+                ?: return@sample sampleDenied(StrictGenericDirectDiagnostic.POST_STRICT_UNAVAILABLE)
+            if (detailed.geometryWitness == null)
+                return@sample sampleDenied(StrictGenericDirectDiagnostic.POST_STRICT_UNAVAILABLE)
             val afterWindow = detailed.planningWindow
             if (beforeWindow.packageName != afterWindow.packageName ||
                 beforeWindow.orientation != afterWindow.orientation)
@@ -489,14 +534,20 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             StrictSearchClickPostProof.Candidate(afterWindow.packageName, afterWindow.windowId,
                 MarkedPostCandidate(PostObservation(after, Proof.ClickMarker(receipt, binding.ready, after,
                     emptySet(), setOf(marker.expectedClickMarker.key))),
-                    ActualVerifiedSearchInput(service, continuation, lease)))
-        }, denied = { reason ->
+                    ActualVerifiedSearchInput(service, continuation, lease), detailed, field))
+        }, retryCurrent = gatedPostRetryCurrent,
+            matches = { first, second -> sameMarkedPostWitness(first, second, time) },
+            onRetry = { diagnostic(StrictGenericDirectDiagnostic.POST_RETRY_ENTERED) }, denied = { reason ->
             // Preserve the more precise sample denial already emitted.
             when (reason) {
                 StrictSearchClickPostProof.Denial.OWNER_OR_SERVICE -> diagnostic(StrictGenericDirectDiagnostic.POST_OWNER_OR_SERVICE)
                 StrictSearchClickPostProof.Denial.PROOF_UNAVAILABLE -> diagnostic(StrictGenericDirectDiagnostic.POST_PROOF_UNAVAILABLE)
                 StrictSearchClickPostProof.Denial.SAMPLE_UNAVAILABLE -> Unit
                 StrictSearchClickPostProof.Denial.PROOF_STALE -> diagnostic(StrictGenericDirectDiagnostic.POST_PROOF_STALE)
+                StrictSearchClickPostProof.Denial.RETRY_CURRENT_DENIED -> diagnostic(StrictGenericDirectDiagnostic.POST_RETRY_CURRENT_DENIED)
+                StrictSearchClickPostProof.Denial.RETRY_PROOF_DENIED -> diagnostic(StrictGenericDirectDiagnostic.POST_RETRY_PROOF_DENIED)
+                StrictSearchClickPostProof.Denial.RETRY_WITNESS_MISMATCH -> diagnostic(StrictGenericDirectDiagnostic.POST_RETRY_WITNESS_MISMATCH)
+                StrictSearchClickPostProof.Denial.RETRY_PROOF_STALE -> diagnostic(StrictGenericDirectDiagnostic.POST_RETRY_PROOF_STALE)
                 StrictSearchClickPostProof.Denial.FINAL_OWNER_OR_DIRTY -> diagnostic(StrictGenericDirectDiagnostic.POST_FINAL_OWNER_OR_DIRTY)
                 StrictSearchClickPostProof.Denial.TIME_BUDGET -> diagnostic(StrictGenericDirectDiagnostic.POST_TIME_BUDGET)
                 StrictSearchClickPostProof.Denial.EXCEPTION -> diagnostic(StrictGenericDirectDiagnostic.POST_EXCEPTION)

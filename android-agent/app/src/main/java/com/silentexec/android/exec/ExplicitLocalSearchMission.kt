@@ -430,6 +430,9 @@ internal class ExplicitLocalSearchMission(
             diagnosticObserver = diagnostic?.let { recorder ->
                 { reason: StrictGenericDirectDiagnostic -> recorder.recordPrepare(click = true, value = reason) }
             }) ?: run { stage(Stage.CLICK_DRIVER_DENIED); return }
+        clickDriver.attachGatedPostRetryCurrent {
+            currentService() && stillReviewed() && !custody.stopped()
+        }
         val click = StrictGenericDirectAttempt(clickTicket, clickDriver,
             diagnosticObserver = diagnostic?.let { recorder ->
                 { reason: StrictGenericDirectAttempt.Diagnostic -> recorder.clickRunner = reason }

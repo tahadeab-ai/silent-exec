@@ -47,6 +47,7 @@ internal object LocalSearchMissionFixtureDiagnostics {
         val clickPrepareProgress: StrictGenericDirectDiagnostic?,
         val clickRunner: StrictGenericDirectAttempt.Diagnostic?,
         val clickPost: StrictGenericDirectDiagnostic?,
+        val clickPostRetryEntered: Boolean,
         val typePrepareReason: StrictGenericDirectDiagnostic?,
         val typePrepareStage: StrictGenericDirectDiagnostic?,
         val typePrepareProgress: StrictGenericDirectDiagnostic?,
@@ -73,6 +74,7 @@ internal object LocalSearchMissionFixtureDiagnostics {
         @Volatile private var clickPrepareProgress: StrictGenericDirectDiagnostic? = null
         @Volatile var clickRunner: StrictGenericDirectAttempt.Diagnostic? = null
         @Volatile private var clickPost: StrictGenericDirectDiagnostic? = null
+        @Volatile private var clickPostRetryEntered = false
         @Volatile private var typePrepareReason: StrictGenericDirectDiagnostic? = null
         @Volatile private var typePrepareStage: StrictGenericDirectDiagnostic? = null
         @Volatile private var typePrepareProgress: StrictGenericDirectDiagnostic? = null
@@ -83,7 +85,10 @@ internal object LocalSearchMissionFixtureDiagnostics {
             when {
                 value.name.startsWith("POST_") -> {
                     // Only the gated marked CLICK emits postcondition status.
-                    if (click) clickPost = value
+                    if (click) {
+                        if (value == StrictGenericDirectDiagnostic.POST_RETRY_ENTERED) clickPostRetryEntered = true
+                        else clickPost = value
+                    }
                 }
                 value.name.startsWith("PREPARE_STAGE_") -> {
                     if (click) clickPrepareStage = value else typePrepareStage = value
@@ -114,7 +119,7 @@ internal object LocalSearchMissionFixtureDiagnostics {
         @Volatile var exceptionAt: Stage? = null
         fun snapshot() = Snapshot(stage, launch, readDenial, strictDenial, strictStage,
             fenceStep, fenceOutcome, click, type,
-            clickPrepareReason, clickPrepareStage, clickPrepareProgress, clickRunner, clickPost,
+            clickPrepareReason, clickPrepareStage, clickPrepareProgress, clickRunner, clickPost, clickPostRetryEntered,
             typePrepareReason, typePrepareStage, typePrepareProgress, typeRunner,
             lease, overlaySnapshot(), terminal, exceptionAt)
     }

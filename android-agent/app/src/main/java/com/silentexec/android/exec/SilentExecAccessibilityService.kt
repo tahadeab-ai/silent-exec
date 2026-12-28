@@ -466,6 +466,25 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 resources.displayMetrics.heightPixels, time = budget)
         }
 
+    /**
+     * Gated marked CLICK postcondition only: retain a temporary complete
+     * structural witness for cross-sample equality. A geometry-unstable
+     * Unavailable is NOT accepted or retried by this entry point.
+     */
+    internal fun observeStrictGenericDetailedWithWitness(
+        approvedPackage: String, approvedOrientation: Int, goal: String, time: StrictGenericObservationBudget
+    ): StrictGenericDetailedResult<AccessibilityNodeInfo> =
+        withStrictGenericRead<StrictGenericDetailedResult<AccessibilityNodeInfo>>(time, { StrictGenericDetailedResult.Unavailable(it) }) { read, expected, root, budget ->
+            // The independently acquired strict active identity must already
+            // match the approved app before any tree content is collected.
+            // A new same-app window remains possible; marker proof follows.
+            if (expected.packageName != approvedPackage || expected.orientation != approvedOrientation)
+                StrictGenericDetailedResult.Unavailable(
+                    StrictGenericPlanningResult.Unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED))
+            else StrictGenericPlanningCollector.collectDetailed(root, expected, read, goal,
+                resources.displayMetrics.heightPixels, time = budget, qualifyGeometryRetry = true)
+        }
+
     /** Exact active identity only, under the same pre-click observation budget. */
     internal fun strictGenericActiveIdentity(time: StrictGenericObservationBudget): StrictGenericWindowIdentity? =
         StrictGenericRead(time).acquire()?.first

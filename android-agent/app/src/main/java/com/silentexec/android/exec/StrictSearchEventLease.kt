@@ -49,17 +49,41 @@ internal class StrictSearchEventLease(private val host: String, private val targ
             acceptedGeneration != generation, revoked, diagnosticWindowRelation,
             diagnosticOverlayAtEvent) else null
     private val seal = Any()
-    internal class Proof internal constructor(private val seal: Any, private val generation: Long) {
+    internal class Proof internal constructor(private val seal: Any, private val generation: Long,
+                                              private val retryWindow: Int? = null) {
         private val used = java.util.concurrent.atomic.AtomicBoolean(false)
         /** A holder cannot extract issuer or generation to clone this proof. */
-        internal fun consumeFor(expectedSeal: Any): Long? =
-            if (used.compareAndSet(false, true) && seal === expectedSeal) generation else null
+        internal fun consumeFor(expectedSeal: Any, windowId: Int? = null): Long? =
+            if (used.compareAndSet(false, true) && seal === expectedSeal &&
+                (retryWindow == null || retryWindow == windowId)) generation else null
         override fun toString() = "StrictSearchEventProof(redacted)"
     }
     private var phase = Phase.HOST_ONLY
     private var generation = 0L
     private var acceptedGeneration = -1L
     private var targetStateSeen = false
+    // Policy state (not fixture diagnostics). Compare only delivered event
+    // categories and exact target window within this ephemeral lease.
+    private var lastContaminantGeneration = -1L
+    private var lastTargetContentGeneration = -1L
+    private var lastDifferentTargetContentGeneration = -1L
+    private var lastTargetContentWindow: Int? = null
+    private val postRetrySeal = Any()
+    private var clickPostRetryIssued = false
+
+    internal class PostRetryPermit internal constructor(
+        private val issuer: Any, private val originalGeneration: Long, private val windowId: Int
+    ) {
+        private val used = java.util.concurrent.atomic.AtomicBoolean(false)
+        internal fun consumeFor(expected: Any): Pair<Long, Int>? =
+            if (used.compareAndSet(false, true) && issuer === expected) originalGeneration to windowId else null
+        override fun toString() = "StrictSearchPostRetryPermit(redacted)"
+    }
+    sealed interface PostProofResult {
+        data object Accepted : PostProofResult
+        data object Denied : PostProofResult
+        class RetryEligible internal constructor(val permit: PostRetryPermit) : PostProofResult
+    }
     private var revoked = host.isBlank() || target.isBlank() || host == target
 
     @Synchronized
@@ -139,6 +163,13 @@ internal class StrictSearchEventLease(private val host: String, private val targ
         // Content changes, including unrelated/inactive notifications, are
         // not transition evidence. Require a new independent strict proof.
         dirty()
+        if (!isLive()) return
+        if (event == Event.CONTENT && sameTarget && windowId >= 0) {
+            if (lastTargetContentWindow != windowId)
+                lastDifferentTargetContentGeneration = lastTargetContentGeneration
+            lastTargetContentWindow = windowId
+            lastTargetContentGeneration = generation
+        } else lastContaminantGeneration = generation
     }
 
     private fun dirty() {
@@ -155,27 +186,64 @@ internal class StrictSearchEventLease(private val host: String, private val targ
 
     /** Called ONLY after a full strict active observation/revalidation. */
     @Synchronized
-    fun acceptTargetProof(proof: Proof, packageName: String, windowId: Int): Boolean {
-        val proofGeneration = proof.consumeFor(seal) ?: run {
+    fun acceptTargetProof(proof: Proof, packageName: String, windowId: Int): Boolean =
+        consumeTargetProof(proof, packageName, windowId, allowPostRetry = false) === PostProofResult.Accepted
+
+    /**
+     * Only the complete marked CLICK postcondition may ask for a typed
+     * read-only retry permit. Dirty is eligible iff every delivered event
+     * since this exact proof was target CONTENT on the candidate's actual
+     * independently proved window. No event itself establishes that window.
+     */
+    @Synchronized
+    fun acceptClickPostProof(proof: Proof, packageName: String, windowId: Int,
+                             allowPostRetry: Boolean): PostProofResult =
+        consumeTargetProof(proof, packageName, windowId, allowPostRetry)
+
+    private fun onlyTargetContentSince(prior: Long, windowId: Int): Boolean =
+        isLive() && phase == Phase.TARGET_ACTIVE && windowId >= 0 &&
+            generation > prior && lastContaminantGeneration <= prior &&
+            lastDifferentTargetContentGeneration <= prior &&
+            lastTargetContentGeneration == generation && lastTargetContentWindow == windowId
+
+    private fun consumeTargetProof(proof: Proof, packageName: String, windowId: Int,
+                                   allowPostRetry: Boolean): PostProofResult {
+        val proofGeneration = proof.consumeFor(seal, windowId) ?: run {
             diagnostic(Denial.PROOF_NOT_ISSUED)
-            return false
+            return PostProofResult.Denied
         }
         if (!isLive() || phase != Phase.TARGET_ACTIVE) {
             diagnostic(Denial.WRONG_PHASE)
-            return false
+            return PostProofResult.Denied
         }
         if (packageName != target || windowId < 0) {
             diagnostic(Denial.WRONG_ACTIVE)
             revoked = true
-            return false
+            return PostProofResult.Denied
         }
         if (proofGeneration != generation) {
             diagnostic(Denial.DIRTY_GENERATION)
-            return false
+            if (allowPostRetry && !clickPostRetryIssued && onlyTargetContentSince(proofGeneration, windowId)) {
+                clickPostRetryIssued = true
+                return PostProofResult.RetryEligible(PostRetryPermit(postRetrySeal, proofGeneration, windowId))
+            }
+            return PostProofResult.Denied
         }
         acceptedGeneration = generation
         if (fixtureDiagnostics) fixtureTargetWindow = windowId
-        return true
+        return PostProofResult.Accepted
+    }
+
+    /**
+     * Consume the exact issuer's retry permit. Recheck the whole interval,
+     * including events after first sample rejection and before retry starts.
+     * The second sample itself still needs a new current generation proof.
+     */
+    @Synchronized
+    fun beginClickPostRetry(permit: PostRetryPermit): Proof? {
+        val (prior, windowId) = permit.consumeFor(postRetrySeal) ?: return null
+        return if (clickPostRetryIssued && acceptedGeneration <= prior &&
+            onlyTargetContentSince(prior, windowId)) Proof(seal, generation, windowId) else null
     }
 
     @Synchronized
@@ -213,6 +281,7 @@ internal class StrictSearchEventLease(private val host: String, private val targ
         phase = Phase.CLOSED
         fixtureHostWindow = null
         fixtureTargetWindow = null
+        lastTargetContentWindow = null
     }
 
     override fun toString() = "StrictSearchEventLease(redacted)"
