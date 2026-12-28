@@ -33,7 +33,7 @@ class StrictGenericPlanningCollectorTest {
         var label: String = "", var editable: Boolean = false, var clickable: Boolean = false,
         val children: MutableList<Node?> = mutableListOf(),
         var resourceId: String = "", var clazz: String? = null, var description: String = "",
-        var xOffset: Int = 0, var scrollable: Boolean = false, var forward: Boolean = false
+        var xOffset: Int = 0, var yOffset: Int = 0, var scrollable: Boolean = false, var forward: Boolean = false
     )
 
     private class Source(var window: StrictGenericWindowIdentity?) : StrictGenericTreeSource<Node> {
@@ -61,8 +61,8 @@ class StrictGenericPlanningCollectorTest {
             val snapshot = UiNodeSnapshot(id = id, parentId = parentId, className = node.clazz ?: if (node.editable)
                 "android.widget.EditText" else if (node.clickable) "android.widget.Button" else "android.widget.TextView",
                 text = node.label, contentDescription = node.description, resourceId = node.resourceId,
-                left = id * 20 + node.xOffset, top = id * 40, right = id * 20 + 20 + node.xOffset,
-                bottom = id * 40 + 30, isClickable = node.clickable, isEditable = node.editable,
+                left = id * 20 + node.xOffset, top = id * 40 + node.yOffset, right = id * 20 + 20 + node.xOffset,
+                bottom = id * 40 + 30 + node.yOffset, isClickable = node.clickable, isEditable = node.editable,
                 isScrollable = node.scrollable, canScrollForward = node.forward)
             val transform = transformSnapshot
             return if (transform == null) snapshot else transform(node, snapshot)
@@ -299,4 +299,98 @@ class StrictGenericPlanningCollectorTest {
         changedChild.onRead = { if (it === root) root.children[0] = Node(label = "Replacement", clickable = true) }
         unavailable(collect(root, changedChild), Denial.WINDOW_CHANGED, FailureStage.FINAL_CHILD_ID)
     }
+    @Test fun detailedBindingsPreserveEveryPreDedupPeerAndExactRawIdentity() {
+        val catalog = Node(label = "Catalog", clickable = true, resourceId = "fixture:id/catalog",
+            clazz = "fixture.CustomButton")
+        // Same label, exact class/resource/flags/bounds at a different actual
+        // node/path. The second peer vanishes in legacy dedup, but must remain
+        // visible to the local uniqueness decision.
+        val peer = Node(label = "Catalog", clickable = true, resourceId = "fixture:id/catalog",
+            clazz = "fixture.CustomButton", xOffset = -20, yOffset = -40)
+        val foldedChild = Node(label = "Detail")
+        val folded = Node(label = "Open", clickable = true, resourceId = "fixture:id/open",
+            children = mutableListOf(foldedChild))
+        val disabled = Node(label = "Disabled", clickable = true)
+        disabled.header = disabled.header.copy(enabled = false)
+        val root = Node(children = mutableListOf(catalog, peer, folded, disabled))
+        val plain = collect(root) as StrictGenericPlanningResult.Ready
+        val detailed = StrictGenericPlanningCollector.collectDetailed(root, active, Source(active), viewportHeight = 800,
+            time = StrictGenericObservationBudget(nowNanos = { 0L }, startedNanos = 0L)) as StrictGenericDetailedResult.Ready<Node>
+        assertEquals(plain.planningWindow, detailed.planningWindow)
+        val duplicates = detailed.preDedupBindings.filter { it.foldedLabel == "Catalog" }
+        assertEquals(2, duplicates.size)
+        assertTrue(duplicates[0].handle === catalog && duplicates[1].handle === peer)
+        assertEquals(listOf(0), duplicates[0].childPath)
+        assertEquals(listOf(1), duplicates[1].childPath)
+        assertEquals("fixture.CustomButton", duplicates[0].rawSnapshot.className)
+        assertEquals("fixture:id/catalog", duplicates[0].rawSnapshot.resourceId)
+        assertEquals(duplicates[0].rawSnapshot.copy(id = duplicates[1].sourceId), duplicates[1].rawSnapshot)
+        assertEquals(1, detailed.planningWindow.elements.count { it.label == "Catalog" })
+        val offeredCatalog = detailed.planningWindow.elements.single { it.label == "Catalog" }
+        assertEquals(duplicates[0].sourceId, detailed.offeredSourceIds[offeredCatalog.index])
+        assertFalse(detailed.offeredSourceIds.values.contains(duplicates[1].sourceId))
+        val foldedBinding = detailed.preDedupBindings.single { it.handle === folded }
+        assertEquals("Open | Detail", foldedBinding.foldedLabel)
+        assertEquals("Open", foldedBinding.rawSnapshot.text)
+        assertEquals(listOf(2), foldedBinding.childPath)
+        assertFalse(detailed.preDedupBindings.any { it.handle === foldedChild })
+        val disabledBinding = detailed.preDedupBindings.single { it.handle === disabled }
+        assertTrue(disabledBinding.rawSnapshot.isClickable)
+        assertFalse(disabledBinding.header.enabled)
+        assertFalse(disabledBinding.candidate.isClickable)
+        assertFalse(detailed.toString().contains("Catalog"))
+        assertFalse(duplicates.first().toString().contains("Catalog"))
+        assertTrue(runCatching { (duplicates.first().childPath as MutableList<Int>).clear() }.isFailure)
+        assertTrue(runCatching { (detailed.preDedupBindings as MutableList<StrictGenericRawBinding<Node>>).clear() }.isFailure)
+        assertTrue(runCatching { (detailed.offeredSourceIds as MutableMap<Int, Int>).clear() }.isFailure)
+    }
+
+    @Test fun detailedObservationDoesNotReturnBindingsForUnsafeOrChangedTree() {
+        val unsafe = Node(label = "Secret", clickable = true)
+        unsafe.header = unsafe.header.copy(password = true)
+        val denied = StrictGenericPlanningCollector.collectDetailed(Node(children = mutableListOf(unsafe)), active,
+            Source(active), viewportHeight = 800, time = StrictGenericObservationBudget(nowNanos = { 0L }, startedNanos = 0L))
+        assertTrue(denied is StrictGenericDetailedResult.Unavailable)
+        assertEquals(Denial.UNSAFE_CONTENT, (denied as StrictGenericDetailedResult.Unavailable).result.reason)
+
+        val visible = Node(label = "Catalog", clickable = true)
+        val root = Node(children = mutableListOf(visible))
+        val source = Source(active)
+        var reads = 0
+        source.onRead = { if (it === visible && ++reads == 2) visible.label = "Changed" }
+        val changed = StrictGenericPlanningCollector.collectDetailed(root, active, source, viewportHeight = 800,
+            time = StrictGenericObservationBudget(nowNanos = { 0L }, startedNanos = 0L))
+        assertTrue(changed is StrictGenericDetailedResult.Unavailable)
+        assertEquals(FailureStage.FINAL_VISIBLE_DATA, (changed as StrictGenericDetailedResult.Unavailable).result.stage)
+    }
+
+
+    @Test fun externalBudgetOnlyTightensDeadlineAndDeniesAfterReadWithoutRawResult() {
+        var stopped = false
+        var checks = 0
+        val budget = StrictGenericObservationBudget(nowNanos = { 0L }, startedNanos = 0L, externalCheck = {
+            checks++
+            if (stopped) error("Synthetic external deadline")
+        })
+        val button = Node(label = "Catalog", clickable = true)
+        val root = Node(children = mutableListOf(button))
+        val source = Source(active)
+        source.readHeader = {
+            if (it === button) stopped = true
+            it.header
+        }
+        val result = StrictGenericPlanningCollector.collectDetailed(root, active, source, viewportHeight = 800, time = budget)
+        assertTrue(result is StrictGenericDetailedResult.Unavailable)
+        assertEquals(Denial.TIME_BUDGET, (result as StrictGenericDetailedResult.Unavailable).result.reason)
+        assertEquals(0, source.reads)
+        assertTrue(checks > 1)
+
+        var reads = 0
+        val alreadyExpired = StrictGenericObservationBudget(nowNanos = { 2_500_000_000L }, startedNanos = 0L,
+            externalCheck = { /* caller allows work, but own deadline has expired */ })
+        assertTrue(runCatching { alreadyExpired.call { reads++ } }.exceptionOrNull() is StrictGenericObservationBudget.Exceeded)
+        assertEquals(0, reads)
+    }
+
+
 }

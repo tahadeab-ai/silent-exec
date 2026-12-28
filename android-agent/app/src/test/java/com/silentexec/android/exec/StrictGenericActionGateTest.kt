@@ -41,7 +41,10 @@ class StrictGenericActionGateTest {
                       checkpoint: Boolean = true, cancelled: Boolean = false) =
         gate.claim(ticket, fresh?.let(::ready), payload, service, approval, checkpoint, cancelled)
     private fun attempt(ticket: Ticket, payload: String? = null): AttemptReceipt =
-        checkNotNull(claim(ticket, payload = payload)).also { assertTrue(it.beginAttempt(false, payload)) }
+        checkNotNull(claim(ticket, payload = payload)).also {
+            assertTrue(it.beginAttempt(false, payload))
+            assertTrue(it.consumeDirectAttempt(payload))
+        }
     private fun effect(receipt: AttemptReceipt, after: IndexedPlanningWindow? = window,
                        proof: Proof? = null, status: Attempt = Attempt.ACKNOWLEDGED,
                        cancelled: Boolean = false) =
@@ -133,6 +136,42 @@ class StrictGenericActionGateTest {
         assertEquals(1, count.get())
     }
 
+    @Test fun fullEligibleSemanticUniquenessRejectsHiddenDuplicateAtDifferentGeometry() {
+        val hidden = element(5, "SEARCH", clickable = true, resource = "fixture:id/other")
+        val withHidden = window.copy(elements = window.elements + hidden)
+        // Actual packed prompt omitted the fifth candidate; the pure bind is
+        // legal, but the complete raw adapter's eligible check must deny.
+        val semantic = checkNotNull(bind(click(Target.Semantic("Search")), withHidden))
+        assertFalse(semantic.semanticUniqueAmongEligible(withHidden.elements))
+        assertTrue(semantic.semanticUniqueAmongEligible(window.elements))
+        val numeric = checkNotNull(bind(w = withHidden))
+        assertTrue(numeric.semanticUniqueAmongEligible(withHidden.elements))
+        val readOnlyDuplicate = hidden.copy(isClickable = false)
+        assertTrue(semantic.semanticUniqueAmongEligible(window.elements + readOnlyDuplicate))
+    }
+
+    @Test fun receiptDirectConsumptionIsAtomicAcrossAdaptersAndDenialIsIrreversible() {
+        val ticket = checkNotNull(bind())
+        val receipt = checkNotNull(claim(ticket))
+        assertTrue(receipt.beginAttempt(false))
+        val count = java.util.concurrent.atomic.AtomicInteger(0)
+        val calls = List(12) { Thread { if (receipt.consumeDirectAttempt()) count.incrementAndGet() } }
+        calls.forEach(Thread::start)
+        calls.forEach(Thread::join)
+        assertEquals(1, count.get())
+        assertFalse(receipt.consumeDirectAttempt())
+        val unbegun = checkNotNull(claim(checkNotNull(bind())))
+        assertFalse(unbegun.consumeDirectAttempt())
+        assertTrue(unbegun.beginAttempt(false))
+        assertFalse(unbegun.consumeDirectAttempt())
+        assertEquals(Effect.UNCERTAIN, effect(unbegun, proof = Proof.ClickState(unbegun, ready(), ready(),
+            unbegun.ticket.nodeKey, ToggleState(null, false), ToggleState(null, true))))
+        val mismatch = checkNotNull(claim(checkNotNull(bind(type("fixture"))), payload = "fixture"))
+        assertTrue(mismatch.beginAttempt(false, "fixture"))
+        assertFalse(mismatch.consumeDirectAttempt("other"))
+        assertFalse(mismatch.consumeDirectAttempt("fixture"))
+    }
+
     @Test fun strictScrollRequiresFutureOptInExactOfferedIdAndDirectionalCapability() {
         val request = scroll()
         assertNull(bind(request))
@@ -203,6 +242,7 @@ class StrictGenericActionGateTest {
         val checkable = checkNotNull(bind(w = checkableWindow))
         val checkedReceipt = checkNotNull(claim(checkable, fresh = checkableWindow))
         assertTrue(checkedReceipt.beginAttempt(false))
+        assertTrue(checkedReceipt.consumeDirectAttempt())
         val proof = Proof.ClickState(checkedReceipt, ready(checkableWindow), ready(checkableWindow),
             checkable.nodeKey, before, after)
         assertEquals(Effect.VERIFIED_PROGRESS, effect(checkedReceipt, after = checkableWindow, proof = proof))
@@ -251,7 +291,7 @@ class StrictGenericActionGateTest {
     @Test fun constructedTicketWithoutBindingFactorySealCannotClaim() {
         val actual = checkNotNull(bind())
         val constructed = Ticket(actual.planned, actual.kind, actual.offeredId, actual.nodeKey,
-            actual.direction, null, null, Any())
+            actual.direction, null, null, null, Any())
         assertNull(claim(constructed))
         assertNotNull(claim(actual))
     }

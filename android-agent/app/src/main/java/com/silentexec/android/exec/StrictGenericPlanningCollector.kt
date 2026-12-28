@@ -54,19 +54,63 @@ internal sealed interface StrictGenericPlanningResult {
 }
 
 /**
+ * Transient, service-local binding from the fully validated raw node to its
+ * pre-dedup compressed candidate. [childPath] is the ordered child-index path
+ * from the active root (empty for root), including the node's own child index.
+ * A handle/path is not dispatch authority. Do not retain or export this object.
+ */
+internal class StrictGenericRawBinding<N : Any>(
+    val sourceId: Int,
+    val rawSnapshot: UiNodeSnapshot,
+    val header: StrictGenericNodeHeader,
+    val candidate: CompressedUiElement,
+    val childPath: List<Int>,
+    val handle: N
+) {
+    val foldedLabel: String get() = candidate.label
+    override fun toString(): String = "StrictGenericRawBinding(redacted)"
+}
+
+/** No new public/model observation type; only a local, transient service result. */
+internal sealed interface StrictGenericDetailedResult<out N : Any> {
+    class Ready<N : Any>(
+        val planningWindow: IndexedPlanningWindow,
+        val preDedupBindings: List<StrictGenericRawBinding<N>>,
+        val offeredSourceIds: Map<Int, Int>
+    ) : StrictGenericDetailedResult<N> {
+        override fun toString(): String = "StrictGenericDetailedResult.Ready(redacted)"
+    }
+    data class Unavailable(val result: StrictGenericPlanningResult.Unavailable) : StrictGenericDetailedResult<Nothing>
+}
+
+/**
  * One monotonic deadline shared by active-window acquisition and all tree reads.
  * A blocked Binder call cannot be interrupted here; on return its result is
  * rejected and no additional Binder call or publication occurs.
  */
 internal class StrictGenericObservationBudget(
     private val nowNanos: () -> Long = { System.nanoTime() },
-    private val startedNanos: Long = nowNanos()
+    private val startedNanos: Long = nowNanos(),
+    private val externalCheck: (() -> Unit)? = null
 ) {
     class Exceeded : RuntimeException()
 
-    fun check() {
+    private fun checkOwnDeadline() {
         val elapsed = nowNanos() - startedNanos
         if (elapsed < 0L || elapsed >= 2_500_000_000L) throw Exceeded()
+    }
+
+    fun check() {
+        checkOwnDeadline()
+        // A caller may impose a stricter post-action deadline or cancellation
+        // fence. It cannot extend this budget; any failure is sanitized.
+        val check = externalCheck ?: return
+        try {
+            check()
+        } catch (_: Throwable) {
+            throw Exceeded()
+        }
+        checkOwnDeadline()
     }
 
     fun <T> call(read: () -> T): T {
@@ -93,27 +137,46 @@ internal object StrictGenericPlanningCollector {
     private const val MAX_FIELD_CHARS = 4096
     private const val MAX_TOTAL_CHARS = 131_072
     private data class Entry<N : Any>(
-        val node: N, val header: StrictGenericNodeHeader, val id: Int, val parentId: Int, val childCount: Int
+        val node: N, val header: StrictGenericNodeHeader, val id: Int, val parentId: Int, val childIndex: Int, val childCount: Int
     )
 
+    // The ordinary strict observer never builds or returns raw bindings.
     fun <N : Any> collect(
         root: N, expected: StrictGenericWindowIdentity, source: StrictGenericTreeSource<N>,
         goal: String = "", viewportHeight: Int,
         time: StrictGenericObservationBudget = StrictGenericObservationBudget()
-    ): StrictGenericPlanningResult = runCatching {
-        collectChecked(root, expected, source, goal, viewportHeight, time)
+    ): StrictGenericPlanningResult =
+        when (val result = collectInternal(root, expected, source, goal, viewportHeight, time, captureOrigins = false)) {
+            is StrictGenericDetailedResult.Ready<*> -> StrictGenericPlanningResult.Ready(result.planningWindow)
+            is StrictGenericDetailedResult.Unavailable -> result.result
+        }
+
+    /** For an immediate service-owned binding operation, never model input or cache. */
+    fun <N : Any> collectDetailed(
+        root: N, expected: StrictGenericWindowIdentity, source: StrictGenericTreeSource<N>,
+        goal: String = "", viewportHeight: Int,
+        time: StrictGenericObservationBudget = StrictGenericObservationBudget()
+    ): StrictGenericDetailedResult<N> =
+        collectInternal(root, expected, source, goal, viewportHeight, time, captureOrigins = true)
+
+    private fun <N : Any> collectInternal(
+        root: N, expected: StrictGenericWindowIdentity, source: StrictGenericTreeSource<N>,
+        goal: String, viewportHeight: Int, time: StrictGenericObservationBudget, captureOrigins: Boolean
+    ): StrictGenericDetailedResult<N> = runCatching {
+        collectChecked(root, expected, source, goal, viewportHeight, time, captureOrigins)
     }.getOrElse {
-        StrictGenericPlanningResult.Unavailable(if (it is StrictGenericObservationBudget.Exceeded)
-            StrictGenericPlanningResult.Denial.TIME_BUDGET else StrictGenericPlanningResult.Denial.TREE_INCOMPLETE)
+        StrictGenericDetailedResult.Unavailable(StrictGenericPlanningResult.Unavailable(
+            if (it is StrictGenericObservationBudget.Exceeded) StrictGenericPlanningResult.Denial.TIME_BUDGET
+            else StrictGenericPlanningResult.Denial.TREE_INCOMPLETE))
     }
 
     private fun <N : Any> collectChecked(
         root: N, expected: StrictGenericWindowIdentity, source: StrictGenericTreeSource<N>,
-        goal: String, viewportHeight: Int, time: StrictGenericObservationBudget
-    ): StrictGenericPlanningResult {
+        goal: String, viewportHeight: Int, time: StrictGenericObservationBudget, captureOrigins: Boolean
+    ): StrictGenericDetailedResult<N> {
         fun unavailable(reason: StrictGenericPlanningResult.Denial,
                         stage: StrictGenericPlanningResult.FailureStage? = null) =
-            StrictGenericPlanningResult.Unavailable(reason, stage)
+            StrictGenericDetailedResult.Unavailable(StrictGenericPlanningResult.Unavailable(reason, stage))
         fun changed(stage: StrictGenericPlanningResult.FailureStage) =
             unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED, stage)
 
@@ -122,7 +185,7 @@ internal object StrictGenericPlanningCollector {
         fun unsafe(header: StrictGenericNodeHeader) =
             header.password || header.packageName != expected.packageName || header.windowId != expected.windowId
         fun headerFailure(current: StrictGenericNodeHeader?, previous: StrictGenericNodeHeader,
-                          stage: StrictGenericPlanningResult.FailureStage): StrictGenericPlanningResult.Unavailable? =
+                          stage: StrictGenericPlanningResult.FailureStage): StrictGenericDetailedResult.Unavailable? =
             when {
                 current != null && unsafe(current) -> unavailable(StrictGenericPlanningResult.Denial.UNSAFE_CONTENT, stage)
                 current != previous -> changed(stage)
@@ -134,7 +197,7 @@ internal object StrictGenericPlanningCollector {
         val budget = IndexedTreeLimits.Budget()
         val visited = HashSet<N>()
         var denial = StrictGenericPlanningResult.Denial.TREE_INCOMPLETE
-        fun walk(node: N, parentId: Int, parentVisible: Boolean, depth: Int): Boolean {
+        fun walk(node: N, parentId: Int, childIndex: Int, parentVisible: Boolean, depth: Int): Boolean {
             if (!budget.visit(depth) || !visited.add(node)) return false
             val header = time.call { source.header(node) } ?: return false
             if (unsafe(header)) {
@@ -148,15 +211,15 @@ internal object StrictGenericPlanningCollector {
             if (count !in 0..IndexedTreeLimits.MAX_NODES ||
                 count > IndexedTreeLimits.MAX_NODES - entries.size - 1) return false
             val id = entries.size + 1
-            entries.add(Entry(node, header, id, parentId, count))
+            entries.add(Entry(node, header, id, parentId, childIndex, count))
             for (index in 0 until count) {
                 val child = time.call { source.child(node, index) } ?: return false
-                if (!walk(child, id, header.visible, depth + 1)) return false
+                if (!walk(child, id, index, header.visible, depth + 1)) return false
             }
             // Missing/replaced children are checked again before content is returned.
             return true
         }
-        if (!walk(root, -1, true, 0) || budget.incomplete) return unavailable(denial)
+        if (!walk(root, -1, -1, true, 0) || budget.incomplete) return unavailable(denial)
         if (entries.size <= 1 || !entries.first().header.visible)
             return unavailable(StrictGenericPlanningResult.Denial.TREE_INCOMPLETE)
         if (time.call { source.currentWindow() } != expected)
@@ -226,13 +289,40 @@ internal object StrictGenericPlanningCollector {
             else node.copy(isClickable = false, isEditable = false, isScrollable = false,
                 isCheckable = false, canScrollForward = false, canScrollBackward = false)
         }
-        val compact = TreeCompressor.compress(offeredNodes, goal.split(Regex("\\s+")).filter { it.length >= 2 },
+        val keywords = goal.split(Regex("\\s+")).filter { it.length >= 2 }
+        val origins = if (captureOrigins) TreeCompressor.compressWithOrigins(offeredNodes, keywords,
+            viewportHeight, TreeCompressor.MAX_AGENT_ELEMENTS) else null
+        val compact = origins?.offered?.map { it.element } ?: TreeCompressor.compress(offeredNodes, keywords,
             viewportHeight, TreeCompressor.MAX_AGENT_ELEMENTS)
         time.check()
         if (compact.isEmpty()) return unavailable(StrictGenericPlanningResult.Denial.NO_TARGETS)
+
+        // Only the detailed local path reconstructs raw child paths and
+        // attaches handles to all pre-dedup candidates, including omitted peers.
+        val bindings = origins?.preDedup?.map { candidate ->
+            time.check()
+            val entry = byId[candidate.sourceId] ?: return unavailable(StrictGenericPlanningResult.Denial.TREE_INCOMPLETE)
+            val snapshot = originalSnapshots[candidate.sourceId]
+                ?: return unavailable(StrictGenericPlanningResult.Denial.TREE_INCOMPLETE)
+            val reversedPath = mutableListOf<Int>()
+            var cursor = entry
+            while (cursor.parentId != -1) {
+                if (cursor.childIndex < 0 || reversedPath.size >= IndexedTreeLimits.MAX_DEPTH)
+                    return unavailable(StrictGenericPlanningResult.Denial.TREE_INCOMPLETE)
+                reversedPath.add(cursor.childIndex)
+                cursor = byId[cursor.parentId] ?: return unavailable(StrictGenericPlanningResult.Denial.TREE_INCOMPLETE)
+            }
+            StrictGenericRawBinding(candidate.sourceId, snapshot, entry.header, candidate.element,
+                Collections.unmodifiableList(ArrayList(reversedPath.asReversed())), entry.node)
+        }.orEmpty()
+        val offeredSourceIds = origins?.offered?.associate { it.element.index to it.sourceId }.orEmpty()
         if (time.call { source.currentWindow() } != expected)
             return changed(StrictGenericPlanningResult.FailureStage.ACTIVE_BEFORE_RETURN)
-        return StrictGenericPlanningResult.Ready(IndexedPlanningWindow(expected.packageName, expected.windowId,
-            expected.orientation, Collections.unmodifiableList(ArrayList(compact))))
+        return StrictGenericDetailedResult.Ready(
+            IndexedPlanningWindow(expected.packageName, expected.windowId, expected.orientation,
+                Collections.unmodifiableList(ArrayList(compact))),
+            if (captureOrigins) Collections.unmodifiableList(ArrayList(bindings)) else emptyList(),
+            if (captureOrigins) Collections.unmodifiableMap(LinkedHashMap(offeredSourceIds)) else emptyMap()
+        )
     }
 }

@@ -393,22 +393,60 @@ class SilentExecAccessibilityService : AccessibilityService() {
         extractCompressedPlanningWindow(goal)?.elements.orEmpty()
 
     /**
-     * Experimental strict external planning primitive. Not used by the
-     * default observer or any existing typed/DRY_RUN route. Never mutates
-     * lastPlanningWindow or reads inactive window roots.
+     * Experimental strict external planning primitives. Not used by default
+     * observer or any existing typed/DRY_RUN route. Never mutate
+     * lastPlanningWindow or read inactive window roots.
      */
-    internal fun observeStrictGenericPlanning(goal: String = ""): StrictGenericPlanningResult {
-        val unavailable = StrictGenericPlanningResult.Unavailable(
-            StrictGenericPlanningResult.Denial.WINDOW_UNAVAILABLE)
-        val selfPackages = setOf(applicationContext.packageName, "com.silentexec.android", "com.silentexec.android.debug")
+    internal fun observeStrictGenericPlanning(goal: String = ""): StrictGenericPlanningResult =
+        withStrictGenericRead<StrictGenericPlanningResult>(StrictGenericObservationBudget(), { it }) { read, expected, root, time ->
+            StrictGenericPlanningCollector.collect(root, expected, read, goal,
+                resources.displayMetrics.heightPixels, time = time)
+        }
 
-        val time = StrictGenericObservationBudget()
-        fun current(): Pair<StrictGenericWindowIdentity, AccessibilityNodeInfo>? {
+    /** Local direct-driver input only; raw handles must not enter model, cache or logs. */
+    internal fun observeStrictGenericDetailed(
+        goal: String = "", time: StrictGenericObservationBudget = StrictGenericObservationBudget()
+    ): StrictGenericDetailedResult<AccessibilityNodeInfo> =
+        withStrictGenericRead<StrictGenericDetailedResult<AccessibilityNodeInfo>>(time, { StrictGenericDetailedResult.Unavailable(it) }) { read, expected, root, budget ->
+            StrictGenericPlanningCollector.collectDetailed(root, expected, read, goal,
+                resources.displayMetrics.heightPixels, time = budget)
+        }
+
+    private fun <T> withStrictGenericRead(
+        time: StrictGenericObservationBudget,
+        unavailable: (StrictGenericPlanningResult.Unavailable) -> T,
+        collect: (StrictGenericRead, StrictGenericWindowIdentity, AccessibilityNodeInfo, StrictGenericObservationBudget) -> T
+    ): T {
+        val read = StrictGenericRead(time)
+        val (expected, root) = try {
+            read.acquire() ?: return unavailable(StrictGenericPlanningResult.Unavailable(
+                StrictGenericPlanningResult.Denial.WINDOW_UNAVAILABLE))
+        } catch (_: StrictGenericObservationBudget.Exceeded) {
+            return unavailable(StrictGenericPlanningResult.Unavailable(StrictGenericPlanningResult.Denial.TIME_BUDGET))
+        }
+        return collect(read, expected, root, time)
+    }
+
+    // Each read session owns the same monotonic deadline and exact root
+    // identity. No field is retained on the service instance.
+    private inner class StrictGenericRead(
+        private val time: StrictGenericObservationBudget
+    ) : StrictGenericTreeSource<AccessibilityNodeInfo> {
+        private val selfPackages = setOf(applicationContext.packageName, "com.silentexec.android", "com.silentexec.android.debug")
+        private var acquiredRoot: AccessibilityNodeInfo? = null
+
+        fun acquire(): Pair<StrictGenericWindowIdentity, AccessibilityNodeInfo>? {
+            val result = current() ?: return null
+            acquiredRoot = result.second
+            return result
+        }
+
+        private fun current(): Pair<StrictGenericWindowIdentity, AccessibilityNodeInfo>? {
             try {
                 time.check()
-                if (get() !== this) return null
-                // Each potentially remote window acquisition is a separate
-                // bounded call under the same collector deadline.
+                if (get() !== this@SilentExecAccessibilityService) return null
+                // Every potentially remote acquisition is a separate bounded
+                // call under the same collector deadline.
                 val root = time.call { rootInActiveWindow } ?: return null
                 val ownWindow = time.call { root.window } ?: return null
                 val orientation = resources.configuration.orientation
@@ -433,44 +471,115 @@ class SilentExecAccessibilityService : AccessibilityService() {
             }
         }
 
-        val (expected, root) = try {
-            current() ?: return unavailable
-        } catch (_: StrictGenericObservationBudget.Exceeded) {
-            return StrictGenericPlanningResult.Unavailable(StrictGenericPlanningResult.Denial.TIME_BUDGET)
+        override fun currentWindow(): StrictGenericWindowIdentity? =
+            current()?.takeIf { it.second == acquiredRoot }?.first
+
+        override fun header(node: AccessibilityNodeInfo): StrictGenericNodeHeader? {
+            // Getters can reflect a stale cached snapshot. Refresh at
+            // structural boundaries; reject obsolete/unavailable nodes.
+            if (!node.refresh()) return null
+            return StrictGenericNodeHeader(node.packageName?.toString().orEmpty(), node.windowId,
+                node.isVisibleToUser, node.isEnabled, node.isPassword)
         }
-        return StrictGenericPlanningCollector.collect(root, expected, object : StrictGenericTreeSource<AccessibilityNodeInfo> {
-            override fun currentWindow(): StrictGenericWindowIdentity? = current()?.takeIf { it.second == root }?.first
-            override fun header(node: AccessibilityNodeInfo): StrictGenericNodeHeader? {
-                // Getters can reflect a stale cached snapshot. Refresh at
-                // structural boundaries; reject obsolete/unavailable nodes.
-                if (!node.refresh()) return null
-                return StrictGenericNodeHeader(node.packageName?.toString().orEmpty(), node.windowId,
-                    node.isVisibleToUser, node.isEnabled, node.isPassword)
-            }
-            override fun childCount(node: AccessibilityNodeInfo): Int = node.childCount
-            override fun child(node: AccessibilityNodeInfo, index: Int): AccessibilityNodeInfo? = node.getChild(index)
-            override fun visibleSnapshot(node: AccessibilityNodeInfo, id: Int, parentId: Int): UiNodeSnapshot? {
-                // Never truncate a field before sensitive-content screening.
-                val text = node.text
-                val description = node.contentDescription
-                val resource = node.viewIdResourceName
-                val clazz = node.className
-                if (listOf(text, description, resource, clazz).any { (it?.length ?: 0) > 4096 }) return null
-                val bounds = Rect().also(node::getBoundsInScreen)
-                val actions = node.actionList
-                return UiNodeSnapshot(
-                    id = id, parentId = parentId, className = clazz?.toString().orEmpty(),
-                    text = text?.toString().orEmpty(), contentDescription = description?.toString().orEmpty(),
-                    resourceId = resource.orEmpty(), left = bounds.left, top = bounds.top,
-                    right = bounds.right, bottom = bounds.bottom, isVisible = true,
-                    isClickable = node.isClickable, isEditable = node.isEditable, isScrollable = node.isScrollable,
-                    isCheckable = node.isCheckable,
-                    canScrollForward = actions.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD },
-                    canScrollBackward = actions.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }
-                )
-            }
-        }, goal, resources.displayMetrics.heightPixels, time = time)
+        override fun childCount(node: AccessibilityNodeInfo): Int = node.childCount
+        override fun child(node: AccessibilityNodeInfo, index: Int): AccessibilityNodeInfo? = node.getChild(index)
+        override fun visibleSnapshot(node: AccessibilityNodeInfo, id: Int, parentId: Int): UiNodeSnapshot? {
+            // Never truncate a field before sensitive-content screening.
+            val text = node.text
+            val description = node.contentDescription
+            val resource = node.viewIdResourceName
+            val clazz = node.className
+            if (listOf(text, description, resource, clazz).any { (it?.length ?: 0) > 4096 }) return null
+            val bounds = Rect().also(node::getBoundsInScreen)
+            val actions = node.actionList
+            return UiNodeSnapshot(
+                id = id, parentId = parentId, className = clazz?.toString().orEmpty(),
+                text = text?.toString().orEmpty(), contentDescription = description?.toString().orEmpty(),
+                resourceId = resource.orEmpty(), left = bounds.left, top = bounds.top,
+                right = bounds.right, bottom = bounds.bottom, isVisible = true,
+                isClickable = node.isClickable, isEditable = node.isEditable, isScrollable = node.isScrollable,
+                isCheckable = node.isCheckable,
+                canScrollForward = actions.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD },
+                canScrollBackward = actions.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }
+            )
+        }
     }
+
+    /**
+     * Final local reproof following the caller's admission fence. Requires a
+     * fresh complete strict scan in the SAME pre-dispatch budget, identical
+     * full candidate bindings and offer map, then the exact refreshed path
+     * handle and supported action. Never performs any action itself.
+     * Caller still owns one-shot admission and immediate cancellation check.
+     */
+    internal fun revalidateStrictGenericNode(
+        expected: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
+        binding: StrictGenericRawBinding<AccessibilityNodeInfo>,
+        actionId: Int, time: StrictGenericObservationBudget, goal: String = ""
+    ): AccessibilityNodeInfo? = runCatching {
+        time.check()
+        // The selected raw candidate must actually be one of the offered
+        // bindings from this exact transient observation, not a substituted peer.
+        if (expected.preDedupBindings.count { it === binding } != 1 ||
+            expected.offeredSourceIds.values.count { it == binding.sourceId } != 1 ||
+            !binding.header.visible || !binding.header.enabled || binding.header.password ||
+            binding.rawSnapshot.width <= 0 || binding.rawSnapshot.height <= 0) return@runCatching null
+        val supported = when (actionId) {
+            AccessibilityNodeInfo.ACTION_CLICK -> binding.candidate.isClickable
+            AccessibilityNodeInfo.ACTION_SET_TEXT -> binding.candidate.isEditable
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> binding.candidate.isScrollable &&
+                binding.candidate.canScrollForward && !binding.candidate.isClickable &&
+                !binding.candidate.isEditable && !binding.candidate.isCheckable
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> binding.candidate.isScrollable &&
+                binding.candidate.canScrollBackward && !binding.candidate.isClickable &&
+                !binding.candidate.isEditable && !binding.candidate.isCheckable
+            else -> false
+        }
+        if (!supported) return@runCatching null
+
+        val fresh = observeStrictGenericDetailed(goal, time) as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
+            ?: return@runCatching null
+        if (fresh.planningWindow != expected.planningWindow ||
+            fresh.offeredSourceIds != expected.offeredSourceIds ||
+            fresh.preDedupBindings.size != expected.preDedupBindings.size) return@runCatching null
+        for (index in expected.preDedupBindings.indices) {
+            time.check()
+            val before = expected.preDedupBindings[index]
+            val after = fresh.preDedupBindings[index]
+            if (before.sourceId != after.sourceId || before.rawSnapshot != after.rawSnapshot ||
+                before.header != after.header || before.candidate != after.candidate ||
+                before.childPath != after.childPath || before.handle != after.handle) return@runCatching null
+        }
+        val selected = fresh.preDedupBindings.singleOrNull { it.sourceId == binding.sourceId }
+            ?: return@runCatching null
+        val window = expected.planningWindow
+        val expectedIdentity = StrictGenericWindowIdentity(window.packageName, window.windowId, window.orientation)
+        val localRead = StrictGenericRead(time)
+        val (activeIdentity, root) = localRead.acquire() ?: return@runCatching null
+        if (activeIdentity != expectedIdentity || selected.childPath.size > IndexedTreeLimits.MAX_DEPTH)
+            return@runCatching null
+        var node = root
+        for (index in selected.childPath) {
+            val header = time.call { localRead.header(node) } ?: return@runCatching null
+            if (header.packageName != window.packageName || header.windowId != window.windowId ||
+                header.password || !header.visible) return@runCatching null
+            val count = time.call { localRead.childCount(node) }
+            if (count !in 0..IndexedTreeLimits.MAX_NODES || index !in 0 until count) return@runCatching null
+            node = time.call { localRead.child(node, index) } ?: return@runCatching null
+        }
+        if (node != selected.handle || node != binding.handle) return@runCatching null
+        // Exact refreshed raw snapshot, not the compact label, index or
+        // approximate coordinate. Confirm the action is explicitly available.
+        repeat(2) {
+            if (time.call { localRead.header(node) } != binding.header ||
+                time.call { localRead.visibleSnapshot(node, binding.sourceId, binding.rawSnapshot.parentId) } != binding.rawSnapshot ||
+                !time.call { node.actionList.any { it.id == actionId } }) return@runCatching null
+        }
+        if (time.call { localRead.currentWindow() } != expectedIdentity || get() !== this)
+            return@runCatching null
+        time.check()
+        node
+    }.getOrNull()
 
     fun extractCompressedPlanningWindow(goal: String = ""): IndexedPlanningWindow? {
         val observed = runCatching {

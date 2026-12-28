@@ -55,12 +55,31 @@ internal object StrictGenericActionGate {
         val direction: Direction?,
         internal val expectedClickMarker: ExpectedClickMarker?,
         private val exactTypedPayload: String?,
+        private val exactSemanticLabel: String?,
         private val factorySeal: Any
     ) {
         private val claimUsed = AtomicBoolean(false)
         private val receipt = AtomicReference<AttemptReceipt?>(null)
 
         internal fun payloadMatches(candidate: String?) = candidate == exactTypedPayload
+
+        /**
+         * The actual direct adapter supplies every FULL pre-dedup eligible
+         * candidate, not merely the offered subset. A semantic choice must be
+         * unique there too; numeric identity retains its separate exact check.
+         */
+        internal fun semanticUniqueAmongEligible(candidates: List<CompressedUiElement>): Boolean {
+            val label = exactSemanticLabel ?: return true
+            return candidates.count {
+                val role = when (kind) {
+                    Kind.CLICK -> it.isClickable
+                    Kind.TYPE -> it.isEditable
+                    Kind.SCROLL -> false
+                }
+                role && StrictGenericActionGate.wholeOfferedLabel(it) == label
+            } == 1
+        }
+
         internal fun ownsReceipt(value: AttemptReceipt): Boolean = receipt.get() === value
 
         internal fun takeClaim(
@@ -103,6 +122,23 @@ internal object StrictGenericActionGate {
         }
 
         internal fun wasBegun() = beginState.get() == BeginState.BEGUN
+
+        private enum class DirectState { UNUSED, DENIED, CONSUMED }
+        private val directState = AtomicReference(DirectState.UNUSED)
+
+        /**
+         * Direct platform adapter must consume this receipt exactly once at
+         * entry, even on denial. One begun receipt cannot be reused across
+         * prepared bindings or driver instances. This is local replay defense,
+         * not proof that the platform call happened.
+         */
+        fun consumeDirectAttempt(exactPayload: String? = null): Boolean {
+            val desired = if (ticket.ownsReceipt(this) && wasBegun() && ticket.payloadMatches(exactPayload))
+                DirectState.CONSUMED else DirectState.DENIED
+            return directState.compareAndSet(DirectState.UNUSED, desired) && desired == DirectState.CONSUMED
+        }
+
+        internal fun wasDirectConsumed() = directState.get() == DirectState.CONSUMED
         override fun toString() = "AttemptReceipt(${ticket.kind})"
     }
 
@@ -181,7 +217,8 @@ internal object StrictGenericActionGate {
         // the real direct executor must still prove uniqueness in the FULL tree.
         if (planned.elements.count { key(it) == targetKey } != 1) return null
         return Ticket(planned, request.kind, target.index, targetKey, request.direction,
-            request.expectedClickMarker, request.typedPayload, ticketSeal)
+            request.expectedClickMarker, request.typedPayload,
+            (request.target as? Target.Semantic)?.label?.let(::normalizedLabel), ticketSeal)
     }
 
     /**
@@ -296,7 +333,7 @@ internal object StrictGenericActionGate {
             return if (attempt == Attempt.NOT_ATTEMPTED) Effect.NO_DISPATCH else Effect.UNCERTAIN
         }
         // Once begun, even NOT_ATTEMPTED claims are inconsistent and uncertain.
-        if (cancelled || attempt != Attempt.ACKNOWLEDGED) return Effect.UNCERTAIN
+        if (cancelled || attempt != Attempt.ACKNOWLEDGED || !receipt.wasDirectConsumed()) return Effect.UNCERTAIN
         val after = afterStrict?.planningWindow?.let(::freeze) ?: return Effect.UNCERTAIN
         if (proof == null || proof.receipt !== receipt || proof.before != receipt.before || proof.after != after ||
             !valid(after) || after.packageName != ticket.planned.packageName ||
