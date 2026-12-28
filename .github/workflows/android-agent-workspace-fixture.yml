@@ -1,0 +1,498 @@
+name: Isolated compact running Chat measured IME review acceptance
+
+on:
+  push:
+    branches: [test/android-agent-inline-stop-ime-measured-20261228]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-inline-stop-ime-measured-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workspace:
+    if: github.repository == 'tahadeab-ai/silent-exec'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { language: en, profile: wide, width: 480, font: "1.3" }
+          - { language: ar, profile: wide, width: 480, font: "1.3" }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 8
+      - name: Verify exact measured IME source tree, one production change, fixture child and nine blobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=abfc402f83404b14e1f4723d28147c99669a589e
+          ime_source=e5d1b5ce29612c908130c943542798de689d1859
+          canonical_source=643201f9661642d5712a80d7b7e7f9945c986706
+          test "$(git rev-parse "$source^{tree}")" = 18a753fa73844dcdba0219a5e77157dc27c727e9
+          test "$(git rev-parse "$ime_source^{tree}")" = 9317d9aecd7804d161d0b8bf947acb648ebb8946
+          compact_source=0461ed7384d5a239339732fece7e65dae0bb50a0
+          original=e280cf7a6c6e9d87e94993a46ce1dde2bde47178
+          prior=6623329f99323a995b42febf9e13098986e3aee7
+          base=bfc83eebbc3c028c36a6b897e81cc803b0c3dd5b
+          test "$(git rev-parse HEAD^)" = "$source"
+          test "$(git rev-parse HEAD^^)" = "$ime_source"
+          test "$(git rev-parse HEAD^^^)" = "$canonical_source"
+          test "$(git rev-parse HEAD^^^^)" = "$compact_source"
+          test "$(git rev-parse HEAD^^^^^)" = "$original"
+          test "$(git rev-parse HEAD^^^^^^)" = "$prior"
+          test "$(git rev-parse HEAD^^^^^^^)" = "$base"
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^ | wc -w)" = 2
+          test "$(git diff --name-only "$ime_source" "$source")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git diff --name-only "$canonical_source" "$ime_source" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt | sort)"
+          test "$(git rev-list --parents -n 1 HEAD^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^^^ | wc -w)" = 2
+          test "$(git diff --name-only "$compact_source" "$canonical_source" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt | sort)"
+          test "$(git diff --name-only "$original" "$compact_source" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt | sort)"
+          test "$(git diff --name-only "$prior" "$original" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt | sort)"
+          test "$(git rev-list --parents -n 1 HEAD | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^ | wc -w)" = 2
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/android-agent-workspace-fixture.yml android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt | sort)"
+          test "$(git rev-parse "$source:android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt")" = 475e5ec412c67119c23e68ed22b5e38e556539fa
+          expected="$RUNNER_TEMP/agent-workspace-paths.txt"
+          cat > "$expected" <<'PIN'
+          d0c08ae1d2d7d49341cd5a414395a6f233dad43e android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt
+          1d9f08727030d1fa37011100b4c03c64f605198e android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt
+          dc7bcc173e1fcd5b7404eed69ed5ed1ebe6867e1 android-agent/app/src/main/java/com/silentexec/android/ui/components/CompactNavigationBar.kt
+          2820a63e23c934596ac76fca5774b6d0c8e35f83 android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt
+          dd1cc8ca115af90a28cb58815f99db99cd72a758 android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          a273539f5e3d918c8965ded61f226b99bb530767 android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt
+          8a1d3b3c26f2ff67ff481bf9d757578284af8a8d android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt
+          7507428d97df9c519d1545cb587859fd53edea06 android-agent/app/src/androidTest/java/com/silentexec/android/CompactNavigationUiTest.kt
+          dc2f06d005798d6eee8d29b165b8310df2f6a6d9 android-agent/app/src/androidTest/java/com/silentexec/android/ForegroundAgentApprovalFixtureTest.kt
+          PIN
+          test "$(wc -l < "$expected")" = 9
+          test "$(git diff --name-only "$base" "$source" | sort)" = "$(cut -d' ' -f2 "$expected" | sort)"
+          while read -r blob path; do
+            test "$(git rev-parse "HEAD:$path")" = "$blob"
+          done < "$expected"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: true
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-34;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          mapfile -t host_apks < <(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk')
+          test "${#host_apks[@]}" = 1
+          apk="${host_apks[0]}"
+          test -s "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          test "$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-apk-files.txt" | sort -u)" = x86_64
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk')
+          test "${#test_apks[@]}" = 1
+          test_apk="${test_apks[0]}"
+          test -s "$test_apk"
+          unzip -Z1 "$test_apk" > "$RUNNER_TEMP/silentexec-test-apk-files.txt"
+          test_abis="$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-test-apk-files.txt" | sort -u)"
+          test -z "$test_abis" || test "$test_abis" = x86_64
+          sha256sum "$apk" "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+      - name: Verify measured IME layout and ownership (${{ matrix.language }}, wide)
+        env:
+          STOP_LANGUAGE: ${{ matrix.language }}
+          STOP_PROFILE: ${{ matrix.profile }}
+          STOP_WIDTH: "${{ matrix.width }}"
+          STOP_FONT: "${{ matrix.font }}"
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$RUNNER_TEMP/workspace-emulator.log" 2>&1 &
+          pid=$!
+          preflight_stage=EMULATOR_BOOT
+          cleanup() {
+            status=$?
+            set +e
+            timeout 10 "$adb_bin" -s emulator-5554 shell settings put system font_scale 1.0
+            timeout 10 "$adb_bin" -s emulator-5554 shell wm size reset
+            timeout 10 "$adb_bin" -s emulator-5554 shell wm density reset
+            if (( status != 0 )); then
+              printf 'AGENT_STOP_PREFLIGHT_FAILURE stage=%s exit=%s\n' "$preflight_stage" "$status"
+            fi
+            kill "$pid" 2>/dev/null || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+          for attempt in $(seq 1 90); do
+            kill -0 "$pid"
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          preflight_stage=OFFLINE_BOOT
+          for attempt in $(seq 1 12); do
+            if timeout 5 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable && timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable && timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then offline=1; break; fi
+            sleep 2
+          done
+          test "${offline:-0}" = 1
+          preflight_stage=DENSITY_SET
+          adb shell wm density 160
+          adb shell input keyevent 82
+          preflight_stage=APK_INSTALL
+          adb install --no-streaming "$SMOKE_APK"
+          adb install -t --no-streaming "$SMOKE_TEST_APK"
+          app=com.silentexec.android.debug
+          runner="$app.test/androidx.test.runner.AndroidJUnitRunner"
+          preflight_stage=INSTRUMENTATION_IDENTITY
+          adb shell pm list instrumentation | tr -d '\r' | grep -Fx "instrumentation:$runner (target=$app)"
+          adb shell settings put global mobile_data 0
+          verify_offline_shell() {
+            local conn
+            conn="$(adb shell dumpsys connectivity | tr -d '\r')" || return 1
+            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1 || return 1
+            adb shell cmd wifi status | tr -d '\r' | grep -Fxq 'Wifi is disabled' || return 1
+            test "$(adb shell settings get global mobile_data | tr -d '\r')" = 0 || return 1
+            test "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$conn" || true)" = 1 || return 1
+            test "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$conn" || true)" = 1 || return 1
+            test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0 || return 1
+            test "$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')" = null ||
+              test -z "$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')"
+          }
+          # Fixed synthetic profiles only; no external screen or model.
+          preflight_stage=MATRIX_PROFILE
+          case "$STOP_LANGUAGE" in en|ar) ;; *) exit 2 ;; esac
+          case "$STOP_PROFILE:$STOP_WIDTH:$STOP_FONT" in
+            wide:480:1.3) ;;
+            *) exit 2 ;;
+          esac
+          # Android 14 printInitialDisplayDensity emits Override density only
+          # when the initial physical and base density differ. Validate the
+          # effective density, not the presence of a redundant override.
+          parse_effective_density() {
+            awk '
+              /^Physical density: [1-9][0-9]*$/ && NR == 1 { physical = $3; nphys++; next }
+              /^Override density: [1-9][0-9]*$/ && NR == 2 && nphys == 1 { override = $3; nover++; next }
+              { bad = 1 }
+              END {
+                exit !( !bad && nphys == 1 &&
+                  ((NR == 1 && physical == 160 && nover == 0) ||
+                   (NR == 2 && nover == 1 && override == 160 && physical != override)))
+              }'
+          }
+          verify_effective_density() {
+            local report
+            report="$(adb shell wm density | tr -d '\r')" || return 1
+            parse_effective_density <<< "$report"
+          }
+          preflight_stage=DENSITY_PARSER_SELFTEST
+          printf '%s\n' 'Physical density: 160' | parse_effective_density
+          printf '%s\n' 'Physical density: 320' 'Override density: 160' | parse_effective_density
+          if printf '%s\n' 'Physical density: 160' 'Override density: 320' | parse_effective_density; then exit 1; fi
+          if printf '%s\n' 'Physical density: 160' 'Override density: 160' | parse_effective_density; then exit 1; fi
+          if printf '%s\n' 'Physical density: 160' 'Physical density: 160' | parse_effective_density; then exit 1; fi
+          if printf '%s\n' 'Override density: 160' | parse_effective_density; then exit 1; fi
+          preflight_stage=DENSITY_VERIFY
+          verify_effective_density
+          printf 'AGENT_STOP_PREFLIGHT_READY DENSITY_EFFECTIVE_160\n'
+          preflight_stage=SIZE_VERIFY
+          adb shell wm size "${STOP_WIDTH}x420"
+          adb shell wm size | tr -d '\r' | grep -Fx "Override size: ${STOP_WIDTH}x420"
+          preflight_stage=FONT_VERIFY
+          adb shell settings put system font_scale "$STOP_FONT"
+          test "$(adb shell settings get system font_scale | tr -d '\r')" = "$STOP_FONT"
+          printf 'AGENT_STOP_PREFLIGHT_READY DISPLAY_PROFILE\n'
+          preflight_stage=SCENARIO_AGGREGATE
+          # Each wide scenario uses a freshly isolated app/test process.
+          # Running the function as a separate subshell and waiting on its PID
+          # preserves errexit inside it while collecting distinct outcomes.
+          run_case() {
+            set -euo pipefail
+            trap - EXIT
+            case_stage=CASE_PROFILE
+            trap 'rc=$?; if (( rc != 0 )); then printf "AGENT_STOP_CASE_FAILURE stage=%s exit=%s\\n" "$case_stage" "$rc"; fi; exit "$rc"' EXIT
+            scenario="$1"
+            case "$STOP_PROFILE:$scenario" in
+              wide:ime) ;;
+              *) exit 2 ;;
+            esac
+            test "$app" = com.silentexec.android.debug
+            test "$runner" = "$app.test/androidx.test.runner.AndroidJUnitRunner"
+            case_stage=CASE_CLEAR_EXACT_PACKAGES
+            adb shell am force-stop "$app"
+            adb shell am force-stop "$app.test"
+            adb shell settings delete secure enabled_accessibility_services
+            adb shell settings put secure accessibility_enabled 0
+            adb shell pm clear "$app" | grep -Fx Success
+            adb shell pm clear "$app.test" | grep -Fx Success
+            adb shell input keyevent 82
+            case_stage=CASE_OFFLINE_READY
+            ready=0
+            for _ in $(seq 1 8); do
+              if verify_offline_shell; then ready=1; break; fi
+              sleep 2
+            done
+            test "$ready" = 1
+            case_stage=CASE_DISPLAY_VERIFY
+            verify_effective_density
+            test "$(adb shell settings get system font_scale | tr -d '\r')" = "$STOP_FONT"
+            adb shell wm size | tr -d '\r' | grep -Fx "Override size: ${STOP_WIDTH}x420"
+            printf 'AGENT_STOP_CASE_READY %s,%s,%s\n' "$STOP_LANGUAGE" "$STOP_PROFILE" "$scenario"
+            case_stage=CASE_INSTRUMENTATION
+            report="$RUNNER_TEMP/agent-running-chat-fallbacks-$scenario.log"
+            timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+              -e stop_language "$STOP_LANGUAGE" -e stop_profile "$STOP_PROFILE" -e stop_scenario "$scenario" \
+              -e class com.silentexec.android.AgentWorkspaceUiTest#runningChatStopPlacementFallbacks \
+              "$runner" | tr -d '\r' | tee "$report"
+            case_stage=CASE_OFFLINE_AFTER
+            verify_offline_shell
+            case_stage=CASE_INSTRUMENTATION_RESULT
+            grep -Fx 'OK (1 test)' "$report"
+            grep -Fx 'INSTRUMENTATION_STATUS_CODE: 0' "$report"
+            grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+            case_stage=CASE_MARKER_PARSE
+            python3 - "$report" "$STOP_LANGUAGE" "$STOP_PROFILE" "$scenario" <<'PYTHON'
+          import re
+          import sys
+          lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          language, profile, scenario = sys.argv[2:]
+          assert language in {"en", "ar"} and profile == "wide" and scenario == "ime"
+          prefix = ",".join((language, profile, scenario)) + ","
+          def values(key):
+              rows = [x.split("=", 1)[1] for x in lines if x.startswith(f"INSTRUMENTATION_STATUS: {key}=")]
+              assert all(x.startswith(prefix) for x in rows)
+              return [x[len(prefix):] for x in rows]
+          markers = values("agent_stop_fallback")
+          geometry = values("agent_stop_fallback_geometry")
+          observed = values("agent_ime_gate")
+          results = values("agent_ime_result")
+          assert 1 <= len(observed) <= 20 and len(results) == 1
+          result = results[0]
+          stable_reasons = {"STATE_NOT_PROVEN", "IME_NOT_OBSERVED", "OWNERSHIP_GATE_NOT_PROVEN",
+              "OWNED_SNAPSHOT_NOT_PROVEN", "STOP_NOT_PROVEN", "GLOBAL_RECT_MISMATCH", "STOP_ABOVE_NOT_PROVEN",
+              "FIELD_NOT_PROVEN", "FIELD_ABOVE_NOT_PROVEN", "NAV_HIDDEN_NOT_PROVEN", "ORIGINAL_GATE_NOT_PROVEN",
+              "REVIEW_FIELD_GEOMETRY_NOT_PROVEN"}
+          assert result in stable_reasons | {"PRODUCT_IME_READY", "PRE_BACK_WINDOW_CHANGED", "NO_STABLE_SAMPLE"}
+          keys = ("state imeTop windows unique configuredIme ownActive ownFocused imeCount trustedIme imeActive imeFocused "
+                  "infra other safe activeRole rootSame rootRect snapshot owned stopCount stopVisible stopRaw stopCandidate "
+                  "stopFull sameGlobal stopAbove fieldCount fieldVisible fieldRaw fieldRect fieldAbove fieldSameSize navVisible reviewRect "
+                  "toolbarCount warningRect chatChoiceRect agentChoiceRect layoutFieldRect layoutFull originalPass productPass inventory reason").split()
+          bool_keys = set(("state unique configuredIme safe rootSame snapshot owned sameGlobal stopAbove fieldAbove "
+                           "fieldSameSize layoutFull originalPass productPass").split())
+          rect_keys = set(("rootRect stopRaw stopCandidate stopFull fieldRaw fieldRect reviewRect warningRect "
+                           "chatChoiceRect agentChoiceRect layoutFieldRect").split())
+          counts = set(("windows ownActive ownFocused imeCount trustedIme imeActive imeFocused infra other stopCount "
+                        "stopVisible fieldCount fieldVisible toolbarCount").split())
+          def rect(value):
+              if value == "NONE":
+                  return None
+              assert re.fullmatch(r"-?\d+:-?\d+:-?\d+:-?\d+", value)
+              return tuple(map(int, value.split(":")))
+          def nonempty(r):
+              return r is not None and r[0] < r[2] and r[1] < r[3]
+          def dims(r):
+              return r[2] - r[0], r[3] - r[1]
+          def full48(r):
+              return nonempty(r) and min(dims(r)) >= 48
+          def inside(r, parent):
+              return nonempty(r) and parent[0] <= r[0] and parent[1] <= r[1] and r[2] <= parent[2] and r[3] <= parent[3]
+          def disjoint(a, b):
+              return a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+          assert len(geometry) in {3, 4}
+          first = geometry[0].split(",")
+          assert len(first) == 6 and first[0::2] == ["CHAT_STOP", "GLOBAL", "MIN"]
+          chat, global_rect = [rect(first[i]) for i in (1, 3)]
+          assert int(first[5]) == 48 and full48(chat) and full48(global_rect) and chat != global_rect
+          baseline = geometry[1].split(",")
+          assert len(baseline) == 2 and baseline[0] == "PRE_IME_FIELD"
+          pre_field = rect(baseline[1])
+          assert nonempty(pre_field)
+          baseline_review = geometry[2].split(",")
+          assert len(baseline_review) == 4 and baseline_review[0] == "PRE_IME_REVIEW"
+          pre_warning, pre_chat, pre_agent = map(rect, baseline_review[1:])
+          assert nonempty(pre_warning) and full48(pre_chat) and full48(pre_agent)
+          assert disjoint(pre_warning, pre_chat) and disjoint(pre_warning, pre_agent) and disjoint(pre_chat, pre_agent)
+          parsed = []
+          for index, row in enumerate(observed, 1):
+              parts = row.split(",")
+              assert int(parts[0]) == index and len(parts) == len(keys) + 1
+              fields = [x.split("=", 1) for x in parts[1:]]
+              assert all(len(item) == 2 for item in fields) and [x[0] for x in fields] == keys
+              data = dict(fields)
+              assert all(data[k] in {"0", "1"} for k in bool_keys)
+              for k in rect_keys:
+                  rect(data[k])
+              assert all(re.fullmatch(r"-?\d+", data[k]) and -1 <= int(data[k]) <= 512 for k in counts)
+              assert re.fullmatch(r"-?\d+", data["imeTop"]) and -1 <= int(data["imeTop"]) <= 420
+              assert data["activeRole"] in {"NONE", "OWN", "IME", "SYSTEM", "OTHER"}
+              assert data["navVisible"] in {"-1", "0", "1"}
+              assert data["reason"] in stable_reasons | {"PRODUCT_IME_READY"}
+              assert (data["productPass"] == "1") == (data["reason"] == "PRODUCT_IME_READY")
+              post_field = rect(data["fieldRect"])
+              same_size = nonempty(post_field) and dims(post_field) == dims(pre_field)
+              assert (data["fieldSameSize"] == "1") == same_size
+              if data["unique"] == "1":
+                  inventory = data["inventory"].split("|")
+                  assert 1 <= len(inventory) == int(data["windows"]) <= 16
+                  for record in inventory:
+                      p = record.split(":")
+                      assert len(p) == 8 and p[0] in {"APP", "IME", "SYSTEM", "ACCESSIBILITY_OVERLAY", "DIVIDER", "OTHER_TYPE"}
+                      assert p[1] in {"OWN", "CONFIGURED_IME", "ANDROID", "SYSTEMUI", "MISSING", "OTHER"}
+                      assert p[2] in {"0", "1"} and p[3] in {"0", "1"}
+                      assert all(re.fullmatch(r"-?\d+", n) for n in p[4:])
+              else:
+                  assert data["inventory"] == "NONE"
+              if data["originalPass"] == "1":
+                  assert all(data[k] == "1" for k in ("state", "safe", "rootSame", "snapshot", "owned", "sameGlobal", "stopAbove", "fieldAbove"))
+                  assert data["activeRole"] == "OWN" and data["navVisible"] == "0" and int(data["imeTop"]) >= 0
+                  assert nonempty(post_field) and post_field[3] <= int(data["imeTop"])
+              if data["layoutFull"] == "1":
+                  assert all(data[k] == "1" for k in ("state", "rootSame", "snapshot", "sameGlobal", "stopAbove", "fieldAbove"))
+                  assert data["activeRole"] == "OWN" and data["navVisible"] == "0"
+                  stop, warning, review_chat, review_agent, field = map(rect, (
+                      data["stopFull"], data["warningRect"], data["chatChoiceRect"], data["agentChoiceRect"], data["layoutFieldRect"]))
+                  root = rect(data["rootRect"])
+                  assert nonempty(root) and nonempty(warning) and dims(warning) == dims(pre_warning)
+                  assert all(full48(r) for r in (stop, review_chat, review_agent, field))
+                  assert stop == global_rect and post_field == field
+                  regions = [stop, warning, review_chat, review_agent, field]
+                  assert all(inside(r, root) and r[3] <= int(data["imeTop"]) for r in regions)
+                  assert all(disjoint(regions[i], regions[j]) for i in range(len(regions)) for j in range(i))
+              if data["productPass"] == "1":
+                  assert data["originalPass"] == "1" and data["layoutFull"] == "1"
+              parsed.append(data)
+          base = ["AGENT_GLOBAL", "CHAT_INLINE_FULL_TOOLBAR"]
+          if result == "PRODUCT_IME_READY":
+              assert markers == base + ["IME_GLOBAL_ABOVE_KEYBOARD", "IME_DISMISSED_INLINE", "STOP_RETIRED_SAME_HISTORY_DRAFT"]
+              assert len(geometry) == 4 and len(parsed) >= 2 and parsed[-1] == parsed[-2] and parsed[-1]["productPass"] == "1"
+              ime = geometry[3].split(",")
+              assert len(ime) == 4 and ime[0] == "IME_TOP" and ime[2] == "STOP_BOTTOM"
+              data = parsed[-1]
+              assert rect(data["stopFull"]) == global_rect
+              assert int(ime[3]) == global_rect[3] and int(ime[3]) <= int(ime[1]) == int(data["imeTop"])
+          else:
+              # AR may produce passive geometry under an unknown window. No
+              # Back, Stop, or successful action classification in that case.
+              assert markers == base and len(geometry) == 3
+              if result == "PRE_BACK_WINDOW_CHANGED":
+                  assert len(parsed) >= 2 and parsed[-1] == parsed[-2] and parsed[-1]["productPass"] == "1"
+              elif result == "NO_STABLE_SAMPLE":
+                  assert len(parsed) == 1 or parsed[-1] != parsed[-2]
+              else:
+                  assert len(parsed) >= 2 and parsed[-1] == parsed[-2] and parsed[-1]["reason"] == result
+                  assert parsed[-1]["productPass"] == "0"
+          for record in geometry:
+              print("AGENT_IME_GEOMETRY", prefix + record)
+          for row in observed:
+              print("AGENT_IME_GATE", prefix + row)
+          for marker in markers:
+              print("AGENT_IME_OBSERVED_GATE", prefix + marker)
+          print("AGENT_IME_DIAGNOSTIC_RESULT", prefix + result)
+          if language == "en":
+              assert result == "PRODUCT_IME_READY", "English measured layout and real guarded completion required"
+          elif result != "PRODUCT_IME_READY":
+              assert len(parsed) >= 2 and parsed[-1] == parsed[-2] and parsed[-1]["layoutFull"] == "1", "Arabic passive layout geometry not proven"
+              print("AGENT_IME_AR_LAYOUT_ONLY", prefix + result)
+          PYTHON
+          }
+          scenarios=(ime)
+          failed=0
+          for scenario in "${scenarios[@]}"; do
+            kill -0 "$pid"
+            run_case "$scenario" &
+            case_pid=$!
+            if wait "$case_pid"; then
+              printf 'AGENT_IME_DIAGNOSTIC_SCENARIO_COMPLETE %s,%s,%s\n' "$STOP_LANGUAGE" "$STOP_PROFILE" "$scenario"
+            else
+              rc=$?
+              printf 'AGENT_IME_DIAGNOSTIC_SCENARIO_FAILED %s,%s,%s,exit=%s\n' "$STOP_LANGUAGE" "$STOP_PROFILE" "$scenario" "$rc"
+              failed=1
+              # No retries and no stale-run input. Force-stop only these two
+              # synthetic packages before the next distinct fresh scenario.
+              adb shell am force-stop "$app"
+              adb shell am force-stop "$app.test"
+              adb shell settings delete secure enabled_accessibility_services
+              adb shell settings put secure accessibility_enabled 0
+              verify_offline_shell
+            fi
+          done
+          test "$failed" = 0
