@@ -1,0 +1,294 @@
+package com.silentexec.android.exec
+
+import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
+import com.silentexec.android.exec.StrictGenericActionGate.AttemptReceipt
+import com.silentexec.android.exec.StrictGenericActionGate.Kind
+import com.silentexec.android.exec.StrictGenericActionGate.NodeKey
+import com.silentexec.android.exec.StrictGenericActionGate.Proof
+import com.silentexec.android.exec.StrictGenericActionGate.Ticket
+import com.silentexec.android.exec.StrictGenericActionGate.ToggleState
+import com.silentexec.android.exec.StrictGenericDirectAttempt.Capability
+import com.silentexec.android.exec.StrictGenericDirectAttempt.PostObservation
+import com.silentexec.android.exec.StrictGenericDirectAttempt.PostconditionBudget
+import com.silentexec.android.exec.StrictGenericDirectAttempt.PreparedUnique
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Service-local, unwired strict direct node driver. It retains only the
+ * selected original binding (never the initial full raw inventory), then
+ * obtains independent bounded strict detailed frames for preparation, final
+ * reproof after logical admission, and action-specific readback.
+ *
+ * Android exposes no atomic tree + action transaction. A replacement with an
+ * indistinguishable platform source identity remains a platform limitation;
+ * any detectable window/node/role/path/content change rejects before dispatch.
+ * No fallback, shell, gesture, parent action, implicit Enter or runtime routing.
+ */
+internal class StrictGenericAndroidDirectDriver private constructor(
+    private val service: SilentExecAccessibilityService,
+    private val expectedTicket: Ticket,
+    private val original: StrictGenericRawBinding<AccessibilityNodeInfo>,
+    private val goal: String
+) : StrictGenericDirectAttempt.Driver<StrictGenericAndroidDirectDriver.Binding> {
+
+    /** Ephemeral per-attempt local state; never exported to model or diagnostics. */
+    class Binding internal constructor(
+        internal val driver: StrictGenericAndroidDirectDriver,
+        internal val detailed: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
+        internal val selected: StrictGenericRawBinding<AccessibilityNodeInfo>,
+        internal val time: StrictGenericObservationBudget,
+        internal val cancelled: () -> Boolean
+    ) {
+        internal val actionUsed = AtomicBoolean(false)
+        internal var actionNode: AccessibilityNodeInfo? = null
+        internal var actionReceipt: AttemptReceipt? = null
+        internal var beforeClick: ToggleState? = null
+        internal var acknowledged = false
+        override fun toString() = "StrictGenericAndroidBinding([redacted])"
+    }
+
+    companion object {
+        /** Only the exact original offered source may bind this driver. */
+        fun create(
+            service: SilentExecAccessibilityService,
+            ticket: Ticket,
+            initial: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
+            goal: String = ""
+        ): StrictGenericAndroidDirectDriver? {
+            if (SilentExecAccessibilityService.get() !== service ||
+                ticket.kind !in setOf(Kind.CLICK, Kind.TYPE)) return null
+            val selected = selectExact(initial, ticket) ?: return null
+            return StrictGenericAndroidDirectDriver(service, ticket, selected, goal)
+        }
+
+        private fun key(binding: StrictGenericRawBinding<AccessibilityNodeInfo>) =
+            NodeKey(binding.candidate.copy(index = 0))
+
+        /**
+         * Offered ID -> sourceId is authoritative, never list position or a
+         * fresh compressed index. Reject duplicate pre-dedup identity even if
+         * compression hid all but one occurrence.
+         */
+        private fun selectExact(
+            detailed: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
+            ticket: Ticket
+        ): StrictGenericRawBinding<AccessibilityNodeInfo>? {
+            if (detailed.planningWindow != ticket.planned) return null
+            val source = detailed.offeredSourceIds[ticket.offeredId] ?: return null
+            val offered = detailed.planningWindow.elements.singleOrNull { it.index == ticket.offeredId } ?: return null
+            val selected = detailed.preDedupBindings.singleOrNull { it.sourceId == source } ?: return null
+            if (selected.candidate.copy(index = ticket.offeredId) != offered ||
+                key(selected) != ticket.nodeKey ||
+                detailed.preDedupBindings.count { key(it) == ticket.nodeKey } != 1 ||
+                !ticket.semanticUniqueAmongEligible(detailed.preDedupBindings.filter { candidate ->
+                    candidate.header.visible && candidate.header.enabled && !candidate.header.password &&
+                        when (ticket.kind) {
+                            Kind.CLICK -> candidate.rawSnapshot.isClickable
+                            Kind.TYPE -> candidate.rawSnapshot.isEditable
+                            Kind.SCROLL -> false
+                        }
+                }.map { it.candidate }) ||
+                !selected.header.visible || !selected.header.enabled || selected.header.password) return null
+            return selected.takeIf {
+                when (ticket.kind) {
+                    Kind.CLICK -> it.rawSnapshot.isClickable
+                    Kind.TYPE -> it.rawSnapshot.isEditable
+                    Kind.SCROLL -> false
+                }
+            }
+        }
+
+        private fun exactOriginal(
+            a: StrictGenericRawBinding<AccessibilityNodeInfo>,
+            b: StrictGenericRawBinding<AccessibilityNodeInfo>
+        ): Boolean = a.sourceId == b.sourceId && a.childPath == b.childPath &&
+            a.header == b.header && a.rawSnapshot == b.rawSnapshot &&
+            a.candidate == b.candidate && a.handle == b.handle
+
+        /**
+         * Post-action labels/text may legitimately change (especially SET_TEXT).
+         * Same actual source identity/path, exact structural roles/geometry/
+         * class/resource and active window are still required.
+         */
+        private fun sameStructuralNode(
+            before: StrictGenericRawBinding<AccessibilityNodeInfo>,
+            after: StrictGenericRawBinding<AccessibilityNodeInfo>,
+            actionNode: AccessibilityNodeInfo
+        ): Boolean {
+            val a = before.rawSnapshot
+            val b = after.rawSnapshot
+            return before.childPath == after.childPath && before.handle == actionNode &&
+                after.handle == actionNode && before.header == after.header &&
+                after.header.visible && after.header.enabled && !after.header.password &&
+                a.className == b.className && a.resourceId == b.resourceId &&
+                a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom &&
+                a.isVisible == b.isVisible && a.isClickable == b.isClickable &&
+                a.isEditable == b.isEditable && a.isScrollable == b.isScrollable &&
+                a.isCheckable == b.isCheckable
+        }
+    }
+
+    private val preparedOnce = AtomicBoolean(false)
+    private val issuedBinding = AtomicReference<Binding?>(null)
+    private fun currentService() = SilentExecAccessibilityService.get() === service
+
+    private fun actionId(): Int = when (expectedTicket.kind) {
+        Kind.CLICK -> AccessibilityNodeInfo.ACTION_CLICK
+        Kind.TYPE -> AccessibilityNodeInfo.ACTION_SET_TEXT
+        Kind.SCROLL -> error("Strict scroll is not implemented")
+    }
+
+    override fun prepare(ticket: Ticket, cancelled: () -> Boolean): PreparedUnique<Binding>? {
+        if (!preparedOnce.compareAndSet(false, true) ||
+            ticket !== expectedTicket || cancelled() || !currentService()) return null
+        val time = StrictGenericObservationBudget(externalCheck = {
+            check(!cancelled() && currentService())
+        })
+        return try {
+            val detailed = service.observeStrictGenericDetailed(goal, time) as?
+                StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: return null
+            val selected = selectExact(detailed, ticket) ?: return null
+            if (!exactOriginal(original, selected)) return null
+            val actions = time.call { selected.handle.actionList.map { it.id } }
+            val capability = when (ticket.kind) {
+                Kind.CLICK -> Capability.ACTION_CLICK
+                Kind.TYPE -> Capability.ACTION_SET_TEXT
+                Kind.SCROLL -> return null
+            }
+            if (actionId() !in actions) return null
+            time.check()
+            val binding = Binding(this, detailed, selected, time, cancelled)
+            if (!issuedBinding.compareAndSet(null, binding)) return null
+            PreparedUnique(StrictGenericPlanningResult.Ready(detailed.planningWindow), ticket.nodeKey,
+                binding, setOf(capability))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Called only after the pure attempt's caller fence unlocks. */
+    private fun currentNode(
+        binding: Binding,
+        kind: Kind,
+        receipt: AttemptReceipt,
+        exactPayload: String? = null
+    ): AccessibilityNodeInfo? {
+        // Consume even a denied use. A prepared raw node is never itself an
+        // admission capability, and a different/unbegun receipt is rejected.
+        val unusedBinding = binding.actionUsed.compareAndSet(false, true)
+        val unusedReceipt = receipt.consumeDirectAttempt(exactPayload)
+        if (!unusedBinding || !unusedReceipt) return null
+        if (issuedBinding.get() !== binding || binding.driver !== this || expectedTicket.kind != kind ||
+            receipt.ticket !== expectedTicket || !expectedTicket.ownsReceipt(receipt) || !receipt.wasBegun() ||
+            receipt.before != binding.detailed.planningWindow || !expectedTicket.payloadMatches(exactPayload) ||
+            selectExact(binding.detailed, expectedTicket) !== binding.selected ||
+            !exactOriginal(original, binding.selected) || binding.cancelled() || !currentService()) return null
+        // Full reproof uses the SAME pre-dispatch monotonic budget as prepare;
+        // no new clock, no Binder under checkpoint/Stop admission locks.
+        val node = service.revalidateStrictGenericNode(
+            binding.detailed, binding.selected, actionId(), binding.time, goal
+        ) ?: return null
+        if (node != binding.selected.handle) return null
+        binding.time.check()
+        if (binding.cancelled() || !currentService()) return null
+        return node
+    }
+
+    override fun click(binding: Binding, receipt: AttemptReceipt): Boolean {
+        val node = currentNode(binding, Kind.CLICK, receipt) ?: return false
+        val before = binding.time.call {
+            if (node.isCheckable != binding.selected.rawSnapshot.isCheckable) return@call null
+            ToggleState(if (node.isCheckable) node.isChecked else null, node.isSelected)
+        } ?: return false
+        binding.time.check()
+        if (binding.cancelled() || !currentService()) return false
+        binding.beforeClick = before
+        binding.actionReceipt = receipt
+        binding.actionNode = node
+        // Exactly one direct action. Do not treat a false result as no effect;
+        // the pure runner classifies it uncertain after admission.
+        val acknowledged = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        binding.acknowledged = acknowledged
+        return acknowledged
+    }
+
+    override fun setText(binding: Binding, exactPayload: String, receipt: AttemptReceipt): Boolean {
+        val node = currentNode(binding, Kind.TYPE, receipt, exactPayload) ?: return false
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, exactPayload)
+        }
+        binding.time.check()
+        if (binding.cancelled() || !currentService()) return false
+        binding.actionReceipt = receipt
+        binding.actionNode = node
+        // No Enter, shell input, focus or alternative target.
+        val acknowledged = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        binding.acknowledged = acknowledged
+        return acknowledged
+    }
+
+    override fun observeAfter(
+        binding: PreparedUnique<Binding>,
+        receipt: AttemptReceipt,
+        budget: PostconditionBudget
+    ): PostObservation? {
+        val local = binding.rawBinding
+        if (issuedBinding.get() !== local || local.driver !== this || receipt.ticket !== expectedTicket ||
+            !expectedTicket.ownsReceipt(receipt) || local.actionReceipt !== receipt ||
+            !receipt.wasBegun() || !receipt.wasDirectConsumed() || !local.acknowledged ||
+            binding.ready.planningWindow != receipt.before || binding.nodeKey != expectedTicket.nodeKey ||
+            selectExact(local.detailed, expectedTicket) !== local.selected ||
+            !exactOriginal(original, local.selected) ||
+            local.cancelled() || !currentService()) return null
+        val actionNode = local.actionNode ?: return null
+        return try {
+            // Own collector's clock is a stricter local limit, never a new
+            // postcondition allowance: every Binder read invokes the original
+            // runner deadline + cancellation + service identity check.
+            val time = StrictGenericObservationBudget(externalCheck = {
+                budget.check()
+                check(!local.cancelled() && currentService())
+            })
+            val detailed = service.observeStrictGenericDetailed(goal, time) as?
+                StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: return null
+            val beforeWindow = binding.ready.planningWindow
+            val afterWindow = detailed.planningWindow
+            if (beforeWindow.packageName != afterWindow.packageName ||
+                beforeWindow.windowId != afterWindow.windowId ||
+                beforeWindow.orientation != afterWindow.orientation) return null
+            // The after label may change; never search by that label or choose
+            // a matching different field. Require the same actual handle/path.
+            val selected = detailed.preDedupBindings.singleOrNull {
+                sameStructuralNode(local.selected, it, actionNode)
+            } ?: return null
+            val node = service.revalidateStrictGenericNode(detailed, selected, actionId(), time, goal)
+                ?: return null
+            if (node != actionNode) return null
+            val after = StrictGenericPlanningResult.Ready(afterWindow)
+            val proof = when (expectedTicket.kind) {
+                Kind.CLICK -> {
+                    val before = local.beforeClick ?: return null
+                    val state = time.call {
+                        if (node.isCheckable != local.selected.rawSnapshot.isCheckable) return@call null
+                        ToggleState(if (node.isCheckable) node.isChecked else null, node.isSelected)
+                    } ?: return null
+                    // No arbitrary window/content/hash this action may have
+                    // changed. A plain navigation click without actual scoped
+                    // evidence remains unverified in this initial stage.
+                    Proof.ClickState(receipt, binding.ready, after, expectedTicket.nodeKey, before, state)
+                }
+                Kind.TYPE -> {
+                    val actual = time.call { node.text?.toString() } ?: return null
+                    Proof.TypeReadback(receipt, binding.ready, after, expectedTicket.nodeKey, actual)
+                }
+                Kind.SCROLL -> return null
+            }
+            time.check()
+            PostObservation(after, proof)
+        } catch (_: Exception) {
+            null
+        }
+    }
+}

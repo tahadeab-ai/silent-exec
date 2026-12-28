@@ -114,6 +114,24 @@ data class CompactScreenSnapshot(
 )
 
 /**
+ * Local-only compression provenance. The pre-dedup candidates include every
+ * candidate the legacy algorithm considered, even if a later duplicate or
+ * cap removed it. Never expose these lists to a model or log their content.
+ */
+internal data class OriginAwareCandidate(val sourceId: Int, val element: CompressedUiElement) {
+    override fun toString(): String = "OriginAwareCandidate(redacted)"
+}
+internal data class OriginAwareOffer(val sourceId: Int, val element: CompressedUiElement) {
+    override fun toString(): String = "OriginAwareOffer(redacted)"
+}
+internal class OriginAwareCompression(
+    val offered: List<OriginAwareOffer>,
+    val preDedup: List<OriginAwareCandidate>
+) {
+    override fun toString(): String = "OriginAwareCompression(redacted)"
+}
+
+/**
  * Compresses raw accessibility node trees into a token-efficient, 1-line-per-element
  * indexed representation (inspired by OpenPhoneUse MIT).
  */
@@ -146,12 +164,31 @@ object TreeCompressor {
         goalKeywords: List<String> = emptyList(),
         viewportHeight: Int = 2400,
         maxElements: Int = MAX_ELEMENTS
-    ): List<CompressedUiElement> {
-        if (nodes.isEmpty()) return emptyList()
+    ): List<CompressedUiElement> =
+        compressInternal(nodes, goalKeywords, viewportHeight, maxElements, captureOrigins = false).elements
+
+    internal fun compressWithOrigins(
+        nodes: List<UiNodeSnapshot>,
+        goalKeywords: List<String> = emptyList(),
+        viewportHeight: Int = 2400,
+        maxElements: Int = MAX_ELEMENTS
+    ): OriginAwareCompression =
+        checkNotNull(compressInternal(nodes, goalKeywords, viewportHeight, maxElements, captureOrigins = true).origins)
+
+    private class CompressionOutput(val elements: List<CompressedUiElement>, val origins: OriginAwareCompression?)
+    private class ScoredCandidate(val score: Int, val sourceId: Int, val element: CompressedUiElement)
+
+    private fun compressInternal(
+        nodes: List<UiNodeSnapshot>, goalKeywords: List<String>, viewportHeight: Int,
+        maxElements: Int, captureOrigins: Boolean
+    ): CompressionOutput {
+        fun emptyOutput() = CompressionOutput(emptyList(),
+            if (captureOrigins) OriginAwareCompression(emptyList(), emptyList()) else null)
+        if (nodes.isEmpty()) return emptyOutput()
 
         val nodeById = nodes.associateBy { it.id }
         val visibleNodes = nodes.filter { it.isVisible && it.width > 0 && it.height > 0 }
-        if (visibleNodes.isEmpty()) return emptyList()
+        if (visibleNodes.isEmpty()) return emptyOutput()
 
         // Fold non-clickable child TextView labels into their nearest clickable/actionable parent container
         val foldedLabels = HashMap<Int, LinkedHashSet<String>>()
@@ -180,7 +217,8 @@ object TreeCompressor {
             .filter { it.length >= 2 }
 
         val dedupKeys = HashSet<String>()
-        val scoredCandidates = mutableListOf<Pair<Int, CompressedUiElement>>()
+        val scoredCandidates = mutableListOf<ScoredCandidate>()
+        val preDedup = if (captureOrigins) mutableListOf<OriginAwareCandidate>() else null
 
         for (node in visibleNodes) {
             if (node.id in consumedChildIds) continue
@@ -191,33 +229,44 @@ object TreeCompressor {
 
             if (!node.isActionable && combinedLabel.isBlank()) continue
 
+            // On the ordinary path allocate only the same surviving elements
+            // as before. Provenance mode alone retains pre-dedup candidates.
+            val captured = if (preDedup != null) toCandidateElement(node, combinedLabel) else null
+            if (captured != null) preDedup?.add(OriginAwareCandidate(node.id, captured))
             val dedupKey = "${combinedLabel.lowercase(Locale.ROOT)}|${node.centerX / 12}|${node.centerY / 12}|${node.isClickable}|${node.isEditable}"
             if (!dedupKeys.add(dedupKey)) continue
 
             val score = scoreNode(node, combinedLabel, keywordsLower, viewportHeight)
-            scoredCandidates.add(
-                score to CompressedUiElement(
-                    index = 0,
-                    className = node.shortClass,
-                    label = combinedLabel,
-                    centerX = node.centerX,
-                    centerY = node.centerY,
-                    isClickable = node.isClickable,
-                    isEditable = node.isEditable,
-                    isScrollable = node.isScrollable,
-                    isCheckable = node.isCheckable,
-                    canScrollForward = node.canScrollForward,
-                    canScrollBackward = node.canScrollBackward,
-                    resourceId = node.resourceId
-                )
-            )
+            scoredCandidates.add(ScoredCandidate(score, node.id, captured ?: toCandidateElement(node, combinedLabel)))
         }
 
-        return scoredCandidates
-            .sortedByDescending { it.first }
-            .take(maxElements.coerceAtLeast(1))
-            .mapIndexed { idx, (_, el) -> el.copy(index = idx + 1) }
+        val selected = scoredCandidates.sortedByDescending { it.score }.take(maxElements.coerceAtLeast(1))
+        val elements = selected.mapIndexed { idx, candidate -> candidate.element.copy(index = idx + 1) }
+        val origins = preDedup?.let { all ->
+            OriginAwareCompression(
+                java.util.Collections.unmodifiableList(ArrayList(selected.mapIndexed { idx, candidate ->
+                    OriginAwareOffer(candidate.sourceId, elements[idx])
+                })),
+                java.util.Collections.unmodifiableList(ArrayList(all))
+            )
+        }
+        return CompressionOutput(elements, origins)
     }
+
+    private fun toCandidateElement(node: UiNodeSnapshot, combinedLabel: String) = CompressedUiElement(
+        index = 0,
+        className = node.shortClass,
+        label = combinedLabel,
+        centerX = node.centerX,
+        centerY = node.centerY,
+        isClickable = node.isClickable,
+        isEditable = node.isEditable,
+        isScrollable = node.isScrollable,
+        isCheckable = node.isCheckable,
+        canScrollForward = node.canScrollForward,
+        canScrollBackward = node.canScrollBackward,
+        resourceId = node.resourceId
+    )
 
     fun compressLines(
         nodes: List<UiNodeSnapshot>,
