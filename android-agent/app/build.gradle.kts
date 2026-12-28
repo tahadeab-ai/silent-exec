@@ -15,6 +15,15 @@ if (emulatorSmoke) {
     }
 }
 
+// Isolated instrumentation-only Compose fixture, never enabled for normal app or release builds.
+val voiceCatalogComposeFixture = providers.gradleProperty("silentexecVoiceCatalogComposeFixture").orNull == "true"
+if (voiceCatalogComposeFixture) {
+    require(emulatorSmoke && gradle.startParameter.taskNames ==
+        listOf(":app:assembleDebug", ":app:assembleDebugAndroidTest")) {
+        "Compose catalog fixture requires isolated emulator debug test assembly"
+    }
+}
+
 val unsignedReleaseInventory = providers.gradleProperty("silentexecUnsignedInventory").orNull == "true"
 check(!unsignedReleaseInventory || System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()) {
     "Release verification inventory must not use a signing keystore"
@@ -89,6 +98,10 @@ android {
             path = file("src/main/cpp/CMakeLists.txt")
         }
     }
+
+    if (voiceCatalogComposeFixture) {
+        sourceSets.getByName("androidTest").java.srcDir("src/voiceCatalogComposeAndroidTest/java")
+    }
 }
 
 kotlin {
@@ -122,6 +135,12 @@ dependencies {
 
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("junit:junit:4.13.2")
+    if (voiceCatalogComposeFixture) {
+        // Exact 1.7.5 matches the project\u0027s existing Compose BOM 2024.10.01.
+        // Test APK only; the fixture launches the real existing MainActivity,
+        // so no debug/production ui-test manifest dependency is needed.
+        androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.7.5")
+    }
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
