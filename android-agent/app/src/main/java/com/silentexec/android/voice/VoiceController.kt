@@ -67,35 +67,49 @@ class VoiceUiState {
 class VoiceController(
     private val context: Context,
     val state: VoiceUiState = VoiceUiState(),
+    private val isArabicUi: () -> Boolean = { false },
     private val onFinalTranscript: (String) -> Unit
 ) {
     private var speechRecognizer: SpeechRecognizer? = null
     private val capture = VoiceCaptureFence()
-    private val playback = VoicePlaybackFence()
+    private val playback = LocalPlaybackSession()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
-    @Volatile
-    private var ttsReady: Boolean = false
-
     init {
-        runCatching {
+        try {
             tts = TextToSpeech(context.applicationContext) { status ->
-                ttsReady = (status == TextToSpeech.SUCCESS)
-                if (ttsReady) {
-                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) = Unit
+                // Android may report initialization before the constructor returns.
+                // Serialize with assignment and destruction on the Activity's main thread.
+                mainHandler.post {
+                    if (playback.readiness != LocalPlaybackSession.Readiness.INITIALIZING) return@post
+                    val engine = tts
+                    val ready = status == TextToSpeech.SUCCESS && engine != null && runCatching {
+                        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) = Unit
 
-                        override fun onDone(utteranceId: String?) {
-                            finishPlaybackOnMain(utteranceId)
-                        }
+                            override fun onDone(utteranceId: String?) {
+                                finishPlaybackOnMain(utteranceId, LocalPlaybackSession.Terminal.DONE)
+                            }
 
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            finishPlaybackOnMain(utteranceId)
-                        }
-                    })
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                finishPlaybackOnMain(utteranceId, LocalPlaybackSession.Terminal.ERROR)
+                            }
+
+                            override fun onError(utteranceId: String?, errorCode: Int) {
+                                finishPlaybackOnMain(utteranceId, LocalPlaybackSession.Terminal.ERROR)
+                            }
+
+                            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                                finishPlaybackOnMain(utteranceId, LocalPlaybackSession.Terminal.STOPPED)
+                            }
+                        }) == TextToSpeech.SUCCESS
+                    }.getOrDefault(false)
+                    playback.initialize(ready)
                 }
             }
+        } catch (_: RuntimeException) {
+            playback.initialize(false)
         }
     }
 
@@ -258,55 +272,72 @@ class VoiceController(
     fun speak(rawText: String) {
         stopListening()
         val clean = stripMarkdownForSpeech(rawText)
-        if (clean.isBlank() || !ttsReady) {
-            if (clean.isNotBlank()) reportLocalVoiceUnavailable(detectLocale(clean))
+        if (clean.isBlank()) {
             if (state.phase == VoicePhase.PAUSED_GENERATING) state.phase = VoicePhase.IDLE
+            return
+        }
+        playback.readinessFailure()?.let {
+            failPlayback(it)
             return
         }
         val locale = detectLocale(clean)
-        val engine = tts ?: run { reportLocalVoiceUnavailable(locale); return }
-        val voiceSelected = runCatching {
+        val engine = tts ?: run {
+            failPlayback(LocalPlaybackSession.Failure.ENGINE_UNAVAILABLE)
+            return
+        }
+        val voiceFailure = runCatching {
             val voices = engine.voices.orEmpty()
             val selected = LocalSpeechRuntime.selectVoice(
                 voices.map(LocalSpeechRuntime::describe), locale, state.selectedVoiceName
-            ) ?: return@runCatching false
+            ) ?: return@runCatching LocalPlaybackSession.Failure.NO_LOCAL_VOICE
             val matchingVoice = voices.firstOrNull {
                 it.name == selected.name && LocalSpeechRuntime.isEmbedded(it) &&
                     it.locale.language == locale.language
-            } ?: return@runCatching false
-            if (engine.setVoice(matchingVoice) != TextToSpeech.SUCCESS) return@runCatching false
-            val active = engine.voice ?: return@runCatching false
-            active.name == matchingVoice.name && active.locale.language == locale.language &&
+            } ?: return@runCatching LocalPlaybackSession.Failure.NO_LOCAL_VOICE
+            if (engine.setVoice(matchingVoice) != TextToSpeech.SUCCESS) {
+                return@runCatching LocalPlaybackSession.Failure.VOICE_REJECTED
+            }
+            val active = engine.voice ?: return@runCatching LocalPlaybackSession.Failure.VOICE_REJECTED
+            if (active.name == matchingVoice.name && active.locale.language == locale.language &&
                 LocalSpeechRuntime.isEmbedded(active)
-        }.getOrDefault(false)
-        if (!voiceSelected) {
-            stopSpeaking()
-            if (state.phase == VoicePhase.PAUSED_GENERATING) state.phase = VoicePhase.IDLE
-            reportLocalVoiceUnavailable(locale)
+            ) null else LocalPlaybackSession.Failure.VOICE_REJECTED
+        }.getOrElse { LocalPlaybackSession.Failure.VOICE_REJECTED }
+        if (voiceFailure != null) {
+            failPlayback(voiceFailure)
             return
         }
         state.errorMessage = null
-        engine.setSpeechRate(state.speechRate.coerceIn(0.75f, 1.75f))
-        val utteranceId = playback.start()
-        state.phase = VoicePhase.SPEAKING
-        val queued = runCatching { engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, utteranceId) }
-            .getOrDefault(TextToSpeech.ERROR)
-        if (queued != TextToSpeech.SUCCESS) finishPlaybackOnMain(utteranceId)
+        val failure = playback.queue(
+            inputLength = clean.length,
+            maxInputLength = TextToSpeech.getMaxSpeechInputLength(),
+            configureRate = { engine.setSpeechRate(state.speechRate.coerceIn(0.75f, 1.75f)) == TextToSpeech.SUCCESS },
+            speak = { id -> engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS },
+        )
+        if (failure != null) failPlayback(failure)
+        else state.phase = VoicePhase.SPEAKING
     }
 
-    private fun reportLocalVoiceUnavailable(locale: Locale) {
-        val message = if (locale.language == "ar") "لا يوجد صوت محلي متاح لهذه اللغة."
-            else "No installed offline voice is available for this language."
+    private fun failPlayback(failure: LocalPlaybackSession.Failure) {
+        stopSpeaking()
+        if (state.phase == VoicePhase.PAUSED_GENERATING) state.phase = VoicePhase.IDLE
+        reportPlaybackFailure(failure)
+    }
+
+    private fun reportPlaybackFailure(failure: LocalPlaybackSession.Failure) {
+        val message = failure.message(isArabicUi())
         state.errorMessage = message
-        if (!state.isOverlayOpen) mainHandler.post {
+        if (!state.isOverlayOpen) {
             Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
         }
     }
 
-    private fun finishPlaybackOnMain(utteranceId: String?) {
+    private fun finishPlaybackOnMain(utteranceId: String?, terminal: LocalPlaybackSession.Terminal) {
         mainHandler.post {
-            if (playback.finish(utteranceId) && state.phase == VoicePhase.SPEAKING) {
-                state.phase = VoicePhase.IDLE
+            playback.finish(utteranceId, terminal) { failure ->
+                if (state.phase == VoicePhase.SPEAKING) {
+                    state.phase = VoicePhase.IDLE
+                }
+                if (failure != null) reportPlaybackFailure(failure)
             }
         }
     }
@@ -320,7 +351,7 @@ class VoiceController(
     }
 
     fun availableVoices(): List<Voice> {
-        if (!ttsReady) return emptyList()
+        if (playback.readiness != LocalPlaybackSession.Readiness.READY) return emptyList()
         return runCatching {
             tts?.voices?.filter {
                 LocalSpeechRuntime.isEmbedded(it) && (it.locale.language == "ar" || it.locale.language == "en")
@@ -339,9 +370,9 @@ class VoiceController(
     fun destroy() {
         destroyRecognizer()
         stopSpeaking()
+        playback.destroy()
         runCatching { tts?.shutdown() }
         tts = null
-        ttsReady = false
     }
 
     companion object {

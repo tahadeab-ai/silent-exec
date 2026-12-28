@@ -485,7 +485,7 @@ class MainActivity : AppCompatActivity() {
             pause = { if (appUpdateAutomatic) appUpdateJob?.cancel() }
         ))
         overlayController = LiveOverlayController(this)
-        voiceController = VoiceController(this, onFinalTranscript = ::acceptVoiceTranscript)
+        voiceController = VoiceController(this, isArabicUi = { uiState.isArabic }, onFinalTranscript = ::acceptVoiceTranscript)
         runCatching { rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
 
         val initialRecoveryRevision = TaskStateStore.checkpointRecoveryRevision.value
