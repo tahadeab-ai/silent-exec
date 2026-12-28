@@ -65,7 +65,7 @@ internal class ExplicitLocalSearchMission(
     }
 
     enum class DiagnosticState {
-        OK, DENIED, STOPPED, UNAVAILABLE, ZERO, ONE, MULTIPLE, NO_DISPATCH, ALREADY_INVOKED, ADMITTED, EVIDENCE
+        OK, DENIED, STOPPED, UNAVAILABLE, ZERO, ONE, MULTIPLE, NO_DISPATCH, ALREADY_INVOKED, ADMITTED, EVIDENCE, RETRY_ELIGIBLE, RETRY_INELIGIBLE, RETRY_CONTINUITY_DENIED
     }
 
     data class Diagnostic(
@@ -179,13 +179,45 @@ internal class ExplicitLocalSearchMission(
             return null
         }
         val time = StrictGenericObservationBudget(externalCheck = { check(!custody.stopped()) })
-        val observed = service.observeStrictGenericDetailed(LOCAL_GOAL, time)
-        if (observed is StrictGenericDetailedResult.Unavailable) {
+        var lastReported: StrictGenericPlanningResult.Unavailable? = null
+        fun reportSample(sample: StrictGenericPlanningResult.Unavailable) {
             report(diagnosticStage, DiagnosticState.UNAVAILABLE,
-                denial = observed.result.reason, observationStage = observed.result.stage)
+                denial = sample.reason, observationStage = sample.stage)
+            if (sample.stage == StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_DATA)
+                report(diagnosticStage, if (sample.geometryRetryEligible) DiagnosticState.RETRY_ELIGIBLE
+                    else DiagnosticState.RETRY_INELIGIBLE)
+            lastReported = sample
+        }
+        // Only the first read after verified launch may stabilize. No read
+        // after a claimed click/TYPE is retried and no action is repeated.
+        val observed = if (diagnosticStage == DiagnosticStage.CLICK_READ) {
+            val exactActive = try { service.strictGenericActiveIdentity(time) }
+                catch (_: StrictGenericObservationBudget.Exceeded) {
+                    report(diagnosticStage, DiagnosticState.UNAVAILABLE, denial = StrictGenericPlanningResult.Denial.TIME_BUDGET)
+                    return null
+                }
+            if (exactActive == null || exactActive.packageName != reviewed.stamp.identity.packageName) {
+                report(diagnosticStage, DiagnosticState.DENIED)
+                return null
+            }
+            StrictGenericGeometryRetry.collect(exactActive, time,
+                observe = { service.observeStrictGenericDetailedForIdentity(exactActive, LOCAL_GOAL, time) },
+                retryCurrent = {
+                    currentService() && stillReviewed() &&
+                        service.strictGenericActiveIdentity(time) == exactActive && !custody.stopped()
+                }, onSample = ::reportSample, onContinuityDenied = {
+                    report(diagnosticStage, DiagnosticState.RETRY_CONTINUITY_DENIED)
+                })
+        } else service.observeStrictGenericDetailed(LOCAL_GOAL, time)
+        if (observed is StrictGenericDetailedResult.Unavailable) {
+            if (observed.result !== lastReported) reportSample(observed.result)
             return null
         }
-        val result = observed as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: return null
+        val result = observed as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
+            ?: run {
+                report(diagnosticStage, if (custody.stopped()) DiagnosticState.STOPPED else DiagnosticState.DENIED)
+                return null
+            }
         val stopped = custody.stopped()
         val accepted = result.takeIf { !stopped && it.planningWindow.packageName == reviewed.stamp.identity.packageName }
         report(diagnosticStage, if (stopped) DiagnosticState.STOPPED else if (accepted != null) DiagnosticState.OK else DiagnosticState.DENIED)

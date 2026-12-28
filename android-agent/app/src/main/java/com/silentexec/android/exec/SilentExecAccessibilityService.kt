@@ -412,6 +412,21 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 resources.displayMetrics.heightPixels, time = budget)
         }
 
+    /** Exact active identity only, under the same pre-click observation budget. */
+    internal fun strictGenericActiveIdentity(time: StrictGenericObservationBudget): StrictGenericWindowIdentity? =
+        StrictGenericRead(time).acquire()?.first
+
+    /** Read-only stabilization sample, never reads content of a different active window. */
+    internal fun observeStrictGenericDetailedForIdentity(
+        expectedIdentity: StrictGenericWindowIdentity, goal: String, time: StrictGenericObservationBudget
+    ): StrictGenericDetailedResult<AccessibilityNodeInfo> =
+        withStrictGenericRead<StrictGenericDetailedResult<AccessibilityNodeInfo>>(time, { StrictGenericDetailedResult.Unavailable(it) }) { read, expected, root, budget ->
+            if (expected != expectedIdentity) StrictGenericDetailedResult.Unavailable(
+                StrictGenericPlanningResult.Unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED))
+            else StrictGenericPlanningCollector.collectDetailed(root, expected, read, goal,
+                resources.displayMetrics.heightPixels, time = budget, qualifyGeometryRetry = true)
+        }
+
     private fun <T> withStrictGenericRead(
         time: StrictGenericObservationBudget,
         unavailable: (StrictGenericPlanningResult.Unavailable) -> T,

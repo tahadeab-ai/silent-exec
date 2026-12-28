@@ -46,7 +46,8 @@ internal sealed interface StrictGenericPlanningResult {
         FINAL_VISIBLE_REFRESH, FINAL_VISIBLE_MISSING, FINAL_VISIBLE_DATA,
         FINAL_POST_READ_HEADER, ACTIVE_BEFORE_GUARD, ACTIVE_BEFORE_RETURN
     }
-    data class Unavailable(val reason: Denial, val stage: FailureStage? = null) : StrictGenericPlanningResult
+    data class Unavailable(val reason: Denial, val stage: FailureStage? = null,
+                           val geometryRetryEligible: Boolean = false) : StrictGenericPlanningResult
     /** Frozen offered map, not a mutable service cache or proof of later state. */
     data class Ready(val planningWindow: IndexedPlanningWindow) : StrictGenericPlanningResult {
         override fun toString(): String = "Ready(strictLocalPlanningSnapshot)"
@@ -90,11 +91,15 @@ internal sealed interface StrictGenericDetailedResult<out N : Any> {
         val planningWindow: IndexedPlanningWindow,
         val preDedupBindings: List<StrictGenericRawBinding<N>>,
         val offeredSourceIds: Map<Int, Int>,
-        val visibleRecognitionInventory: List<StrictGenericVisibleRecognitionNode>
+        val visibleRecognitionInventory: List<StrictGenericVisibleRecognitionNode>,
+        internal val geometryWitness: StrictGenericGeometryWitness? = null
     ) : StrictGenericDetailedResult<N> {
         override fun toString(): String = "StrictGenericDetailedResult.Ready(redacted)"
     }
-    data class Unavailable(val result: StrictGenericPlanningResult.Unavailable) : StrictGenericDetailedResult<Nothing>
+    data class Unavailable(val result: StrictGenericPlanningResult.Unavailable,
+                           internal val geometryWitness: StrictGenericGeometryWitness? = null) : StrictGenericDetailedResult<Nothing> {
+        override fun toString(): String = "Unavailable($result)"
+    }
 }
 
 /**
@@ -141,6 +146,119 @@ internal class StrictGenericObservationBudget(
 }
 
 /**
+ * Bounded transient exact normalized frame witness. Only a complete lexical-
+ * safe opt-in frame can create one. Never expose or retain the witness after
+ * the shared observation helper returns. Android node equality is the same
+ * source/window identity check used by strict reproof; indistinguishable
+ * platform source replacements remain an Android limitation.
+ */
+internal class StrictGenericGeometryWitness(
+    private val identity: StrictGenericWindowIdentity,
+    members: List<Member>
+) {
+    data class Member(val sourceId: Int, val parentId: Int, val childIndex: Int, val childCount: Int,
+                      val header: StrictGenericNodeHeader, val normalized: UiNodeSnapshot?, val handle: Any) {
+        override fun toString(): String = "GeometryMember(redacted)"
+    }
+    private val members = Collections.unmodifiableList(ArrayList(members))
+    fun matches(other: StrictGenericGeometryWitness, time: StrictGenericObservationBudget): Boolean {
+        time.check()
+        if (identity != other.identity || members.size != other.members.size) return false
+        for (index in members.indices) {
+            time.check()
+            if (members[index] != other.members[index]) return false
+        }
+        time.check()
+        return true
+    }
+    override fun toString(): String = "GeometryWitness(redacted)"
+}
+
+/**
+ * Only the explicit pre-click read can use this local stabilization helper.
+ * It never authorizes or dispatches an action. Every sample is one independent
+ * strict complete observation within the same caller-owned 2.5s deadline.
+ */
+internal object StrictGenericGeometryRetry {
+    private const val MAX_ATTEMPTS = 3
+    private const val PAUSE_MS = 40L
+
+    fun onlyBoundsChanged(original: UiNodeSnapshot, finalSnapshot: UiNodeSnapshot): Boolean =
+        original != finalSnapshot && finalSnapshot.copy(left = original.left, top = original.top,
+            right = original.right, bottom = original.bottom) == original
+
+    fun <N : Any> collect(
+        expected: StrictGenericWindowIdentity,
+        time: StrictGenericObservationBudget,
+        observe: () -> StrictGenericDetailedResult<N>,
+        retryCurrent: () -> Boolean,
+        onSample: (StrictGenericPlanningResult.Unavailable) -> Unit = {},
+        onContinuityDenied: () -> Unit = {},
+        pause: (Long) -> Unit = { Thread.sleep(it) }
+    ): StrictGenericDetailedResult<N>? {
+        return try {
+            var baseline: StrictGenericGeometryWitness? = null
+            repeat(MAX_ATTEMPTS) { attempt ->
+                val result = time.call(observe)
+                time.check()
+                @Suppress("UNCHECKED_CAST")
+                val ready = result as? StrictGenericDetailedResult.Ready<N>
+                if (ready != null) {
+                    val window = ready.planningWindow
+                    if (window.packageName != expected.packageName ||
+                        window.windowId != expected.windowId || window.orientation != expected.orientation) return null
+                    val first = baseline
+                    if (first != null) {
+                        val later = ready.geometryWitness
+                        if (later == null || !first.matches(later, time)) {
+                            onContinuityDenied()
+                            return null
+                        }
+                        if (!time.call(retryCurrent)) return null
+                    }
+                    // Strip all extra transient witness data before returning.
+                    time.check()
+                    return StrictGenericDetailedResult.Ready(ready.planningWindow, ready.preDedupBindings,
+                        ready.offeredSourceIds, ready.visibleRecognitionInventory)
+                }
+                val unavailable = result as StrictGenericDetailedResult.Unavailable
+                val denied = unavailable.result
+                onSample(denied)
+                time.check()
+                if (denied.reason != StrictGenericPlanningResult.Denial.WINDOW_CHANGED ||
+                    denied.stage != StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_DATA ||
+                    !denied.geometryRetryEligible) return StrictGenericDetailedResult.Unavailable(denied)
+                val witness = unavailable.geometryWitness
+                val first = baseline
+                if (witness == null || (first != null && !first.matches(witness, time))) {
+                    onContinuityDenied()
+                    return null
+                }
+                if (first == null) baseline = witness
+                if (attempt == MAX_ATTEMPTS - 1) return StrictGenericDetailedResult.Unavailable(denied)
+                // Both sides of the bounded wait require the same reviewed
+                // installation, actual service/active window and Stop fence.
+                if (!time.call(retryCurrent)) return null
+                time.call {
+                    try { pause(PAUSE_MS) } catch (interrupted: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw interrupted
+                    }
+                }
+                if (!time.call(retryCurrent)) return null
+            }
+            null
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        } catch (_: StrictGenericObservationBudget.Exceeded) {
+            StrictGenericDetailedResult.Unavailable(StrictGenericPlanningResult.Unavailable(
+                StrictGenericPlanningResult.Denial.TIME_BUDGET))
+        }
+    }
+}
+
+/**
  * Complete bounded structural scan, then local lexical guard, then compression.
  * An unavailable/foreign/password/partial window never returns a record.
  * Accessibility cannot positively attest FLAG_SECURE or an atomic frozen OS
@@ -169,15 +287,18 @@ internal object StrictGenericPlanningCollector {
     fun <N : Any> collectDetailed(
         root: N, expected: StrictGenericWindowIdentity, source: StrictGenericTreeSource<N>,
         goal: String = "", viewportHeight: Int,
-        time: StrictGenericObservationBudget = StrictGenericObservationBudget()
+        time: StrictGenericObservationBudget = StrictGenericObservationBudget(),
+        qualifyGeometryRetry: Boolean = false
     ): StrictGenericDetailedResult<N> =
-        collectInternal(root, expected, source, goal, viewportHeight, time, captureOrigins = true)
+        collectInternal(root, expected, source, goal, viewportHeight, time, captureOrigins = true,
+            qualifyGeometryRetry = qualifyGeometryRetry)
 
     private fun <N : Any> collectInternal(
         root: N, expected: StrictGenericWindowIdentity, source: StrictGenericTreeSource<N>,
-        goal: String, viewportHeight: Int, time: StrictGenericObservationBudget, captureOrigins: Boolean
+        goal: String, viewportHeight: Int, time: StrictGenericObservationBudget, captureOrigins: Boolean,
+        qualifyGeometryRetry: Boolean = false
     ): StrictGenericDetailedResult<N> = runCatching {
-        collectChecked(root, expected, source, goal, viewportHeight, time, captureOrigins)
+        collectChecked(root, expected, source, goal, viewportHeight, time, captureOrigins, qualifyGeometryRetry)
     }.getOrElse {
         StrictGenericDetailedResult.Unavailable(StrictGenericPlanningResult.Unavailable(
             if (it is StrictGenericObservationBudget.Exceeded) StrictGenericPlanningResult.Denial.TIME_BUDGET
@@ -186,7 +307,8 @@ internal object StrictGenericPlanningCollector {
 
     private fun <N : Any> collectChecked(
         root: N, expected: StrictGenericWindowIdentity, source: StrictGenericTreeSource<N>,
-        goal: String, viewportHeight: Int, time: StrictGenericObservationBudget, captureOrigins: Boolean
+        goal: String, viewportHeight: Int, time: StrictGenericObservationBudget, captureOrigins: Boolean,
+        qualifyGeometryRetry: Boolean
     ): StrictGenericDetailedResult<N> {
         fun unavailable(reason: StrictGenericPlanningResult.Denial,
                         stage: StrictGenericPlanningResult.FailureStage? = null) =
@@ -266,6 +388,7 @@ internal object StrictGenericPlanningCollector {
         val byId = entries.associateBy { it.id }
         val children = entries.groupBy { it.parentId }
         val originalSnapshots = snapshots.associateBy { it.id }
+        var geometryChanged = false
         for (entry in entries) {
             headerFailure(time.call { source.header(entry.node) }, entry.header,
                 StrictGenericPlanningResult.FailureStage.FINAL_HEADER)?.let { return it }
@@ -288,8 +411,15 @@ internal object StrictGenericPlanningCollector {
                     StrictGenericPlanningResult.FailureStage.FINAL_POST_READ_HEADER)?.let { return it }
                 if (finalSnapshot == null)
                     return changed(StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_MISSING)
-                if (finalSnapshot != originalSnapshots[entry.id])
-                    return changed(StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_DATA)
+                val original = originalSnapshots[entry.id]
+                if (finalSnapshot != original) {
+                    // A narrow opt-in read-only qualification. All subsequent
+                    // nodes must still pass the complete final reproof. No
+                    // unstable frame can ever become Ready.
+                    if (!qualifyGeometryRetry || original == null || !StrictGenericGeometryRetry.onlyBoundsChanged(original, finalSnapshot))
+                        return changed(StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_DATA)
+                    geometryChanged = true
+                }
             }
         }
         if (time.call { source.currentWindow() } != expected)
@@ -298,6 +428,24 @@ internal object StrictGenericPlanningCollector {
         if (SensitiveScreenGuard.hasSensitivePlanningContent(snapshots))
             return unavailable(StrictGenericPlanningResult.Denial.UNSAFE_CONTENT)
         time.check()
+        fun witness(): StrictGenericGeometryWitness? {
+            if (!qualifyGeometryRetry) return null
+            val members = entries.map { entry ->
+                time.check()
+                StrictGenericGeometryWitness.Member(entry.id, entry.parentId, entry.childIndex, entry.childCount,
+                    entry.header, originalSnapshots[entry.id]?.copy(left = 0, top = 0, right = 0, bottom = 0), entry.node)
+            }
+            time.check()
+            return StrictGenericGeometryWitness(expected, members)
+        }
+        if (geometryChanged) {
+            val proved = witness()
+            if (time.call { source.currentWindow() } != expected)
+                return changed(StrictGenericPlanningResult.FailureStage.ACTIVE_BEFORE_RETURN)
+            return StrictGenericDetailedResult.Unavailable(StrictGenericPlanningResult.Unavailable(
+                StrictGenericPlanningResult.Denial.WINDOW_CHANGED,
+                StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_DATA, geometryRetryEligible = true), proved)
+        }
         // Capture all visible raw recognition nodes before role downgrade,
         // folding, deduplication or the offered-element cap. The ordinary
         // strict observer does not allocate this detailed-only inventory.
@@ -338,6 +486,7 @@ internal object StrictGenericPlanningCollector {
                 Collections.unmodifiableList(ArrayList(reversedPath.asReversed())), entry.node)
         }.orEmpty()
         val offeredSourceIds = origins?.offered?.associate { it.element.index to it.sourceId }.orEmpty()
+        val proved = witness()
         if (time.call { source.currentWindow() } != expected)
             return changed(StrictGenericPlanningResult.FailureStage.ACTIVE_BEFORE_RETURN)
         return StrictGenericDetailedResult.Ready(
@@ -345,7 +494,8 @@ internal object StrictGenericPlanningCollector {
                 Collections.unmodifiableList(ArrayList(compact))),
             if (captureOrigins) Collections.unmodifiableList(ArrayList(bindings)) else emptyList(),
             if (captureOrigins) Collections.unmodifiableMap(LinkedHashMap(offeredSourceIds)) else emptyMap(),
-            if (captureOrigins) Collections.unmodifiableList(ArrayList(recognitionInventory)) else emptyList()
+            if (captureOrigins) Collections.unmodifiableList(ArrayList(recognitionInventory)) else emptyList(),
+            proved
         )
     }
 }
