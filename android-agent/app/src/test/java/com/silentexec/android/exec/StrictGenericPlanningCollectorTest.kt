@@ -3,6 +3,7 @@ package com.silentexec.android.exec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 import com.silentexec.android.exec.StrictGenericPlanningResult.Denial
 import com.silentexec.android.exec.StrictGenericPlanningResult.FailureStage
@@ -437,5 +438,370 @@ class StrictGenericPlanningCollectorTest {
         assertEquals(0, reads)
     }
 
+
+    @Test fun explicitGeometryQualificationRequiresCompleteSafeFinalFrame() {
+        fun sample(changeSecond: (Node) -> Unit = {}, unsafeOriginal: Boolean = false): StrictGenericPlanningResult.Unavailable {
+            val search = Node(label = "Search", clickable = true)
+            val second = Node(label = if (unsafeOriginal) "Password" else "Catalog")
+            val editable = Node(editable = unsafeOriginal)
+            val root = Node(children = mutableListOf(search, second, editable))
+            val source = Source(active)
+            var searchReads = 0
+            var secondReads = 0
+            source.onRead = {
+                if (it === search && ++searchReads == 2) search.yOffset += 8
+                if (it === second && ++secondReads == 2) changeSecond(second)
+            }
+            return (StrictGenericPlanningCollector.collectDetailed(root, active, source, viewportHeight = 800,
+                time = StrictGenericObservationBudget(nowNanos = { 0L }),
+                qualifyGeometryRetry = true) as StrictGenericDetailedResult.Unavailable).result
+        }
+        val geometry = sample()
+        assertEquals(Denial.WINDOW_CHANGED, geometry.reason)
+        assertEquals(FailureStage.FINAL_VISIBLE_DATA, geometry.stage)
+        assertTrue(geometry.geometryRetryEligible)
+        for (change in listOf<(Node) -> Unit>({ it.label = "Changed" }, { it.editable = true },
+                { it.description = "Changed" }, { it.resourceId = "changed" }, { it.clazz = "Changed" })) {
+            val denied = sample(change)
+            assertFalse(denied.geometryRetryEligible)
+        }
+        val unsafe = sample(unsafeOriginal = true)
+        assertEquals(Denial.UNSAFE_CONTENT, unsafe.reason)
+        assertFalse(unsafe.geometryRetryEligible)
+        val foreign = sample({ it.header = it.header.copy(packageName = "foreign") })
+        assertEquals(Denial.UNSAFE_CONTENT, foreign.reason)
+        assertFalse(foreign.geometryRetryEligible)
+    }
+
+    @Test fun geometryRetryUsesOneDeadlineThreeSamplesAndNoActions() {
+        val search = Node(label = "Search", clickable = true)
+        val root = Node(children = mutableListOf(search))
+        fun sample(source: Source) = StrictGenericPlanningCollector.collectDetailed(root, active, source, viewportHeight = 800,
+            time = StrictGenericObservationBudget(nowNanos = { 0L }), qualifyGeometryRetry = true)
+        val source = Source(active)
+        var initialReads = 0
+        source.onRead = { if (it === search && ++initialReads == 2) search.yOffset += 8 }
+        val transient = sample(source) as StrictGenericDetailedResult.Unavailable
+        assertTrue(transient.result.geometryRetryEligible)
+        val ready = sample(Source(active)) as StrictGenericDetailedResult.Ready<Node>
+        var reads = 0
+        var gates = 0
+        var waits = 0
+        var now = 0L
+        fun budget() = StrictGenericObservationBudget(nowNanos = { now })
+        fun pause(ms: Long) { assertEquals(40L, ms); waits++; now += ms * 1_000_000L }
+        val stable = StrictGenericGeometryRetry.collect(active, budget(),
+            observe = { if (++reads == 1) transient else ready },
+            retryCurrent = { gates++; true }, pause = ::pause) as StrictGenericDetailedResult.Ready<Node>
+        assertEquals(ready.planningWindow, stable.planningWindow)
+        assertEquals(null, stable.geometryWitness)
+        assertEquals(2, reads); assertEquals(3, gates); assertEquals(1, waits)
+
+        reads = 0; gates = 0; waits = 0
+        val exhausted = StrictGenericGeometryRetry.collect(active, budget(),
+            observe = { reads++; transient }, retryCurrent = { gates++; true }, pause = ::pause)
+            as StrictGenericDetailedResult.Unavailable
+        assertEquals(transient.result, exhausted.result)
+        assertEquals(null, exhausted.geometryWitness)
+        assertEquals(3, reads); assertEquals(4, gates); assertEquals(2, waits)
+
+        for (denial in listOf(
+            StrictGenericPlanningResult.Unavailable(Denial.UNSAFE_CONTENT),
+            StrictGenericPlanningResult.Unavailable(Denial.WINDOW_CHANGED, FailureStage.FINAL_VISIBLE_DATA),
+            StrictGenericPlanningResult.Unavailable(Denial.WINDOW_CHANGED, FailureStage.FINAL_HEADER, geometryRetryEligible = true)
+        )) {
+            reads = 0; gates = 0; waits = 0
+            val denied = StrictGenericDetailedResult.Unavailable(denial)
+            val actual = StrictGenericGeometryRetry.collect(active, budget(), observe = { reads++; denied },
+                retryCurrent = { gates++; true }, pause = ::pause) as StrictGenericDetailedResult.Unavailable
+            assertEquals(denied.result, actual.result)
+            assertEquals(1, reads); assertEquals(0, gates); assertEquals(0, waits)
+        }
+
+        reads = 0; gates = 0; waits = 0
+        val gateDenied = StrictGenericGeometryRetry.collect(active, budget(), observe = { reads++; transient },
+            retryCurrent = { ++gates == 1 }, pause = ::pause)
+        assertEquals(null, gateDenied)
+        assertEquals(1, reads); assertEquals(2, gates); assertEquals(1, waits)
+
+        reads = 0; gates = 0
+        val finalGateDenied = StrictGenericGeometryRetry.collect(active, budget(),
+            observe = { if (++reads == 1) transient else ready }, retryCurrent = { ++gates < 3 }, pause = ::pause)
+        assertEquals(null, finalGateDenied)
+        assertEquals(2, reads); assertEquals(3, gates)
+
+        reads = 0; gates = 0; waits = 0
+        val expired = StrictGenericGeometryRetry.collect(active, budget(), observe = { reads++; transient },
+            retryCurrent = { gates++; true }, pause = { waits++; now += 2_500_000_000L })
+        assertEquals(Denial.TIME_BUDGET, (expired as StrictGenericDetailedResult.Unavailable).result.reason)
+        assertEquals(1, reads); assertEquals(1, gates); assertEquals(1, waits)
+
+        reads = 0
+        val foreign = StrictGenericGeometryRetry.collect(active.copy(windowId = 99), budget(),
+            observe = { reads++; ready }, retryCurrent = { error("Never retry a foreign Ready") })
+        assertEquals(null, foreign)
+        assertEquals(1, reads)
+
+        var stopped = false
+        reads = 0
+        val cancelled = StrictGenericGeometryRetry.collect(active,
+            StrictGenericObservationBudget(nowNanos = { now }, externalCheck = { check(!stopped) }),
+            observe = { reads++; transient }, retryCurrent = { true }, pause = { stopped = true })
+        assertEquals(Denial.TIME_BUDGET, (cancelled as StrictGenericDetailedResult.Unavailable).result.reason)
+        assertEquals(1, reads)
+    }
+
+    @Test fun sameWindowRetryRejectsContentRoleTopologyAndSourceReplacementAndMissingWitness() {
+        for (change in listOf<(Node, Node) -> Unit>(
+            { _, child -> child.label = "Different" }, { _, child -> child.editable = true },
+            { parent, _ -> parent.children.add(Node(label = "Additional")) },
+            { parent, child -> parent.children[0] = Node(label = child.label, clickable = child.clickable, yOffset = child.yOffset) },
+            { _, child -> child.header = child.header.copy(enabled = false) }
+        )) {
+            val search = Node(label = "Search", clickable = true)
+            val root = Node(children = mutableListOf(search, Node(label = "Other", clickable = true)))
+            fun sample(source: Source) = StrictGenericPlanningCollector.collectDetailed(root, active, source, viewportHeight = 800,
+                time = StrictGenericObservationBudget(nowNanos = { 0L }), qualifyGeometryRetry = true)
+            val source = Source(active)
+            var n = 0
+            source.onRead = { if (it === search && ++n == 2) search.yOffset++ }
+            val transient = sample(source) as StrictGenericDetailedResult.Unavailable
+            assertTrue(transient.result.geometryRetryEligible)
+            change(root, search)
+            val later = sample(Source(active))
+            var continuityDenials = 0
+            var reads = 0
+            val actual = StrictGenericGeometryRetry.collect(active, StrictGenericObservationBudget(nowNanos = { 0L }),
+                observe = { if (++reads == 1) transient else later }, retryCurrent = { true }, pause = {},
+                onContinuityDenied = { continuityDenials++ })
+            assertEquals(null, actual)
+            assertEquals(2, reads); assertEquals(1, continuityDenials)
+        }
+        var reads = 0
+        var continuityDenials = 0
+        val noWitness = StrictGenericDetailedResult.Unavailable(StrictGenericPlanningResult.Unavailable(
+            Denial.WINDOW_CHANGED, FailureStage.FINAL_VISIBLE_DATA, geometryRetryEligible = true))
+        val actual = StrictGenericGeometryRetry.collect(active, StrictGenericObservationBudget(nowNanos = { 0L }),
+            observe = { reads++; noWitness }, retryCurrent = { error("Missing witness cannot retry") },
+            onContinuityDenied = { continuityDenials++ })
+        assertEquals(null, actual); assertEquals(1, reads); assertEquals(1, continuityDenials)
+    }
+    @Test fun secondEligibleSampleCannotReplaceFirstNongeometryWitness() {
+        val child = Node(label = "Search", clickable = true)
+        val root = Node(children = mutableListOf(child))
+        fun transient(): StrictGenericDetailedResult.Unavailable {
+            val source = Source(active)
+            var reads = 0
+            source.onRead = { if (it === child && ++reads == 2) child.yOffset++ }
+            return StrictGenericPlanningCollector.collectDetailed(root, active, source, viewportHeight = 800,
+                time = StrictGenericObservationBudget(nowNanos = { 0L }), qualifyGeometryRetry = true)
+                as StrictGenericDetailedResult.Unavailable
+        }
+        val first = transient()
+        child.label = "Different"
+        val second = transient()
+        assertTrue(first.result.geometryRetryEligible && second.result.geometryRetryEligible)
+        var samples = 0
+        var denials = 0
+        var gates = 0
+        val actual = StrictGenericGeometryRetry.collect(active, StrictGenericObservationBudget(nowNanos = { 0L }),
+            observe = { if (++samples == 1) first else second }, retryCurrent = { gates++; true }, pause = {},
+            onContinuityDenied = { denials++ })
+        assertEquals(null, actual); assertEquals(2, samples); assertEquals(1, denials); assertEquals(2, gates)
+    }
+
+
+    @Test fun searchLeaseGeometryRetryAcceptsOnlyFinalFreshGenerationAfterMatchedWitness() {
+        val search = Node(label = "Search", clickable = true)
+        val root = Node(children = mutableListOf(search))
+        fun sample(source: Source) = StrictGenericPlanningCollector.collectDetailed(root, active, source,
+            viewportHeight = 800, time = StrictGenericObservationBudget(nowNanos = { 0L }),
+            qualifyGeometryRetry = true)
+        val source = Source(active)
+        var initialReads = 0
+        source.onRead = { if (it === search && ++initialReads == 2) search.yOffset += 8 }
+        val transient = sample(source) as StrictGenericDetailedResult.Unavailable
+        assertTrue(transient.result.geometryRetryEligible)
+        val ready = sample(Source(active)) as StrictGenericDetailedResult.Ready<Node>
+        val lease = StrictSearchEventLease("fixture.host", active.packageName)
+        assertTrue(lease.launchGranted()); assertTrue(lease.targetVerified())
+        var reads = 0
+        var waits = 0
+        val actual = StrictSearchGeometryRead.collect(lease, active,
+            StrictGenericObservationBudget(nowNanos = { 0L }), leaseCurrent = lease::isLive,
+            observe = {
+                assertFalse(lease.cleanTarget())
+                if (++reads == 1) transient else ready
+            }, retryCurrent = { true },
+            onSample = { assertFalse(lease.cleanTarget()) },
+            pause = { _ ->
+                waits++
+                lease.observe(StrictSearchEventLease.Event.CONTENT, active.packageName, active.windowId)
+                assertFalse(lease.cleanTarget())
+            }) as StrictGenericDetailedResult.Ready<Node>
+        assertEquals(ready.planningWindow, actual.planningWindow)
+        assertNull(actual.geometryWitness)
+        assertEquals(2, reads); assertEquals(1, waits)
+        assertTrue(lease.cleanTarget())
+    }
+
+    @Test fun searchLeaseGeometryRejectsDirtyReadyRevokedOrMissingLeaseWithoutRetry() {
+        val search = Node(label = "Search", clickable = true)
+        val root = Node(children = mutableListOf(search))
+        fun sample(source: Source) = StrictGenericPlanningCollector.collectDetailed(root, active, source,
+            viewportHeight = 800, time = StrictGenericObservationBudget(nowNanos = { 0L }),
+            qualifyGeometryRetry = true)
+        val source = Source(active)
+        var initialReads = 0
+        source.onRead = { if (it === search && ++initialReads == 2) search.yOffset += 8 }
+        val transient = sample(source) as StrictGenericDetailedResult.Unavailable
+        val ready = sample(Source(active))
+        fun lease() = StrictSearchEventLease("fixture.host", active.packageName).also {
+            assertTrue(it.launchGranted()); assertTrue(it.targetVerified())
+        }
+
+        val dirty = lease()
+        var reads = 0
+        var reason: StrictSearchGeometryRead.LeaseDenial? = null
+        assertNull(StrictSearchGeometryRead.collect(dirty, active, StrictGenericObservationBudget(nowNanos = { 0L }),
+            leaseCurrent = dirty::isLive,
+            observe = {
+                reads++
+                // Delivered after this sample's proof was issued, before
+                // the complete stable result becomes available to the wrapper.
+                dirty.observe(StrictSearchEventLease.Event.CONTENT, active.packageName, active.windowId)
+                ready
+            }, retryCurrent = { error("Ready must not trigger a new retry") },
+            onLeaseDenied = { reason = it }))
+        assertEquals(1, reads)
+        assertEquals(StrictSearchGeometryRead.LeaseDenial.FINAL_PROOF_STALE, reason)
+        assertFalse(dirty.cleanTarget())
+
+        val revoked = lease()
+        reads = 0
+        assertNull(StrictSearchGeometryRead.collect(revoked, active, StrictGenericObservationBudget(nowNanos = { 0L }),
+            leaseCurrent = revoked::isLive, observe = { reads++; transient }, retryCurrent = { true },
+            pause = { revoked.observe(StrictSearchEventLease.Event.STATE, "foreign.app", 99) },
+            onLeaseDenied = { reason = it }))
+        assertEquals(1, reads)
+        assertEquals(StrictSearchGeometryRead.LeaseDenial.MISSING_OR_REVOKED, reason)
+        assertFalse(revoked.isLive()); assertFalse(revoked.cleanTarget())
+
+        val missing = lease()
+        reads = 0
+        assertNull(StrictSearchGeometryRead.collect(missing, active, StrictGenericObservationBudget(nowNanos = { 0L }),
+            leaseCurrent = { false }, observe = { reads++; ready }, retryCurrent = { error("Missing lease") },
+            onLeaseDenied = { reason = it }))
+        assertEquals(0, reads)
+        assertEquals(StrictSearchGeometryRead.LeaseDenial.MISSING_OR_REVOKED, reason)
+        assertFalse(missing.cleanTarget())
+    }
+
+    @Test fun searchLeaseGeometryNeverAcceptsUnavailableOrMismatchedWitness() {
+        val search = Node(label = "Search", clickable = true)
+        val root = Node(children = mutableListOf(search))
+        fun sample(source: Source) = StrictGenericPlanningCollector.collectDetailed(root, active, source,
+            viewportHeight = 800, time = StrictGenericObservationBudget(nowNanos = { 0L }),
+            qualifyGeometryRetry = true)
+        val source = Source(active)
+        var initialReads = 0
+        source.onRead = { if (it === search && ++initialReads == 2) search.yOffset += 8 }
+        val transient = sample(source) as StrictGenericDetailedResult.Unavailable
+        search.label = "Different"
+        val mismatch = sample(Source(active))
+        val lease = StrictSearchEventLease("fixture.host", active.packageName).also {
+            assertTrue(it.launchGranted()); assertTrue(it.targetVerified())
+        }
+        var reads = 0
+        var witnessDenied = false
+        assertNull(StrictSearchGeometryRead.collect(lease, active, StrictGenericObservationBudget(nowNanos = { 0L }),
+            leaseCurrent = lease::isLive, observe = { if (++reads == 1) transient else mismatch },
+            retryCurrent = { true }, onWitnessDenied = { witnessDenied = true }, pause = {}))
+        assertEquals(2, reads); assertTrue(witnessDenied); assertFalse(lease.cleanTarget())
+
+        reads = 0
+        val unsafe = StrictGenericDetailedResult.Unavailable(StrictGenericPlanningResult.Unavailable(Denial.UNSAFE_CONTENT))
+        val outcome = StrictSearchGeometryRead.collect(lease, active, StrictGenericObservationBudget(nowNanos = { 0L }),
+            leaseCurrent = lease::isLive, observe = { reads++; unsafe },
+            retryCurrent = { error("Unsafe unavailable cannot retry") })
+        assertEquals(unsafe.result, (outcome as StrictGenericDetailedResult.Unavailable).result)
+        assertEquals(1, reads); assertFalse(lease.cleanTarget())
+
+        var now = 0L
+        reads = 0
+        val timeout = StrictSearchGeometryRead.collect(lease, active, StrictGenericObservationBudget(nowNanos = { now }),
+            leaseCurrent = lease::isLive, observe = { reads++; transient }, retryCurrent = { true },
+            pause = { now += 2_500_000_000L })
+        assertEquals(Denial.TIME_BUDGET, (timeout as StrictGenericDetailedResult.Unavailable).result.reason)
+        assertEquals(1, reads); assertFalse(lease.cleanTarget())
+    }
+
+    @Test fun searchLeaseGeometryClosesExactAcceptedLeaseOnFinalDeadlineStopOrException() {
+        val search = Node(label = "Search", clickable = true)
+        val root = Node(children = mutableListOf(search))
+        val ready = StrictGenericPlanningCollector.collectDetailed(root, active, Source(active),
+            viewportHeight = 800, time = StrictGenericObservationBudget(nowNanos = { 0L }),
+            qualifyGeometryRetry = true) as StrictGenericDetailedResult.Ready<Node>
+        fun newLease() = StrictSearchEventLease("fixture.host", active.packageName).also {
+            assertTrue(it.launchGranted()); assertTrue(it.targetVerified())
+        }
+
+        // Flip the clock ONLY once acceptance has made this exact lease clean.
+        // No earlier check expires, hence the test exercises postaccept cleanup.
+        val expired = newLease()
+        var clockSawAccepted = false
+        var reads = 0
+        val result = StrictSearchGeometryRead.collect(expired, active,
+            StrictGenericObservationBudget(nowNanos = {
+                if (expired.cleanTarget()) {
+                    clockSawAccepted = true
+                    2_500_000_000L
+                } else 0L
+            }), leaseCurrent = expired::isLive, observe = { reads++; ready },
+            retryCurrent = { error("Ready must not retry") })
+        assertEquals(Denial.TIME_BUDGET, (result as StrictGenericDetailedResult.Unavailable).result.reason)
+        assertTrue(clockSawAccepted)
+        assertEquals(1, reads); assertFalse(expired.isLive()); assertFalse(expired.cleanTarget())
+
+        val stopped = newLease()
+        var cancellationSawAccepted = false
+        reads = 0
+        val cancelled = StrictSearchGeometryRead.collect(stopped, active,
+            StrictGenericObservationBudget(nowNanos = { 0L }, externalCheck = {
+                if (stopped.cleanTarget()) {
+                    cancellationSawAccepted = true
+                    error("Synthetic Stop")
+                }
+            }), leaseCurrent = stopped::isLive, observe = { reads++; ready },
+            retryCurrent = { error("Ready must not retry") })
+        assertEquals(Denial.TIME_BUDGET, (cancelled as StrictGenericDetailedResult.Unavailable).result.reason)
+        assertTrue(cancellationSawAccepted)
+        assertEquals(1, reads); assertFalse(stopped.isLive()); assertFalse(stopped.cleanTarget())
+
+        val old = newLease()
+        val newer = newLease()
+        assertTrue(newer.acceptTargetProof(checkNotNull(newer.beginTargetProof()), active.packageName, active.windowId))
+        reads = 0
+        var reason: StrictSearchGeometryRead.LeaseDenial? = null
+        val lost = StrictSearchGeometryRead.collect(old, active, StrictGenericObservationBudget(nowNanos = { 0L }),
+            leaseCurrent = { old.isLive() && !old.cleanTarget() },
+            observe = { reads++; ready }, retryCurrent = { error("Ready must not retry") },
+            onLeaseDenied = { reason = it })
+        assertNull(lost)
+        assertEquals(StrictSearchGeometryRead.LeaseDenial.FINAL_PROOF_STALE, reason)
+        assertEquals(1, reads); assertFalse(old.isLive()); assertFalse(old.cleanTarget())
+        assertTrue(newer.isLive()); assertTrue(newer.cleanTarget())
+
+        val failed = newLease()
+        val failure = IllegalStateException("Synthetic postaccept failure")
+        reads = 0
+        val thrown = runCatching {
+            StrictSearchGeometryRead.collect(failed, active, StrictGenericObservationBudget(nowNanos = { 0L }),
+                leaseCurrent = { if (failed.cleanTarget()) throw failure else failed.isLive() },
+                observe = { reads++; ready }, retryCurrent = { error("Ready must not retry") })
+        }.exceptionOrNull()
+        assertTrue(thrown === failure)
+        assertEquals(1, reads); assertFalse(failed.isLive()); assertFalse(failed.cleanTarget())
+    }
 
 }

@@ -1,6 +1,9 @@
 package com.silentexec.android.exec
 
 import android.content.Context
+import com.silentexec.android.BuildConfig
+import com.silentexec.android.ui.LocalLauncherConfirmationScope
+import com.silentexec.android.ui.LocalSearchEntryConfirmation
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ActionJson
 import com.silentexec.android.core.ActionType
@@ -324,6 +327,112 @@ class AgentOrchestrator(
 
     private val checkpointLock = Any()
     private val explicitLaunchTerminal = ExplicitLaunchTerminalFence(checkpointLock)
+    @Volatile private var localSearchMission: ExplicitLocalSearchMission? = null
+    @Volatile private var localSearchActivityOwner: Any? = null
+    private val localSearchOwner = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val localSearchHostFocused = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var localSearchHostTransferSeen = false
+    private var localSearchFinish: AgentTraceEvent.Finished? = null
+
+    internal fun isLocalSearchEntryMission(): Boolean = localSearchMission != null
+    internal fun isLocalSearchOwnedBy(owner: Any): Boolean =
+        localSearchMission != null && localSearchActivityOwner === owner
+
+    /**
+     * Actual UI's synchronous, isolated acceptance admission. The immutable
+     * scope was read on Main immediately before this call; no store reads or
+     * UI callbacks under checkpointLock. The caller must publish this exact
+     * engine and track the lazy worker before it can run.
+     */
+    internal fun admitLocalSearchEntry(
+        reviewed: LocalSearchEntryConfirmation.ReviewedEntry,
+        scope: LocalLauncherConfirmationScope,
+        hostOwnerCurrent: () -> Boolean,
+        ongoingOwnerCurrent: () -> Boolean
+    ): Boolean {
+        val ctx = context ?: return false
+        if (!BuildConfig.DEBUG || !BuildConfig.LOCAL_SEARCH_ENTRY_FIXTURE || resumedCheckpoint != null ||
+            explicitAppLaunch != null || fastIntent != null || deterministicSearchEnabled ||
+            youtubeSearchIntent != null || runtimeEngine != null || llamaEngine != null) return false
+        // Localized immutable publication value is computed outside the lock.
+        val finish = AgentTraceEvent.Finished(
+            if (settings.language == "en")
+                "Verified search input filled. SilentExec did not issue submit or open results."
+            else "تم التحقق من ملء حقل البحث. لم ينفّذ SilentExec إرسال البحث أو فتح النتائج.",
+            3, AgentCompletionSource.SEARCH_ENTERED)
+        val mission = ExplicitLocalSearchMission(ctx, reviewed, checkpointLock,
+            currentStartScope = { scope },
+            ownerCurrent = { localSearchOwner.get() && ongoingOwnerCurrent() },
+            hostOwnedAndFocused = { localSearchHostFocused.get() && hostOwnerCurrent() },
+            externallyStopped = { isCancelled })
+        return synchronized(checkpointLock) {
+            if (isCancelled || localSearchMission != null) return@synchronized false
+            localSearchHostFocused.set(true)
+            if (!mission.admitStart()) {
+                localSearchHostFocused.set(false)
+                return@synchronized false
+            }
+            localSearchFinish = finish
+            localSearchActivityOwner = scope.owner
+            localSearchMission = mission
+            localSearchOwner.set(true)
+            true
+        }
+    }
+
+    /** Called only for the actual admitted host's focus/pause transfer. */
+    internal fun localSearchHostLost(owner: Any): Unit = synchronized(checkpointLock) {
+        if (!isLocalSearchOwnedBy(owner)) return@synchronized
+        val mission = localSearchMission ?: return@synchronized
+        localSearchHostFocused.set(false)
+        localSearchHostTransferSeen = true
+        if (!mission.hasGrantedLaunchClaim()) {
+            localSearchOwner.set(false)
+            mission.invalidateObservedContinuity()
+        }
+    }
+
+    internal fun localSearchHostReturned(owner: Any): Unit = synchronized(checkpointLock) {
+        if (isLocalSearchOwnedBy(owner) && localSearchHostTransferSeen) {
+            localSearchOwner.set(false)
+            localSearchMission?.invalidateObservedContinuity()
+        }
+    }
+
+    /** Any unrelated owner/scope mutation is irrevocable, even after app launch. */
+    internal fun invalidateLocalSearchOwner(owner: Any): Unit = synchronized(checkpointLock) {
+        if (isLocalSearchOwnedBy(owner)) invalidateLocalSearchRuntimeOwner()
+    }
+
+    /** Only the retaining VM's actual runtime retirement calls this exact engine method. */
+    internal fun invalidateLocalSearchRuntimeOwner(): Unit = synchronized(checkpointLock) {
+        if (localSearchMission != null) {
+            localSearchOwner.set(false)
+            localSearchHostFocused.set(false)
+            localSearchMission?.invalidateObservedContinuity()
+        }
+    }
+
+    /** Never invokes generic planning, trace of the original draft, or native model work. */
+    internal fun runAdmittedLocalSearchEntry(onEvent: (AgentTraceEvent) -> Unit): LocalSearchEntryCustody.Outcome? {
+        val mission = localSearchMission ?: return null
+        val en = settings.language == "en"
+        onEvent(AgentTraceEvent.Started(if (en) "Local search input" else "ملء البحث المحلي"))
+        val outcome = mission.run()
+        when (outcome) {
+            LocalSearchEntryCustody.Outcome.FIELD_FILLED -> onEvent(checkNotNull(localSearchFinish))
+            LocalSearchEntryCustody.Outcome.NO_DISPATCH -> onEvent(AgentTraceEvent.Failed(if (en)
+                "The local search entry was no longer current or available. No action was dispatched."
+                else "لم يعد طلب البحث المحلي متاحًا أو ساريًا. لم يُنفّذ أي إجراء."))
+            LocalSearchEntryCustody.Outcome.REVIEW_REQUIRED,
+            LocalSearchEntryCustody.Outcome.CLEANUP_UNCERTAIN -> onEvent(AgentTraceEvent.Failed(if (en)
+                "The screen task may have taken effect or its checkpoint is uncertain. Review the phone and saved task; no automatic retry."
+                else "ربما نُفّذت مهمة الشاشة أو تعذّر التحقق من نقطتها. راجع الهاتف والمهمة المحفوظة؛ لن تُعاد تلقائيًا."))
+            LocalSearchEntryCustody.Outcome.ALREADY_USED -> onEvent(AgentTraceEvent.Failed(if (en)
+                "This local search entry cannot be replayed." else "لا يمكن إعادة تنفيذ طلب البحث المحلي."))
+        }
+        return outcome
+    }
 
     /**
      * UI Stop competes with durable explicit-launch completion. Once exact
@@ -335,14 +444,23 @@ class AgentOrchestrator(
      */
     internal fun markCancelledOrReadCommittedExplicitFinish(): AgentTraceEvent.Finished? =
         synchronized(checkpointLock) {
-            explicitLaunchTerminal.readUnderLock().also {
-                if (it == null) isCancelled = true
+            val searchCommitted = localSearchMission?.markCancelledOrReadCommitted() ==
+                LocalSearchEntryCustody.Outcome.FIELD_FILLED
+            val committed = if (searchCommitted) localSearchFinish else explicitLaunchTerminal.readUnderLock()
+            if (committed == null) {
+                isCancelled = true
+                localSearchOwner.set(false)
             }
+            committed
         }
 
     fun cancel() {
-        synchronized(checkpointLock) { isCancelled = true }
-        cancelInference()
+        synchronized(checkpointLock) {
+            localSearchOwner.set(false)
+            localSearchMission?.markCancelledOrReadCommitted()
+            isCancelled = true
+        }
+        if (localSearchMission == null) cancelInference()
     }
 
     private fun cancelInference() {
@@ -358,6 +476,13 @@ class AgentOrchestrator(
         onEvent: (AgentTraceEvent) -> Unit
     ) {
         if (isCancelled) return
+        if (BuildConfig.DEBUG && BuildConfig.LOCAL_SEARCH_ENTRY_FIXTURE &&
+            ExplicitLocalSearchEntryParser.parse(goal) != ExplicitLocalSearchEntryParser.Result.NotRecognized) {
+            onEvent(AgentTraceEvent.Failed(if (settings.language == "en")
+                "Use a fresh local search entry from the foreground Agent composer. No action was dispatched."
+                else "أرسل طلب البحث المحلي من محرر الوكيل النشط. لم يُنفّذ أي إجراء."))
+            return
+        }
         val cleanGoal = goal.trim()
         if (cleanGoal.isEmpty()) return
 

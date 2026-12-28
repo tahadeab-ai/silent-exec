@@ -26,9 +26,17 @@ import java.util.concurrent.atomic.AtomicReference
  */
 internal class StrictGenericDirectAttempt<B : Any>(
     private val ticket: Ticket,
-    private val driver: Driver<B>
+    private val driver: Driver<B>,
+    private val diagnosticObserver: ((Diagnostic) -> Unit)? = null
 ) {
     enum class Capability { ACTION_CLICK, ACTION_SET_TEXT }
+
+    /** Pure fixed pre-fence denial categories; no platform dependency or raw data. */
+    enum class Diagnostic {
+        ALREADY_INVOKED, STOPPED_BEFORE_PREPARE, PAYLOAD_DENIED, UNSUPPORTED_KIND,
+        PREPARE_DENIED, PREPARE_EXCEPTION, STOPPED_AFTER_PREPARE, KEY_DENIED,
+        CAPABILITY_DENIED, FENCE_NO_RECEIPT
+    }
 
     /** Local ephemeral binding; the actual platform node never leaves its adapter. */
     class PreparedUnique<B : Any>(
@@ -167,7 +175,13 @@ internal class StrictGenericDirectAttempt<B : Any>(
         fence: AdmissionFence,
         nowNanos: () -> Long = { System.nanoTime() }
     ): Result {
-        if (!invoked.compareAndSet(false, true)) return Result.AlreadyInvoked
+        fun diagnostic(stage: Diagnostic) {
+            diagnosticObserver?.let { observer -> runCatching { observer(stage) } }
+        }
+        if (!invoked.compareAndSet(false, true)) {
+            diagnostic(Diagnostic.ALREADY_INVOKED)
+            return Result.AlreadyInvoked
+        }
 
         // The actual driver may still be doing its final strict reproof
         // after the caller fence returns. Propagate any observable callback
@@ -176,27 +190,30 @@ internal class StrictGenericDirectAttempt<B : Any>(
         fun stopped(): Boolean = invalidCallback.get() || Thread.currentThread().isInterrupted ||
             runCatching { cancelled() }.getOrDefault(true)
 
-        fun deny(): Result.NoDispatch {
+        fun deny(stage: Diagnostic): Result.NoDispatch {
             // A failed preflight consumes this ticket as a denial; it can never
             // become an old successful claim after focus/ownership changes.
             StrictGenericActionGate.claim(ticket, null, exactPayload, serviceConnected = false,
                 policyAndApprovalCurrent = false, checkpointCurrent = false, cancelled = true)
+            diagnostic(stage)
             return Result.NoDispatch
         }
 
-        if (stopped() || !ticket.payloadMatches(exactPayload)) return deny()
+        if (stopped()) return deny(Diagnostic.STOPPED_BEFORE_PREPARE)
+        if (!ticket.payloadMatches(exactPayload)) return deny(Diagnostic.PAYLOAD_DENIED)
         val capability = when (ticket.kind) {
             Kind.CLICK -> Capability.ACTION_CLICK
             Kind.TYPE -> Capability.ACTION_SET_TEXT
-            Kind.SCROLL -> return deny() // no direct scroll integration in this stage
+            Kind.SCROLL -> return deny(Diagnostic.UNSUPPORTED_KIND) // no direct scroll integration in this stage
         }
         val prepared = try {
             driver.prepare(ticket, ::stopped)
         } catch (_: Exception) {
-            null
-        } ?: return deny()
-        if (stopped() || prepared.nodeKey != ticket.nodeKey || capability !in prepared.capabilities)
-            return deny()
+            return deny(Diagnostic.PREPARE_EXCEPTION)
+        } ?: return deny(Diagnostic.PREPARE_DENIED)
+        if (stopped()) return deny(Diagnostic.STOPPED_AFTER_PREPARE)
+        if (prepared.nodeKey != ticket.nodeKey) return deny(Diagnostic.KEY_DENIED)
+        if (capability !in prepared.capabilities) return deny(Diagnostic.CAPABILITY_DENIED)
 
         // Referent identity prevents a fence from supplying an unrelated
         // receipt. Only a synchronous same-thread callback may claim it.
@@ -228,7 +245,7 @@ internal class StrictGenericDirectAttempt<B : Any>(
             commitOpen = false
         }
 
-        val receipt = issued ?: return deny()
+        val receipt = issued ?: return deny(Diagnostic.FENCE_NO_RECEIPT)
         fun uncertain() = Result.Admitted(receipt, Effect.UNCERTAIN)
         // A begun receipt already marks possible effect. Even if this action
         // is skipped because Stop wins after claim, settlement stays uncertain.

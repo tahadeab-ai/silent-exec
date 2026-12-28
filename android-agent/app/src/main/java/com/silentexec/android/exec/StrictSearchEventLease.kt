@@ -1,0 +1,174 @@
+package com.silentexec.android.exec
+
+/**
+ * Denial-only, ephemeral observed-event fence for ONE approved search mission.
+ * Existing accessibility events are coalesced and app-controlled state events
+ * are not active-window proof. No event can authorize an action. A separate
+ * full strict observation must accept exactly the still-current generation.
+ */
+internal class StrictSearchEventLease(private val host: String, private val target: String,
+                                     private val fixtureDiagnostics: Boolean = false) {
+    internal enum class Phase { HOST_ONLY, LAUNCH_GRANTED, TARGET_ACTIVE, VERIFIED_TERMINAL, CLOSED }
+    enum class Event { STATE, CONTENT }
+    enum class EventCategory { NONE, HOST_STATE, TARGET_STATE, FOREIGN_STATE, UNKNOWN_STATE, CONTENT }
+    enum class Denial { NONE, WRONG_PHASE, UNKNOWN_STATE, FOREIGN_STATE, UNEXPECTED_HOST, UNEXPECTED_TARGET,
+        PROOF_NOT_ISSUED, DIRTY_GENERATION, WRONG_ACTIVE, SLOT_NOT_CURRENT, CLOSED }
+    data class FixtureSnapshot(val phase: Phase, val lastEvent: EventCategory, val lastDenial: Denial,
+                               val dirty: Boolean, val revoked: Boolean)
+    private var diagnosticEvent = EventCategory.NONE
+    private var diagnosticDenial = Denial.NONE
+    private fun diagnostic(reason: Denial) {
+        if (fixtureDiagnostics && !revoked) diagnosticDenial = reason
+    }
+    @Synchronized
+    fun fixtureSnapshot(): FixtureSnapshot? =
+        if (fixtureDiagnostics) FixtureSnapshot(phase, diagnosticEvent, diagnosticDenial,
+            acceptedGeneration != generation, revoked) else null
+    private val seal = Any()
+    internal class Proof internal constructor(private val seal: Any, private val generation: Long) {
+        private val used = java.util.concurrent.atomic.AtomicBoolean(false)
+        /** A holder cannot extract issuer or generation to clone this proof. */
+        internal fun consumeFor(expectedSeal: Any): Long? =
+            if (used.compareAndSet(false, true) && seal === expectedSeal) generation else null
+        override fun toString() = "StrictSearchEventProof(redacted)"
+    }
+    private var phase = Phase.HOST_ONLY
+    private var generation = 0L
+    private var acceptedGeneration = -1L
+    private var targetStateSeen = false
+    private var revoked = host.isBlank() || target.isBlank() || host == target
+
+    @Synchronized
+    fun isLive(): Boolean = !revoked && phase != Phase.CLOSED
+
+    @Synchronized
+    fun launchGranted(): Boolean {
+        if (!isLive() || phase != Phase.HOST_ONLY) {
+            diagnostic(Denial.WRONG_PHASE)
+            return false
+        }
+        phase = Phase.LAUNCH_GRANTED
+        dirty()
+        return isLive()
+    }
+
+    /** The caller independently verified exact selected active app visibility. */
+    @Synchronized
+    fun targetVerified(): Boolean {
+        if (!isLive() || phase != Phase.LAUNCH_GRANTED) {
+            diagnostic(Denial.WRONG_PHASE)
+            return false
+        }
+        phase = Phase.TARGET_ACTIVE
+        dirty()
+        return isLive()
+    }
+
+    @Synchronized
+    fun observe(event: Event, eventPackage: String?, windowId: Int) {
+        if (!isLive() || phase == Phase.VERIFIED_TERMINAL) return
+        // Compare identity only; never retain the event, source or its text.
+        val sameHost = eventPackage == host
+        val sameTarget = eventPackage == target
+        if (fixtureDiagnostics) diagnosticEvent = when {
+            event == Event.CONTENT -> EventCategory.CONTENT
+            windowId < 0 || eventPackage.isNullOrBlank() -> EventCategory.UNKNOWN_STATE
+            sameHost -> EventCategory.HOST_STATE
+            sameTarget -> EventCategory.TARGET_STATE
+            else -> EventCategory.FOREIGN_STATE
+        }
+        if (event == Event.STATE && (windowId < 0 || when (phase) {
+                Phase.HOST_ONLY -> !sameHost
+                Phase.LAUNCH_GRANTED -> (!sameHost && !sameTarget) || (sameHost && targetStateSeen)
+                Phase.TARGET_ACTIVE -> !sameTarget
+                Phase.VERIFIED_TERMINAL, Phase.CLOSED -> true
+            })) {
+            if (fixtureDiagnostics) diagnosticDenial = when {
+                windowId < 0 || eventPackage.isNullOrBlank() -> Denial.UNKNOWN_STATE
+                sameHost -> Denial.UNEXPECTED_HOST
+                sameTarget -> Denial.UNEXPECTED_TARGET
+                else -> Denial.FOREIGN_STATE
+            }
+            revoked = true
+            return
+        }
+        if (event == Event.STATE && phase == Phase.LAUNCH_GRANTED && sameTarget)
+            targetStateSeen = true
+        // Content changes, including unrelated/inactive notifications, are
+        // not transition evidence. Require a new independent strict proof.
+        dirty()
+    }
+
+    private fun dirty() {
+        if (generation == Long.MAX_VALUE) revoked = true
+        else generation++
+    }
+
+    @Synchronized
+    fun beginTargetProof(): Proof? {
+        if (isLive() && phase == Phase.TARGET_ACTIVE) return Proof(seal, generation)
+        diagnostic(Denial.WRONG_PHASE)
+        return null
+    }
+
+    /** Called ONLY after a full strict active observation/revalidation. */
+    @Synchronized
+    fun acceptTargetProof(proof: Proof, packageName: String, windowId: Int): Boolean {
+        val proofGeneration = proof.consumeFor(seal) ?: run {
+            diagnostic(Denial.PROOF_NOT_ISSUED)
+            return false
+        }
+        if (!isLive() || phase != Phase.TARGET_ACTIVE) {
+            diagnostic(Denial.WRONG_PHASE)
+            return false
+        }
+        if (packageName != target || windowId < 0) {
+            diagnostic(Denial.WRONG_ACTIVE)
+            revoked = true
+            return false
+        }
+        if (proofGeneration != generation) {
+            diagnostic(Denial.DIRTY_GENERATION)
+            return false
+        }
+        acceptedGeneration = generation
+        return true
+    }
+
+    @Synchronized
+    fun cleanTarget(): Boolean {
+        val clean = isLive() && phase == Phase.TARGET_ACTIVE && acceptedGeneration == generation
+        if (!clean && isLive() && phase == Phase.TARGET_ACTIVE) diagnostic(Denial.DIRTY_GENERATION)
+        return clean
+    }
+
+    /**
+     * Final proof linearization: the exact TYPE readback already succeeded.
+     * Called under the mission's engine lock before retirement, never before
+     * an action. Later events cannot undo that observed effect; no more
+     * reads/actions are allowed after sealing.
+     */
+    @Synchronized
+    fun sealVerifiedTerminal(stillInstalled: () -> Boolean): Boolean {
+        if (!cleanTarget()) return false
+        // Service release/revoke closes the same lease BEFORE clearing its
+        // slot. Recheck exact installed ownership while holding this lease
+        // monitor; the predicate is atomic-only, never a Binder read.
+        if (!runCatching { stillInstalled() }.getOrDefault(false)) {
+            diagnostic(Denial.SLOT_NOT_CURRENT)
+            revoked = true
+            return false
+        }
+        phase = Phase.VERIFIED_TERMINAL
+        return true
+    }
+
+    @Synchronized
+    fun close() {
+        if (fixtureDiagnostics && diagnosticDenial == Denial.NONE) diagnosticDenial = Denial.CLOSED
+        revoked = true
+        phase = Phase.CLOSED
+    }
+
+    override fun toString() = "StrictSearchEventLease(redacted)"
+}

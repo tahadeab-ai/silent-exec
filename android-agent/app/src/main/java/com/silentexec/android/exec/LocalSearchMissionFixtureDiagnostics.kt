@@ -1,0 +1,114 @@
+package com.silentexec.android.exec
+
+import com.silentexec.android.BuildConfig
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Isolated x86 debug acceptance only. Holds fixed categories of the latest
+ * actual mission in process memory, never logs or persists anything. Each
+ * mission writes its own recorder; a stale worker cannot overwrite the
+ * current recorder. Read only after the worker's terminal result.
+ */
+internal object LocalSearchMissionFixtureDiagnostics {
+    enum class Stage {
+        CREATED, START_DENIED, START_ADMITTED, WORKER_ENTERED, START_MISSING, START_EXPIRED,
+        SERVICE_MISSING, START_SCOPE_DENIED, LAUNCH_POLICY_DENIED, LEASE_INSTALL_DENIED,
+        RESERVATION_DENIED, RESERVED, LAUNCH_RESULT, TARGET_LEASE_DENIED, LAUNCH_VERIFICATION_DENIED,
+        CLICK_STAMP_OR_OWNER_DENIED, CLICK_FRAME, CLICK_FRAME_DENIED, CLICK_MARKER_DENIED, CLICK_BINDING_DENIED,
+        CLICK_POLICY_OR_OWNER_DENIED, CLICK_TICKET_DENIED, CLICK_DRIVER_DENIED, CLICK_RESULT,
+        CLICK_VERIFICATION_DENIED, CONTINUATION_DENIED, TYPE_STAMP_OR_OWNER_DENIED, TYPE_FRAME,
+        TYPE_FRAME_DENIED, TYPE_FIELD_DENIED, TYPE_POLICY_OR_OWNER_DENIED, TYPE_TICKET_DENIED,
+        TYPE_DRIVER_DENIED, TYPE_RESULT, TYPE_VERIFICATION_DENIED, TYPE_VERIFIED, EXCEPTION
+    }
+    enum class ReadDenial { OWNER_OR_SERVICE, LEASE_PROOF, STRICT_UNAVAILABLE, LEASE_GENERATION,
+        FINAL_OWNER_OR_DIRTY, ACTIVE_IDENTITY, GEOMETRY_WITNESS, GEOMETRY_CONTINUITY }
+    enum class FenceOutcome { SELECTED_DENIED, POLICY_DENIED, STAMP_OR_OWNER_DENIED, SERVICE_DENIED,
+        HOST_DENIED, LEASE_DIRTY, OWNER_DENIED, CLAIM_DENIED, LEASE_PHASE_DENIED, CLAIM_GRANTED }
+    enum class DirectOutcome { NO_DISPATCH, ALREADY_USED, VERIFIED, UNCERTAIN_RECEIPT_NOT_CONSUMED, UNCERTAIN_RECEIPT_CONSUMED }
+
+    data class Snapshot(
+        val stage: Stage,
+        val launch: ExplicitAppLaunchDispatch.Outcome?,
+        val readDenial: ReadDenial?,
+        val strictDenial: StrictGenericPlanningResult.Denial?,
+        val strictStage: StrictGenericPlanningResult.FailureStage?,
+        val fenceStep: LocalSearchEntryCustody.Step?,
+        val fenceOutcome: FenceOutcome?,
+        val click: DirectOutcome?,
+        val type: DirectOutcome?,
+        val clickPrepareReason: StrictGenericDirectDiagnostic?,
+        val clickPrepareStage: StrictGenericDirectDiagnostic?,
+        val clickPrepareProgress: StrictGenericDirectDiagnostic?,
+        val clickRunner: StrictGenericDirectAttempt.Diagnostic?,
+        val typePrepareReason: StrictGenericDirectDiagnostic?,
+        val typePrepareStage: StrictGenericDirectDiagnostic?,
+        val typePrepareProgress: StrictGenericDirectDiagnostic?,
+        val typeRunner: StrictGenericDirectAttempt.Diagnostic?,
+        val lease: StrictSearchEventLease.FixtureSnapshot?,
+        val terminal: LocalSearchEntryCustody.Outcome?,
+        val exceptionAt: Stage?
+    )
+    class Recorder internal constructor() {
+        @Volatile var stage: Stage = Stage.CREATED
+        @Volatile var launch: ExplicitAppLaunchDispatch.Outcome? = null
+        @Volatile var readDenial: ReadDenial? = null
+        @Volatile var strictDenial: StrictGenericPlanningResult.Denial? = null
+        @Volatile var strictStage: StrictGenericPlanningResult.FailureStage? = null
+        @Volatile var fenceStep: LocalSearchEntryCustody.Step? = null
+        @Volatile var fenceOutcome: FenceOutcome? = null
+        @Volatile var click: DirectOutcome? = null
+        @Volatile var type: DirectOutcome? = null
+        // Distinct slots: strict read reason and failure stage, driver
+        // progress and runner outcome cannot overwrite each other's evidence.
+        @Volatile private var clickPrepareReason: StrictGenericDirectDiagnostic? = null
+        @Volatile private var clickPrepareStage: StrictGenericDirectDiagnostic? = null
+        @Volatile private var clickPrepareProgress: StrictGenericDirectDiagnostic? = null
+        @Volatile var clickRunner: StrictGenericDirectAttempt.Diagnostic? = null
+        @Volatile private var typePrepareReason: StrictGenericDirectDiagnostic? = null
+        @Volatile private var typePrepareStage: StrictGenericDirectDiagnostic? = null
+        @Volatile private var typePrepareProgress: StrictGenericDirectDiagnostic? = null
+        @Volatile var typeRunner: StrictGenericDirectAttempt.Diagnostic? = null
+
+        fun recordPrepare(click: Boolean, value: StrictGenericDirectDiagnostic) {
+            // Classify only the fixed enum categories from the actual driver.
+            when {
+                value.name.startsWith("PREPARE_STAGE_") -> {
+                    if (click) clickPrepareStage = value else typePrepareStage = value
+                }
+                value == StrictGenericDirectDiagnostic.PREPARE_ENTERED ||
+                    value == StrictGenericDirectDiagnostic.PREPARE_READY -> {
+                    if (click) clickPrepareProgress = value else typePrepareProgress = value
+                }
+                else -> {
+                    if (click) clickPrepareReason = value else typePrepareReason = value
+                }
+            }
+        }
+        @Volatile var lease: StrictSearchEventLease.FixtureSnapshot? = null
+        @Volatile var terminal: LocalSearchEntryCustody.Outcome? = null
+        @Volatile var exceptionAt: Stage? = null
+        fun snapshot() = Snapshot(stage, launch, readDenial, strictDenial, strictStage,
+            fenceStep, fenceOutcome, click, type,
+            clickPrepareReason, clickPrepareStage, clickPrepareProgress, clickRunner,
+            typePrepareReason, typePrepareStage, typePrepareProgress, typeRunner,
+            lease, terminal, exceptionAt)
+    }
+
+    private val latest = AtomicReference<Recorder?>(null)
+    fun begin(): Recorder? =
+        if (BuildConfig.DEBUG && BuildConfig.LOCAL_SEARCH_ENTRY_FIXTURE)
+            Recorder().also { latest.set(it) } else null
+    fun snapshot(): Snapshot? =
+        if (BuildConfig.DEBUG && BuildConfig.LOCAL_SEARCH_ENTRY_FIXTURE) latest.get()?.snapshot() else null
+
+    /** A consumed receipt is NOT proof that an Android action was issued. */
+    fun directOutcome(result: StrictGenericDirectAttempt.Result): DirectOutcome = when (result) {
+        StrictGenericDirectAttempt.Result.NoDispatch -> DirectOutcome.NO_DISPATCH
+        StrictGenericDirectAttempt.Result.AlreadyInvoked -> DirectOutcome.ALREADY_USED
+        is StrictGenericDirectAttempt.Result.Admitted -> when {
+            result.effect == StrictGenericActionGate.Effect.VERIFIED_PROGRESS -> DirectOutcome.VERIFIED
+            result.receipt.wasDirectConsumed() -> DirectOutcome.UNCERTAIN_RECEIPT_CONSUMED
+            else -> DirectOutcome.UNCERTAIN_RECEIPT_NOT_CONSUMED
+        }
+    }
+}
