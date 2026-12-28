@@ -32,7 +32,8 @@ internal class StrictGenericAndroidDirectDriver private constructor(
     private val original: StrictGenericRawBinding<AccessibilityNodeInfo>,
     private val goal: String,
     private val searchEntryMarker: StrictGenericSearchEntryMarker?,
-    private val searchContinuation: ActualVerifiedSearchInput? = null
+    private val searchContinuation: ActualVerifiedSearchInput? = null,
+    private val eventLease: StrictSearchEventLease? = null
 ) : StrictGenericDirectAttempt.Driver<StrictGenericAndroidDirectDriver.Binding> {
 
     /** Ephemeral per-attempt local state; never exported to model or diagnostics. */
@@ -58,7 +59,8 @@ internal class StrictGenericAndroidDirectDriver private constructor(
 
     private class ActualVerifiedSearchInput(
         val service: SilentExecAccessibilityService,
-        val continuity: StrictGenericSearchInputContinuity<AccessibilityNodeInfo>
+        val continuity: StrictGenericSearchInputContinuity<AccessibilityNodeInfo>,
+        val eventLease: StrictSearchEventLease?
     ) : VerifiedSearchInput {
         private val settlement = AtomicReference<(() -> Boolean)?>(null)
         override val offeredId get() = continuity.offeredId
@@ -67,7 +69,8 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             current() && continuity.isLive() && settlement.compareAndSet(null, current)
 
         fun isCurrent(): Boolean = settlement.get()?.invoke() == true &&
-            continuity.isLive() && SilentExecAccessibilityService.get() === service
+            continuity.isLive() && SilentExecAccessibilityService.get() === service &&
+            (eventLease?.let(service::ownsStrictSearchEventLease) != false)
 
         override fun toString() = "VerifiedSearchInput([redacted])"
     }
@@ -97,16 +100,20 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             ticket: Ticket,
             initial: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
             goal: String = "",
-            searchEntryMarker: StrictGenericSearchEntryMarker? = null
+            searchEntryMarker: StrictGenericSearchEntryMarker? = null,
+            eventLease: StrictSearchEventLease? = null
         ): StrictGenericAndroidDirectDriver? {
             if (SilentExecAccessibilityService.get() !== service ||
+                (eventLease != null && (searchEntryMarker == null ||
+                    !service.ownsStrictSearchEventLease(eventLease))) ||
                 ticket.kind !in setOf(Kind.CLICK, Kind.TYPE)) return null
             val selected = selectExact(initial, ticket) ?: return null
             // A model or arbitrary caller marker is not accepted by this adapter.
             if (searchEntryMarker == null) {
                 if (ticket.expectedClickMarker != null) return null
             } else if (!searchEntryMarker.matchesTicket(ticket) || !searchEntryMarker.matchesBefore(initial)) return null
-            return StrictGenericAndroidDirectDriver(service, ticket, selected, goal, searchEntryMarker)
+            return StrictGenericAndroidDirectDriver(service, ticket, selected, goal, searchEntryMarker,
+                eventLease = eventLease)
         }
 
         /**
@@ -120,14 +127,15 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             ticket: Ticket,
             fresh: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
             continuation: VerifiedSearchInput,
-            goal: String = ""
+            goal: String = "",
+            eventLease: StrictSearchEventLease? = null
         ): StrictGenericAndroidDirectDriver? {
             val token = continuation as? ActualVerifiedSearchInput ?: return null
             if (!token.continuity.consume(fresh, ticket) {
-                    token.service !== service || !token.isCurrent()
+                    token.service !== service || token.eventLease !== eventLease || !token.isCurrent()
                 }) return null
             val selected = selectExact(fresh, ticket) ?: return null
-            return StrictGenericAndroidDirectDriver(service, ticket, selected, goal, null, token)
+            return StrictGenericAndroidDirectDriver(service, ticket, selected, goal, null, token, eventLease)
         }
 
         private fun key(binding: StrictGenericRawBinding<AccessibilityNodeInfo>) =
@@ -200,7 +208,38 @@ internal class StrictGenericAndroidDirectDriver private constructor(
     private val preparedOnce = AtomicBoolean(false)
     private val issuedBinding = AtomicReference<Binding?>(null)
     private fun currentService() = SilentExecAccessibilityService.get() === service &&
-        (searchContinuation?.isCurrent() != false)
+        (searchContinuation?.isCurrent() != false) &&
+        (eventLease?.let(service::ownsStrictSearchEventLease) != false)
+
+    // The optional mission lease can only reject a strict read/reproof. It
+    // never substitutes for the existing independent collector or node proof.
+    private fun readDetailed(time: StrictGenericObservationBudget): StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>? {
+        val lease = eventLease ?: return service.observeStrictGenericDetailed(goal, time) as?
+            StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
+        val proof = lease.beginTargetProof() ?: return null
+        val frame = service.observeStrictGenericDetailed(goal, time) as?
+            StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: return null
+        if (!lease.acceptTargetProof(proof,
+                frame.planningWindow.packageName, frame.planningWindow.windowId)) return null
+        time.check()
+        return frame
+    }
+
+    private fun reproveNode(
+        frame: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
+        binding: StrictGenericRawBinding<AccessibilityNodeInfo>,
+        action: Int, time: StrictGenericObservationBudget
+    ): AccessibilityNodeInfo? {
+        val lease = eventLease ?: return service.revalidateStrictGenericNode(frame, binding, action, time, goal)
+        val proof = lease.beginTargetProof() ?: return null
+        val node = service.revalidateStrictGenericNode(frame, binding, action, time, goal) ?: return null
+        if (!lease.acceptTargetProof(proof,
+                frame.planningWindow.packageName, frame.planningWindow.windowId)) return null
+        time.check()
+        return node
+    }
+
+    private fun eventProofClean() = eventLease?.cleanTarget() != false
 
     private fun actionId(): Int = when (expectedTicket.kind) {
         Kind.CLICK -> AccessibilityNodeInfo.ACTION_CLICK
@@ -215,8 +254,7 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             check(!cancelled() && currentService())
         })
         return try {
-            val detailed = service.observeStrictGenericDetailed(goal, time) as?
-                StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: return null
+            val detailed = readDetailed(time) ?: return null
             val selected = selectExact(detailed, ticket) ?: return null
             if (!exactOriginal(original, selected) || searchEntryMarker?.matchesBefore(detailed) == false ||
                 searchContinuation?.continuity?.matchesFresh(detailed) == false) return null
@@ -256,12 +294,10 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             !exactOriginal(original, binding.selected) || binding.cancelled() || !currentService()) return null
         // Full reproof uses the SAME pre-dispatch monotonic budget as prepare;
         // no new clock, no Binder under checkpoint/Stop admission locks.
-        val node = service.revalidateStrictGenericNode(
-            binding.detailed, binding.selected, actionId(), binding.time, goal
-        ) ?: return null
+        val node = reproveNode(binding.detailed, binding.selected, actionId(), binding.time) ?: return null
         if (node != binding.selected.handle) return null
         binding.time.check()
-        if (binding.cancelled() || !currentService()) return null
+        if (binding.cancelled() || !currentService() || !eventProofClean()) return null
         return node
     }
 
@@ -272,7 +308,7 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             ToggleState(if (node.isCheckable) node.isChecked else null, node.isSelected)
         } ?: return false
         binding.time.check()
-        if (binding.cancelled() || !currentService()) return false
+        if (binding.cancelled() || !currentService() || !eventProofClean()) return false
         binding.beforeClick = before
         binding.actionReceipt = receipt
         binding.actionNode = node
@@ -289,7 +325,7 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, exactPayload)
         }
         binding.time.check()
-        if (binding.cancelled() || !currentService()) return false
+        if (binding.cancelled() || !currentService() || !eventProofClean()) return false
         binding.actionReceipt = receipt
         binding.actionNode = node
         // No Enter, shell input, focus or alternative target.
@@ -320,8 +356,7 @@ internal class StrictGenericAndroidDirectDriver private constructor(
                 budget.check()
                 check(!local.cancelled() && currentService())
             })
-            val detailed = service.observeStrictGenericDetailed(goal, time) as?
-                StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: return null
+            val detailed = readDetailed(time) ?: return null
             val beforeWindow = binding.ready.planningWindow
             val afterWindow = detailed.planningWindow
             if (beforeWindow.packageName != afterWindow.packageName ||
@@ -335,9 +370,7 @@ internal class StrictGenericAndroidDirectDriver private constructor(
                 } ?: return null
                 // Full independent reproof of the actual newly offered field, under
                 // the existing shared postcondition deadline. No action on it here.
-                val verifiedField = service.revalidateStrictGenericNode(
-                    detailed, field, AccessibilityNodeInfo.ACTION_SET_TEXT, time, goal
-                ) ?: return null
+                val verifiedField = reproveNode(detailed, field, AccessibilityNodeInfo.ACTION_SET_TEXT, time) ?: return null
                 if (verifiedField != field.handle || !time.call {
                         verifiedField.isEditable && verifiedField.isEnabled && verifiedField.isVisibleToUser &&
                             !verifiedField.isPassword && verifiedField.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
@@ -346,7 +379,8 @@ internal class StrictGenericAndroidDirectDriver private constructor(
                 val continuation = StrictGenericSearchInputContinuity.capture(marker, receipt, detailed, field)
                     ?: return null
                 time.check()
-                if (!pendingSearchInput.compareAndSet(null, ActualVerifiedSearchInput(service, continuation))) return null
+                if (!eventProofClean() ||
+                    !pendingSearchInput.compareAndSet(null, ActualVerifiedSearchInput(service, continuation, eventLease))) return null
                 return PostObservation(after, Proof.ClickMarker(receipt, binding.ready, after,
                     emptySet(), setOf(marker.expectedClickMarker.key)))
             }
@@ -356,8 +390,7 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             val selected = detailed.preDedupBindings.singleOrNull {
                 sameStructuralNode(local.selected, it, actionNode)
             } ?: return null
-            val node = service.revalidateStrictGenericNode(detailed, selected, actionId(), time, goal)
-                ?: return null
+            val node = reproveNode(detailed, selected, actionId(), time) ?: return null
             if (node != actionNode) return null
             val proof = when (expectedTicket.kind) {
                 Kind.CLICK -> {
@@ -378,6 +411,7 @@ internal class StrictGenericAndroidDirectDriver private constructor(
                 Kind.SCROLL -> return null
             }
             time.check()
+            if (!eventProofClean()) return null
             PostObservation(after, proof)
         } catch (_: Exception) {
             null

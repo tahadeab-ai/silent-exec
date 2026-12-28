@@ -89,6 +89,7 @@ import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.FastIntentRouter
 import com.silentexec.android.exec.ExplicitLaunchBlock
 import com.silentexec.android.exec.ExplicitAppIdentitySelector
+import com.silentexec.android.exec.ExplicitLocalSearchEntryParser
 import com.silentexec.android.exec.ExplicitAppIdentityResult
 import com.silentexec.android.exec.LocalLauncherLookup
 import com.silentexec.android.exec.LocalLauncherLookupRequest
@@ -240,10 +241,12 @@ class MainActivity : AppCompatActivity() {
     // Ephemeral, owned by this Activity, never placed in a retained VM/Bundle.
     private class PendingLocalLaunchReview(
         val origin: LocalLauncherConfirmationScope,
-        val request: LocalLauncherLookupRequest
+        val request: LocalLauncherLookupRequest,
+        val searchRequest: ExplicitLocalSearchEntryParser.Request? = null
     ) {
         val focusFence = LocalLauncherReviewFocusFence()
         var token: LocalLauncherConfirmation? = null
+        var searchToken: LocalSearchEntryConfirmation? = null
         var dialog: AlertDialog? = null
         var dialogFocusView: android.view.View? = null
         var dialogFocusListener: android.view.ViewTreeObserver.OnWindowFocusChangeListener? = null
@@ -804,7 +807,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (ownedActivityInitialized) refreshOwnedForeground()
+        if (ownedActivityInitialized) {
+            activeEngine?.takeIf { activeInstance === this && it.isLocalSearchOwnedBy(this) }?.localSearchHostReturned(this)
+            refreshOwnedForeground()
+        }
     }
 
     override fun onPostResume() {
@@ -859,7 +865,10 @@ class MainActivity : AppCompatActivity() {
         super.onWindowFocusChanged(hasFocus)
         // Admission is not retained after leaving our actual host window.
         // A target launch may itself remove focus only after the core claim.
-        if (!hasFocus) invalidateExplicitLaunchConsent()
+        if (!hasFocus) {
+            invalidateExplicitLaunchConsent()
+            if (ownedActivityInitialized) activeEngine?.takeIf { activeInstance === this && it.isLocalSearchOwnedBy(this) }?.localSearchHostLost(this)
+        } else if (ownedActivityInitialized) activeEngine?.takeIf { activeInstance === this && it.isLocalSearchOwnedBy(this) }?.localSearchHostReturned(this)
         pendingLocalLaunchReview?.let { review ->
             if (!review.focusFence.hostFocusChanged(hasFocus))
                 releaseLocalLaunchReview(review, cancelWork = true)
@@ -867,6 +876,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        if (ownedActivityInitialized) activeEngine?.takeIf { activeInstance === this && it.isLocalSearchOwnedBy(this) }?.localSearchHostLost(this)
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         // Remove only the foreground presentation; leaving the app does not decide the pending action.
@@ -887,6 +897,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        if (ownedActivityInitialized) activeEngine?.takeIf { activeInstance === this && it.isLocalSearchOwnedBy(this) }?.invalidateLocalSearchOwner(this)
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         super.onNewIntent(intent)
@@ -922,6 +933,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (ownedActivityInitialized) activeEngine?.takeIf { activeInstance === this && it.isLocalSearchOwnedBy(this) }?.invalidateLocalSearchOwner(this)
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         stopExplicitLaunchDriver()
@@ -951,7 +963,10 @@ class MainActivity : AppCompatActivity() {
                 else "Task stopped when the screen was recreated. Review the completed steps before retrying."
             stopAgent(reason)
         }
-        if (!isChangingConfigurations) {
+        // A stale retained-VM Activity cannot retire a newer Activity's
+        // exact local search owner. Non-search teardown remains unchanged.
+        if (!isChangingConfigurations && (activeEngine?.isLocalSearchEntryMission() != true ||
+                activeEngine?.isLocalSearchOwnedBy(this) == true)) {
             sessionVm.pendingIncomingDraft.clear()
             chatCancelled?.set(true)
             // Close process admission before clearing the Activity or VM.
@@ -1105,7 +1120,43 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
+    private fun localSearchEntryFixtureEnabled() = BuildConfig.DEBUG && BuildConfig.LOCAL_SEARCH_ENTRY_FIXTURE
+
     private fun submitAgentUiGoal(goal: String, freshComposerSend: Boolean): Boolean {
+        if (localSearchEntryFixtureEnabled()) {
+            // ChatScreen supplies a trimmed goal. Only its real fresh Send may
+            // authorize lookup of the exact retained editable composer draft.
+            val draft = chatState.composerText
+            val exact = if (freshComposerSend && draft.trim() == goal) draft else goal
+            when (val parsed = ExplicitLocalSearchEntryParser.parse(exact)) {
+                ExplicitLocalSearchEntryParser.Result.NotRecognized -> Unit
+                is ExplicitLocalSearchEntryParser.Result.Candidate -> {
+                    if (!freshComposerSend || exact != draft || !chatState.isAgentMode ||
+                        isAraReasonChatSelected()) {
+                        localLaunchNotice("Use a fresh local search entry in the Agent composer.",
+                            "أرسل طلب بحث محلي جديدًا من محرر الوكيل.")
+                        return false
+                    }
+                    val scope = localLaunchScope()
+                    if (scope.source != InferenceSource.OFFLINE) {
+                        localLaunchNotice("Local search entry requires Offline mode. Your draft is preserved.",
+                            "يتطلب إدخال البحث المحلي وضع عدم الاتصال. تم حفظ مسودتك.")
+                        return false
+                    }
+                    if (!scope.isEligible() || scope.exactDraft != parsed.request.exactDraft || !hasWindowFocus()) {
+                        showLocalLaunchAdmissionNotice(scope)
+                        return false
+                    }
+                    requestLocalLaunchReview(parsed.request.launchGoal, scope, parsed.request)
+                    return false
+                }
+                else -> {
+                    localLaunchNotice("This local search entry is unsupported or ambiguous. Review your draft; no action was dispatched.",
+                        "طلب البحث المحلي غير مدعوم أو ملتبس. راجع المسودة؛ لم يُنفّذ أي إجراء.")
+                    return false
+                }
+            }
+        }
         // Keep Ara-Reason a chat-only model. A new explicit app launch must
         // never silently turn into a chat request/model fallback.
         val localExplicit = settings.inferenceSource == InferenceSource.OFFLINE &&
@@ -1139,6 +1190,7 @@ class MainActivity : AppCompatActivity() {
             composerModeReviewed = !chatState.requiresComposerModeReview,
             attachmentsEmpty = chatState.pendingAttachments.isEmpty(),
             runtimeIdle = !uiState.isRunning && activeEngine == null &&
+                checkpointIsolationJob?.isCompleted != false &&
                 !sessionVm.agentModelWork.blocksRuntimeMutation(false,
                     chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork) &&
                 sessionVm.pendingIncomingDraft.review == null &&
@@ -1166,6 +1218,7 @@ class MainActivity : AppCompatActivity() {
     // than rely on a Compose snapshotFlow that may coalesce A -> B -> A.
     // Do not call for the intentional post-consent composer clear.
     private fun beforeLocalLaunchScopeMutation() {
+        if (ownedActivityInitialized) activeEngine?.takeIf { activeInstance === this && it.isLocalSearchOwnedBy(this) }?.invalidateLocalSearchOwner(this)
         if (localLaunchMutationRevision < Long.MAX_VALUE) localLaunchMutationRevision++
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
@@ -1189,6 +1242,8 @@ class MainActivity : AppCompatActivity() {
         review.focusFence.invalidate()
         review.token?.cancel()
         review.token = null
+        review.searchToken?.cancel()
+        review.searchToken = null
         review.watch?.cancel()
         review.expiry?.cancel()
         if (cancelWork) review.work?.cancel()
@@ -1229,14 +1284,15 @@ class MainActivity : AppCompatActivity() {
         "لم تعد مراجعة التطبيق سارية. لم يُفتح أي تطبيق. راجع المسودة وأرسلها مرة أخرى.")
 
     /** Only an actual fresh composer Send can call this; lookup does not execute a task. */
-    private fun requestLocalLaunchReview(clean: String, origin: LocalLauncherConfirmationScope) {
+    private fun requestLocalLaunchReview(clean: String, origin: LocalLauncherConfirmationScope,
+                                         searchRequest: ExplicitLocalSearchEntryParser.Request? = null) {
         if (pendingLocalLaunchReview != null || localLaunchLookupWork?.isCompleted == false) {
             localLaunchNotice("Wait for the current app lookup or review.", "انتظر انتهاء البحث عن التطبيق أو مراجعته.")
             return
         }
         val request = LocalLauncherLookupRequest(clean, offline = true, interactive = true,
             fastEnabled = true, freshUserSend = true, localLookupApproved = true)
-        val review = PendingLocalLaunchReview(origin, request)
+        val review = PendingLocalLaunchReview(origin, request, searchRequest)
         pendingLocalLaunchReview = review
         // The modal prevents normal edits; also invalidate on observable scope
         // mutations while lookup or post-dismiss continuation is in progress.
@@ -1298,7 +1354,7 @@ class MainActivity : AppCompatActivity() {
         }
         review.expiry = lifecycleScope.launch {
             delay(8_000L)
-            if (pendingLocalLaunchReview === review && review.token == null) {
+            if (pendingLocalLaunchReview === review && review.token == null && review.searchToken == null) {
                 releaseLocalLaunchReview(review, cancelWork = true)
                 localLaunchNotice("App lookup timed out. Your draft is preserved.",
                     "انتهت مهلة البحث عن التطبيق. تم حفظ مسودتك.")
@@ -1312,14 +1368,19 @@ class MainActivity : AppCompatActivity() {
             releaseLocalLaunchReview(review, cancelWork = false)
             return
         }
-        val token = LocalLauncherConfirmation.begin(review.origin, stamp, hasWindowFocus(),
-            SystemClock.elapsedRealtime())
-        if (token == null) {
+        val token = if (review.searchRequest == null) LocalLauncherConfirmation.begin(review.origin, stamp,
+            hasWindowFocus(), SystemClock.elapsedRealtime()) else null
+        val searchToken = review.searchRequest?.let {
+            LocalSearchEntryConfirmation.begin(review.origin, it, stamp, packageName,
+                hasWindowFocus(), SystemClock.elapsedRealtime())
+        }
+        if (token == null && searchToken == null) {
             releaseLocalLaunchReview(review, cancelWork = false)
             localLaunchReviewChanged()
             return
         }
         review.token = token
+        review.searchToken = searchToken
         if (!review.focusFence.beginOwnDialog()) {
             releaseLocalLaunchReview(review, cancelWork = false)
             localLaunchReviewChanged()
@@ -1330,13 +1391,18 @@ class MainActivity : AppCompatActivity() {
         // inventory, install stamp, signature or local label is sent to a model.
         val packageLine = "\u2066${stamp.identity.packageName}\u2069"
         val componentLine = "\u2066${stamp.identity.activityName}\u2069"
+        val searchText = searchToken?.reviewText(ar)
+        if (searchToken != null && searchText == null) {
+            releaseLocalLaunchReview(review, cancelWork = false)
+            return
+        }
         val dialog = AlertDialog.Builder(this)
-            .setTitle(if (ar) "فتح هذا التطبيق؟" else "Open this app?")
-            .setMessage(if (ar)
+            .setTitle(searchText?.title ?: if (ar) "فتح هذا التطبيق؟" else "Open this app?")
+            .setMessage(searchText?.body ?: if (ar)
                 "${stamp.displayedLabel}\n\nالحزمة: $packageLine\nالمكوّن: $componentLine\n\nسيفتح هذا التطبيق فقط، دون تنفيذ إجراءات أخرى."
                 else "${stamp.displayedLabel}\n\nPackage: $packageLine\nComponent: $componentLine\n\nOnly this app will be opened. No other actions will be attempted.")
             .setNegativeButton(if (ar) "إلغاء" else "Cancel", null)
-            .setPositiveButton(if (ar) "فتح" else "Open", null)
+            .setPositiveButton(searchText?.positive ?: if (ar) "فتح" else "Open", null)
             .create()
         review.dialog = dialog
         val decor = dialog.window?.decorView
@@ -1369,7 +1435,9 @@ class MainActivity : AppCompatActivity() {
                 detachLocalLaunchDialogFocus(review)
                 review.dialog = null
                 review.expiry?.cancel()
-                if (token.onDialogDismissed(SystemClock.elapsedRealtime())) continueLocalLaunchReview(review, stamp)
+                val dismissed = searchToken?.onDialogDismissed(SystemClock.elapsedRealtime())
+                    ?: token?.onDialogDismissed(SystemClock.elapsedRealtime()) ?: false
+                if (dismissed) continueLocalLaunchReview(review, stamp)
                 else releaseLocalLaunchReview(review, cancelWork = true)
             }
         }
@@ -1385,9 +1453,11 @@ class MainActivity : AppCompatActivity() {
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             if (pendingLocalLaunchReview !== review || review.dialog !== dialog) return@setOnClickListener
             val focused = decor.hasWindowFocus()
-            if (!token.approve(localLaunchScope(), focused, SystemClock.elapsedRealtime()) ||
-                !review.focusFence.approveOwnDialog(focused)) {
-                token.cancel()
+            val approved = searchToken?.approve(localLaunchScope(), focused, SystemClock.elapsedRealtime())
+                ?: token?.approve(localLaunchScope(), focused, SystemClock.elapsedRealtime()) ?: false
+            if (!approved || !review.focusFence.approveOwnDialog(focused)) {
+                token?.cancel()
+                searchToken?.cancel()
                 localLaunchReviewChanged()
             }
             dialog.dismiss()
@@ -1402,7 +1472,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun continueLocalLaunchReview(review: PendingLocalLaunchReview, stamp: LocalLauncherReviewStamp) {
-        val token = review.token ?: return
+        val token = review.token
+        val searchToken = review.searchToken
+        if (token == null && searchToken == null) return
         val app = applicationContext
         val work = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             // Wait only for the same Activity to regain focus, not for a new
@@ -1415,8 +1487,12 @@ class MainActivity : AppCompatActivity() {
                     releaseLocalLaunchReview(review, cancelWork = false)
                     return@launch
                 }
-                val waiting = token.consumeAfterDismiss(localLaunchScope(), false, null, SystemClock.elapsedRealtime())
-                if (waiting != LocalLauncherConfirmation.AfterDismiss.WaitingForHost) {
+                val waiting = if (searchToken != null)
+                    searchToken.consumeAfterDismiss(localLaunchScope(), false, null, SystemClock.elapsedRealtime()) ==
+                        LocalSearchEntryConfirmation.AfterDismiss.WaitingForHost
+                else token?.consumeAfterDismiss(localLaunchScope(), false, null, SystemClock.elapsedRealtime()) ==
+                    LocalLauncherConfirmation.AfterDismiss.WaitingForHost
+                if (!waiting) {
                     releaseLocalLaunchReview(review, cancelWork = false)
                     localLaunchReviewChanged()
                     return@launch
@@ -1434,7 +1510,21 @@ class MainActivity : AppCompatActivity() {
             if (pendingLocalLaunchReview !== review) return@launch
             // A fresh local read after the modal closes must match all reviewed
             // install/label/signing fields. Do not poll or reuse it if focus changed.
-            val consumed = if (hasWindowFocus() && review.focusFence.isHostRegained()) token.consumeAfterDismiss(
+            if (searchToken != null) {
+                val consumed = if (hasWindowFocus() && review.focusFence.isHostRegained())
+                    searchToken.consumeAfterDismiss(localLaunchScope(), true, rechecked, SystemClock.elapsedRealtime())
+                else LocalSearchEntryConfirmation.AfterDismiss.Rejected
+                if (consumed !is LocalSearchEntryConfirmation.AfterDismiss.Consumed) {
+                    releaseLocalLaunchReview(review, cancelWork = false)
+                    localLaunchReviewChanged()
+                    return@launch
+                }
+                val expectedDraft = review.origin.exactDraft
+                releaseLocalLaunchReview(review, cancelWork = false)
+                if (!startLocalSearchEntry(consumed.entry, expectedDraft)) localLaunchReviewChanged()
+                return@launch
+            }
+            val consumed = if (hasWindowFocus() && review.focusFence.isHostRegained()) checkNotNull(token).consumeAfterDismiss(
                 localLaunchScope(), true, rechecked, SystemClock.elapsedRealtime())
             else LocalLauncherConfirmation.AfterDismiss.Rejected
             if (consumed !is LocalLauncherConfirmation.AfterDismiss.Consumed) {
@@ -1479,6 +1569,94 @@ class MainActivity : AppCompatActivity() {
         work.start()
     }
 
+    /**
+     * The real owned UI path for isolated debug acceptance; no raw draft is
+     * copied into a run trace or persisted checkpoint. The exact start scope
+     * is sampled on Main before the engine lock, worker tracked before start.
+     */
+    private fun startLocalSearchEntry(entry: LocalSearchEntryConfirmation.ReviewedEntry,
+                                      expectedDraft: String): Boolean {
+        if (!localSearchEntryFixtureEnabled() || !ownedActivityInitialized || !hasWindowFocus() ||
+            activeInstance !== this || !sessionVm.hasRuntimeAdmission() ||
+            checkpointIsolationJob?.isCompleted == false) return false
+        val scope = localLaunchScope()
+        if (!scope.isEligible() || scope.exactDraft != expectedDraft ||
+            scope.exactDraft != entry.request.exactDraft || isAraReasonChatSelected()) return false
+        val originSessionId = scope.sessionId
+        val engine = AgentOrchestrator(settings = settings, context = this,
+            observer = ScreenObserver { ScreenObservation("", emptyList()) })
+        if (!engine.admitLocalSearchEntry(entry, scope,
+                hostOwnerCurrent = { activeInstance === this@MainActivity },
+                ongoingOwnerCurrent = { activeInstance === this@MainActivity && sessionVm.activeEngine === engine })) return false
+        val workerOwner = sessionVm
+        val agentJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            try {
+                var terminal: AgentTraceEvent? = null
+                val outcome = engine.runAdmittedLocalSearchEntry { event ->
+                    if (event is AgentTraceEvent.Started)
+                        postOwned { handleAgentEvent(engine, originSessionId, event) }
+                    else terminal = event
+                }
+                postOwned {
+                    if (outcome == com.silentexec.android.exec.LocalSearchEntryCustody.Outcome.NO_DISPATCH &&
+                        activeInstance === this@MainActivity && activeEngine === engine &&
+                        engine.isLocalSearchOwnedBy(this@MainActivity) && uiState.ownsRunTrace(originSessionId) &&
+                        chatState.activeSessionId == originSessionId &&
+                        localLaunchMutationRevision == scope.mutationRevision &&
+                        chatState.composerText.isEmpty() && uiState.composerText.isEmpty()) {
+                        // Exact clean no-dispatch only; never restore a draft
+                        // after an admitted, partial or uncertain screen effect.
+                        chatState.composerText = expectedDraft
+                    }
+                    terminal?.let { handleAgentEvent(engine, originSessionId, it) }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                postOwned { handleAgentEvent(engine, originSessionId, AgentTraceEvent.Failed(
+                    if (uiState.isArabic) "راجع الهاتف والمهمة المحفوظة قبل إعادة المحاولة."
+                    else "Review the phone and saved task before retrying.")) }
+            }
+        }
+        if (!sessionVm.agentModelWork.track(agentJob)) {
+            engine.invalidateLocalSearchOwner(this)
+            engine.cancel()
+            agentJob.cancel()
+            return false
+        }
+        // Main thread serializes this publication and intentional draft clear.
+        // The exact engine's internal owner was admitted under checkpointLock;
+        // no worker is started until the same engine is the active owner.
+        activeEngine = engine
+        activeAgentJob = agentJob
+        uiState.currentPhase = AgentPhase.PREPARING
+        uiState.isRunning = true
+        uiState.runningSessionId = originSessionId
+        uiState.updateRunPlan(originSessionId) { clear() }
+        uiState.appendRunTrace(originSessionId, TraceItem.UserGoal(
+            text = if (uiState.isArabic) "ملء البحث المحلي" else "Local search input"))
+        if (chatState.composerText == expectedDraft) {
+            chatState.composerText = ""
+            uiState.composerText = ""
+        }
+        overlayController.show(initialText = if (uiState.isArabic) "SilentExec: جارٍ التنفيذ..." else "SilentExec: Running...",
+            onCancel = { if (activeEngine === engine) stopAgent() })
+        agentJob.invokeOnCompletion {
+            mainHandler.post {
+                val current = activeInstance ?: return@post
+                refreshExplicitLaunchCheckpointAfterDrain(
+                    workerOwner = workerOwner, currentOwner = current.sessionVm,
+                    currentActivityAdmitted = current.ownedActivityInitialized && !current.isDestroyed &&
+                        !current.isFinishing && current.sessionVm.hasRuntimeAdmission(),
+                    hasActiveRun = current.activeEngine != null || current.uiState.isRunning ||
+                        current.activeAgentJob != null,
+                    reloadCurrentStore = current::reloadInterruptedTask)
+            }
+        }
+        agentJob.start()
+        return true
+    }
+
     private fun runAgentGoal(
         goal: String,
         resumedTask: PersistedTaskState? = null,
@@ -1486,6 +1664,12 @@ class MainActivity : AppCompatActivity() {
         confirmedLaunch: ConfirmedExplicitAppLaunch? = null
     ): Boolean {
         if (!sessionVm.hasRuntimeAdmission()) return false
+        if (localSearchEntryFixtureEnabled() &&
+            ExplicitLocalSearchEntryParser.parse(goal) != ExplicitLocalSearchEntryParser.Result.NotRecognized) {
+            localLaunchNotice("Use the foreground Agent composer for this local search entry.",
+                "أرسل طلب البحث المحلي من محرر الوكيل النشط.")
+            return false
+        }
         // Do not admit a new Agent while this Activity is isolating its checkpoint.
         if (checkpointIsolationJob?.isCompleted == false) return false
         // Reserved internal recovery token is never a runnable composer goal.
@@ -1916,6 +2100,8 @@ class MainActivity : AppCompatActivity() {
         // Callbacks queued before Stop must not reopen prompts or finish a later run.
         // The admitted engine keeps its originating conversation across UI navigation.
         if (activeEngine !== engine || !uiState.ownsRunTrace(originSessionId)) return
+        if (engine.isLocalSearchEntryMission() &&
+            (activeInstance !== this || !engine.isLocalSearchOwnedBy(this))) return
         when (event) {
             is AgentTraceEvent.Started -> {
                 overlayController.updateStatus(
@@ -2069,6 +2255,7 @@ class MainActivity : AppCompatActivity() {
     // Clear the exact live engine before late callbacks; route the terminal
     // trace and close any confirmation while its origin is still owned.
     private fun finishAgentRun(originSessionId: String) {
+        activeEngine?.takeIf { activeInstance === this && it.isLocalSearchOwnedBy(this) }?.invalidateLocalSearchOwner(this)
         invalidateExplicitLaunchConsent()
         stopExplicitLaunchDriver()
         activeEngine = null
@@ -2103,6 +2290,8 @@ class MainActivity : AppCompatActivity() {
         stopExplicitLaunchDriver()
         if (!sessionVm.hasRuntimeAdmission()) return
         val engine = activeEngine ?: return
+        if (engine.isLocalSearchEntryMission() &&
+            (activeInstance !== this || !engine.isLocalSearchOwnedBy(this))) return
         val originSessionId = uiState.runningSessionId
         // A verified explicit-launch settlement may have won the core lock
         // before its Finished event reached the main queue. Consume that exact
@@ -2121,6 +2310,9 @@ class MainActivity : AppCompatActivity() {
         val stopNotice = reason ?: if (uiState.isArabic) "تم إيقاف المهمة" else "Task cancelled"
         val handoffWarning = if (engine.mayHaveDispatchedLanExecution()) {
             " " + com.silentexec.android.exec.lanExecutionUncertainNotice(uiState.isArabic)
+        } else if (engine.isLocalSearchEntryMission()) {
+            if (uiState.isArabic) " ربما تغيّرت الشاشة؛ راجع الهاتف والمهمة المحفوظة قبل إعادة المحاولة."
+            else " The screen may have changed. Review the phone and saved task before retrying."
         } else if (engine.mayHaveDispatchedExplicitAppLaunch()) {
             if (uiState.isArabic) " قد يكون طلب فتح التطبيق قد نُفّذ. راجع الهاتف قبل إعادة المحاولة."
             else " The app launch may have taken effect. Check the phone before retrying."
@@ -2131,7 +2323,7 @@ class MainActivity : AppCompatActivity() {
         activeAgentJob?.cancel()
         activeAgentJob = null
         reloadInterruptedTask()
-        if (committed == null) llamaEngine.cancel()
+        if (committed == null && !engine.isLocalSearchEntryMission()) llamaEngine.cancel()
         stopThinkingTicker()
         originSessionId?.let {
             uiState.dismissRunConfirmations(it)

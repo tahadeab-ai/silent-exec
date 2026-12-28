@@ -192,7 +192,7 @@ class SilentExecSessionViewModel : ViewModel() {
         drawerFilter.submit(sessions, query)
     }
 
-    var activeEngine: AgentOrchestrator? = null
+    @Volatile var activeEngine: AgentOrchestrator? = null
     var activeAgentJob: Job? = null
     internal val agentModelWork = AgentModelWork(runtimeOwner::reserve)
     internal val chatModelWork = AgentModelWork(runtimeOwner::reserve)
@@ -514,6 +514,9 @@ class SilentExecSessionViewModel : ViewModel() {
 
     fun handleActivityDestroy(isChangingConfigurations: Boolean) {
         if (isChangingConfigurations) return
+        // Latch exact local search ownership loss against its checkpoint
+        // settlement before process runtime retirement or engine detachment.
+        activeEngine?.takeIf { it.isLocalSearchEntryMission() }?.invalidateLocalSearchRuntimeOwner()
         runtimeOwner.retire(
             cancelOwnedWork = {
                 // Admission is already closed; real mutation/runtime leases

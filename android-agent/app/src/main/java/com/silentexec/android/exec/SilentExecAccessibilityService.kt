@@ -93,16 +93,65 @@ class SilentExecAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastActivityName: String = ""
 
+    // Exactly one local search mission may attach a denial-only lease.
+    // Normal service/event behavior is unchanged when the slot is empty.
+    private val strictSearchEventLease = java.util.concurrent.atomic.AtomicReference<StrictSearchEventLease?>(null)
+    private val strictSearchLeaseAccepting = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    internal fun installStrictSearchEventLease(lease: StrictSearchEventLease): Boolean {
+        if (!strictSearchLeaseAccepting.get() || get() !== this || !lease.isLive() ||
+            !strictSearchEventLease.compareAndSet(null, lease)) return false
+        if (strictSearchLeaseAccepting.get() && get() === this && lease.isLive()) return true
+        releaseStrictSearchEventLease(lease)
+        return false
+    }
+
+    internal fun ownsStrictSearchEventLease(lease: StrictSearchEventLease): Boolean =
+        strictSearchLeaseAccepting.get() && get() === this &&
+            strictSearchEventLease.get() === lease && lease.isLive()
+
+    internal fun releaseStrictSearchEventLease(lease: StrictSearchEventLease) {
+        lease.close()
+        strictSearchEventLease.compareAndSet(lease, null)
+    }
+
+    internal fun sealStrictSearchEventLease(lease: StrictSearchEventLease): Boolean =
+        lease.sealVerifiedTerminal { ownsStrictSearchEventLease(lease) }
+
+    private fun revokeStrictSearchEventLease() {
+        val lease = strictSearchEventLease.get() ?: return
+        // Close before clearing: the same lease monitor arbitrates final
+        // proof sealing against removal, with no Binder or owner callback.
+        lease.close()
+        strictSearchEventLease.compareAndSet(lease, null)
+    }
+
     override fun onServiceConnected() {
+        strictSearchLeaseAccepting.set(false)
+        revokeStrictSearchEventLease()
         runCatching {
             super.onServiceConnected()
             instance = WeakReference(this)
+            strictSearchLeaseAccepting.set(true)
         }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         runCatching {
             val type = event?.eventType ?: return@runCatching
+            strictSearchEventLease.get()?.let { lease ->
+                runCatching {
+                    when (type) {
+                        AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ->
+                            lease.observe(StrictSearchEventLease.Event.STATE,
+                                event.packageName?.toString(), event.windowId)
+                        AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ->
+                            lease.observe(StrictSearchEventLease.Event.CONTENT,
+                                event.packageName?.toString(), event.windowId)
+                        else -> Unit
+                    }
+                }.onFailure { releaseStrictSearchEventLease(lease) }
+            }
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                 type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
             ) {
@@ -119,18 +168,23 @@ class SilentExecAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        revokeStrictSearchEventLease()
         // Service interrupted
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        strictSearchLeaseAccepting.set(false)
         // Stop publishing this connection as soon as the system unbinds it,
         // rather than leaving a stale live-service probe until onDestroy.
         if (instance.get() === this) instance = WeakReference(null)
+        revokeStrictSearchEventLease()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        strictSearchLeaseAccepting.set(false)
         if (instance.get() === this) instance = WeakReference(null)
+        revokeStrictSearchEventLease()
         super.onDestroy()
     }
 

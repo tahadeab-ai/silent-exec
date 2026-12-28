@@ -15,6 +15,13 @@ if (emulatorSmoke) {
     }
 }
 
+// Isolated actual-composer acceptance only. Release and normal debug always false.
+val localSearchEntryFixture = providers.gradleProperty("silentexecLocalSearchEntryFixture").orNull == "true"
+require(!localSearchEntryFixture || (emulatorSmoke && gradle.startParameter.taskNames ==
+    listOf(":app:assembleDebug", ":app:assembleDebugAndroidTest"))) {
+    "Local search entry fixture is restricted to the isolated x86 debug app + test assembly"
+}
+
 val unsignedReleaseInventory = providers.gradleProperty("silentexecUnsignedInventory").orNull == "true"
 check(!unsignedReleaseInventory || System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()) {
     "Release verification inventory must not use a signing keystore"
@@ -34,6 +41,7 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CACTUS_TELEMETRY", "\"0\"")
+        buildConfigField("boolean", "LOCAL_SEARCH_ENTRY_FIXTURE", "false")
 
         ndk {
             abiFilters += if (emulatorSmoke) "x86_64" else "arm64-v8a"
@@ -69,6 +77,7 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
+            buildConfigField("boolean", "LOCAL_SEARCH_ENTRY_FIXTURE", localSearchEntryFixture.toString())
         }
     }
 
