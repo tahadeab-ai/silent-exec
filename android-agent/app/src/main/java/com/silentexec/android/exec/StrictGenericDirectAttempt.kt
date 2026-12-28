@@ -16,6 +16,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * collector, and perform exactly the advertised direct node action. This pure
  * boundary does not authorize Android actions or implement the actual
  * checkpoint/Stop lock; the caller's synchronous AdmissionFence does.
+ * Stop before logical admission denies dispatch. After a begun receipt,
+ * even the final cancellation check and actual platform Binder call cannot
+ * be atomic: Stop can race between them. Never hold the checkpoint lock over
+ * Binder or claim that cancellation guarantees no effect after admission.
+ * The caller must conservatively preserve review-only uncertainty and avoid
+ * retry/replay when cancellation wins before verified settlement.
  */
 internal class StrictGenericDirectAttempt<B : Any>(
     private val ticket: Ticket,
