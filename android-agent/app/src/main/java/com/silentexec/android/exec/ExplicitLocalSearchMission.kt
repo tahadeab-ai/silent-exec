@@ -47,8 +47,55 @@ internal class ExplicitLocalSearchMission(
     private val currentStartScope: () -> LocalLauncherConfirmationScope?,
     private val ownerCurrent: () -> Boolean,
     private val hostOwnedAndFocused: () -> Boolean,
-    externallyStopped: () -> Boolean
+    externallyStopped: () -> Boolean,
+    private val stageObserver: ((Diagnostic) -> Unit)? = null
 ) {
+    /** Optional local fixture evidence only. Every field is a fixed enum;
+     * never expose text, target IDs, package, signer, receipt or UI content.
+     * No default observer, logging, work or waits are added.
+     */
+    enum class DiagnosticStage {
+        RESERVE, LAUNCH_RESULT, LAUNCH_CUSTODY, CLICK_STAMP, CLICK_READ, CLICK_MARKER,
+        CLICK_BINDING, CLICK_POLICY, CLICK_TARGET_ADMISSION, CLICK_TICKET, CLICK_FACTORY,
+        CLICK_FENCE_POLICY, CLICK_FENCE_STAMP, CLICK_FENCE_CURRENT, CLICK_FENCE_CLAIM,
+        CLICK_ATTEMPT, CLICK_CUSTODY, CLICK_CONTINUATION,
+        TYPE_STAMP, TYPE_READ, TYPE_FIELD, TYPE_POLICY, TYPE_TARGET_ADMISSION,
+        TYPE_TICKET, TYPE_FACTORY, TYPE_FENCE_POLICY, TYPE_FENCE_STAMP, TYPE_FENCE_CURRENT,
+        TYPE_FENCE_CLAIM, TYPE_ATTEMPT, TYPE_CUSTODY, STAGE_EXCEPTION, FINISH
+    }
+
+    enum class DiagnosticState {
+        OK, DENIED, STOPPED, UNAVAILABLE, ZERO, ONE, MULTIPLE, NO_DISPATCH, ALREADY_INVOKED, ADMITTED
+    }
+
+    data class Diagnostic(
+        val stage: DiagnosticStage,
+        val state: DiagnosticState,
+        val denial: StrictGenericPlanningResult.Denial? = null,
+        val observationStage: StrictGenericPlanningResult.FailureStage? = null,
+        val launchOutcome: ExplicitAppLaunchDispatch.Outcome? = null,
+        val directEffect: StrictGenericActionGate.Effect? = null,
+        val custodyOutcome: LocalSearchEntryCustody.Outcome? = null
+    )
+
+    private fun report(stage: DiagnosticStage, state: DiagnosticState,
+                       denial: StrictGenericPlanningResult.Denial? = null,
+                       observationStage: StrictGenericPlanningResult.FailureStage? = null,
+                       launchOutcome: ExplicitAppLaunchDispatch.Outcome? = null,
+                       directEffect: StrictGenericActionGate.Effect? = null,
+                       custodyOutcome: LocalSearchEntryCustody.Outcome? = null) {
+        val observer = stageObserver ?: return
+        runCatching { observer(Diagnostic(stage, state, denial, observationStage, launchOutcome, directEffect, custodyOutcome)) }
+    }
+
+    private fun reportAttempt(stage: DiagnosticStage, result: StrictGenericDirectAttempt.Result) {
+        when (result) {
+            StrictGenericDirectAttempt.Result.NoDispatch -> report(stage, DiagnosticState.NO_DISPATCH)
+            StrictGenericDirectAttempt.Result.AlreadyInvoked -> report(stage, DiagnosticState.ALREADY_INVOKED)
+            is StrictGenericDirectAttempt.Result.Admitted -> report(stage, DiagnosticState.ADMITTED, directEffect = result.effect)
+        }
+    }
+
     private val app = context.applicationContext
     private val service = SilentExecAccessibilityService.get()
     private val pending = strictGenericReviewCheckpoint()
@@ -119,14 +166,24 @@ internal class ExplicitLocalSearchMission(
         !custody.stopped() && AndroidExplicitAppLaunchDriver.captureReviewStamp(
             app, lookupRequest(), reviewed.stamp.identity) == reviewed.stamp && !custody.stopped()
 
-    private fun read(service: SilentExecAccessibilityService): StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>? {
-        if (custody.stopped()) return null
-        val time = StrictGenericObservationBudget(externalCheck = { check(!custody.stopped()) })
-        val result = service.observeStrictGenericDetailed(LOCAL_GOAL, time) as?
-            StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: return null
-        return result.takeIf {
-            !custody.stopped() && it.planningWindow.packageName == reviewed.stamp.identity.packageName
+    private fun read(service: SilentExecAccessibilityService, diagnosticStage: DiagnosticStage):
+        StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>? {
+        if (custody.stopped()) {
+            report(diagnosticStage, DiagnosticState.STOPPED)
+            return null
         }
+        val time = StrictGenericObservationBudget(externalCheck = { check(!custody.stopped()) })
+        val observed = service.observeStrictGenericDetailed(LOCAL_GOAL, time)
+        if (observed is StrictGenericDetailedResult.Unavailable) {
+            report(diagnosticStage, DiagnosticState.UNAVAILABLE,
+                denial = observed.result.reason, observationStage = observed.result.stage)
+            return null
+        }
+        val result = observed as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: return null
+        val stopped = custody.stopped()
+        val accepted = result.takeIf { !stopped && it.planningWindow.packageName == reviewed.stamp.identity.packageName }
+        report(diagnosticStage, if (stopped) DiagnosticState.STOPPED else if (accepted != null) DiagnosticState.OK else DiagnosticState.DENIED)
+        return accepted
     }
 
     /**
@@ -146,10 +203,27 @@ internal class ExplicitLocalSearchMission(
             indexedTargets = elements.map { it.index }.toSet(),
             clickableElementIds = elements.filter { it.isClickable }.map { it.index }.toSet(),
             editableElementIds = elements.filter { it.isEditable }.map { it.index }.toSet()
-        ).targetAdmission ?: return null
-        return StrictGenericActionGate.bind(StrictGenericPlanningResult.Ready(window), local,
+        ).targetAdmission
+        val admissionStage = if (kind == StrictGenericActionGate.Kind.CLICK) DiagnosticStage.CLICK_TARGET_ADMISSION
+            else DiagnosticStage.TYPE_TARGET_ADMISSION
+        if (local == null) {
+            report(admissionStage, DiagnosticState.UNAVAILABLE)
+            return null
+        }
+        if (stageObserver != null) {
+            val offeredRole = id in local.visibleIds && when (kind) {
+                StrictGenericActionGate.Kind.CLICK -> id in local.clickableIds
+                StrictGenericActionGate.Kind.TYPE -> id in local.editableIds
+                StrictGenericActionGate.Kind.SCROLL -> false
+            }
+            report(admissionStage, if (offeredRole) DiagnosticState.OK else DiagnosticState.DENIED)
+        }
+        val bound = StrictGenericActionGate.bind(StrictGenericPlanningResult.Ready(window), local,
             StrictGenericActionGate.Request(kind, StrictGenericActionGate.Target.Id(id),
                 expectedClickMarker = marker?.expectedClickMarker, typedPayload = exactPayload))
+        report(if (kind == StrictGenericActionGate.Kind.CLICK) DiagnosticStage.CLICK_TICKET else DiagnosticStage.TYPE_TICKET,
+            if (bound != null) DiagnosticState.OK else DiagnosticState.DENIED)
+        return bound
     }
 
     /** Read service/policy outside the engine/store fence; no Binder inside. */
@@ -158,13 +232,24 @@ internal class ExplicitLocalSearchMission(
     ) = StrictGenericDirectAttempt.AdmissionFence { commit ->
         // Re-resolve the reviewed exact installation/signing stamp immediately
         // before each logical claim, never while engine/store locks are held.
+        val click = step == LocalSearchEntryCustody.Step.SEARCH_CLICK
         val policyCurrent = runCatching { policy() }.getOrDefault(false)
-        val current = policyCurrent && stillReviewed() && currentService() && !custody.stopped()
-        custody.claim(step, current) {
+        report(if (click) DiagnosticStage.CLICK_FENCE_POLICY else DiagnosticStage.TYPE_FENCE_POLICY,
+            if (policyCurrent) DiagnosticState.OK else DiagnosticState.DENIED)
+        val stampCurrent = policyCurrent && stillReviewed()
+        if (policyCurrent) report(if (click) DiagnosticStage.CLICK_FENCE_STAMP else DiagnosticStage.TYPE_FENCE_STAMP,
+            if (stampCurrent) DiagnosticState.OK else DiagnosticState.DENIED)
+        val current = stampCurrent && currentService() && !custody.stopped()
+        report(if (click) DiagnosticStage.CLICK_FENCE_CURRENT else DiagnosticStage.TYPE_FENCE_CURRENT,
+            if (current) DiagnosticState.OK else DiagnosticState.DENIED)
+        val issued = custody.claim(step, current) {
             commit(StrictGenericDirectAttempt.AdmissionState(
                 serviceConnected = current, policyAndApprovalCurrent = policyCurrent,
                 checkpointCurrent = true, cancelled = custody.stopped()))
         }
+        report(if (click) DiagnosticStage.CLICK_FENCE_CLAIM else DiagnosticStage.TYPE_FENCE_CLAIM,
+            if (issued != null) DiagnosticState.OK else DiagnosticState.DENIED)
+        issued
         // Actual direct driver still performs its independent final full-tree
         // node reproof under the original deadline OUTSIDE this fence.
     }
@@ -191,14 +276,20 @@ internal class ExplicitLocalSearchMission(
             !runCatching { hostOwnedAndFocused() }.getOrDefault(false))
             return LocalSearchEntryCustody.Outcome.NO_DISPATCH
         if (!policyAllowsLaunch()) return LocalSearchEntryCustody.Outcome.NO_DISPATCH
-        custody.begin()?.let { return it }
+        val reservation = custody.begin()
+        report(DiagnosticStage.RESERVE, if (reservation == null) DiagnosticState.OK else DiagnosticState.DENIED,
+            custodyOutcome = reservation)
+        if (reservation != null) return reservation
         try {
             runStages(actualService)
         } catch (_: Exception) {
             // After reservation we never assume a thrown stage had no effect.
             custody.markUncertain()
+            report(DiagnosticStage.STAGE_EXCEPTION, DiagnosticState.DENIED)
         }
-        return custody.finish()
+        val outcome = custody.finish()
+        report(DiagnosticStage.FINISH, DiagnosticState.OK, custodyOutcome = outcome)
+        return outcome
     }
 
     private fun runStages(service: SilentExecAccessibilityService) {
@@ -213,53 +304,92 @@ internal class ExplicitLocalSearchMission(
                     currentService() && runCatching { hostOwnedAndFocused() }.getOrDefault(false) && !custody.stopped()
                 custody.claim(LocalSearchEntryCustody.Step.LAUNCH, current) { true } == true
             }, cancelled = custody::stopped)
+        report(DiagnosticStage.LAUNCH_RESULT,
+            if (launchResult == ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE) DiagnosticState.OK else DiagnosticState.DENIED,
+            launchOutcome = launchResult)
         if (launchResult == ExplicitAppLaunchDispatch.Outcome.DISPATCH_ATTEMPT_UNCERTAIN ||
             launchResult == ExplicitAppLaunchDispatch.Outcome.DISPATCHED_UNVERIFIED) custody.markUncertain()
-        if (launchResult != ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE || !custody.verified(LocalSearchEntryCustody.Step.LAUNCH)) return
+        if (launchResult != ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE) return
+        val launchVerified = custody.verified(LocalSearchEntryCustody.Step.LAUNCH)
+        report(DiagnosticStage.LAUNCH_CUSTODY, if (launchVerified) DiagnosticState.OK else DiagnosticState.DENIED)
+        if (!launchVerified) return
 
-        if (!stillReviewed()) return
-        val beforeClick = read(service) ?: return
+        val clickStamp = stillReviewed()
+        report(DiagnosticStage.CLICK_STAMP, if (clickStamp) DiagnosticState.OK else DiagnosticState.DENIED)
+        if (!clickStamp) return
+        val beforeClick = read(service, DiagnosticStage.CLICK_READ) ?: return
         // A locally inferred guess or coordinate is never sufficient. Only a
         // unique recognized actual offered Search trigger and no preexisting
         // recognized field can create the trusted marker.
         val scope = StrictGenericSearchEntryMarker.SearchScope(identity.packageName)
-        val (clickId, marker) = beforeClick.planningWindow.elements.mapNotNull { el ->
+        val markerCandidates = beforeClick.planningWindow.elements.mapNotNull { el ->
             StrictGenericSearchEntryMarker.prepare(scope, beforeClick, el.index)?.let { el.index to it }
-        }.singleOrNull() ?: return
-        val clickSource = beforeClick.offeredSourceIds[clickId] ?: return
-        val clickBinding = beforeClick.preDedupBindings.singleOrNull { it.sourceId == clickSource } ?: return
+        }
+        report(DiagnosticStage.CLICK_MARKER, when (markerCandidates.size) {
+            0 -> DiagnosticState.ZERO
+            1 -> DiagnosticState.ONE
+            else -> DiagnosticState.MULTIPLE
+        })
+        val (clickId, marker) = markerCandidates.singleOrNull() ?: return
+        val clickSource = beforeClick.offeredSourceIds[clickId]
+        val clickBinding = clickSource?.let { source -> beforeClick.preDedupBindings.singleOrNull { it.sourceId == source } }
+        report(DiagnosticStage.CLICK_BINDING, if (clickBinding != null) DiagnosticState.OK else DiagnosticState.DENIED)
+        if (clickBinding == null) return
         val clickPolicy = { policyAllowsNode(ActionType.UI_CLICK, clickBinding) }
-        if (!clickPolicy() || custody.stopped()) return
+        val initialClickPolicy = clickPolicy()
+        report(DiagnosticStage.CLICK_POLICY, if (initialClickPolicy) DiagnosticState.OK else DiagnosticState.DENIED)
+        if (!initialClickPolicy) return
+        if (custody.stopped()) { report(DiagnosticStage.CLICK_POLICY, DiagnosticState.STOPPED); return }
         val clickTicket = ticket(beforeClick, clickId, StrictGenericActionGate.Kind.CLICK, marker) ?: return
-        val clickDriver = StrictGenericAndroidDirectDriver.create(service, clickTicket, beforeClick, LOCAL_GOAL, marker) ?: return
+        val clickDriver = StrictGenericAndroidDirectDriver.create(service, clickTicket, beforeClick, LOCAL_GOAL, marker)
+        report(DiagnosticStage.CLICK_FACTORY, if (clickDriver != null) DiagnosticState.OK else DiagnosticState.DENIED)
+        if (clickDriver == null) return
         val click = StrictGenericDirectAttempt(clickTicket, clickDriver)
-        val clickResult = click.run(cancelled = custody::stopped, fence = fence(LocalSearchEntryCustody.Step.SEARCH_CLICK, clickPolicy))
-            as? StrictGenericDirectAttempt.Result.Admitted ?: return
-        if (clickResult.effect != StrictGenericActionGate.Effect.VERIFIED_PROGRESS ||
-            !custody.verified(LocalSearchEntryCustody.Step.SEARCH_CLICK)) return
-        val continuation = clickDriver.takeVerifiedSearchInput(click, clickResult) ?: return
+        val actualClick = click.run(cancelled = custody::stopped, fence = fence(LocalSearchEntryCustody.Step.SEARCH_CLICK, clickPolicy))
+        reportAttempt(DiagnosticStage.CLICK_ATTEMPT, actualClick)
+        val clickResult = actualClick as? StrictGenericDirectAttempt.Result.Admitted ?: return
+        if (clickResult.effect != StrictGenericActionGate.Effect.VERIFIED_PROGRESS) return
+        val clickVerified = custody.verified(LocalSearchEntryCustody.Step.SEARCH_CLICK)
+        report(DiagnosticStage.CLICK_CUSTODY, if (clickVerified) DiagnosticState.OK else DiagnosticState.DENIED)
+        if (!clickVerified) return
+        val continuation = clickDriver.takeVerifiedSearchInput(click, clickResult)
+        report(DiagnosticStage.CLICK_CONTINUATION, if (continuation != null) DiagnosticState.OK else DiagnosticState.DENIED)
+        if (continuation == null) return
 
-        if (!stillReviewed()) return
-        val beforeType = read(service) ?: return
+        val typeStamp = stillReviewed()
+        report(DiagnosticStage.TYPE_STAMP, if (typeStamp) DiagnosticState.OK else DiagnosticState.DENIED)
+        if (!typeStamp) return
+        val beforeType = read(service, DiagnosticStage.TYPE_READ) ?: return
         // Do not overwrite an existing query. A newly opened, verified field
         // must still be blank in the exact continuation frame.
-        val fieldSource = beforeType.offeredSourceIds[continuation.offeredId] ?: return
-        val field = beforeType.preDedupBindings.singleOrNull { it.sourceId == fieldSource } ?: return
-        if (field.rawSnapshot.text.isNotBlank()) return
+        val fieldSource = beforeType.offeredSourceIds[continuation.offeredId]
+        val field = fieldSource?.let { source -> beforeType.preDedupBindings.singleOrNull { it.sourceId == source } }
+        val blankField = field != null && field.rawSnapshot.text.isBlank()
+        report(DiagnosticStage.TYPE_FIELD, if (blankField) DiagnosticState.OK else DiagnosticState.DENIED)
+        if (field == null || !blankField) return
         val query = reviewed.request.literalQuery
         val typePolicy = { policyAllowsNode(ActionType.UI_TYPE, field, query) }
-        if (!typePolicy() || custody.stopped()) return
+        val initialTypePolicy = typePolicy()
+        report(DiagnosticStage.TYPE_POLICY, if (initialTypePolicy) DiagnosticState.OK else DiagnosticState.DENIED)
+        if (!initialTypePolicy) return
+        if (custody.stopped()) { report(DiagnosticStage.TYPE_POLICY, DiagnosticState.STOPPED); return }
         val typeTicket = ticket(beforeType, continuation.offeredId, StrictGenericActionGate.Kind.TYPE,
             exactPayload = query) ?: return
         // Never replace this with the generic TYPE factory. The exact previous
         // click proof and one-use, live continuation bind this particular field.
         val typeDriver = StrictGenericAndroidDirectDriver.createForVerifiedSearchInput(
-            service, typeTicket, beforeType, continuation, LOCAL_GOAL) ?: return
+            service, typeTicket, beforeType, continuation, LOCAL_GOAL)
+        report(DiagnosticStage.TYPE_FACTORY, if (typeDriver != null) DiagnosticState.OK else DiagnosticState.DENIED)
+        if (typeDriver == null) return
         val type = StrictGenericDirectAttempt(typeTicket, typeDriver)
-        val result = type.run(exactPayload = query, cancelled = custody::stopped,
-            fence = fence(LocalSearchEntryCustody.Step.SEARCH_TYPE, typePolicy)) as? StrictGenericDirectAttempt.Result.Admitted ?: return
-        if (result.effect == StrictGenericActionGate.Effect.VERIFIED_PROGRESS)
-            custody.verified(LocalSearchEntryCustody.Step.SEARCH_TYPE)
+        val actualType = type.run(exactPayload = query, cancelled = custody::stopped,
+            fence = fence(LocalSearchEntryCustody.Step.SEARCH_TYPE, typePolicy))
+        reportAttempt(DiagnosticStage.TYPE_ATTEMPT, actualType)
+        val result = actualType as? StrictGenericDirectAttempt.Result.Admitted ?: return
+        if (result.effect == StrictGenericActionGate.Effect.VERIFIED_PROGRESS) {
+            val typeVerified = custody.verified(LocalSearchEntryCustody.Step.SEARCH_TYPE)
+            report(DiagnosticStage.TYPE_CUSTODY, if (typeVerified) DiagnosticState.OK else DiagnosticState.DENIED)
+        }
     }
 
     companion object {
