@@ -142,7 +142,7 @@ class AppUpdater private constructor(context: Context) {
     private val updatesDir = File(app.cacheDir, "updates")
     private val operation = AtomicBoolean(false)
     private val cache = OtaCacheOwnership(updatesDir)
-    private var firstMaintenance = true
+    @Volatile private var firstMaintenance = true
     private var pendingInstaller: AppUpdateStatus.Ready? = null
     private val mutableStatus = MutableStateFlow<AppUpdateStatus>(AppUpdateStatus.Idle)
     val status = mutableStatus.asStateFlow()
@@ -203,6 +203,63 @@ class AppUpdater private constructor(context: Context) {
         else null
     }.getOrNull()
 
+    /** Local cache maintenance is independent of automatic discovery or connectivity. */
+    fun localMaintenanceDue(): Boolean = firstMaintenance && status.value !is AppUpdateStatus.CleanupRequired
+
+    suspend fun maintainLocalCache() {
+        if (!localMaintenanceDue() || !operation.compareAndSet(false, true)) return
+        try {
+            val failure = withContext(Dispatchers.IO) {
+                val coroutine = currentCoroutineContext()
+                val deadline = android.os.SystemClock.elapsedRealtime() + 60_000L
+                fun checkpoint() {
+                    coroutine.ensureActive()
+                    require(android.os.SystemClock.elapsedRealtime() <= deadline)
+                }
+                checkpoint()
+                val installed = installedIdentity()
+                requireInstalledSigner(installed)
+                maintainPriorProcess(installed, ::checkpoint)
+            }
+            if (failure != null) mutableStatus.value = failure
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // An incomplete local sweep remains due for a later foreground/check.
+            // No network error or installer action is inferred.
+        } finally { operation.set(false) }
+    }
+
+    private fun requireInstalledSigner(installed: ApkIdentity) {
+        require(installed.packageName == OtaManifest.APP_ID && installed.signerHashes == setOf(OtaManifest.SIGNER))
+    }
+
+    /** Only with operation held, after establishing the installed signer's identity. */
+    private fun maintainPriorProcess(installed: ApkIdentity, checkpoint: () -> Unit): AppUpdateStatus.CleanupRequired? {
+        if (!firstMaintenance) return null
+        val failures = cache.maintainPriorProcess(installed.versionCode, checkpoint) { (file, code, hash) ->
+            try {
+                if (file.length() !in 1..OtaManifest.MAX_APK) false
+                else {
+                    checkpoint()
+                    val correctArchive = runCatching { archiveIdentity(file) }.getOrNull()
+                    checkpoint()
+                    file.length() in 1..OtaManifest.MAX_APK &&
+                        correctArchive?.let { archive ->
+                            archive.packageName == OtaManifest.APP_ID && archive.versionCode == code &&
+                                archive.signerHashes == setOf(OtaManifest.SIGNER) && !archive.debuggable
+                        } == true && fileHash(file, checkpoint) == hash
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (metered: MeteredNetwork) { throw metered }
+            catch (_: Exception) { false }
+        }
+        if (failures.isNotEmpty()) return AppUpdateStatus.CleanupRequired(failures)
+        checkpoint()
+        firstMaintenance = false
+        return null
+    }
+
     suspend fun check(automatic: Boolean = false) {
         if (automatic && (!automaticDue() || status.value is AppUpdateStatus.Available || status.value == AppUpdateStatus.InstallerOpened)) return
         if (status.value is AppUpdateStatus.Ready || status.value is AppUpdateStatus.CleanupRequired ||
@@ -220,33 +277,9 @@ class AppUpdater private constructor(context: Context) {
                     if (automatic && (!autoDiscoveryEnabled() || admittedNetwork(wifiOnly = true) != admitted)) throw MeteredNetwork()
                     require(android.os.SystemClock.elapsedRealtime() <= deadline)
                 }
-                // Unhanded stages from an earlier process never had a URI grant.
-                // Protected handoffs require proof of an obsolete installed version.
                 val installed = installedIdentity()
-                require(installed.packageName == OtaManifest.APP_ID && installed.signerHashes == setOf(OtaManifest.SIGNER))
-                if (firstMaintenance) {
-                    val failures = cache.deleteUnhanded(cache.unhandedFromPriorProcess())
-                    if (failures.isNotEmpty()) return@withContext AppUpdateStatus.CleanupRequired(failures)
-                    cache.obsoleteProtected(installed.versionCode).forEach { (file, code, hash) ->
-                        checkpoint()
-                        val correctArchive = runCatching { archiveIdentity(file) }.getOrNull()
-                        val matching = try {
-                            file.length() in 1..OtaManifest.MAX_APK &&
-                            correctArchive?.let { archive ->
-                                archive.packageName == OtaManifest.APP_ID && archive.versionCode == code &&
-                                    archive.signerHashes == setOf(OtaManifest.SIGNER) && !archive.debuggable
-                            } == true && fileHash(file, ::checkpoint) == hash
-                        } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (metered: MeteredNetwork) { throw metered }
-                        catch (_: Exception) { false }
-                        if (matching) {
-                            // Only on a new process after the exact signed code is installed.
-                            // Failed deletion stays protected and continues counting toward the cap.
-                            cache.deleteConfirmedObsolete(file)
-                        }
-                    }
-                    firstMaintenance = false
-                }
+                requireInstalledSigner(installed)
+                maintainPriorProcess(installed, ::checkpoint)?.let { return@withContext it }
                 val response = open(URI(OtaManifest.LATEST), null, admitted, ::checkpoint)
                 if (response == null) return@withContext AppUpdateStatus.NoEligible
                 val (connection, expectedTag) = response

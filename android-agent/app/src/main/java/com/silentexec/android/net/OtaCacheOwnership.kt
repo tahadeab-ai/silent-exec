@@ -41,11 +41,63 @@ internal class OtaCacheOwnership(private val directory: File,
     fun countStages() = directory.listFiles().orEmpty().count { it.name.startsWith("ota-") }
     fun unhandedFromPriorProcess() = directory.listFiles().orEmpty().filter { unhanded.matches(it.name) }
     fun obsoleteProtected(installedCode: Long): List<Obsolete> =
-        directory.listFiles().orEmpty().mapNotNull { file ->
-            val match = protected.matchEntire(file.name) ?: return@mapNotNull null
-            val code = match.groupValues[1].toLongOrNull() ?: return@mapNotNull null
-            if (code <= installedCode) Obsolete(file, code, match.groupValues[2]) else null
+        directory.listFiles().orEmpty().mapNotNull { obsoleteCandidate(it, installedCode) }
+
+    private fun obsoleteCandidate(file: File, installedCode: Long): Obsolete? {
+        val match = protected.matchEntire(file.name) ?: return null
+        val code = match.groupValues[1].toLongOrNull() ?: return null
+        return if (code <= installedCode) Obsolete(file, code, match.groupValues[2]) else null
+    }
+
+    /** Missing is harmless; an inaccessible, aliased, or non-directory cache is not.
+     * The immediate parent is the app's cache directory; Android may provide a
+     * legitimate system alias higher in the path, so compare canonical children
+     * against that trusted parent, not an assumed absolute system path.
+     */
+    private fun directoryPresent(): Boolean {
+        val parent = requireNotNull(directory.absoluteFile.parentFile)
+        if (Files.notExists(parent.toPath(), NOFOLLOW_LINKS)) return false
+        require(Files.isDirectory(parent.toPath(), NOFOLLOW_LINKS))
+        if (Files.notExists(directory.toPath(), NOFOLLOW_LINKS)) return false
+        require(Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS) &&
+            directory.canonicalFile.parentFile == parent.canonicalFile &&
+            directory.canonicalFile.name == directory.name)
+        return true
+    }
+
+    private fun directChild(file: File): Boolean =
+        file.absoluteFile.parentFile == directory.absoluteFile &&
+            file.canonicalFile.parentFile == directory.canonicalFile &&
+            file.canonicalFile.name == file.name
+
+    private fun readableRegularChild(file: File): Boolean =
+        directoryPresent() && Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) && directChild(file)
+
+    /** Prior-process cleanup with caller-owned installed identity and exact archive proof.
+     * The caller serializes all cache operations and supplies a cancellation/deadline checkpoint.
+     */
+    fun maintainPriorProcess(installedCode: Long, checkpoint: () -> Unit,
+        verifiedObsolete: (Obsolete) -> Boolean): List<File> {
+        checkpoint()
+        if (!directoryPresent()) return emptyList()
+        val entries = requireNotNull(directory.listFiles())
+        val failures = entries.filter { unhanded.matches(it.name) }.flatMap { file ->
+            checkpoint()
+            deleteUnhanded(listOf(file))
         }
+        if (failures.isNotEmpty()) return failures
+        entries.mapNotNull { obsoleteCandidate(it, installedCode) }.forEach { obsolete ->
+            checkpoint()
+            // Never pass a symbolic link or noncanonical/nonregular path to
+            // archiveIdentity or fileHash. Leave its name in protected capacity.
+            if (readableRegularChild(obsolete.file) && verifiedObsolete(obsolete)) {
+                checkpoint()
+                // A failed protected deletion remains conservatively counted.
+                deleteConfirmedObsolete(obsolete.file)
+            }
+        }
+        return emptyList()
+    }
 
     /** Refuse all paths except exact never-shared OTA stage names in this cache. */
     fun deleteUnhanded(files: List<File>): List<File> =
@@ -56,8 +108,9 @@ internal class OtaCacheOwnership(private val directory: File,
     fun deleteConfirmedObsolete(file: File): Boolean = safeDelete(file, protected)
 
     private fun safeDelete(file: File, pattern: Regex): Boolean = runCatching {
-        pattern.matches(file.name) && !Files.isSymbolicLink(file.toPath()) && file.canonicalFile.parentFile == directory.canonicalFile &&
-            file.canonicalFile.name == file.name &&
+        if (!pattern.matches(file.name) || file.absoluteFile.parentFile != directory.absoluteFile) return@runCatching false
+        if (!directoryPresent()) return@runCatching true
+        !Files.isSymbolicLink(file.toPath()) && directChild(file) &&
             (Files.notExists(file.toPath(), NOFOLLOW_LINKS) || (Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) && remove(file) && Files.notExists(file.toPath(), NOFOLLOW_LINKS)))
     }.getOrDefault(false)
 }
