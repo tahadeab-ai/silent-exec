@@ -349,6 +349,12 @@ fun ChatScreen(
     val shortScreen = LocalConfiguration.current.screenHeightDp in 1..400
     val compactAgentStart = agentDestination && shortScreen && !chatState.isStreaming && !agentState.isRunning
     val compactIme = shortScreen && imeVisible
+    // When a running Agent leaves a draft requiring explicit review in a
+    // short Chat window, the IME can leave only enough room for the review
+    // controls and input. Reclaim decorative vertical gutters and measure
+    // the input as a full target, rather than expanding its touch bounds
+    // over the review choices. Keep the warning and all controls intact.
+    val compactRunningReviewIme = compactIme && !agentDestination && agentState.isRunning && modeReview
     val scrollLatch = remember { SmartScrollLatch() }
     var autoScrollEngaged by remember { mutableStateOf(true) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
@@ -1228,7 +1234,9 @@ fun ChatScreen(
             )
         }
         if (modeReview) {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(
+                horizontal = 16.dp, vertical = if (compactRunningReviewIme) 0.dp else 2.dp
+            )) {
                 Text(
                     text = if (ar) "اختر وجهة المسودة قبل الإرسال. لم يتغير نصها."
                         else "Choose a destination for this draft before sending. Its text is unchanged.",
@@ -1258,7 +1266,8 @@ fun ChatScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = DesignTokens.SpacingSm, vertical = DesignTokens.SpacingXs)
+                .padding(horizontal = DesignTokens.SpacingSm,
+                    vertical = if (compactRunningReviewIme) 0.dp else DesignTokens.SpacingXs)
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -1266,11 +1275,15 @@ fun ChatScreen(
                 border = BorderStroke(DesignTokens.HairlineBorder, composerBorderColor),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(horizontal = DesignTokens.SpacingXs, vertical = 2.dp)) {
+                Column(modifier = Modifier.padding(
+                    horizontal = DesignTokens.SpacingXs,
+                    vertical = if (compactRunningReviewIme) 0.dp else 2.dp
+                )) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = DesignTokens.SpacingSm, vertical = DesignTokens.SpacingXs),
+                            .padding(horizontal = DesignTokens.SpacingSm,
+                                vertical = if (compactRunningReviewIme) 0.dp else DesignTokens.SpacingXs),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         BasicTextField(
@@ -1310,6 +1323,7 @@ fun ChatScreen(
                             },
                             modifier = Modifier
                                 .weight(1f)
+                                .then(if (compactRunningReviewIme) Modifier.heightIn(min = ChatActionSize) else Modifier)
                                 .onFocusChanged { composerFocused = it.isFocused }
                         )
                     }
