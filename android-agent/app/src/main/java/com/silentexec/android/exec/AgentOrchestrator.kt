@@ -748,6 +748,23 @@ class AgentOrchestrator(
             }))
             return
         }
+        // MainActivity is not the only caller. A protected persisted screen
+        // checkpoint must also fence a fresh direct core run before Started,
+        // observation, model inference or dispatch. The null-context test
+        // harness intentionally has no persistent Android slot.
+        if (context != null && TaskStateStore.strictGenericReviewRequired(context)) {
+            val knownReview = TaskStateStore.load(context)?.isStrictGenericReviewOnly() == true
+            onEvent(AgentTraceEvent.Failed(if (knownReview) {
+                if (settings.language == "en")
+                    "This saved screen task is review-only. Check the phone manually; it will not be replayed."
+                else "مهمة الشاشة المحفوظة للمراجعة فقط. تحقّق من الهاتف يدويًا؛ لن يُعاد تنفيذها."
+            } else {
+                if (settings.language == "en")
+                    "The saved checkpoint cannot be verified. Review recovery before starting a new task."
+                else "تعذّر التحقق من نقطة المهمة المحفوظة. راجع خيارات الاسترداد قبل بدء مهمة جديدة."
+            }))
+            return
+        }
         if (resumedCheckpoint?.isExplicitAppLaunchReviewOnly() == true ||
             cleanGoal == EXPLICIT_APP_LAUNCH_REVIEW_GOAL) {
             onEvent(AgentTraceEvent.Failed(if (settings.language == "en")
