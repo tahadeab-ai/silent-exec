@@ -1,0 +1,501 @@
+name: Android strict generic review-only actual UI
+on:
+  push:
+    branches:
+      - test/android-strict-generic-review-compat-20261228
+permissions:
+  contents: read
+concurrency:
+  group: android-strict-generic-review-only-${{ github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  review:
+    if: github.repository == 'tahadeab-ai/silent-exec'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source and two-path test-only delta
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = tahadeab-ai/silent-exec
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/test/android-strict-generic-review-compat-20261228
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = c833adb8c2ad753806d55a165210b16fed481ad4
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 0d7a1937741c803f63144f0fe14054ef394daf91
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD^ HEAD | sort)" = "$(printf '%s\n' '.github/workflows/android-strict-generic-review-only-actual.yml' 'android-agent/app/src/androidTest/java/com/silentexec/android/StrictGenericReviewOnlyActualFixtureTest.kt' | sort)"
+          test "$(git diff --diff-filter=A --name-only HEAD^ HEAD | wc -l)" -eq 2
+          git diff --exit-code HEAD^ HEAD -- android-agent/app/src/main android-agent/app/src/test android-agent/app/build.gradle.kts android-agent/gradle
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/StrictGenericReviewOnlyActualFixtureTest.kt)" = 56d9ba0fd174b00ed18c34d5d11bb36c8f4faf21
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/core/TaskStateStore.kt)" = 9ffd2de86f8d963a9ff90af8515186c918d39635
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt)" = f67a32cfb367a9b67ac2422feacc774bcc6a34c7
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt)" = e0c9d3324eb3e2962c067e016bf15669cdd0e336
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/AgentOrchestrator.kt)" = 68e666a132158967562f94ce83e1eff737e3c613
+          test "$(git rev-parse HEAD:android-agent/app/src/test/java/com/silentexec/android/core/StrictGenericReviewCheckpointTest.kt)" = 1ddb8b87a3d836c79e5f650375a932570e6c8c63
+          test "$(git rev-parse HEAD:android-agent/app/src/test/java/com/silentexec/android/ui/screens/StrictGenericRecoveryPresentationTest.kt)" = 1f0ac1142ad4e99e207b6bcc66fdbc2809f787f6
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/nlp/OnDeviceLlamaEngine.kt)" = eea9e7a9ed39418973582a0ef558d4b8228ef41a
+          test "$(git rev-parse HEAD:android-agent/app/src/main/AndroidManifest.xml)" = c23918038552d7be9b84f1e158e5f24c4ccd66f1
+          test "$(git rev-parse HEAD:android-agent/app/build.gradle.kts)" = e5763454e2a2d77d3f0a23823d164b24ad53a6c5
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt)" = 2867579bd920aba333fe01e370b352f8a43bcec7
+          echo 'STRICT_GENERIC_REVIEW_EXACT_SOURCE_OK c833adb8c2ad753806d55a165210b16fed481ad4'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          cache-read-only: true
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-35;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble isolated x86 debug APK and test APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon --no-build-cache 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          mapfile -t app_apks < <(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print)
+          test "${#app_apks[@]}" -eq 1
+          apk="${app_apks[0]}"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/silentexec-apk-files.txt"; then
+            echo 'Unexpected release ABI in isolated emulator fixture'
+            exit 1
+          fi
+          mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print)
+          test "${#test_apks[@]}" -eq 1
+          test_apk="${test_apks[0]}"
+          # Production's existing pinned ML Kit OCR assets are not user LLM/ASR
+          # models. The exact four TFLite paths and sizes were independently
+          # observed from the published v6.8.3 RC1 ZIP directory (no payload).
+          # Inspect directory metadata only; reject any other model-like assets.
+          python3 - "$apk" "$test_apk" <<'PY'
+          import re, sys, zipfile
+          prefix = "assets/mlkit-google-ocr-models/"
+          allowed = {
+              prefix+"gocr/gocr_models/line_recognition_legacy_mobile/tflite_langid.tflite": 315520,
+              prefix+"gocr/layout/line_clustering_custom_ops/model.tflite": 129612,
+              prefix+"gocr/layout/line_splitting_custom_ops/model.tflite": 114384,
+              prefix+"taser/detector/rpn_text_detector_mobile_space_to_depth_quantized_mbv2_v1.tflite": 340760,
+          }
+          model = re.compile(r"\.(gguf|safetensors|onnx|tflite|pte|litertlm|ncnn\.bin)$", re.I)
+          for index, path in enumerate(sys.argv[1:]):
+              seen, verified, rejected = set(), set(), []
+              with zipfile.ZipFile(path) as archive:
+                  for info in archive.infolist():
+                      name = info.filename
+                      if info.is_dir():
+                          continue
+                      if model.search(name):
+                          if name in seen or allowed.get(name) != info.file_size:
+                              rejected.append(name)
+                          else:
+                              verified.add(name)
+                      seen.add(name)
+              if rejected:
+                  print(f"UNEXPECTED_MODEL_METADATA apk_index={index} count={len(rejected)}")
+                  raise SystemExit(1)
+              if index == 0 and verified != set(allowed):
+                  raise SystemExit("Expected exact preexisting OCR resource set absent")
+              if index == 1 and verified:
+                  raise SystemExit("Test APK must contain zero model-like entries")
+              print(f"PINNED_OCR_DIRECTORY_METADATA_OK apk_index={index} entries={len(verified)} no_other_model_suffixes")
+          PY
+          # The test class must exist only in the isolated instrumentation APK.
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          analyzer="$sdk_root/cmdline-tools/latest/bin/apkanalyzer"
+          if [[ ! -x "$analyzer" ]]; then
+            analyzer="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/apkanalyzer' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$analyzer"
+          "$analyzer" manifest print "$apk" > "$RUNNER_TEMP/strict-review-app-manifest.xml"
+          "$analyzer" manifest print "$test_apk" > "$RUNNER_TEMP/strict-review-test-manifest.xml"
+          "$analyzer" dex packages --defined-only "$apk" > "$RUNNER_TEMP/strict-review-app-dex.txt"
+          "$analyzer" dex packages --defined-only "$test_apk" > "$RUNNER_TEMP/strict-review-test-dex.txt"
+          if grep -Fq 'StrictGenericReviewOnlyActualFixtureTest' "$RUNNER_TEMP/strict-review-app-dex.txt"; then
+            echo 'Unexpected strict review test class in app APK'
+            exit 1
+          fi
+          grep -Fq 'StrictGenericReviewOnlyActualFixtureTest' "$RUNNER_TEMP/strict-review-test-dex.txt"
+          python3 - "$RUNNER_TEMP/strict-review-app-manifest.xml" "$RUNNER_TEMP/strict-review-test-manifest.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          ns = "{http://schemas.android.com/apk/res/android}"
+          host = "com.silentexec.android.debug"
+          fixture = "com.silentexec.android.debug.test"
+          app, test = (ET.parse(path).getroot() for path in sys.argv[1:])
+          assert app.get("package") == host
+          assert test.get("package") == fixture
+          assert not any(node.get(ns+"targetPackage") == host for node in app.findall("instrumentation"))
+          assert len([node for node in test.findall("instrumentation")
+                      if node.get(ns+"targetPackage") == host]) == 1
+          print("STRICT_REVIEW_TEST_ONLY_MANIFEST_AND_DEX_OK")
+          PY
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+          echo 'STRICT_REVIEW_DEBUG_ASSEMBLY_OK'
+      - name: Verify actual strict review-only controls on fresh disposable offline cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          emulator_log="$RUNNER_TEMP/silentexec-emulator.log"
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data -camera-back none -camera-front none -gpu swiftshader -accel on > "$emulator_log" 2>&1 &
+          emulator_pid=$!
+          cleanup() {
+            status=$?
+            if [[ "${service_restore:-false}" == true ]]; then restore_service || true; fi
+            if (( status != 0 )); then
+              echo 'STRICT_REVIEW_RUNTIME_FAILED; see bounded fixture diagnostics above'
+            fi
+            kill "$emulator_pid" 2>/dev/null || true
+            return "$status"
+          }
+          trap cleanup EXIT
+          adb() {
+            if [[ "$1" == shell ]]; then
+              shift
+              "$adb_bin" -s emulator-5554 shell -n "$@"
+            else
+              "$adb_bin" -s emulator-5554 "$@"
+            fi
+          }
+          for attempt in $(seq 1 90); do
+            kill -0 "$emulator_pid" 2>/dev/null || { echo 'Emulator process exited before ADB connected'; exit 1; }
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null || true)" == device ]]; then break; fi
+            sleep 2
+          done
+          test "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null)" = device
+          echo 'Emulator connected to ADB; waiting for Android boot'
+          for attempt in $(seq 1 90); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == '1' ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          # Network state may be temporarily absent while Android services settle.
+          # Require successful disable commands plus three consecutive independent
+          # readbacks, never enabling a radio or accepting missing service output.
+          read_setting() {
+            timeout 8 "$adb_bin" -s emulator-5554 shell -n settings get "$1" "$2" |
+              tr -d '\r'
+          }
+          verify_offline_once() {
+            local expected_accessibility="${1:-none}"
+            local airplane wifi_setting wifi_status mobile default_state accessibility
+            local airplane_ok=false wifi_ok=false mobile_ok=false default_ok=false accessibility_ok=false
+            if airplane=$(read_setting global airplane_mode_on) && [[ "$airplane" == 1 ]]; then airplane_ok=true; fi
+            if wifi_setting=$(read_setting global wifi_on) && [[ "$wifi_setting" == 0 || "$wifi_setting" == 3 ]] &&
+               wifi_status=$(timeout 8 "$adb_bin" -s emulator-5554 shell -n cmd wifi status | tr -d '\r') &&
+               grep -Eixq 'Wi-?fi is disabled' <<< "$wifi_status"; then wifi_ok=true; fi
+            if mobile=$(read_setting global mobile_data) && [[ "$mobile" == 0 ]]; then mobile_ok=true; fi
+            if default_state=$(timeout 8 "$adb_bin" -s emulator-5554 shell -n dumpsys connectivity | tr -d '\r') &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$default_state" || true)" == 1 ]] &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$default_state" || true)" == 1 ]]; then default_ok=true; fi
+            if accessibility=$(read_setting secure enabled_accessibility_services); then
+              if [[ "$expected_accessibility" == none ]]; then
+                [[ "$accessibility" == null || -z "$accessibility" ]] && accessibility_ok=true
+              elif [[ "$accessibility" == "$expected_accessibility" ]]; then accessibility_ok=true; fi
+            fi
+            printf 'OFFLINE_READBACK airplane=%s wifi=%s mobile=%s default_none=%s expected_accessibility=%s\n' \
+              "$airplane_ok" "$wifi_ok" "$mobile_ok" "$default_ok" "$accessibility_ok"
+            [[ "$airplane_ok" == true && "$wifi_ok" == true && "$mobile_ok" == true &&
+               "$default_ok" == true && "$accessibility_ok" == true ]]
+          }
+          disable_radios_once() {
+            # Only disabling operations on this disposable emulator.
+            timeout 8 "$adb_bin" -s emulator-5554 shell -n cmd connectivity airplane-mode enable >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell -n cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell -n settings put global mobile_data 0 >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell -n svc data disable >/dev/null 2>&1
+          }
+          establish_offline() {
+            local consecutive=0 attempt reassert=true
+            # Android's boot/unlock and radio transitions may briefly undo an
+            # earlier disable. Reassert within the same bounded stabilization
+            # window after any failed reading. Do not disturb successful samples.
+            for attempt in $(seq 1 18); do
+              if [[ "$reassert" == true ]]; then
+                if disable_radios_once; then
+                  echo "OFFLINE_DISABLE_OK attempt=$attempt"
+                  reassert=false
+                  sleep 3
+                else
+                  echo "OFFLINE_DISABLE_WAIT attempt=$attempt"
+                  consecutive=0
+                  sleep 3
+                  continue
+                fi
+              fi
+              if verify_offline_once; then
+                consecutive=$((consecutive+1))
+                echo "OFFLINE_STABLE_SAMPLE consecutive=$consecutive attempt=$attempt"
+              else
+                consecutive=0
+                reassert=true
+                echo "OFFLINE_REASSERT_NEEDED attempt=$attempt"
+              fi
+              if (( consecutive >= 3 )); then echo 'OFFLINE_VERIFIED consecutive=3'; return 0; fi
+              sleep 2
+            done
+            echo 'OFFLINE_UNVERIFIED'; return 1
+          }
+          # Display size/density and unlock may cause Android services to settle.
+          # No app has been installed, so establish verified offline state only
+          # after those setup operations, not during the boot transition.
+          adb shell wm size 480x800
+          adb shell wm density 160
+          adb shell input keyevent 82
+          echo 'OFFLINE_PROOF_BEGIN post-unlock-before-install'
+          establish_offline
+          adb install --no-streaming "$SMOKE_APK"
+          adb install --no-streaming "$SMOKE_TEST_APK"
+          echo 'OFFLINE_PROOF_BEGIN post-install'
+          establish_offline
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '35'
+          adb shell getprop ro.product.cpu.abi | tr -d '\r' | grep -Fx 'x86_64'
+          instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
+          adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
+          target_pkg=com.silentexec.android.debug
+          fixture_pkg=com.silentexec.android.debug.test
+          adb shell settings put system font_scale 1.0
+          failures=0
+          service_restore=false
+          restore_service() {
+            if [[ "$old_services" == null ]]; then
+              adb shell settings delete secure enabled_accessibility_services >/dev/null
+            else
+              adb shell "settings put secure enabled_accessibility_services ''" >/dev/null
+            fi
+            if [[ "$old_enabled" == null ]]; then
+              adb shell settings delete secure accessibility_enabled >/dev/null
+            else
+              adb shell settings put secure accessibility_enabled 0 >/dev/null
+            fi
+            test "$(read_setting secure enabled_accessibility_services)" = "$old_services" || return 1
+            test "$(read_setting secure accessibility_enabled)" = "$old_enabled" || return 1
+            service_restore=false
+          }
+          verify_clean_home() {
+            local attempt activities resumed windows full displays focus current_focus
+            local window_windows_focus_count=0 window_full_focus_count=0 window_displays_focus_count=0
+            local normal_home=false focus_home=false focus_unique=false fixture_top=false error_dialog=false
+            local primary_only=false expected_launcher launcher_regex windows_focus full_focus
+            # Android 15 WMS dumps current focus in DisplayContent, not necessarily
+            # in the windows-only command. Require the single primary display and
+            # current focus in its live display dump. Other dumps may omit focus
+            # but may not supply contradictory or ambiguous evidence.
+            for attempt in $(seq 1 8); do
+              activities=$(timeout 8 "$adb_bin" -s emulator-5554 shell -n dumpsys activity activities | tr -d '\r') || return 1
+              resumed=$(grep -E 'topResumedActivity|mResumedActivity' <<< "$activities" || true)
+              windows=$(timeout 8 "$adb_bin" -s emulator-5554 shell -n dumpsys window windows | tr -d '\r') || return 1
+              full=$(timeout 8 "$adb_bin" -s emulator-5554 shell -n dumpsys window | tr -d '\r') || return 1
+              displays=$(timeout 8 "$adb_bin" -s emulator-5554 shell -n dumpsys window displays | tr -d '\r') || return 1
+              focus=$(grep -E 'mCurrentFocus|mFocusedApp' <<< "$windows"$'\n'"$full"$'\n'"$displays" || true)
+              current_focus=$(grep -E '^[[:space:]]*mCurrentFocus=' <<< "$displays" || true)
+              windows_focus=$(grep -E '^[[:space:]]*mCurrentFocus=' <<< "$windows" || true)
+              full_focus=$(grep -E '^[[:space:]]*mCurrentFocus=' <<< "$full" || true)
+              window_windows_focus_count=$(grep -Ec '^[[:space:]]*mCurrentFocus=' <<< "$windows" || true)
+              window_full_focus_count=$(grep -Ec '^[[:space:]]*mCurrentFocus=' <<< "$full" || true)
+              window_displays_focus_count=$(grep -Ec '^[[:space:]]*mCurrentFocus=' <<< "$displays" || true)
+              normal_home=false; focus_home=false; focus_unique=false; fixture_top=false; error_dialog=false; primary_only=false
+              expected_launcher=''
+              if [[ "$resumed" == *'com.google.android.apps.nexuslauncher/'* &&
+                    "$resumed" != *'com.android.launcher3/'* ]]; then
+                expected_launcher='com.google.android.apps.nexuslauncher'
+              elif [[ "$resumed" == *'com.android.launcher3/'* &&
+                      "$resumed" != *'com.google.android.apps.nexuslauncher/'* ]]; then
+                expected_launcher='com.android.launcher3'
+              fi
+              if [[ -n "$expected_launcher" ]]; then normal_home=true; fi
+              if [[ "$(grep -Ec '^[[:space:]]*Display: mDisplayId=' <<< "$displays" || true)" == 1 &&
+                    "$(grep -Ec '^[[:space:]]*Display: mDisplayId=0([[:space:]]|$)' <<< "$displays" || true)" == 1 ]]; then primary_only=true; fi
+              if [[ "$primary_only" == true && "$window_displays_focus_count" == 1 &&
+                    "$window_full_focus_count" -le 1 && "$window_windows_focus_count" -le 1 ]]; then focus_unique=true; fi
+              # mFocusedApp or top-resumed alone is insufficient. Match the
+              # actual WindowState component, never an arbitrary title substring.
+              if [[ "$focus_unique" == true && -n "$expected_launcher" ]]; then
+                if [[ "$expected_launcher" == com.google.android.apps.nexuslauncher ]]; then
+                  launcher_regex='com\.google\.android\.apps\.nexuslauncher'
+                else
+                  launcher_regex='com\.android\.launcher3'
+                fi
+                launcher_regex="^[[:space:]]*mCurrentFocus=Window\\{[[:xdigit:]]+ u[0-9]+ $launcher_regex/[[:alnum:]_.$]+\\}[[:space:]]*$"
+                if [[ "$current_focus" =~ $launcher_regex &&
+                      ( "$window_windows_focus_count" == 0 || "$windows_focus" =~ $launcher_regex ) &&
+                      ( "$window_full_focus_count" == 0 || "$full_focus" =~ $launcher_regex ) ]]; then focus_home=true; fi
+              fi
+              if [[ "$resumed" == *"$target_pkg/"* || "$resumed" == *"$fixture_pkg/"* ]]; then fixture_top=true; fi
+              if [[ "$focus" == *'Application Not Responding:'* || "$focus" == *'Application Error:'* ]]; then error_dialog=true; fi
+              if [[ "$normal_home" == true && "$focus_home" == true && "$focus_unique" == true &&
+                    "$fixture_top" == false && "$error_dialog" == false ]]; then
+                echo "CLEAN_HOME_VERIFIED owner_fixture_inactive actual_launcher_focus no_error_dialog window_windows_focus_count=$window_windows_focus_count window_full_focus_count=$window_full_focus_count window_displays_focus_count=$window_displays_focus_count"
+                return 0
+              fi
+              sleep 1
+            done
+            echo "CLEAN_HOME_UNVERIFIED normal_home=$normal_home focus_home=$focus_home focus_unique=$focus_unique fixture_top=$fixture_top error_dialog=$error_dialog primary_only=$primary_only window_windows_focus_count=$window_windows_focus_count window_full_focus_count=$window_full_focus_count window_displays_focus_count=$window_displays_focus_count"
+            return 1
+          }
+          clean_case() {
+            # The previous case's outcome is never carried into the next.
+            # Stop immediately if cleanup, isolation or service restoration fails.
+            adb shell am force-stop "$fixture_pkg"
+            adb shell am force-stop "$target_pkg"
+            adb shell pm clear "$target_pkg" | tr -d '\r' | grep -Fx Success
+            adb shell pm clear "$fixture_pkg" | tr -d '\r' | grep -Fx Success
+            establish_offline
+            verify_clean_home
+            old_services=$(read_setting secure enabled_accessibility_services)
+            old_enabled=$(read_setting secure accessibility_enabled)
+            [[ "$old_services" == null || -z "$old_services" ]]
+            [[ "$old_enabled" == null || "$old_enabled" == 0 ]]
+            service_restore=true
+            verify_offline_once
+            test "$(read_setting secure enabled_accessibility_services)" = "$old_services"
+            test "$(read_setting secure accessibility_enabled)" = "$old_enabled"
+          }
+          verify_report() {
+            local report="$1" class="$2" method="$3" result="$4"
+            test "$result" = 0 || return 1
+            test "$(grep -Fxc 'OK (1 test)' "$report")" = 1 || return 1
+            test "$(grep -Fxc 'INSTRUMENTATION_CODE: -1' "$report")" = 1 || return 1
+            test "$(grep -Fxc "INSTRUMENTATION_STATUS: class=$class" "$report")" = 2 || return 1
+            test "$(grep -Fxc "INSTRUMENTATION_STATUS: test=$method" "$report")" = 2 || return 1
+            test "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 1' "$report")" = 1 || return 1
+            test "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 0' "$report")" = 1 || return 1
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:|INSTRUMENTATION_STATUS_CODE: -[1-9]|No tests found|OK \(0 tests\)' "$report"; then
+              return 1
+            fi
+          }
+          verify_markers() {
+            python3 - "$1" <<'PY'
+          import pathlib, sys
+          prefix="INSTRUMENTATION_STATUS: strict_generic_review_fixture="
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines()
+          markers=[line[len(prefix):] for line in lines if line.startswith(prefix)]
+          expected=[
+              "actual_direct_core_guard_no_work",
+              "actual_strict_review_only_no_resume_no_sentinel",
+              "actual_strict_fresh_send_guard_notice_draft_retained",
+              "actual_stale_dismiss_preserves_newer_exact_marker",
+              "actual_new_chat_preserves_review_marker_and_draft",
+              "actual_exact_dismiss_clears_marker_preserves_new_chat_no_model",
+              "actual_ordinary_reserved_goal_dismiss_only_core_denied_fresh_ui"
+          ]
+          assert markers == expected, "Missing, repeated or out-of-order strict review acceptance markers"
+          PY
+          }
+          run_case() {
+            local kind="$1" language="$2" duration="$3" class="$4" method="$5"
+            shift 5
+            local proof_root report result=0
+            proof_root="$(mktemp -d "$RUNNER_TEMP/strict-review-$language.XXXXXXXX")"
+            report="$proof_root/report.txt"
+            test ! -e "$report"
+            local outer_services outer_enabled
+            clean_case
+            if [[ "$old_services" == null ]]; then outer_services=absent
+            elif [[ -z "$old_services" ]]; then outer_services=blank
+            else return 1; fi
+            if [[ "$old_enabled" == null ]]; then outer_enabled=absent
+            elif [[ "$old_enabled" == 0 ]]; then outer_enabled=disabled
+            else return 1; fi
+            # Exact independently verified shell values, not claims from the test.
+            test "$(read_setting secure enabled_accessibility_services)" = "$old_services"
+            test "$(read_setting secure accessibility_enabled)" = "$old_enabled"
+            echo "ACTUAL_CASE_BEGIN kind=$kind language=$language"
+            timeout "$duration" "$adb_bin" -s emulator-5554 shell -n am instrument -w -r -e class "$class#$method" \
+              -e outerConfiguredServices "$outer_services" -e outerAccessibilityEnabled "$outer_enabled" \
+              "$@" "$instrumentation" | tr -d '\r' | tee "$report" || result=$?
+            # Restore exact settings and independently re-establish isolation
+            # even after a failed fixture. Never hide an isolation failure.
+            restore_service
+            establish_offline
+            echo 'DISPOSABLE_FIXTURE_SERVICE_RESTORED_OFFLINE'
+            if verify_report "$report" "$class" "$method" "$result" && verify_markers "$report"; then
+              echo "ACTUAL_CASE_OK kind=$kind language=$language"
+            else
+              failures=$((failures+1))
+              echo "ACTUAL_CASE_FAILED kind=$kind language=$language"
+            fi
+          }
+          # Build once, then independently clear both fixture packages and
+          # verify offline, clean launcher and service state for each language.
+          class=com.silentexec.android.StrictGenericReviewOnlyActualFixtureTest
+          method=actualStrictReviewBlocksFreshSendAndDismissesExactMarkerOnly
+          for language in en ar; do
+            run_case strict "$language" 220 "$class" "$method" \
+              -e strictGenericReviewFixture true -e fixtureLanguage "$language"
+          done
+          echo "ACTUAL_CASE_AGGREGATE_FAILURES=$failures"
+          test "$failures" = 0
+          echo 'STRICT_GENERIC_REVIEW_ONLY_COMPAT_ACTUAL_OK en_ar no_model_no_action'
