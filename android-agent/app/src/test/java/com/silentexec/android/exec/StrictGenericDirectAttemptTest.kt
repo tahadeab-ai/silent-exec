@@ -509,4 +509,67 @@ class StrictGenericDirectAttemptTest {
         stopped = false
         assertFalse(current()) // once observed, revocation cannot be restored
     }
+    @Test fun prepareOnlyDenialProofIsSingleUseAndOldTicketCannotClaim() {
+        val ticket = clickTicket()
+        val driver = Driver(ticket).apply { prepareAvailable = false }
+        val runner = StrictGenericDirectAttempt(ticket, driver, allowPrepareNoReceipt = true)
+        var fences = 0
+        val result = runner.run(cancelled = { false }, fence = AdmissionFence { fences++; error("No fence") })
+        assertSame(Result.NoDispatch, result)
+        assertEquals(0, fences)
+        assertEquals(0, driver.clicks)
+        assertNull(gate.claim(ticket, ready(), serviceConnected = true, policyAndApprovalCurrent = true,
+            checkpointCurrent = true, cancelled = false))
+        assertTrue(runner.consumePrepareNoReceipt(driver, result))
+        assertFalse(runner.consumePrepareNoReceipt(driver, result))
+        assertSame(Result.AlreadyInvoked, runner.run(cancelled = { false }, fence = normalFence))
+
+        val wrongTicket = clickTicket()
+        val exactDriver = Driver(wrongTicket).apply { prepareAvailable = false }
+        val wrongRunner = StrictGenericDirectAttempt(wrongTicket, exactDriver, allowPrepareNoReceipt = true)
+        val denied = wrongRunner.run(cancelled = { false }, fence = normalFence)
+        assertFalse(wrongRunner.consumePrepareNoReceipt(Driver(wrongTicket), denied))
+        assertFalse(wrongRunner.consumePrepareNoReceipt(exactDriver, denied))
+
+        val stoppedTicket = clickTicket()
+        val stoppedDriver = Driver(stoppedTicket)
+        val stoppedRunner = StrictGenericDirectAttempt(stoppedTicket, stoppedDriver, allowPrepareNoReceipt = true)
+        val stopped = stoppedRunner.run(cancelled = { true }, fence = normalFence)
+        assertFalse(stoppedRunner.consumePrepareNoReceipt(stoppedDriver, stopped))
+
+        val fencedTicket = clickTicket()
+        val fencedDriver = Driver(fencedTicket)
+        val fencedRunner = StrictGenericDirectAttempt(fencedTicket, fencedDriver, allowPrepareNoReceipt = true)
+        val fenced = fencedRunner.run(cancelled = { false }, fence = AdmissionFence { null })
+        assertSame(Result.NoDispatch, fenced)
+        assertFalse(fencedRunner.consumePrepareNoReceipt(fencedDriver, fenced))
+        assertEquals(0, fencedDriver.clicks)
+
+        val used = clickTicket()
+        val prior = checkNotNull(gate.claim(used, ready(), serviceConnected = true,
+            policyAndApprovalCurrent = true, checkpointCurrent = true, cancelled = false))
+        assertTrue(used.ownsReceipt(prior))
+        val usedDriver = Driver(used).apply { prepareAvailable = false }
+        val usedRunner = StrictGenericDirectAttempt(used, usedDriver, allowPrepareNoReceipt = true)
+        val usedResult = usedRunner.run(cancelled = { false }, fence = normalFence)
+        assertSame(Result.NoDispatch, usedResult)
+        assertFalse(usedRunner.consumePrepareNoReceipt(usedDriver, usedResult))
+
+        val ordinary = clickTicket()
+        val ordinaryDriver = Driver(ordinary).apply { prepareAvailable = false }
+        val ordinaryRunner = StrictGenericDirectAttempt(ordinary, ordinaryDriver)
+        val ordinaryResult = ordinaryRunner.run(cancelled = { false }, fence = normalFence)
+        assertSame(Result.NoDispatch, ordinaryResult)
+        assertFalse(ordinaryRunner.consumePrepareNoReceipt(ordinaryDriver, ordinaryResult))
+        assertNull(gate.claim(ordinary, ready(), serviceConnected = true, policyAndApprovalCurrent = true,
+            checkpointCurrent = true, cancelled = false))
+
+        val type = typeTicket()
+        val typeDriver = Driver(type).apply { prepareAvailable = false }
+        val typeRunner = StrictGenericDirectAttempt(type, typeDriver, allowPrepareNoReceipt = true)
+        val typeResult = typeRunner.run(exactPayload = "fixture", cancelled = { false }, fence = normalFence)
+        assertSame(Result.NoDispatch, typeResult)
+        assertFalse(typeRunner.consumePrepareNoReceipt(typeDriver, typeResult))
+    }
+
 }

@@ -609,4 +609,84 @@ class StrictGenericPlanningCollectorTest {
         assertEquals(null, actual); assertEquals(2, samples); assertEquals(1, denials); assertEquals(2, gates)
     }
 
+    @Test fun clickReplanRequiresActualGeometryOnlyAndExactOldOwnerAndOfferedSource() {
+        val search = Node(label = "Search", clickable = true)
+        val hidden = Node(header = StrictGenericNodeHeader("fixture.external", 7, false, true, false))
+        val root = Node(children = mutableListOf(search, hidden))
+        fun sample() = StrictGenericPlanningCollector.collectDetailed(root, active, Source(active),
+            viewportHeight = 800, time = StrictGenericObservationBudget(nowNanos = { 0L }),
+            qualifyGeometryRetry = true) as StrictGenericDetailedResult.Ready<Node>
+        val initial = sample()
+        val source = initial.preDedupBindings.single { it.rawSnapshot.text == "Search" }.sourceId
+        val id = initial.offeredSourceIds.entries.single { it.value == source }.key
+        fun newTicket() = checkNotNull(StrictGenericActionGate.bind(StrictGenericPlanningResult.Ready(initial.planningWindow),
+            com.silentexec.android.nlp.CompactAgentTargetAdmission(initial.offeredSourceIds.keys, setOf(id), emptySet()),
+            StrictGenericActionGate.Request(StrictGenericActionGate.Kind.CLICK, StrictGenericActionGate.Target.Id(id))))
+        fun newSession() = StrictGenericClickReplan(initial, checkNotNull(initial.geometryWitness), source,
+            StrictGenericObservationBudget(nowNanos = { 0L }))
+        val owner = Any()
+        search.yOffset += 48
+        val fresh = sample()
+        assertTrue(initial.planningWindow != fresh.planningWindow)
+        val session = newSession()
+        val ticket = newTicket()
+        assertEquals(StrictGenericClickReplan.Qualification.QUALIFIED, session.propose(owner, ticket, fresh, session.budget))
+        val candidate = checkNotNull(session.take(owner, ticket, true))
+        assertEquals(source, candidate.sourceId)
+        assertEquals(fresh.planningWindow, candidate.frame.planningWindow)
+        assertEquals(null, candidate.frame.geometryWitness)
+        assertEquals(null, session.take(owner, ticket, true))
+        assertEquals(StrictGenericClickReplan.Qualification.ALREADY_USED, session.propose(owner, ticket, fresh, session.budget))
+        for (failure in 0..2) {
+            val denied = newSession()
+            val old = newTicket()
+            assertEquals(StrictGenericClickReplan.Qualification.QUALIFIED, denied.propose(owner, old, fresh, denied.budget))
+            assertEquals(null, denied.take(if (failure == 0) Any() else owner,
+                if (failure == 1) newTicket() else old, failure != 2))
+            assertEquals(null, denied.take(owner, old, true))
+        }
+        val noWitness = newSession()
+        val stripped = StrictGenericDetailedResult.Ready(fresh.planningWindow, fresh.preDedupBindings,
+            fresh.offeredSourceIds, fresh.visibleRecognitionInventory)
+        assertEquals(StrictGenericClickReplan.Qualification.NO_WITNESS,
+            noWitness.propose(owner, newTicket(), stripped, noWitness.budget))
+        val missingSource = newSession()
+        val missing = StrictGenericDetailedResult.Ready(fresh.planningWindow, fresh.preDedupBindings,
+            fresh.offeredSourceIds.filterValues { it != source }, fresh.visibleRecognitionInventory, fresh.geometryWitness)
+        assertEquals(StrictGenericClickReplan.Qualification.SOURCE_DENIED,
+            missingSource.propose(owner, newTicket(), missing, missingSource.budget))
+
+        search.label = "Other"
+        val differentText = newSession()
+        assertEquals(StrictGenericClickReplan.Qualification.NON_GEOMETRY_CHANGED,
+            differentText.propose(owner, newTicket(), sample(), differentText.budget))
+        search.label = "Search"
+        root.children[1] = Node(header = hidden.header)
+        val replacedInvisible = newSession()
+        assertEquals(StrictGenericClickReplan.Qualification.NON_GEOMETRY_CHANGED,
+            replacedInvisible.propose(owner, newTicket(), sample(), replacedInvisible.budget))
+    }
+
+    @Test fun restrictedPreclaimBudgetKeepsOriginalDeadlineAndBothChecks() {
+        var now = 0L
+        var owner = true
+        var driver = true
+        val shared = StrictGenericObservationBudget(nowNanos = { now }, externalCheck = { check(owner) })
+        now = 2_000_000_000L
+        val first = shared.restrictedBy { check(driver) }
+        first.check()
+        now = 2_499_999_999L
+        val second = shared.restrictedBy { check(driver) }
+        second.check()
+        driver = false
+        assertTrue(runCatching { second.check() }.isFailure)
+        driver = true
+        owner = false
+        assertTrue(runCatching { second.check() }.isFailure)
+        owner = true
+        now = 2_500_000_000L
+        assertTrue(runCatching { first.check() }.isFailure)
+        assertTrue(runCatching { second.check() }.isFailure)
+    }
+
 }

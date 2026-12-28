@@ -42,6 +42,9 @@ internal enum class StrictGenericDirectDiagnostic {
     PREPARE_BUDGET_EXCEEDED,
     PREPARE_EXCEPTION,
     PREPARE_READY,
+    PREPARE_REPLAN_QUALIFIED, PREPARE_REPLAN_ALREADY_USED, PREPARE_REPLAN_IDENTITY_CHANGED,
+    PREPARE_REPLAN_NO_WITNESS, PREPARE_REPLAN_NON_GEOMETRY_CHANGED,
+    PREPARE_REPLAN_NOT_CHANGED, PREPARE_REPLAN_SOURCE_DENIED,
     PREPARE_STAGE_NONE,
     PREPARE_READ_WINDOW_UNAVAILABLE,
     PREPARE_READ_TREE_INCOMPLETE,
@@ -98,7 +101,9 @@ internal class StrictGenericAndroidDirectDriver private constructor(
     private val goal: String,
     private val searchEntryMarker: StrictGenericSearchEntryMarker?,
     private val searchContinuation: ActualVerifiedSearchInput? = null,
-    private val diagnosticObserver: ((StrictGenericDirectDiagnostic) -> Unit)? = null
+    private val diagnosticObserver: ((StrictGenericDirectDiagnostic) -> Unit)? = null,
+    private val clickReplan: StrictGenericClickReplan<AccessibilityNodeInfo>? = null,
+    private val allowReplan: Boolean = false
 ) : StrictGenericDirectAttempt.Driver<StrictGenericAndroidDirectDriver.Binding> {
 
     /** Ephemeral per-attempt local state; never exported to model or diagnostics. */
@@ -164,8 +169,12 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             initial: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
             goal: String = "",
             searchEntryMarker: StrictGenericSearchEntryMarker? = null,
-            diagnosticObserver: ((StrictGenericDirectDiagnostic) -> Unit)? = null
+            diagnosticObserver: ((StrictGenericDirectDiagnostic) -> Unit)? = null,
+            clickReplan: StrictGenericClickReplan<AccessibilityNodeInfo>? = null,
+            allowReplan: Boolean = false
         ): StrictGenericAndroidDirectDriver? {
+            if ((allowReplan && clickReplan == null) ||
+                (clickReplan != null && (ticket.kind != Kind.CLICK || searchEntryMarker == null))) return null
             if (SilentExecAccessibilityService.get() !== service ||
                 ticket.kind !in setOf(Kind.CLICK, Kind.TYPE)) return null
             val selected = selectExact(initial, ticket) ?: return null
@@ -174,7 +183,7 @@ internal class StrictGenericAndroidDirectDriver private constructor(
                 if (ticket.expectedClickMarker != null) return null
             } else if (!searchEntryMarker.matchesTicket(ticket) || !searchEntryMarker.matchesBefore(initial)) return null
             return StrictGenericAndroidDirectDriver(service, ticket, selected, goal, searchEntryMarker,
-                diagnosticObserver = diagnosticObserver)
+                diagnosticObserver = diagnosticObserver, clickReplan = clickReplan, allowReplan = allowReplan)
         }
 
         /**
@@ -271,6 +280,14 @@ internal class StrictGenericAndroidDirectDriver private constructor(
     private fun currentService() = SilentExecAccessibilityService.get() === service &&
         (searchContinuation?.isCurrent() != false)
 
+    /** One-shot, exact driver/runner handoff after prepare returned null before the fence. */
+    fun takeClickReplan(attempt: StrictGenericDirectAttempt<Binding>, result: StrictGenericDirectAttempt.Result):
+        StrictGenericClickReplan.Candidate<AccessibilityNodeInfo>? {
+        if (!allowReplan) return null
+        val session = clickReplan ?: return null
+        return session.take(this, expectedTicket, attempt.consumePrepareNoReceipt(this, result))
+    }
+
     private fun diagnostic(stage: StrictGenericDirectDiagnostic) =
         emitStrictGenericDirectDiagnostic(diagnosticObserver, stage)
 
@@ -290,12 +307,18 @@ internal class StrictGenericAndroidDirectDriver private constructor(
         if (ticket !== expectedTicket) return denied(StrictGenericDirectDiagnostic.PREPARE_TICKET_DENIED)
         if (cancelled()) return denied(StrictGenericDirectDiagnostic.PREPARE_CANCELLED)
         if (!currentService()) return denied(StrictGenericDirectDiagnostic.PREPARE_SERVICE_LOST)
-        val time = StrictGenericObservationBudget(externalCheck = {
-            check(!cancelled() && currentService())
-        })
+        val activeCheck = { check(!cancelled() && currentService()) }
+        val time = clickReplan?.budget?.restrictedBy(activeCheck)
+            ?: StrictGenericObservationBudget(externalCheck = activeCheck)
         return try {
-            val observed = service.observeStrictGenericDetailed(goal, time)
-            val detailed = observed as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: run {
+            // Both local Search CLICK prepares read only the exact intended
+            // window under one deadline. Only the first may propose a replan;
+            // both strip the opt-in witness before producing a raw binding.
+            val replan = clickReplan?.takeIf { allowReplan }
+            val observed = if (clickReplan != null)
+                service.observeStrictGenericDetailedForIdentity(clickReplan.expected, goal, time)
+            else service.observeStrictGenericDetailed(goal, time)
+            val fresh = observed as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: run {
                 val unavailable = if (diagnosticObserver != null)
                     (observed as? StrictGenericDetailedResult.Unavailable)?.result else null
                 if (unavailable != null) {
@@ -327,6 +350,26 @@ internal class StrictGenericAndroidDirectDriver private constructor(
                 }
                 return null
             }
+            if (replan != null && fresh.planningWindow != ticket.planned) {
+                // Never prepare this old ticket using a different frame. At
+                // most expose read-only proof for the enclosing mission to
+                // create a wholly fresh ticket AFTER NoDispatch.
+                val qualification = replan.propose(this, ticket, fresh, time)
+                diagnostic(when (qualification) {
+                    StrictGenericClickReplan.Qualification.QUALIFIED -> StrictGenericDirectDiagnostic.PREPARE_REPLAN_QUALIFIED
+                    StrictGenericClickReplan.Qualification.ALREADY_USED -> StrictGenericDirectDiagnostic.PREPARE_REPLAN_ALREADY_USED
+                    StrictGenericClickReplan.Qualification.IDENTITY_CHANGED -> StrictGenericDirectDiagnostic.PREPARE_REPLAN_IDENTITY_CHANGED
+                    StrictGenericClickReplan.Qualification.NO_WITNESS -> StrictGenericDirectDiagnostic.PREPARE_REPLAN_NO_WITNESS
+                    StrictGenericClickReplan.Qualification.NON_GEOMETRY_CHANGED -> StrictGenericDirectDiagnostic.PREPARE_REPLAN_NON_GEOMETRY_CHANGED
+                    StrictGenericClickReplan.Qualification.NOT_CHANGED -> StrictGenericDirectDiagnostic.PREPARE_REPLAN_NOT_CHANGED
+                    StrictGenericClickReplan.Qualification.SOURCE_DENIED -> StrictGenericDirectDiagnostic.PREPARE_REPLAN_SOURCE_DENIED
+                })
+                return denied(StrictGenericDirectDiagnostic.PREPARE_PLANNED_WINDOW_CHANGED)
+            }
+            // Do not retain the extra witness in a prepared raw node binding.
+            val detailed = if (fresh.geometryWitness == null) fresh else StrictGenericDetailedResult.Ready(
+                fresh.planningWindow, fresh.preDedupBindings, fresh.offeredSourceIds,
+                fresh.visibleRecognitionInventory)
             val selected = selectExact(detailed, ticket) ?: return denied(
                 if (diagnosticObserver != null && detailed.planningWindow != ticket.planned) StrictGenericDirectDiagnostic.PREPARE_PLANNED_WINDOW_CHANGED
                 else StrictGenericDirectDiagnostic.PREPARE_SELECTION_DENIED)

@@ -82,6 +82,11 @@ internal object StrictGenericActionGate {
 
         internal fun ownsReceipt(value: AttemptReceipt): Boolean = receipt.get() === value
 
+        /** Atomically consume a still-fresh ticket without ever issuing a receipt. */
+        internal fun consumeUnclaimedForPrepareDenial(): Boolean =
+            factorySeal === StrictGenericActionGate.ticketSeal && claimUsed.compareAndSet(false, true)
+
+
         internal fun takeClaim(
             freshStrict: StrictGenericPlanningResult.Ready?,
             exactPayload: String?,

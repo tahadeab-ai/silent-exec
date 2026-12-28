@@ -132,6 +132,13 @@ internal class StrictGenericObservationBudget(
         checkOwnDeadline()
     }
 
+    /** Enforce an additional caller fence without resetting the original deadline. */
+    internal fun restrictedBy(check: () -> Unit): StrictGenericObservationBudget =
+        StrictGenericObservationBudget(nowNanos, startedNanos) {
+            externalCheck?.invoke()
+            check()
+        }
+
     fun <T> call(read: () -> T): T {
         check()
         val value = try {
@@ -147,20 +154,41 @@ internal class StrictGenericObservationBudget(
 
 /**
  * Bounded transient exact normalized frame witness. Only a complete lexical-
- * safe opt-in frame can create one. Never expose or retain the witness after
- * the shared observation helper returns. Android node equality is the same
+ * safe opt-in frame can create one. Ordinary callers never retain the witness
+ * after the shared helper returns. The local Search preclaim holder may retain
+ * only the final stable witness until one bounded geometry replan or discard.
+ * Android node equality is the same
  * source/window identity check used by strict reproof; indistinguishable
  * platform source replacements remain an Android limitation.
  */
 internal class StrictGenericGeometryWitness(
     private val identity: StrictGenericWindowIdentity,
-    members: List<Member>
+    members: List<Member>,
+    bounds: List<Bounds?>
 ) {
+    data class Bounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+        override fun toString(): String = "GeometryBounds(redacted)"
+    }
     data class Member(val sourceId: Int, val parentId: Int, val childIndex: Int, val childCount: Int,
                       val header: StrictGenericNodeHeader, val normalized: UiNodeSnapshot?, val handle: Any) {
         override fun toString(): String = "GeometryMember(redacted)"
     }
     private val members = Collections.unmodifiableList(ArrayList(members))
+    private val bounds = Collections.unmodifiableList(ArrayList(bounds))
+    init { require(this.members.size == this.bounds.size) }
+
+    /** Stronger cross-frame classification: actual bounds, and ONLY bounds, changed. */
+    internal fun differsOnlyInBounds(other: StrictGenericGeometryWitness, time: StrictGenericObservationBudget): Boolean {
+        if (!matches(other, time)) return false
+        var changed = false
+        for (index in bounds.indices) {
+            time.check()
+            if (bounds[index] != other.bounds[index]) changed = true
+        }
+        time.check()
+        return changed
+    }
+
     fun matches(other: StrictGenericGeometryWitness, time: StrictGenericObservationBudget): Boolean {
         time.check()
         if (identity != other.identity || members.size != other.members.size) return false
@@ -194,7 +222,10 @@ internal object StrictGenericGeometryRetry {
         retryCurrent: () -> Boolean,
         onSample: (StrictGenericPlanningResult.Unavailable) -> Unit = {},
         onContinuityDenied: () -> Unit = {},
-        pause: (Long) -> Unit = { Thread.sleep(it) }
+        pause: (Long) -> Unit = { Thread.sleep(it) },
+        // Search mission only: capture the final stable witness into its private preclaim holder.
+        // Ordinary callers receive no witness; no callback on unavailable or foreign frames.
+        onFinalReadyWitness: ((StrictGenericGeometryWitness) -> Unit)? = null
     ): StrictGenericDetailedResult<N>? {
         return try {
             var baseline: StrictGenericGeometryWitness? = null
@@ -216,8 +247,13 @@ internal object StrictGenericGeometryRetry {
                         }
                         if (!time.call(retryCurrent)) return null
                     }
-                    // Strip all extra transient witness data before returning.
+                    // Strip all extra transient witness data from the returned frame.
                     time.check()
+                    if (onFinalReadyWitness != null) {
+                        val proved = ready.geometryWitness ?: return null
+                        onFinalReadyWitness(proved)
+                        time.check()
+                    }
                     return StrictGenericDetailedResult.Ready(ready.planningWindow, ready.preDedupBindings,
                         ready.offeredSourceIds, ready.visibleRecognitionInventory)
                 }
@@ -436,7 +472,14 @@ internal object StrictGenericPlanningCollector {
                     entry.header, originalSnapshots[entry.id]?.copy(left = 0, top = 0, right = 0, bottom = 0), entry.node)
             }
             time.check()
-            return StrictGenericGeometryWitness(expected, members)
+            val bounds = entries.map { entry ->
+                time.check()
+                originalSnapshots[entry.id]?.let {
+                    StrictGenericGeometryWitness.Bounds(it.left, it.top, it.right, it.bottom)
+                }
+            }
+            time.check()
+            return StrictGenericGeometryWitness(expected, members, bounds)
         }
         if (geometryChanged) {
             val proved = witness()

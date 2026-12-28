@@ -58,7 +58,7 @@ internal class ExplicitLocalSearchMission(
         RESERVE, LAUNCH_RESULT, LAUNCH_CUSTODY, CLICK_STAMP, CLICK_READ, CLICK_MARKER,
         CLICK_BINDING, CLICK_POLICY, CLICK_TARGET_ADMISSION, CLICK_TICKET, CLICK_FACTORY,
         CLICK_FENCE_POLICY, CLICK_FENCE_STAMP, CLICK_FENCE_CURRENT, CLICK_FENCE_CLAIM,
-        CLICK_ATTEMPT, CLICK_DRIVER, CLICK_CUSTODY, CLICK_CONTINUATION,
+        CLICK_ATTEMPT, CLICK_DRIVER, CLICK_REPLAN, CLICK_CUSTODY, CLICK_CONTINUATION,
         TYPE_STAMP, TYPE_READ, TYPE_FIELD, TYPE_POLICY, TYPE_TARGET_ADMISSION,
         TYPE_TICKET, TYPE_FACTORY, TYPE_FENCE_POLICY, TYPE_FENCE_STAMP, TYPE_FENCE_CURRENT,
         TYPE_FENCE_CLAIM, TYPE_ATTEMPT, TYPE_DRIVER, TYPE_CUSTODY, STAGE_EXCEPTION, FINISH
@@ -190,7 +190,8 @@ internal class ExplicitLocalSearchMission(
         !custody.stopped() && AndroidExplicitAppLaunchDriver.captureReviewStamp(
             app, lookupRequest(), reviewed.stamp.identity) == reviewed.stamp && !custody.stopped()
 
-    private fun read(service: SilentExecAccessibilityService, diagnosticStage: DiagnosticStage):
+    private fun read(service: SilentExecAccessibilityService, diagnosticStage: DiagnosticStage,
+                     onFinalReadyWitness: ((StrictGenericGeometryWitness) -> Unit)? = null):
         StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>? {
         if (custody.stopped()) {
             report(diagnosticStage, DiagnosticState.STOPPED)
@@ -225,7 +226,7 @@ internal class ExplicitLocalSearchMission(
                         service.strictGenericActiveIdentity(time) == exactActive && !custody.stopped()
                 }, onSample = ::reportSample, onContinuityDenied = {
                     report(diagnosticStage, DiagnosticState.RETRY_CONTINUITY_DENIED)
-                })
+                }, onFinalReadyWitness = onFinalReadyWitness)
         } else service.observeStrictGenericDetailed(LOCAL_GOAL, time)
         if (observed is StrictGenericDetailedResult.Unavailable) {
             if (observed.result !== lastReported) reportSample(observed.result)
@@ -373,39 +374,88 @@ internal class ExplicitLocalSearchMission(
         val clickStamp = stillReviewed()
         report(DiagnosticStage.CLICK_STAMP, if (clickStamp) DiagnosticState.OK else DiagnosticState.DENIED)
         if (!clickStamp) return
-        val beforeClick = read(service, DiagnosticStage.CLICK_READ) ?: return
-        // A locally inferred guess or coordinate is never sufficient. Only a
-        // unique recognized actual offered Search trigger and no preexisting
-        // recognized field can create the trusted marker.
+        var clickWitness: StrictGenericGeometryWitness? = null
+        var beforeClick = read(service, DiagnosticStage.CLICK_READ) { clickWitness = it } ?: return
         val scope = StrictGenericSearchEntryMarker.SearchScope(identity.packageName)
-        val markerCandidates = beforeClick.planningWindow.elements.mapNotNull { el ->
-            StrictGenericSearchEntryMarker.prepare(scope, beforeClick, el.index)?.let { el.index to it }
+        var clickReplan: StrictGenericClickReplan<AccessibilityNodeInfo>? = null
+        var requiredSource: Int? = null
+        data class CompletedClick(
+            val driver: StrictGenericAndroidDirectDriver,
+            val attempt: StrictGenericDirectAttempt<StrictGenericAndroidDirectDriver.Binding>,
+            val result: StrictGenericDirectAttempt.Result.Admitted
+        )
+        var completed: CompletedClick? = null
+        try {
+            // One ordinary attempt plus, only after a proved prepare-only
+            // NoDispatch, one read-only geometry replan with a fresh ticket.
+            // Never re-attempt a claimed action or admit the old ticket.
+            for (index in 0..1) {
+                // A locally inferred guess or coordinate is never sufficient.
+                // Rebuild the unique marker and exact source from this frame.
+                val markerCandidates = beforeClick.planningWindow.elements.mapNotNull { el ->
+                    StrictGenericSearchEntryMarker.prepare(scope, beforeClick, el.index)?.let { el.index to it }
+                }
+                report(DiagnosticStage.CLICK_MARKER, when (markerCandidates.size) {
+                    0 -> DiagnosticState.ZERO
+                    1 -> DiagnosticState.ONE
+                    else -> DiagnosticState.MULTIPLE
+                })
+                val (clickId, marker) = markerCandidates.singleOrNull() ?: return
+                val clickSource = beforeClick.offeredSourceIds[clickId] ?: return
+                if (requiredSource != null && clickSource != requiredSource) {
+                    report(DiagnosticStage.CLICK_REPLAN, DiagnosticState.DENIED)
+                    return
+                }
+                val clickBinding = beforeClick.preDedupBindings.singleOrNull { it.sourceId == clickSource }
+                report(DiagnosticStage.CLICK_BINDING, if (clickBinding != null) DiagnosticState.OK else DiagnosticState.DENIED)
+                if (clickBinding == null) return
+                val clickPolicy = { policyAllowsNode(ActionType.UI_CLICK, clickBinding) }
+                val initialClickPolicy = clickPolicy()
+                report(DiagnosticStage.CLICK_POLICY, if (initialClickPolicy) DiagnosticState.OK else DiagnosticState.DENIED)
+                if (!initialClickPolicy) return
+                if (custody.stopped()) { report(DiagnosticStage.CLICK_POLICY, DiagnosticState.STOPPED); return }
+                val clickTicket = ticket(beforeClick, clickId, StrictGenericActionGate.Kind.CLICK, marker) ?: return
+                if (index == 0) {
+                    val witness = clickWitness ?: return
+                    clickWitness = null
+                    clickReplan = StrictGenericClickReplan(beforeClick, witness, clickSource,
+                        StrictGenericObservationBudget(externalCheck = { check(!custody.stopped() && currentService()) }))
+                }
+                val session = clickReplan ?: return
+                val clickDriver = StrictGenericAndroidDirectDriver.create(service, clickTicket, beforeClick, LOCAL_GOAL, marker,
+                    directObserver(DiagnosticStage.CLICK_DRIVER), clickReplan = session, allowReplan = index == 0)
+                report(DiagnosticStage.CLICK_FACTORY, if (clickDriver != null) DiagnosticState.OK else DiagnosticState.DENIED)
+                if (clickDriver == null) return
+                val click = StrictGenericDirectAttempt(clickTicket, clickDriver,
+                    attemptObserver(DiagnosticStage.CLICK_DRIVER), allowPrepareNoReceipt = index == 0)
+                val actualClick = click.run(cancelled = custody::stopped, fence = fence(LocalSearchEntryCustody.Step.SEARCH_CLICK, clickPolicy))
+                reportAttempt(DiagnosticStage.CLICK_ATTEMPT, actualClick)
+                if (actualClick is StrictGenericDirectAttempt.Result.Admitted) {
+                    if (actualClick.effect != StrictGenericActionGate.Effect.VERIFIED_PROGRESS) return
+                    completed = CompletedClick(clickDriver, click, actualClick)
+                    break
+                }
+                if (index != 0 || actualClick !== StrictGenericDirectAttempt.Result.NoDispatch) return
+                val candidate = clickDriver.takeClickReplan(click, actualClick) ?: return
+                // Same original deadline, exact installation/stamp/service/
+                // owner and current active identity; no new authorization.
+                val current = session.budget.call {
+                    currentService() && stillReviewed() &&
+                        service.strictGenericActiveIdentity(session.budget) == session.expected && !custody.stopped()
+                }
+                report(DiagnosticStage.CLICK_REPLAN, if (current) DiagnosticState.OK else DiagnosticState.DENIED)
+                if (!current) return
+                beforeClick = candidate.frame
+                requiredSource = candidate.sourceId
+            }
+        } finally {
+            clickWitness = null
+            clickReplan?.discard()
         }
-        report(DiagnosticStage.CLICK_MARKER, when (markerCandidates.size) {
-            0 -> DiagnosticState.ZERO
-            1 -> DiagnosticState.ONE
-            else -> DiagnosticState.MULTIPLE
-        })
-        val (clickId, marker) = markerCandidates.singleOrNull() ?: return
-        val clickSource = beforeClick.offeredSourceIds[clickId]
-        val clickBinding = clickSource?.let { source -> beforeClick.preDedupBindings.singleOrNull { it.sourceId == source } }
-        report(DiagnosticStage.CLICK_BINDING, if (clickBinding != null) DiagnosticState.OK else DiagnosticState.DENIED)
-        if (clickBinding == null) return
-        val clickPolicy = { policyAllowsNode(ActionType.UI_CLICK, clickBinding) }
-        val initialClickPolicy = clickPolicy()
-        report(DiagnosticStage.CLICK_POLICY, if (initialClickPolicy) DiagnosticState.OK else DiagnosticState.DENIED)
-        if (!initialClickPolicy) return
-        if (custody.stopped()) { report(DiagnosticStage.CLICK_POLICY, DiagnosticState.STOPPED); return }
-        val clickTicket = ticket(beforeClick, clickId, StrictGenericActionGate.Kind.CLICK, marker) ?: return
-        val clickDriver = StrictGenericAndroidDirectDriver.create(service, clickTicket, beforeClick, LOCAL_GOAL, marker,
-            directObserver(DiagnosticStage.CLICK_DRIVER))
-        report(DiagnosticStage.CLICK_FACTORY, if (clickDriver != null) DiagnosticState.OK else DiagnosticState.DENIED)
-        if (clickDriver == null) return
-        val click = StrictGenericDirectAttempt(clickTicket, clickDriver, attemptObserver(DiagnosticStage.CLICK_DRIVER))
-        val actualClick = click.run(cancelled = custody::stopped, fence = fence(LocalSearchEntryCustody.Step.SEARCH_CLICK, clickPolicy))
-        reportAttempt(DiagnosticStage.CLICK_ATTEMPT, actualClick)
-        val clickResult = actualClick as? StrictGenericDirectAttempt.Result.Admitted ?: return
-        if (clickResult.effect != StrictGenericActionGate.Effect.VERIFIED_PROGRESS) return
+        val done = completed ?: return
+        val clickDriver = done.driver
+        val click = done.attempt
+        val clickResult = done.result
         val clickVerified = custody.verified(LocalSearchEntryCustody.Step.SEARCH_CLICK)
         report(DiagnosticStage.CLICK_CUSTODY, if (clickVerified) DiagnosticState.OK else DiagnosticState.DENIED)
         if (!clickVerified) return

@@ -27,7 +27,8 @@ import java.util.concurrent.atomic.AtomicReference
 internal class StrictGenericDirectAttempt<B : Any>(
     private val ticket: Ticket,
     private val driver: Driver<B>,
-    private val diagnosticObserver: ((Diagnostic) -> Unit)? = null
+    private val diagnosticObserver: ((Diagnostic) -> Unit)? = null,
+    private val allowPrepareNoReceipt: Boolean = false
 ) {
     enum class Capability { ACTION_CLICK, ACTION_SET_TEXT }
 
@@ -144,6 +145,13 @@ internal class StrictGenericDirectAttempt<B : Any>(
     }
 
     private val invoked = AtomicBoolean(false)
+    // Only a completed prepare-null denial before fence/receipt admission can
+    // authorize ONE read-only replan handoff, never a second action attempt.
+    private val prepareNoReceipt = AtomicBoolean(false)
+    internal fun consumePrepareNoReceipt(candidateDriver: Driver<B>, result: Result): Boolean {
+        if (!allowPrepareNoReceipt || ticket.kind != Kind.CLICK || !prepareNoReceipt.compareAndSet(true, false)) return false
+        return candidateDriver === driver && result === Result.NoDispatch
+    }
 
     // An arbitrary Admitted object is not a settlement capability. Hold
     // only the exact result this runner returned after verified marker proof;
@@ -179,6 +187,7 @@ internal class StrictGenericDirectAttempt<B : Any>(
             diagnosticObserver?.let { observer -> runCatching { observer(stage) } }
         }
         if (!invoked.compareAndSet(false, true)) {
+            prepareNoReceipt.set(false)
             diagnostic(Diagnostic.ALREADY_INVOKED)
             return Result.AlreadyInvoked
         }
@@ -210,7 +219,15 @@ internal class StrictGenericDirectAttempt<B : Any>(
             driver.prepare(ticket, ::stopped)
         } catch (_: Exception) {
             return deny(Diagnostic.PREPARE_EXCEPTION)
-        } ?: return deny(Diagnostic.PREPARE_DENIED)
+        } ?: run {
+            if (!allowPrepareNoReceipt || ticket.kind != Kind.CLICK) return deny(Diagnostic.PREPARE_DENIED)
+            // Only the first explicit local Search CLICK opts in. Atomically
+            // consume a genuinely fresh old ticket with no prior receipt.
+            val consumedWithoutReceipt = ticket.consumeUnclaimedForPrepareDenial()
+            diagnostic(Diagnostic.PREPARE_DENIED)
+            if (consumedWithoutReceipt) prepareNoReceipt.set(true)
+            return Result.NoDispatch
+        }
         if (stopped()) return deny(Diagnostic.STOPPED_AFTER_PREPARE)
         if (prepared.nodeKey != ticket.nodeKey) return deny(Diagnostic.KEY_DENIED)
         if (capability !in prepared.capabilities) return deny(Diagnostic.CAPABILITY_DENIED)
