@@ -30,7 +30,9 @@ internal class StrictGenericAndroidDirectDriver private constructor(
     private val service: SilentExecAccessibilityService,
     private val expectedTicket: Ticket,
     private val original: StrictGenericRawBinding<AccessibilityNodeInfo>,
-    private val goal: String
+    private val goal: String,
+    private val searchEntryMarker: StrictGenericSearchEntryMarker?,
+    private val searchContinuation: ActualVerifiedSearchInput? = null
 ) : StrictGenericDirectAttempt.Driver<StrictGenericAndroidDirectDriver.Binding> {
 
     /** Ephemeral per-attempt local state; never exported to model or diagnostics. */
@@ -49,18 +51,83 @@ internal class StrictGenericAndroidDirectDriver private constructor(
         override fun toString() = "StrictGenericAndroidBinding([redacted])"
     }
 
+    /** Opaque, local one-shot handle; caller sees only the exact offered TYPE ID. */
+    sealed interface VerifiedSearchInput {
+        val offeredId: Int
+    }
+
+    private class ActualVerifiedSearchInput(
+        val service: SilentExecAccessibilityService,
+        val continuity: StrictGenericSearchInputContinuity<AccessibilityNodeInfo>
+    ) : VerifiedSearchInput {
+        private val settlement = AtomicReference<(() -> Boolean)?>(null)
+        override val offeredId get() = continuity.offeredId
+
+        fun attachVerifiedSettlement(current: () -> Boolean): Boolean =
+            current() && continuity.isLive() && settlement.compareAndSet(null, current)
+
+        fun isCurrent(): Boolean = settlement.get()?.invoke() == true &&
+            continuity.isLive() && SilentExecAccessibilityService.get() === service
+
+        override fun toString() = "VerifiedSearchInput([redacted])"
+    }
+
+    private val pendingSearchInput = AtomicReference<ActualVerifiedSearchInput?>(null)
+
+    /**
+     * Exactly the result referent returned by the same actual runner unlocks
+     * its privately captured field proof. A handoff attempt consumes the
+     * pending candidate even if result/driver/cancellation is wrong.
+     */
+    fun takeVerifiedSearchInput(
+        attempt: StrictGenericDirectAttempt<Binding>,
+        result: StrictGenericDirectAttempt.Result.Admitted
+    ): VerifiedSearchInput? {
+        val pending = pendingSearchInput.getAndSet(null) ?: return null
+        val current = attempt.consumeVerifiedMarkerSettlement(this, result) ?: return null
+        if (pending.continuity.clickReceipt !== result.receipt || !currentService() ||
+            !pending.attachVerifiedSettlement(current)) return null
+        return pending
+    }
+
     companion object {
         /** Only the exact original offered source may bind this driver. */
         fun create(
             service: SilentExecAccessibilityService,
             ticket: Ticket,
             initial: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
-            goal: String = ""
+            goal: String = "",
+            searchEntryMarker: StrictGenericSearchEntryMarker? = null
         ): StrictGenericAndroidDirectDriver? {
             if (SilentExecAccessibilityService.get() !== service ||
                 ticket.kind !in setOf(Kind.CLICK, Kind.TYPE)) return null
             val selected = selectExact(initial, ticket) ?: return null
-            return StrictGenericAndroidDirectDriver(service, ticket, selected, goal)
+            // A model or arbitrary caller marker is not accepted by this adapter.
+            if (searchEntryMarker == null) {
+                if (ticket.expectedClickMarker != null) return null
+            } else if (!searchEntryMarker.matchesTicket(ticket) || !searchEntryMarker.matchesBefore(initial)) return null
+            return StrictGenericAndroidDirectDriver(service, ticket, selected, goal, searchEntryMarker)
+        }
+
+        /**
+         * The continuation-only TYPE factory. Any attempted use consumes it,
+         * including wrong service, ticket, fresh frame or expired/cancelled
+         * handoff. No arbitrary field lookup or fallback. The ordinary direct
+         * factory remains unchanged for unrelated standalone direct actions.
+         */
+        fun createForVerifiedSearchInput(
+            service: SilentExecAccessibilityService,
+            ticket: Ticket,
+            fresh: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
+            continuation: VerifiedSearchInput,
+            goal: String = ""
+        ): StrictGenericAndroidDirectDriver? {
+            val token = continuation as? ActualVerifiedSearchInput ?: return null
+            if (!token.continuity.consume(fresh, ticket) {
+                    token.service !== service || !token.isCurrent()
+                }) return null
+            val selected = selectExact(fresh, ticket) ?: return null
+            return StrictGenericAndroidDirectDriver(service, ticket, selected, goal, null, token)
         }
 
         private fun key(binding: StrictGenericRawBinding<AccessibilityNodeInfo>) =
@@ -132,7 +199,8 @@ internal class StrictGenericAndroidDirectDriver private constructor(
 
     private val preparedOnce = AtomicBoolean(false)
     private val issuedBinding = AtomicReference<Binding?>(null)
-    private fun currentService() = SilentExecAccessibilityService.get() === service
+    private fun currentService() = SilentExecAccessibilityService.get() === service &&
+        (searchContinuation?.isCurrent() != false)
 
     private fun actionId(): Int = when (expectedTicket.kind) {
         Kind.CLICK -> AccessibilityNodeInfo.ACTION_CLICK
@@ -150,7 +218,8 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             val detailed = service.observeStrictGenericDetailed(goal, time) as?
                 StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: return null
             val selected = selectExact(detailed, ticket) ?: return null
-            if (!exactOriginal(original, selected)) return null
+            if (!exactOriginal(original, selected) || searchEntryMarker?.matchesBefore(detailed) == false ||
+                searchContinuation?.continuity?.matchesFresh(detailed) == false) return null
             val actions = time.call { selected.handle.actionList.map { it.id } }
             val capability = when (ticket.kind) {
                 Kind.CLICK -> Capability.ACTION_CLICK
@@ -256,8 +325,32 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             val beforeWindow = binding.ready.planningWindow
             val afterWindow = detailed.planningWindow
             if (beforeWindow.packageName != afterWindow.packageName ||
-                beforeWindow.windowId != afterWindow.windowId ||
                 beforeWindow.orientation != afterWindow.orientation) return null
+            val after = StrictGenericPlanningResult.Ready(afterWindow)
+            val marker = searchEntryMarker
+            if (marker != null) {
+                if (!marker.matchesTicket(expectedTicket) || !marker.matchesBefore(local.detailed)) return null
+                val field = marker.findAfterField(detailed) { candidate ->
+                    time.call { candidate.handle.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT } }
+                } ?: return null
+                // Full independent reproof of the actual newly offered field, under
+                // the existing shared postcondition deadline. No action on it here.
+                val verifiedField = service.revalidateStrictGenericNode(
+                    detailed, field, AccessibilityNodeInfo.ACTION_SET_TEXT, time, goal
+                ) ?: return null
+                if (verifiedField != field.handle || !time.call {
+                        verifiedField.isEditable && verifiedField.isEnabled && verifiedField.isVisibleToUser &&
+                            !verifiedField.isPassword && verifiedField.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
+                    }) return null
+                time.check()
+                val continuation = StrictGenericSearchInputContinuity.capture(marker, receipt, detailed, field)
+                    ?: return null
+                time.check()
+                if (!pendingSearchInput.compareAndSet(null, ActualVerifiedSearchInput(service, continuation))) return null
+                return PostObservation(after, Proof.ClickMarker(receipt, binding.ready, after,
+                    emptySet(), setOf(marker.expectedClickMarker.key)))
+            }
+            if (beforeWindow.windowId != afterWindow.windowId) return null
             // The after label may change; never search by that label or choose
             // a matching different field. Require the same actual handle/path.
             val selected = detailed.preDedupBindings.singleOrNull {
@@ -266,7 +359,6 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             val node = service.revalidateStrictGenericNode(detailed, selected, actionId(), time, goal)
                 ?: return null
             if (node != actionNode) return null
-            val after = StrictGenericPlanningResult.Ready(afterWindow)
             val proof = when (expectedTicket.kind) {
                 Kind.CLICK -> {
                     val before = local.beforeClick ?: return null
@@ -275,8 +367,8 @@ internal class StrictGenericAndroidDirectDriver private constructor(
                         ToggleState(if (node.isCheckable) node.isChecked else null, node.isSelected)
                     } ?: return null
                     // No arbitrary window/content/hash this action may have
-                    // changed. A plain navigation click without actual scoped
-                    // evidence remains unverified in this initial stage.
+                    // changed. A plain click without the trusted search marker
+                    // or actual same-node state change remains unverified.
                     Proof.ClickState(receipt, binding.ready, after, expectedTicket.nodeKey, before, state)
                 }
                 Kind.TYPE -> {

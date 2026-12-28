@@ -541,7 +541,13 @@ class SilentExecAccessibilityService : AccessibilityService() {
             ?: return@runCatching null
         if (fresh.planningWindow != expected.planningWindow ||
             fresh.offeredSourceIds != expected.offeredSourceIds ||
-            fresh.preDedupBindings.size != expected.preDedupBindings.size) return@runCatching null
+            fresh.preDedupBindings.size != expected.preDedupBindings.size ||
+            fresh.visibleRecognitionInventory.size != expected.visibleRecognitionInventory.size) return@runCatching null
+        for (index in expected.visibleRecognitionInventory.indices) {
+            time.check()
+            if (expected.visibleRecognitionInventory[index] != fresh.visibleRecognitionInventory[index])
+                return@runCatching null
+        }
         for (index in expected.preDedupBindings.indices) {
             time.check()
             val before = expected.preDedupBindings[index]

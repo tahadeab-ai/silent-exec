@@ -71,12 +71,26 @@ internal class StrictGenericRawBinding<N : Any>(
     override fun toString(): String = "StrictGenericRawBinding(redacted)"
 }
 
+/**
+ * Transient recognition data for every validated visible node, including
+ * disabled or nonactionable resource-only controls omitted by compression.
+ * No live node handle; never model input, logging, cache or persistence.
+ */
+internal data class StrictGenericVisibleRecognitionNode(
+    val sourceId: Int,
+    val rawSnapshot: UiNodeSnapshot,
+    val header: StrictGenericNodeHeader
+) {
+    override fun toString(): String = "StrictGenericVisibleRecognitionNode(redacted)"
+}
+
 /** No new public/model observation type; only a local, transient service result. */
 internal sealed interface StrictGenericDetailedResult<out N : Any> {
     class Ready<N : Any>(
         val planningWindow: IndexedPlanningWindow,
         val preDedupBindings: List<StrictGenericRawBinding<N>>,
-        val offeredSourceIds: Map<Int, Int>
+        val offeredSourceIds: Map<Int, Int>,
+        val visibleRecognitionInventory: List<StrictGenericVisibleRecognitionNode>
     ) : StrictGenericDetailedResult<N> {
         override fun toString(): String = "StrictGenericDetailedResult.Ready(redacted)"
     }
@@ -284,6 +298,14 @@ internal object StrictGenericPlanningCollector {
         if (SensitiveScreenGuard.hasSensitivePlanningContent(snapshots))
             return unavailable(StrictGenericPlanningResult.Denial.UNSAFE_CONTENT)
         time.check()
+        // Capture all visible raw recognition nodes before role downgrade,
+        // folding, deduplication or the offered-element cap. The ordinary
+        // strict observer does not allocate this detailed-only inventory.
+        val recognitionInventory = if (captureOrigins) snapshots.map { node ->
+            time.check()
+            val entry = byId[node.id] ?: return unavailable(StrictGenericPlanningResult.Denial.TREE_INCOMPLETE)
+            StrictGenericVisibleRecognitionNode(node.id, node, entry.header)
+        } else emptyList()
         val offeredNodes = snapshots.map { node ->
             if (byId[node.id]?.header?.enabled == true) node
             else node.copy(isClickable = false, isEditable = false, isScrollable = false,
@@ -322,7 +344,8 @@ internal object StrictGenericPlanningCollector {
             IndexedPlanningWindow(expected.packageName, expected.windowId, expected.orientation,
                 Collections.unmodifiableList(ArrayList(compact))),
             if (captureOrigins) Collections.unmodifiableList(ArrayList(bindings)) else emptyList(),
-            if (captureOrigins) Collections.unmodifiableMap(LinkedHashMap(offeredSourceIds)) else emptyMap()
+            if (captureOrigins) Collections.unmodifiableMap(LinkedHashMap(offeredSourceIds)) else emptyMap(),
+            if (captureOrigins) Collections.unmodifiableList(ArrayList(recognitionInventory)) else emptyList()
         )
     }
 }

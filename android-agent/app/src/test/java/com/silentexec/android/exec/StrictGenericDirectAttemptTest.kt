@@ -442,4 +442,71 @@ class StrictGenericDirectAttemptTest {
         assertEquals(0, driver.clicks)
         assertEquals(1, driver.posts)
     }
+
+    private fun markerRun(cancelled: () -> Boolean = { false }, fence: AdmissionFence = normalFence,
+                          verified: Boolean = true):
+        Triple<Driver, StrictGenericDirectAttempt<String>, Result.Admitted> {
+        val marker = StrictGenericActionGate.ExpectedClickMarker("OPEN_SEARCH_INPUT", false)
+        val ticket = checkNotNull(gate.bind(ready(), offered,
+            Request(Kind.CLICK, Target.Id(1), expectedClickMarker = marker)))
+        val driver = Driver(ticket)
+        driver.observe = { _, receipt, _ ->
+            PostObservation(ready(), Proof.ClickMarker(receipt, ready(), ready(), emptySet(),
+                if (verified) setOf(marker.key) else emptySet()))
+        }
+        val attempt = StrictGenericDirectAttempt(ticket, driver)
+        val result = attempt.run(cancelled = cancelled, fence = fence) as Result.Admitted
+        return Triple(driver, attempt, result)
+    }
+
+    @Test fun verifiedMarkerSettlementRequiresExactRunnerDriverAndResultReferents() {
+        val (driver, attempt, result) = markerRun()
+        assertEquals(Effect.VERIFIED_PROGRESS, result.effect)
+        assertTrue(checkNotNull(attempt.consumeVerifiedMarkerSettlement(driver, result))())
+        assertNull(attempt.consumeVerifiedMarkerSettlement(driver, result))
+
+        val (d2, a2, r2) = markerRun()
+        assertNull(a2.consumeVerifiedMarkerSettlement(d2, Result.Admitted(r2.receipt, r2.effect)))
+        assertNull(a2.consumeVerifiedMarkerSettlement(d2, r2))
+
+        val (d3, a3, r3) = markerRun()
+        assertNull(a3.consumeVerifiedMarkerSettlement(d2, r3))
+        assertNull(a3.consumeVerifiedMarkerSettlement(d3, r3))
+
+        val (d4, a4, r4) = markerRun(verified = false)
+        assertEquals(Effect.UNCERTAIN, r4.effect)
+        assertNull(a4.consumeVerifiedMarkerSettlement(d4, Result.Admitted(r4.receipt, Effect.VERIFIED_PROGRESS)))
+        val ordinary = clickTicket()
+        val ordinaryDriver = Driver(ordinary)
+        val ordinaryAttempt = StrictGenericDirectAttempt(ordinary, ordinaryDriver)
+        val ordinaryResult = ordinaryAttempt.run(cancelled = { false }, fence = normalFence) as Result.Admitted
+        assertEquals(Effect.VERIFIED_PROGRESS, ordinaryResult.effect)
+        assertNull(ordinaryAttempt.consumeVerifiedMarkerSettlement(ordinaryDriver, ordinaryResult))
+    }
+
+    @Test fun markerSettlementRevokesOnStopOrObservableLateInvalidFenceCallback() {
+        var stopped = false
+        val (driver, attempt, result) = markerRun(cancelled = { stopped })
+        stopped = true
+        assertNull(attempt.consumeVerifiedMarkerSettlement(driver, result))
+
+        stopped = false
+        lateinit var late: (AdmissionState) -> AttemptReceipt?
+        val (d2, a2, r2) = markerRun(cancelled = { stopped }, fence = AdmissionFence { commit ->
+            late = commit
+            commit(allowed)
+        })
+        val stillCurrent = checkNotNull(a2.consumeVerifiedMarkerSettlement(d2, r2))
+        assertTrue(stillCurrent())
+        assertNull(late(allowed))
+        assertFalse(stillCurrent())
+
+        val (d3, a3, r3) = markerRun(cancelled = { stopped })
+        val current = checkNotNull(a3.consumeVerifiedMarkerSettlement(d3, r3))
+        assertTrue(current())
+        stopped = true
+        assertFalse(current())
+        stopped = false
+        assertFalse(current()) // once observed, revocation cannot be restored
+    }
 }

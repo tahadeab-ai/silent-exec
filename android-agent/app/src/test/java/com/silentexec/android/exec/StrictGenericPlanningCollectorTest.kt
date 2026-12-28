@@ -345,6 +345,51 @@ class StrictGenericPlanningCollectorTest {
         assertTrue(runCatching { (detailed.offeredSourceIds as MutableMap<Int, Int>).clear() }.isFailure)
     }
 
+    @Test fun detailedInventoryRetainsDisabledBlankResourceControlsAndAllVisibleNodesBeforeCompression() {
+        val field = Node(editable = true, resourceId = "fixture:id/search_text")
+        field.header = field.header.copy(enabled = false)
+        val trigger = Node(clickable = true, resourceId = "fixture:id/search_button")
+        trigger.header = trigger.header.copy(enabled = false)
+        val blank = Node(resourceId = "fixture:id/container")
+        val invisible = Node(resourceId = "fixture:id/hidden")
+        invisible.header = invisible.header.copy(visible = false)
+        val catalog = Node(label = "Catalog", clickable = true)
+        val root = Node(children = mutableListOf(field, trigger, blank, invisible, catalog))
+        val plain = collect(root) as StrictGenericPlanningResult.Ready
+        val detailed = StrictGenericPlanningCollector.collectDetailed(root, active, Source(active), viewportHeight = 800,
+            time = StrictGenericObservationBudget(nowNanos = { 0L }, startedNanos = 0L)) as StrictGenericDetailedResult.Ready<Node>
+        assertEquals(plain.planningWindow, detailed.planningWindow)
+        val fieldEntry = detailed.visibleRecognitionInventory.single { it.rawSnapshot.resourceId == field.resourceId }
+        val triggerEntry = detailed.visibleRecognitionInventory.single { it.rawSnapshot.resourceId == trigger.resourceId }
+        assertEquals(listOf(1, 2, 3, 4, 6), detailed.visibleRecognitionInventory.map { it.sourceId })
+        assertEquals(fieldEntry.sourceId, fieldEntry.rawSnapshot.id)
+        assertTrue(fieldEntry.rawSnapshot.isEditable)
+        assertFalse(fieldEntry.header.enabled)
+        assertTrue(triggerEntry.rawSnapshot.isClickable)
+        assertFalse(triggerEntry.header.enabled)
+        assertTrue(fieldEntry.rawSnapshot.text.isEmpty() && triggerEntry.rawSnapshot.text.isEmpty())
+        for (entry in listOf(fieldEntry, triggerEntry)) {
+            assertFalse(detailed.preDedupBindings.any { it.sourceId == entry.sourceId })
+            assertFalse(detailed.offeredSourceIds.containsValue(entry.sourceId))
+            assertFalse(entry.toString().contains("search"))
+        }
+        assertTrue(detailed.visibleRecognitionInventory.any { it.rawSnapshot.resourceId == blank.resourceId })
+        assertFalse(detailed.visibleRecognitionInventory.any { it.rawSnapshot.resourceId == invisible.resourceId })
+        assertTrue(runCatching {
+            (detailed.visibleRecognitionInventory as MutableList<StrictGenericVisibleRecognitionNode>).clear()
+        }.isFailure)
+
+        // An omitted raw control changing during the final full read still
+        // invalidates the entire detailed observation.
+        val source = Source(active)
+        var reads = 0
+        source.onRead = { if (it === field && ++reads == 2) field.resourceId = "fixture:id/search_other" }
+        val changed = StrictGenericPlanningCollector.collectDetailed(root, active, source, viewportHeight = 800,
+            time = StrictGenericObservationBudget(nowNanos = { 0L }, startedNanos = 0L))
+        assertTrue(changed is StrictGenericDetailedResult.Unavailable)
+        assertEquals(FailureStage.FINAL_VISIBLE_DATA, (changed as StrictGenericDetailedResult.Unavailable).result.stage)
+    }
+
     @Test fun detailedObservationDoesNotReturnBindingsForUnsafeOrChangedTree() {
         val unsafe = Node(label = "Secret", clickable = true)
         unsafe.header = unsafe.header.copy(password = true)
