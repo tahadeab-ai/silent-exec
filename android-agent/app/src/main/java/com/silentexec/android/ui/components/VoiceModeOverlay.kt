@@ -304,7 +304,7 @@ fun VoiceModeOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (isArabic) "النطق التلقائي للردود" else "Auto-Speak Replies (TTS)",
+                        text = if (isArabic) "قراءة الردود أثناء فتح وضع الصوت" else "Read replies while Voice Mode is open",
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f)
                     )
