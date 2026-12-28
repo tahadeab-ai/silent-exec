@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="strict_search_marker" type="id" />
+    <item name="search_button" type="id" />
+    <item name="search_input" type="id" />
+</resources>
