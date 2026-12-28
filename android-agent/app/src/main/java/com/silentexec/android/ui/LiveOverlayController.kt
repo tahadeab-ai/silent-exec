@@ -19,6 +19,7 @@ import android.widget.Button
 import android.widget.TextView
 import com.silentexec.android.R
 import com.silentexec.android.exec.SilentExecAccessibilityService
+import com.silentexec.android.exec.LocalSearchMissionFixtureDiagnostics.OverlayTransition
 import kotlin.math.abs
 
 class LiveOverlayController(private val context: Context) {
@@ -37,6 +38,11 @@ class LiveOverlayController(private val context: Context) {
     private var btnPillDeny: Button? = null
     private var onCancelCallback: (() -> Unit)? = null
     private var onConfirmDecisionCallback: ((Boolean) -> Unit)? = null
+    @Volatile private var fixtureOverlayObserver: ((OverlayTransition) -> Unit)? = null
+
+    private fun recordFixture(observer: ((OverlayTransition) -> Unit)?, transition: OverlayTransition) {
+        observer?.let { runCatching { it(transition) } }
+    }
 
     @Volatile
     private var isAppInForeground: Boolean = true
@@ -63,9 +69,14 @@ class LiveOverlayController(private val context: Context) {
 
     fun setAppForeground(inForeground: Boolean) {
         isAppInForeground = inForeground
+        val observer = fixtureOverlayObserver
+        if (!inForeground) recordFixture(observer, OverlayTransition.BACKGROUND_QUEUED)
         mainHandler.post {
+            if (!inForeground) recordFixture(observer, OverlayTransition.BACKGROUND_EXECUTED)
             pillView?.let { refreshAppearance(it) }
             pillView?.visibility = if (inForeground) View.GONE else View.VISIBLE
+            if (pillView != null) recordFixture(observer, if (inForeground)
+                OverlayTransition.VISIBILITY_GONE else OverlayTransition.VISIBILITY_VISIBLE)
         }
     }
 
@@ -108,13 +119,24 @@ class LiveOverlayController(private val context: Context) {
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
     fun show(
         initialText: String,
         onCancel: () -> Unit,
         fallbackNotifier: ((String) -> Unit)? = null
-    ) {
+    ) = showInternal(initialText, onCancel, fallbackNotifier, null)
+
+    internal fun showLocalSearchFixture(initialText: String, onCancel: () -> Unit,
+                                        diagnosticObserver: ((OverlayTransition) -> Unit)?) =
+        showInternal(initialText, onCancel, null, diagnosticObserver)
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showInternal(initialText: String, onCancel: () -> Unit,
+                             fallbackNotifier: ((String) -> Unit)?,
+                             observer: ((OverlayTransition) -> Unit)?) {
+        fixtureOverlayObserver = observer
+        recordFixture(observer, OverlayTransition.SHOW_QUEUED)
         mainHandler.post {
+            recordFixture(observer, OverlayTransition.SHOW_EXECUTED)
             onCancelCallback = onCancel
 
             if (!canDrawOverlays) {
@@ -238,6 +260,7 @@ class LiveOverlayController(private val context: Context) {
                 try {
                     activeWindowManager.addView(view, params)
                     pillView = view
+                    recordFixture(observer, OverlayTransition.WINDOW_ADDED)
                     startPulse()
                 } catch (_: Exception) {
                     pillView = null
@@ -248,6 +271,10 @@ class LiveOverlayController(private val context: Context) {
             }
 
             pillView?.visibility = if (isSelfForeground()) View.GONE else View.VISIBLE
+            if (observer != null) pillView?.let { view ->
+                recordFixture(observer, if (view.visibility == View.VISIBLE)
+                    OverlayTransition.VISIBILITY_VISIBLE else OverlayTransition.VISIBILITY_GONE)
+            }
             pillView?.let { refreshAppearance(it) }
             OverlayPresentation.showStatus(tvPillStatus, context, initialText, confirmation = false)
         }
@@ -326,6 +353,7 @@ class LiveOverlayController(private val context: Context) {
     }
 
     fun hide() {
+        fixtureOverlayObserver = null
         mainHandler.post {
             pulseAnimator?.cancel()
             pulseAnimator = null

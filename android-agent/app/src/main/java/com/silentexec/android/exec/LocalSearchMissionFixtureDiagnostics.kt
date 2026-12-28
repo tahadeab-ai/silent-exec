@@ -26,6 +26,12 @@ internal object LocalSearchMissionFixtureDiagnostics {
         HOST_DENIED, LEASE_DIRTY, OWNER_DENIED, CLAIM_DENIED, LEASE_PHASE_DENIED, CLAIM_GRANTED }
     enum class DirectOutcome { NO_DISPATCH, ALREADY_USED, VERIFIED, UNCERTAIN_RECEIPT_NOT_CONSUMED, UNCERTAIN_RECEIPT_CONSUMED }
 
+    enum class OverlayTransition { SHOW_QUEUED, SHOW_EXECUTED, WINDOW_ADDED,
+        BACKGROUND_QUEUED, BACKGROUND_EXECUTED, VISIBILITY_VISIBLE, VISIBILITY_GONE }
+    data class OverlaySnapshot(val showQueued: Boolean, val showExecuted: Boolean, val windowAdded: Boolean,
+        val backgroundQueued: Boolean, val backgroundExecuted: Boolean, val visibilityVisible: Boolean,
+        val visibilityGone: Boolean)
+
     data class Snapshot(
         val stage: Stage,
         val launch: ExplicitAppLaunchDispatch.Outcome?,
@@ -46,6 +52,7 @@ internal object LocalSearchMissionFixtureDiagnostics {
         val typePrepareProgress: StrictGenericDirectDiagnostic?,
         val typeRunner: StrictGenericDirectAttempt.Diagnostic?,
         val lease: StrictSearchEventLease.FixtureSnapshot?,
+        val overlay: OverlaySnapshot,
         val terminal: LocalSearchEntryCustody.Outcome?,
         val exceptionAt: Stage?
     )
@@ -90,6 +97,18 @@ internal object LocalSearchMissionFixtureDiagnostics {
                 }
             }
         }
+        private val overlayBits = java.util.concurrent.atomic.AtomicInteger(0)
+        fun recordOverlay(change: OverlayTransition) {
+            overlayBits.getAndUpdate { it or (1 shl change.ordinal) }
+        }
+        fun overlaySnapshot(): OverlaySnapshot {
+            val bits = overlayBits.get()
+            fun seen(change: OverlayTransition) = bits and (1 shl change.ordinal) != 0
+            return OverlaySnapshot(seen(OverlayTransition.SHOW_QUEUED), seen(OverlayTransition.SHOW_EXECUTED),
+                seen(OverlayTransition.WINDOW_ADDED), seen(OverlayTransition.BACKGROUND_QUEUED),
+                seen(OverlayTransition.BACKGROUND_EXECUTED), seen(OverlayTransition.VISIBILITY_VISIBLE),
+                seen(OverlayTransition.VISIBILITY_GONE))
+        }
         @Volatile var lease: StrictSearchEventLease.FixtureSnapshot? = null
         @Volatile var terminal: LocalSearchEntryCustody.Outcome? = null
         @Volatile var exceptionAt: Stage? = null
@@ -97,7 +116,7 @@ internal object LocalSearchMissionFixtureDiagnostics {
             fenceStep, fenceOutcome, click, type,
             clickPrepareReason, clickPrepareStage, clickPrepareProgress, clickRunner, clickPost,
             typePrepareReason, typePrepareStage, typePrepareProgress, typeRunner,
-            lease, terminal, exceptionAt)
+            lease, overlaySnapshot(), terminal, exceptionAt)
     }
 
     private val latest = AtomicReference<Recorder?>(null)

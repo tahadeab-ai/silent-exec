@@ -144,10 +144,10 @@ class SilentExecAccessibilityService : AccessibilityService() {
                     when (type) {
                         AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ->
                             lease.observe(StrictSearchEventLease.Event.STATE,
-                                event.packageName?.toString(), event.windowId)
+                                event.packageName?.toString(), event.windowId, lease.fixtureOverlayAtEvent())
                         AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ->
                             lease.observe(StrictSearchEventLease.Event.CONTENT,
-                                event.packageName?.toString(), event.windowId)
+                                event.packageName?.toString(), event.windowId, lease.fixtureOverlayAtEvent())
                         else -> Unit
                     }
                 }.onFailure { releaseStrictSearchEventLease(lease) }

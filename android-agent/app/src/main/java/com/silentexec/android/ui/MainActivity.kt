@@ -1639,8 +1639,10 @@ class MainActivity : AppCompatActivity() {
             chatState.composerText = ""
             uiState.composerText = ""
         }
-        overlayController.show(initialText = if (uiState.isArabic) "SilentExec: جارٍ التنفيذ..." else "SilentExec: Running...",
-            onCancel = { if (activeEngine === engine) stopAgent() })
+        overlayController.showLocalSearchFixture(
+            initialText = if (uiState.isArabic) "SilentExec: جارٍ التنفيذ..." else "SilentExec: Running...",
+            onCancel = { if (activeEngine === engine) stopAgent() },
+            diagnosticObserver = engine.localSearchFixtureOverlayObserver(this))
         agentJob.invokeOnCompletion {
             mainHandler.post {
                 val current = activeInstance ?: return@post

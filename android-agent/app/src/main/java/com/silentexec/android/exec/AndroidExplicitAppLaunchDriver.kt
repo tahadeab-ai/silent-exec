@@ -79,6 +79,12 @@ internal class AndroidExplicitAppLaunchDriver(
 ) : ExplicitAppLaunchDispatch.Driver {
     private val used = AtomicBoolean(false)
     private val startReturned = AtomicBoolean(false)
+    private var fixtureHostWindow: ((Int) -> Unit)? = null
+
+    /** Isolated mission diagnostic only, attached before the driver is used. */
+    internal fun attachFixtureHostWindow(observer: (Int) -> Unit) {
+        if (!used.get()) fixtureHostWindow = observer
+    }
 
     private fun stopped(): Boolean = Thread.currentThread().isInterrupted ||
         try { cancelled() } catch (_: Exception) { true }
@@ -101,6 +107,9 @@ internal class AndroidExplicitAppLaunchDriver(
         val start = platform.prepareExactStart(identity) ?: return false
         val after = platform.safeHostWindow() ?: return false
         if (after != before || stopped()) return false
+        // Diagnostic-only relationship to the existing independently checked
+        // host window. No extra reads or retained raw diagnostic output.
+        fixtureHostWindow?.let { record -> runCatching { record(after.windowId) } }
 
         // The synchronous callback is the final admission. It releases any
         // caller ownership lock before returning; after true invoke only the

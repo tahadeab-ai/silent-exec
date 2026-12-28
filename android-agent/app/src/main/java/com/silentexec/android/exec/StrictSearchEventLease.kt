@@ -7,23 +7,47 @@ package com.silentexec.android.exec
  * full strict observation must accept exactly the still-current generation.
  */
 internal class StrictSearchEventLease(private val host: String, private val target: String,
-                                     private val fixtureDiagnostics: Boolean = false) {
+                                     private val fixtureDiagnostics: Boolean = false,
+                                     private val fixtureOverlay: (() -> LocalSearchMissionFixtureDiagnostics.OverlaySnapshot)? = null) {
     internal enum class Phase { HOST_ONLY, LAUNCH_GRANTED, TARGET_ACTIVE, VERIFIED_TERMINAL, CLOSED }
     enum class Event { STATE, CONTENT }
     enum class EventCategory { NONE, HOST_STATE, TARGET_STATE, FOREIGN_STATE, UNKNOWN_STATE, CONTENT }
+    enum class EventWindowRelation { NONE, HOST_SAME, HOST_DIFFERENT, HOST_UNPROVEN,
+        TARGET_SAME, TARGET_DIFFERENT, TARGET_UNPROVEN, FOREIGN_OR_INVALID }
     enum class Denial { NONE, WRONG_PHASE, UNKNOWN_STATE, FOREIGN_STATE, UNEXPECTED_HOST, UNEXPECTED_TARGET,
         PROOF_NOT_ISSUED, DIRTY_GENERATION, WRONG_ACTIVE, SLOT_NOT_CURRENT, CLOSED }
     data class FixtureSnapshot(val phase: Phase, val lastEvent: EventCategory, val lastDenial: Denial,
-                               val dirty: Boolean, val revoked: Boolean)
+                               val dirty: Boolean, val revoked: Boolean,
+                               val eventWindowRelation: EventWindowRelation,
+                               val overlayAtEvent: LocalSearchMissionFixtureDiagnostics.OverlaySnapshot?)
     private var diagnosticEvent = EventCategory.NONE
     private var diagnosticDenial = Denial.NONE
+    // Ephemeral comparison operands only; never included in diagnostics.
+    // Host is from the actual final safeHostWindow, target only from a
+    // successful independent strict active proof (not a delivered event).
+    private var fixtureHostWindow: Int? = null
+    private var fixtureTargetWindow: Int? = null
+    private var diagnosticWindowRelation = EventWindowRelation.NONE
+    private var diagnosticOverlayAtEvent: LocalSearchMissionFixtureDiagnostics.OverlaySnapshot? = null
+
+    @Synchronized
+    fun fixtureProvenHostWindow(windowId: Int) {
+        if (fixtureDiagnostics && isLive() && phase == Phase.HOST_ONLY && windowId >= 0)
+            fixtureHostWindow = windowId
+    }
+
+    // Called by the service OUTSIDE the lease monitor. It reads only this
+    // mission's fixed recorder flags, not UI/Binder/window metadata.
+    fun fixtureOverlayAtEvent(): LocalSearchMissionFixtureDiagnostics.OverlaySnapshot? =
+        if (fixtureDiagnostics) runCatching { fixtureOverlay?.invoke() }.getOrNull() else null
     private fun diagnostic(reason: Denial) {
         if (fixtureDiagnostics && !revoked) diagnosticDenial = reason
     }
     @Synchronized
     fun fixtureSnapshot(): FixtureSnapshot? =
         if (fixtureDiagnostics) FixtureSnapshot(phase, diagnosticEvent, diagnosticDenial,
-            acceptedGeneration != generation, revoked) else null
+            acceptedGeneration != generation, revoked, diagnosticWindowRelation,
+            diagnosticOverlayAtEvent) else null
     private val seal = Any()
     internal class Proof internal constructor(private val seal: Any, private val generation: Long) {
         private val used = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -65,11 +89,29 @@ internal class StrictSearchEventLease(private val host: String, private val targ
     }
 
     @Synchronized
-    fun observe(event: Event, eventPackage: String?, windowId: Int) {
+    fun observe(event: Event, eventPackage: String?, windowId: Int,
+                overlayAtEvent: LocalSearchMissionFixtureDiagnostics.OverlaySnapshot? = null) {
         if (!isLive() || phase == Phase.VERIFIED_TERMINAL) return
         // Compare identity only; never retain the event, source or its text.
         val sameHost = eventPackage == host
         val sameTarget = eventPackage == target
+        if (fixtureDiagnostics) {
+            diagnosticOverlayAtEvent = overlayAtEvent
+            diagnosticWindowRelation = when {
+                windowId < 0 || eventPackage.isNullOrBlank() -> EventWindowRelation.FOREIGN_OR_INVALID
+                sameHost -> when (fixtureHostWindow) {
+                    null -> EventWindowRelation.HOST_UNPROVEN
+                    windowId -> EventWindowRelation.HOST_SAME
+                    else -> EventWindowRelation.HOST_DIFFERENT
+                }
+                sameTarget -> when (fixtureTargetWindow) {
+                    null -> EventWindowRelation.TARGET_UNPROVEN
+                    windowId -> EventWindowRelation.TARGET_SAME
+                    else -> EventWindowRelation.TARGET_DIFFERENT
+                }
+                else -> EventWindowRelation.FOREIGN_OR_INVALID
+            }
+        }
         if (fixtureDiagnostics) diagnosticEvent = when {
             event == Event.CONTENT -> EventCategory.CONTENT
             windowId < 0 || eventPackage.isNullOrBlank() -> EventCategory.UNKNOWN_STATE
@@ -132,6 +174,7 @@ internal class StrictSearchEventLease(private val host: String, private val targ
             return false
         }
         acceptedGeneration = generation
+        if (fixtureDiagnostics) fixtureTargetWindow = windowId
         return true
     }
 
@@ -168,6 +211,8 @@ internal class StrictSearchEventLease(private val host: String, private val targ
         if (fixtureDiagnostics && diagnosticDenial == Denial.NONE) diagnosticDenial = Denial.CLOSED
         revoked = true
         phase = Phase.CLOSED
+        fixtureHostWindow = null
+        fixtureTargetWindow = null
     }
 
     override fun toString() = "StrictSearchEventLease(redacted)"

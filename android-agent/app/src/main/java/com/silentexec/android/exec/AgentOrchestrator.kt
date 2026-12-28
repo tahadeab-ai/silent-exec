@@ -338,6 +338,10 @@ class AgentOrchestrator(
     internal fun isLocalSearchOwnedBy(owner: Any): Boolean =
         localSearchMission != null && localSearchActivityOwner === owner
 
+    internal fun localSearchFixtureOverlayObserver(owner: Any):
+        ((LocalSearchMissionFixtureDiagnostics.OverlayTransition) -> Unit)? =
+        if (isLocalSearchOwnedBy(owner)) localSearchMission?.fixtureOverlayObserver() else null
+
     /**
      * Actual UI's synchronous, isolated acceptance admission. The immutable
      * scope was read on Main immediately before this call; no store reads or

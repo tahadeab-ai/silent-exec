@@ -57,7 +57,11 @@ internal class ExplicitLocalSearchMission(
     private val pending = strictGenericReviewCheckpoint()
     private val diagnostic = LocalSearchMissionFixtureDiagnostics.begin()
     private val eventLease = StrictSearchEventLease(app.packageName, reviewed.stamp.identity.packageName,
-        fixtureDiagnostics = diagnostic != null)
+        fixtureDiagnostics = diagnostic != null,
+        fixtureOverlay = diagnostic?.let { it::overlaySnapshot })
+
+    internal fun fixtureOverlayObserver(): ((LocalSearchMissionFixtureDiagnostics.OverlayTransition) -> Unit)? =
+        diagnostic?.let { it::recordOverlay }
     private fun stage(value: Stage) { diagnostic?.stage = value }
     private fun terminal(value: LocalSearchEntryCustody.Outcome): LocalSearchEntryCustody.Outcome {
         diagnostic?.let {
@@ -371,6 +375,7 @@ internal class ExplicitLocalSearchMission(
         val identity = reviewed.stamp.identity
         val launch = AndroidExplicitAppLaunchDriver.forApplication(app, lookupRequest(), reviewed.stamp,
             hostOwnedAndFocused, custody::stopped)
+        if (diagnostic != null) launch.attachFixtureHostWindow(eventLease::fixtureProvenHostWindow)
         val launchResult = ExplicitAppLaunchDispatch(identity, app.packageName).run(
             launch, claimAdmission = { selected ->
                 // Existing exact launch driver re-proves selected component,

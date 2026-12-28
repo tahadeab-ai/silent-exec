@@ -142,4 +142,58 @@ class StrictSearchEventLeaseTest {
         l.close()
         assertFalse(l.isLive())
     }
+    @Test fun fixtureWindowRelationUsesProvenWindowOnlyWithoutChangingAbaRevocation() {
+        val recorder = LocalSearchMissionFixtureDiagnostics.Recorder()
+        val l = StrictSearchEventLease("fixture.host", "fixture.target", fixtureDiagnostics = true,
+            fixtureOverlay = recorder::overlaySnapshot)
+        l.fixtureProvenHostWindow(1)
+        assertTrue(l.launchGranted())
+        recorder.recordOverlay(LocalSearchMissionFixtureDiagnostics.OverlayTransition.SHOW_QUEUED)
+        l.observe(Event.STATE, "fixture.target", 8, l.fixtureOverlayAtEvent())
+        assertEquals(StrictSearchEventLease.EventWindowRelation.TARGET_UNPROVEN,
+            requireNotNull(l.fixtureSnapshot()).eventWindowRelation)
+        recorder.recordOverlay(LocalSearchMissionFixtureDiagnostics.OverlayTransition.BACKGROUND_QUEUED)
+        recorder.recordOverlay(LocalSearchMissionFixtureDiagnostics.OverlayTransition.BACKGROUND_EXECUTED)
+        l.observe(Event.STATE, "fixture.host", 9, l.fixtureOverlayAtEvent())
+        val evidence = requireNotNull(l.fixtureSnapshot())
+        assertEquals(StrictSearchEventLease.EventWindowRelation.HOST_DIFFERENT, evidence.eventWindowRelation)
+        assertEquals(StrictSearchEventLease.Denial.UNEXPECTED_HOST, evidence.lastDenial)
+        assertTrue(evidence.revoked)
+        assertTrue(requireNotNull(evidence.overlayAtEvent).backgroundExecuted)
+        assertFalse(requireNotNull(evidence.overlayAtEvent).visibilityVisible)
+        recorder.recordOverlay(LocalSearchMissionFixtureDiagnostics.OverlayTransition.VISIBILITY_VISIBLE)
+        assertFalse(requireNotNull(l.fixtureSnapshot()?.overlayAtEvent).visibilityVisible)
+        l.observe(Event.STATE, "fixture.target", 8, l.fixtureOverlayAtEvent())
+        assertFalse(l.isLive())
+        assertFalse(l.targetVerified())
+
+        val same = StrictSearchEventLease("fixture.host", "fixture.target", fixtureDiagnostics = true)
+        same.fixtureProvenHostWindow(1)
+        assertTrue(same.launchGranted())
+        same.observe(Event.STATE, "fixture.target", 8)
+        same.observe(Event.STATE, "fixture.host", 1)
+        assertEquals(StrictSearchEventLease.EventWindowRelation.HOST_SAME,
+            requireNotNull(same.fixtureSnapshot()).eventWindowRelation)
+        assertFalse(same.isLive())
+    }
+
+    @Test fun fixtureTargetRelationNeverUsesDeliveredEventAsIndependentProof() {
+        val l = StrictSearchEventLease("fixture.host", "fixture.target", fixtureDiagnostics = true)
+        assertTrue(l.launchGranted())
+        l.observe(Event.STATE, "fixture.target", 8)
+        assertTrue(l.targetVerified())
+        l.observe(Event.CONTENT, "fixture.target", 8)
+        assertEquals(StrictSearchEventLease.EventWindowRelation.TARGET_UNPROVEN,
+            requireNotNull(l.fixtureSnapshot()).eventWindowRelation)
+        assertTrue(l.acceptTargetProof(requireNotNull(l.beginTargetProof()), "fixture.target", 8))
+        l.observe(Event.CONTENT, "fixture.target", 8)
+        assertEquals(StrictSearchEventLease.EventWindowRelation.TARGET_SAME,
+            requireNotNull(l.fixtureSnapshot()).eventWindowRelation)
+        l.observe(Event.CONTENT, "fixture.target", 9)
+        assertEquals(StrictSearchEventLease.EventWindowRelation.TARGET_DIFFERENT,
+            requireNotNull(l.fixtureSnapshot()).eventWindowRelation)
+        assertFalse(l.cleanTarget())
+        assertNull(lease().fixtureSnapshot())
+    }
+
 }
