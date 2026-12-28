@@ -100,7 +100,8 @@ internal fun AgentWorkspaceDashboard(
     onSetExecutionMode: (ExecutionMode) -> Unit,
     onSetLanguage: (Boolean) -> Unit,
     onStart: () -> Unit,
-    onSuggestion: (String) -> Unit
+    onSuggestion: (String) -> Unit,
+    showStart: Boolean = true
 ) {
     val colors = MaterialTheme.colorScheme
     val ready = state.accessibilityEnabled
@@ -152,7 +153,7 @@ internal fun AgentWorkspaceDashboard(
                 )
                 AgentWorkspaceModelSelector(state, controlsEnabled, compactLabel = false, onOpenModel = onOpenModel)
                 AgentWorkspaceModeLanguageSelectors(state, controlsEnabled, onSetExecutionMode, onSetLanguage)
-                AgentWorkspaceActionControls(state, startEnabled, onStart, onOpenPermissions)
+                AgentWorkspaceActionControls(state, startEnabled, onStart, onOpenPermissions, showStart)
             }
         }
         AgentWorkspaceSuggestions(state, suggestionsEnabled, onSuggestion)
@@ -255,15 +256,18 @@ private fun AgentWorkspaceActionControls(
     state: AgentUiState,
     startEnabled: Boolean,
     onStart: () -> Unit,
-    onOpenPermissions: () -> Unit
+    onOpenPermissions: () -> Unit,
+    showStart: Boolean = true
 ) {
     val ar = state.isArabic
     val ready = state.accessibilityEnabled
     val preview = state.executionMode == ExecutionMode.DRY_RUN
     if (!state.isRunning) {
-        Button(onClick = onStart, enabled = startEnabled,
-            modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
-            Text(if (ar) "بدء المهمة" else "Start task")
+        if (showStart) {
+            Button(onClick = onStart, enabled = startEnabled,
+                modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
+                Text(if (ar) "بدء المهمة" else "Start task")
+            }
         }
         if (!ready && !preview) {
             OutlinedButton(onClick = onOpenPermissions,
@@ -277,13 +281,15 @@ private fun AgentWorkspaceActionControls(
 /**
  * The decorative idle orb is not useful in a short measured viewport.
  * Selectors are separate lazy items ahead of this truthful compact status.
- * Permission handling and Start still use the same callbacks as the full view.
+ * On short screens the composer supplies the same Start admission, so this
+ * status card omits the redundant off-fold Start while retaining permissions.
  */
 @Composable
 internal fun AgentWorkspaceCompactStatus(
     state: AgentUiState,
     ownSessionRunning: Boolean,
     hasMission: Boolean,
+    showStart: Boolean,
     startEnabled: Boolean,
     onStart: () -> Unit,
     onOpenPermissions: () -> Unit
@@ -308,7 +314,7 @@ internal fun AgentWorkspaceCompactStatus(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            AgentWorkspaceActionControls(state, startEnabled, onStart, onOpenPermissions)
+            AgentWorkspaceActionControls(state, startEnabled, onStart, onOpenPermissions, showStart)
         }
     }
 }

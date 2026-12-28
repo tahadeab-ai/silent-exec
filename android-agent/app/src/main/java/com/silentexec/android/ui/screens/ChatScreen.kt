@@ -342,7 +342,9 @@ fun ChatScreen(
     // composer together. Keep the full touch targets and restore the toolbar
     // as soon as the keyboard is dismissed. The activity-level Stop stays available.
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
-    val compactIme = LocalConfiguration.current.screenHeightDp in 1..400 && imeVisible
+    val shortScreen = LocalConfiguration.current.screenHeightDp in 1..400
+    val compactAgentStart = agentDestination && shortScreen && !chatState.isStreaming && !agentState.isRunning
+    val compactIme = shortScreen && imeVisible
     val scrollLatch = remember { SmartScrollLatch() }
     var autoScrollEngaged by remember { mutableStateOf(true) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
@@ -961,6 +963,7 @@ fun ChatScreen(
                                         state = agentState,
                                         ownSessionRunning = isRunningForThisSession,
                                         hasMission = hasAgentCard,
+                                        showStart = !compactAgentStart,
                                         startEnabled = agentStartEnabled,
                                         onStart = workspaceStart,
                                         onOpenPermissions = workspaceOpenPermissions
@@ -979,6 +982,7 @@ fun ChatScreen(
                                         state = agentState,
                                         ownSessionRunning = isRunningForThisSession,
                                         hasMission = hasAgentCard,
+                                        showStart = !compactAgentStart,
                                         startEnabled = agentStartEnabled,
                                         controlsEnabled = canUseAgentControls(),
                                         suggestionsEnabled = canDispatchRenderedDestination() && chatState.composerText.isBlank(),
@@ -1434,35 +1438,55 @@ fun ChatScreen(
                                 canSend -> MaterialTheme.colorScheme.onPrimary
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                             }
-                            IconButton(
-                                onClick = {
-                                    if (isBusy) {
-                                        if (agentState.isRunning) onStopAgent()
-                                        else if (chatState.isStreaming) onStopStreaming()
-                                    } else {
-                                        submitRenderedComposer()
-                                    }
-                                },
-                                enabled = actionEnabled,
-                                modifier = Modifier.size(ChatActionSize).semantics {
-                                    contentDescription = if (isBusy) {
-                                        if (ar) "إيقاف" else "Stop"
-                                    } else {
-                                        if (ar) "إرسال" else "Send"
-                                    }
-                                }
-                            ) {
-                                Box(
-                                    modifier = Modifier.size(DesignTokens.ControlVisualSize)
-                                        .clip(CircleShape).background(actionBackground),
-                                    contentAlignment = Alignment.Center
+                            if (compactAgentStart) {
+                                // Compact Agent starts from the existing pinned composer
+                                // action row. No additional row or scrolling is required.
+                                Button(
+                                    onClick = submitRenderedComposer,
+                                    enabled = agentStartEnabled,
+                                    modifier = Modifier.height(ChatActionSize).widthIn(min = ChatActionSize)
+                                        .testTag("silentexec_agent_compact_start")
+                                        .semantics { testTagsAsResourceId = true },
+                                    contentPadding = PaddingValues(horizontal = DesignTokens.SpacingSm)
                                 ) {
-                                    Icon(
-                                        imageVector = if (isBusy) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
-                                        contentDescription = null,
-                                        tint = actionForeground,
-                                        modifier = Modifier.size(ChatActionIconSize)
+                                    Text(
+                                        if (ar) "بدء المهمة" else "Start task",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = {
+                                        if (isBusy) {
+                                            if (agentState.isRunning) onStopAgent()
+                                            else if (chatState.isStreaming) onStopStreaming()
+                                        } else {
+                                            submitRenderedComposer()
+                                        }
+                                    },
+                                    enabled = actionEnabled,
+                                    modifier = Modifier.size(ChatActionSize).semantics {
+                                        contentDescription = if (isBusy) {
+                                            if (ar) "إيقاف" else "Stop"
+                                        } else {
+                                            if (ar) "إرسال" else "Send"
+                                        }
+                                    }
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(DesignTokens.ControlVisualSize)
+                                            .clip(CircleShape).background(actionBackground),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isBusy) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = null,
+                                            tint = actionForeground,
+                                            modifier = Modifier.size(ChatActionIconSize)
+                                        )
+                                    }
                                 }
                             }
                         }
