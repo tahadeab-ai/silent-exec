@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="generic_inactive_fixture_marker" type="id" />
+    <item name="generic_inactive_fixture_adjacent" type="id" />
+</resources>
