@@ -10,10 +10,24 @@ internal sealed interface LocalVoiceCatalog {
     data object QueryUnavailable : LocalVoiceCatalog
     data class Ready(val english: Group, val arabic: Group) : LocalVoiceCatalog
 
-    data class Group(val count: Int, val options: List<LocalVoiceOption>)
+    data class Group(val count: Int, val options: List<LocalVoiceOption>) {
+        // A small explicit page avoids a long list competing with the sheet's
+        // outer scroll. All bounded options remain reachable without gestures.
+        val pageCount: Int get() = (options.size + OPTIONS_PER_PAGE - 1) / OPTIONS_PER_PAGE
+
+        fun pageContaining(name: String): Int =
+            options.indexOfFirst { it.name == name }.coerceAtLeast(0) / OPTIONS_PER_PAGE
+
+        fun pageAt(index: Int): List<LocalVoiceOption> {
+            if (pageCount == 0) return emptyList()
+            return options.drop(index.coerceIn(0, pageCount - 1) * OPTIONS_PER_PAGE)
+                .take(OPTIONS_PER_PAGE)
+        }
+    }
 
     companion object {
         private const val MAX_PER_LANGUAGE = 8
+        private const val OPTIONS_PER_PAGE = 2
 
         fun beforeRead(readiness: LocalPlaybackSession.Readiness): LocalVoiceCatalog = when (readiness) {
             LocalPlaybackSession.Readiness.INITIALIZING -> Initializing

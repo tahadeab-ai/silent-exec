@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -308,21 +310,92 @@ fun VoiceModeOverlay(
                 ) catalog = queried
             }
         }
+        // Start expanded: both locale summaries and the refresh action should
+        // not sit behind the partial sheet or a long list of voice options.
         ModalBottomSheet(
             onDismissRequest = { showVoiceSettings = false },
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = MaterialTheme.colorScheme.surface,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
+            val displayedCatalog = catalog
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = if (isArabic) "إعدادات الصوت" else "Voice Settings",
                     style = MaterialTheme.typography.titleMedium
                 )
+                Text(
+                    text = if (isArabic) "القراءة بصوت عالٍ (محليًا)" else "Read aloud (offline)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                when (val current = displayedCatalog) {
+                    LocalVoiceCatalog.Initializing -> Text(
+                        if (isArabic) "جارٍ تهيئة محرك قراءة النص." else "Starting the text-to-speech engine.",
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                    LocalVoiceCatalog.Checking -> Text(
+                        if (isArabic) "جارٍ التحقق من الأصوات المحلية." else "Checking installed offline voices.",
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                    LocalVoiceCatalog.EngineUnavailable -> Text(
+                        if (isArabic) "محرك قراءة النص غير متاح. تحقّق من إعدادات تحويل النص إلى كلام في الهاتف ثم أعد فتح التطبيق."
+                        else "Text-to-speech is unavailable. Check phone text-to-speech settings, then reopen the app.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    LocalVoiceCatalog.QueryUnavailable -> Text(
+                        if (isArabic) "تعذّر التحقق من الأصوات المحلية. أعد التحقق أو راجع إعدادات تحويل النص إلى كلام في الهاتف."
+                        else "Could not check offline voices. Recheck or review phone text-to-speech settings.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    is LocalVoiceCatalog.Ready -> {
+                        // Both totals are independent of the language filter or page.
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val groups = if (isArabic) listOf(
+                                "العربية" to current.arabic, "الإنجليزية" to current.english
+                            ) else listOf(
+                                "English" to current.english, "Arabic" to current.arabic
+                            )
+                            groups.forEach { (language, group) ->
+                                Text(
+                                    text = if (isArabic) "$language: ${group.count} أصوات محلية"
+                                    else "$language: ${group.count} offline voices",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            if (current.english.count == 0 || current.arabic.count == 0) {
+                                Text(
+                                    if (isArabic) "اللغات التي تعرض صفر أصوات تحتاج إلى حزمة أصوات دون اتصال. راجع إعدادات تحويل النص إلى كلام في الهاتف."
+                                    else "Languages with zero voices need an offline voice pack. Check phone text-to-speech settings.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+                TextButton(
+                    onClick = { refreshToken = Any() },
+                    enabled = readiness == LocalPlaybackSession.Readiness.READY &&
+                        displayedCatalog != LocalVoiceCatalog.Checking,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text(if (isArabic) "إعادة التحقق من أصوات القراءة المحلية" else "Recheck offline voices")
+                }
+                if (displayedCatalog is LocalVoiceCatalog.Ready) {
+                    LocalVoiceOptions(
+                        catalog = displayedCatalog,
+                        isArabic = isArabic,
+                        selectedName = state.selectedVoiceName,
+                        onSelect = { state.selectedVoiceName = it }
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -351,84 +424,122 @@ fun VoiceModeOverlay(
                         steps = 3
                     )
                 }
-
-                Text(
-                    text = if (isArabic) "القراءة بصوت عالٍ (محليًا)" else "Read aloud (offline)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                when (val current = catalog) {
-                    LocalVoiceCatalog.Initializing -> Text(
-                        if (isArabic) "جارٍ تهيئة محرك قراءة النص." else "Starting the text-to-speech engine.",
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-                    )
-                    LocalVoiceCatalog.Checking -> Text(
-                        if (isArabic) "جارٍ التحقق من الأصوات المحلية." else "Checking installed offline voices.",
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-                    )
-                    LocalVoiceCatalog.EngineUnavailable -> Text(
-                        if (isArabic) "محرك قراءة النص غير متاح. تحقّق من إعدادات تحويل النص إلى كلام في الهاتف ثم أعد فتح التطبيق."
-                        else "Text-to-speech is unavailable. Check phone text-to-speech settings, then reopen the app.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    LocalVoiceCatalog.QueryUnavailable -> Text(
-                        if (isArabic) "تعذّر التحقق من الأصوات المحلية. أعد التحقق أو راجع إعدادات تحويل النص إلى كلام في الهاتف."
-                        else "Could not check offline voices. Recheck or review phone text-to-speech settings.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    is LocalVoiceCatalog.Ready -> {
-                        val groups = if (isArabic) listOf(
-                            "العربية" to current.arabic, "الإنجليزية" to current.english
-                        ) else listOf(
-                            "English" to current.english, "Arabic" to current.arabic
-                        )
-                        groups.forEach { (language, group) ->
-                            Text(
-                                text = if (isArabic) "$language: ${group.count} أصوات محلية"
-                                else "$language: ${group.count} offline voices",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            if (group.count == 0) {
-                                Text(
-                                    if (isArabic) "لا يوجد صوت محلي لهذه اللغة. تحقّق من حزم الأصوات دون اتصال في إعدادات تحويل النص إلى كلام في الهاتف."
-                                    else "No offline voice for this language. Check offline voice packs in phone text-to-speech settings.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            group.options.forEach { voice ->
-                                val selected = state.selectedVoiceName == voice.name
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                        .selectable(
-                                            selected = selected,
-                                            role = Role.RadioButton,
-                                            onClick = { state.selectedVoiceName = voice.name }
-                                        ),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    RadioButton(selected = selected, onClick = null)
-                                    Text(
-                                        text = "$language (${voice.name.takeLast(16)})",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                TextButton(
-                    onClick = { refreshToken = Any() },
-                    enabled = readiness == LocalPlaybackSession.Readiness.READY &&
-                        catalog != LocalVoiceCatalog.Checking,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                ) {
-                    Text(if (isArabic) "إعادة التحقق من أصوات القراءة المحلية" else "Recheck offline voices")
-                }
                 Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+
+/** Local presentation controls only; switching filter/page does not query the engine. */
+@Composable
+private fun LocalVoiceOptions(
+    catalog: LocalVoiceCatalog.Ready,
+    isArabic: Boolean,
+    selectedName: String,
+    onSelect: (String) -> Unit
+) {
+    // Restore the language of an existing choice when unambiguous. Otherwise
+    // default to the UI locale, not the unrelated dictation language.
+    var arabicFilter by remember(catalog, isArabic) {
+        val selectedArabic = catalog.arabic.options.any { it.name == selectedName }
+        val selectedEnglish = catalog.english.options.any { it.name == selectedName }
+        mutableStateOf(if (selectedArabic != selectedEnglish) selectedArabic else isArabic)
+    }
+    val group = if (arabicFilter) catalog.arabic else catalog.english
+    var page by remember(catalog, arabicFilter) {
+        mutableStateOf(group.pageContaining(selectedName))
+    }
+    val pageCount = group.pageCount
+    val currentPage = if (pageCount == 0) 0 else page.coerceIn(0, pageCount - 1)
+
+    Text(
+        text = if (isArabic) "اختيار صوت القراءة" else "Choose a read-aloud voice",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        val filters = if (isArabic) listOf(true to "أصوات عربية", false to "أصوات إنجليزية")
+        else listOf(false to "English voices", true to "Arabic voices")
+        filters.forEach { (arabic, label) ->
+            val selected = arabicFilter == arabic
+            Row(
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).selectable(
+                    selected = selected,
+                    role = Role.RadioButton,
+                    onClick = { arabicFilter = arabic }
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                RadioButton(selected = selected, onClick = null)
+                Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+    if (pageCount == 0) {
+        Text(
+            if (isArabic) "لا توجد أصوات للاختيار في هذه اللغة." else "No voices to choose in this language.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else {
+        if (group.count > group.options.size) {
+            Text(
+                if (isArabic) "الخيارات المعروضة: ${group.options.size} من أصل ${group.count}."
+                else "Available choices: ${group.options.size} of ${group.count}.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (pageCount > 1) {
+            Text(
+                if (isArabic) "الصفحة ${currentPage + 1} من $pageCount" else "Page ${currentPage + 1} of $pageCount",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { if (currentPage > 0) page = currentPage - 1 },
+                    enabled = currentPage > 0,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                ) { Text(if (isArabic) "السابق" else "Previous voices") }
+                OutlinedButton(
+                    onClick = { if (currentPage < pageCount - 1) page = currentPage + 1 },
+                    enabled = currentPage < pageCount - 1,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                ) { Text(if (isArabic) "التالي" else "Next voices") }
+            }
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            group.pageAt(currentPage).forEach { voice ->
+                val selected = selectedName == voice.name
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(
+                            selected = selected,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(voice.name) }
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RadioButton(selected = selected, onClick = null)
+                    Text(
+                        text = voice.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }

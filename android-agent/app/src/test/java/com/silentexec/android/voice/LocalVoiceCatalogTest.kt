@@ -47,4 +47,37 @@ class LocalVoiceCatalogTest {
         assertEquals(listOf(LocalVoiceOption("ar1", "ar")), result.arabic.options)
         assertFalse(result.english.options.any { it.language != "en" })
     }
+
+    @Test fun boundedChoicePagesExposeEveryOptionIncludingPreviouslySelectedTail() {
+        val entries = (1..12).map { LocalVoiceOption("en" + it.toString().padStart(2, '0'), "en") } +
+            listOf(LocalVoiceOption("ar1", "ar"), LocalVoiceOption("ar2", "ar"), LocalVoiceOption("ar3", "ar"))
+        val result = LocalVoiceCatalog.read(LocalPlaybackSession.Readiness.READY, "en12") { entries } as LocalVoiceCatalog.Ready
+        val english = result.english
+        assertEquals(12, english.count)
+        assertEquals(4, english.pageCount)
+        assertEquals(english.options, (0 until english.pageCount).flatMap(english::pageAt))
+        assertTrue((0 until english.pageCount).all { english.pageAt(it).size <= 2 })
+        assertEquals(3, english.pageContaining("en12"))
+        assertTrue(english.pageAt(english.pageContaining("en12")).any { it.name == "en12" })
+        assertEquals(0, english.pageContaining("not-installed"))
+        assertEquals(english.pageAt(0), english.pageAt(Int.MIN_VALUE))
+        assertEquals(english.pageAt(3), english.pageAt(Int.MAX_VALUE))
+        val arabic = result.arabic
+        assertEquals(2, arabic.pageCount)
+        assertEquals(arabic.options, (0 until arabic.pageCount).flatMap(arabic::pageAt))
+        assertEquals(1, arabic.pageAt(1).size)
+        assertEquals(1, arabic.pageContaining("ar3"))
+    }
+
+    @Test fun zeroVoiceGroupHasNoPageOrChoice() {
+        val ready = LocalVoiceCatalog.read(LocalPlaybackSession.Readiness.READY, "en1") {
+            listOf(LocalVoiceOption("en1", "en"))
+        } as LocalVoiceCatalog.Ready
+        assertEquals(1, ready.english.pageCount)
+        assertEquals(1, ready.english.pageAt(0).size)
+        assertEquals(0, ready.arabic.pageCount)
+        assertEquals(0, ready.arabic.pageContaining("en1"))
+        assertTrue(ready.arabic.pageAt(0).isEmpty())
+        assertTrue(ready.arabic.pageAt(Int.MAX_VALUE).isEmpty())
+    }
 }
