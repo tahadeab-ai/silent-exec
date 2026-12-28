@@ -11,21 +11,40 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
+enum class TaskRouteProvenance { LEGACY, EXPLICIT_APP_LAUNCH_REVIEW_ONLY }
+
+internal const val EXPLICIT_APP_LAUNCH_REVIEW_GOAL = "Explicit app launch (review only)"
+
+@Serializable
 data class PersistedTaskState(
     val goal: String,
     val workingMemory: AgentWorkingMemory,
     val stepHistory: List<String> = emptyList(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     val checkpointId: String? = null,
-    val modelFree: Boolean = false
+    val modelFree: Boolean = false,
+    val routeProvenance: TaskRouteProvenance = TaskRouteProvenance.LEGACY
 ) {
+    fun isExplicitAppLaunchReviewOnly(): Boolean =
+        routeProvenance == TaskRouteProvenance.EXPLICIT_APP_LAUNCH_REVIEW_ONLY
+
     fun isSameCheckpoint(other: PersistedTaskState?): Boolean =
-        if (checkpointId != null) other != null && checkpointId == other.checkpointId && modelFree == other.modelFree else this == other
+        if (checkpointId != null) other != null && checkpointId == other.checkpointId &&
+            modelFree == other.modelFree && routeProvenance == other.routeProvenance else this == other
 }
+
+internal fun explicitAppLaunchReviewCheckpoint() = PersistedTaskState(
+    goal = EXPLICIT_APP_LAUNCH_REVIEW_GOAL,
+    workingMemory = AgentWorkingMemory(EXPLICIT_APP_LAUNCH_REVIEW_GOAL, maxSteps = 1),
+    checkpointId = java.util.UUID.randomUUID().toString(),
+    modelFree = true,
+    routeProvenance = TaskRouteProvenance.EXPLICIT_APP_LAUNCH_REVIEW_ONLY
+)
 
 internal data class TaskCleanupRetry(val id: String)
 internal enum class TaskCleanupResult { CLEARED, UNCERTAIN, CHANGED }
 internal enum class EmptyTaskSaveResult { SAVED, OCCUPIED, UNREADABLE, UNCERTAIN }
+internal enum class FreshLocalLaunchAdmission { EMPTY, OCCUPIED, UNKNOWN }
 internal enum class UnreadableTaskKind { ISOLATABLE, PRESERVE_ONLY, UNCERTAIN }
 internal data class UnreadableTaskRecovery(val kind: UnreadableTaskKind, val handleId: String? = null)
 internal enum class TaskQuarantineResult { ISOLATED, UNCERTAIN, CHANGED, PRESERVATION_FAILED }
@@ -105,7 +124,9 @@ object TaskStateStore {
 
     private fun unreadableSlots(entries: Map<String, *>): List<String> = activeSlots(entries).filter { slot ->
         val state = decode(entries[slot] as? String)
-        state == null || (slot == KEY_LOCAL_TASK_V1 && !state.modelFree)
+        state == null || (slot == KEY_LOCAL_TASK_V1 && !state.modelFree) ||
+            (state.isExplicitAppLaunchReviewOnly() &&
+                (slot != KEY_LOCAL_TASK_V1 || entries.containsKey(KEY_ACTIVE_TASK)))
     }
 
     private fun hasQuarantine(entries: Map<String, *>): Boolean =
@@ -344,6 +365,7 @@ object TaskStateStore {
     /** Only an acknowledged save is allowed to authorize the next step. */
     @Synchronized
     fun save(context: Context?, state: PersistedTaskState): Boolean {
+        if (state.isExplicitAppLaunchReviewOnly()) return false // fresh saveIfEmpty only
         val encoded = encode(state) ?: return false
         if (context == null) {
             inMemoryFallback = encoded
@@ -360,6 +382,22 @@ object TaskStateStore {
      * retirement and cleanup; load() alone can hide malformed/fenced data or
      * migrate old slots. No editor is created for occupied/uncertain state.
      */
+    /** Non-mutating preflight only; final saveIfEmpty remains authoritative. */
+    @Synchronized
+    internal fun freshLocalLaunchAdmission(context: Context): FreshLocalLaunchAdmission = runCatching {
+        freshLocalLaunchAdmissionFromPreferences(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+    }.getOrDefault(FreshLocalLaunchAdmission.UNKNOWN)
+
+    @Synchronized
+    internal fun freshLocalLaunchAdmissionFromPreferences(prefs: SharedPreferences): FreshLocalLaunchAdmission =
+        runCatching {
+            if (hasArchiveInFlight(prefs) || pendingCleanup?.prefs === prefs || failedSavePreferences === prefs ||
+                failedLocalPersistence || uncertainQuarantinePrefs === prefs) return FreshLocalLaunchAdmission.UNKNOWN
+            val entries = prefs.all
+            if (unreadableSlots(entries).isNotEmpty()) return FreshLocalLaunchAdmission.UNKNOWN
+            if (activeSlots(entries).isEmpty()) FreshLocalLaunchAdmission.EMPTY else FreshLocalLaunchAdmission.OCCUPIED
+        }.getOrDefault(FreshLocalLaunchAdmission.UNKNOWN)
+
     @Synchronized
     internal fun saveIfEmpty(context: Context, state: PersistedTaskState): EmptyTaskSaveResult =
         runCatching {
@@ -406,6 +444,7 @@ object TaskStateStore {
         state: PersistedTaskState,
         commitSave: (SharedPreferences.Editor) -> Boolean = { it.commit() }
     ): Boolean {
+        if (state.isExplicitAppLaunchReviewOnly()) return false
         val encoded = encode(state) ?: return false
         return saveEncoded(prefs, state.modelFree, encoded, commitSave)
     }
@@ -423,6 +462,9 @@ object TaskStateStore {
         if (hasArchiveInFlight(prefs)) return false
         val rawEntries = runCatching { prefs.all }.getOrNull() ?: return false
         if (uncertainQuarantinePrefs === prefs || unreadableSlots(rawEntries).isNotEmpty()) return false
+        // A one-shot explicit launch record cannot be replaced by a new
+        // ordinary or local task. Only exact retirement/dismissal can clear it.
+        if (decode(rawEntries[KEY_LOCAL_TASK_V1] as? String)?.isExplicitAppLaunchReviewOnly() == true) return false
         pendingUnreadable = null
         val before = rawEntries.filterKeys { it == slot || it == other }
         // A failed write may mutate either slot in the process map. Invalidate
@@ -467,13 +509,21 @@ object TaskStateStore {
         return false
     }
 
+    private fun validProvenance(state: PersistedTaskState): Boolean =
+        if (!state.isExplicitAppLaunchReviewOnly()) state.goal != EXPLICIT_APP_LAUNCH_REVIEW_GOAL
+        else state.modelFree && !state.checkpointId.isNullOrBlank() && state.checkpointId.length <= 128 &&
+            state.goal == EXPLICIT_APP_LAUNCH_REVIEW_GOAL &&
+            state.workingMemory.goal == EXPLICIT_APP_LAUNCH_REVIEW_GOAL && state.workingMemory.maxSteps == 1 &&
+            state.workingMemory.planSteps.isEmpty() && state.workingMemory.scratchpad.isEmpty() && state.stepHistory.isEmpty()
+
     private fun encode(state: PersistedTaskState): String? =
-        runCatching { json.encodeToString(state) }.getOrNull()
+        state.takeIf(::validProvenance)?.let { runCatching { json.encodeToString(it) }.getOrNull() }
             ?.takeIf { it.length <= MAX_CHECKPOINT_ENCODED_CHARS }
 
     private fun decode(raw: String?): PersistedTaskState? =
         raw?.takeIf { it.length <= MAX_CHECKPOINT_ENCODED_CHARS }
             ?.let { runCatching { json.decodeFromString<PersistedTaskState>(it) }.getOrNull() }
+            ?.takeIf(::validProvenance)
 
     @Synchronized
     fun load(context: Context?): PersistedTaskState? {
@@ -594,6 +644,7 @@ object TaskStateStore {
         return runCatching {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             if (hasArchiveInFlight(prefs) || uncertainQuarantinePrefs === prefs || unreadableSlots(prefs.all).isNotEmpty()) return false
+            if (decode(prefs.all[KEY_LOCAL_TASK_V1] as? String)?.isExplicitAppLaunchReviewOnly() == true) return false
             pendingUnreadable = null
             prefs.edit()
                 .remove(KEY_ACTIVE_TASK)

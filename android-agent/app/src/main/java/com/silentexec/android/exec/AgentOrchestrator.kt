@@ -18,6 +18,8 @@ import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
 import com.silentexec.android.core.ScreenJournal
 import com.silentexec.android.core.TaskStateStore
+import com.silentexec.android.core.explicitAppLaunchReviewCheckpoint
+import com.silentexec.android.core.EXPLICIT_APP_LAUNCH_REVIEW_GOAL
 import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.InferenceEngine
@@ -59,6 +61,79 @@ data class ScreenObservation(
 
 fun interface ScreenObserver {
     fun observe(): ScreenObservation
+}
+
+/** Created only after the caller consumes the exact user's explicit choice. */
+class ConfirmedExplicitAppLaunch internal constructor(
+    internal val exactGoal: String,
+    internal val identity: LocalLauncherIdentity,
+    internal val driver: ExplicitAppLaunchDispatch.Driver,
+    internal val strictHostObservation: () -> ScreenObservation,
+    // Pure, thread-safe caller-owned confirmation/lifecycle predicate. No
+    // Android calls or waits; it may be rechecked under the checkpoint fence.
+    internal val consentCurrent: () -> Boolean
+) {
+    private val used = AtomicBoolean(false)
+    internal fun consumeOnce(): Boolean = used.compareAndSet(false, true)
+    override fun toString(): String = "ConfirmedExplicitAppLaunch(redacted)"
+}
+
+/** Exact fresh launch shape is disjoint from all earlier deterministic routes. */
+internal fun explicitLaunchGoalEligible(goal: String, identity: LocalLauncherIdentity, hostPackage: String): Boolean =
+    ExplicitAppIdentitySelector.preflight(goal, true, true, true, true) == null &&
+        !WhatsAppSearchPlanner.hasRequestShape(goal) &&
+        YouTubeSearchHarness.parseTask(goal, true, false) == null &&
+        ExplicitAppIdentitySelector.exactPackageScope(goal)?.let { it != identity.packageName } != true &&
+        ExplicitAppIdentitySelector.isAddressableIdentity(identity, hostPackage)
+
+internal enum class ExplicitLaunchCheckpointSettlement { RETIRED, REVIEW_ONLY, CLEANUP_UNCERTAIN }
+
+/** Only a verified accepted launch or a proven clean pre-admission stop may retire. */
+internal fun settleExplicitLaunchCheckpoint(
+    admitted: Boolean,
+    cancelled: Boolean,
+    outcome: ExplicitAppLaunchDispatch.Outcome,
+    retire: () -> Boolean
+): ExplicitLaunchCheckpointSettlement {
+    val clean = !admitted && outcome in setOf(
+        ExplicitAppLaunchDispatch.Outcome.NOT_ELIGIBLE,
+        ExplicitAppLaunchDispatch.Outcome.CANCELLED_BEFORE_DISPATCH,
+        ExplicitAppLaunchDispatch.Outcome.UNAVAILABLE_BEFORE_DISPATCH
+    )
+    val verified = admitted && !cancelled && outcome == ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE
+    if (!clean && !verified) return ExplicitLaunchCheckpointSettlement.REVIEW_ONLY
+    return if (runCatching { retire() }.getOrDefault(false)) ExplicitLaunchCheckpointSettlement.RETIRED
+        else ExplicitLaunchCheckpointSettlement.CLEANUP_UNCERTAIN
+}
+
+/**
+ * Per-engine verified explicit launch result. Both readers and writers must
+ * hold the same checkpoint ownership lock used to settle/cancel the task.
+ * This stores only an immutable terminal event; no callback or UI work.
+ */
+internal class ExplicitLaunchTerminalFence(private val checkpointLock: Any) {
+    private var committed: AgentTraceEvent.Finished? = null
+
+    fun recordVerifiedUnderLock(
+        admitted: Boolean,
+        cancelledAtSettlement: Boolean,
+        outcome: ExplicitAppLaunchDispatch.Outcome,
+        settlement: ExplicitLaunchCheckpointSettlement,
+        finish: AgentTraceEvent.Finished
+    ): AgentTraceEvent.Finished? {
+        check(Thread.holdsLock(checkpointLock))
+        if (!admitted || cancelledAtSettlement ||
+            outcome != ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE ||
+            settlement != ExplicitLaunchCheckpointSettlement.RETIRED) return null
+        check(finish.source == AgentCompletionSource.APP_VISIBLE && committed == null)
+        committed = finish
+        return finish
+    }
+
+    fun readUnderLock(): AgentTraceEvent.Finished? {
+        check(Thread.holdsLock(checkpointLock))
+        return committed
+    }
 }
 
 data class AgentActionResult(
@@ -214,7 +289,8 @@ class AgentOrchestrator(
     private val screenControlAvailable: (() -> Boolean)? = null,
     private val inferenceClockNanos: () -> Long = System::nanoTime,
     // Test seam only: production retains the existing LAN client.
-    private val lanExecuteOverride: ((String, Boolean) -> Result<String>)? = null
+    private val lanExecuteOverride: ((String, Boolean) -> Result<String>)? = null,
+    private val explicitAppLaunch: ConfirmedExplicitAppLaunch? = null
 ) {
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
@@ -223,10 +299,16 @@ class AgentOrchestrator(
 
     @Volatile private var youtubeHandoffAdmitted = false
     @Volatile private var lanHandoffAdmitted = false
+    @Volatile private var explicitLaunchAdmittedOrUncertain = false
     private var lanHandoffClosed = false
 
     internal fun mayHaveDispatchedYouTubeSearch(): Boolean = youtubeHandoffAdmitted
     internal fun mayHaveDispatchedLanExecution(): Boolean = lanHandoffAdmitted
+    internal fun mayHaveDispatchedExplicitAppLaunch(): Boolean = explicitLaunchAdmittedOrUncertain
+
+    private fun explicitLaunchReviewNotice(): String = if (settings.language == "en")
+        "The app may have opened. Check the phone and review the saved task before retrying; no automatic replay."
+        else "ربما فُتح التطبيق. تحقّق من الهاتف وراجع المهمة المحفوظة قبل إعادة المحاولة؛ لن يُعاد التنفيذ تلقائياً."
 
     private fun closeLanAdmission(): Boolean = synchronized(checkpointLock) {
         lanHandoffClosed = true
@@ -240,6 +322,22 @@ class AgentOrchestrator(
     }
 
     private val checkpointLock = Any()
+    private val explicitLaunchTerminal = ExplicitLaunchTerminalFence(checkpointLock)
+
+    /**
+     * UI Stop competes with durable explicit-launch completion. Once exact
+     * foreground verification and checkpoint retirement have committed, the
+     * originating UI may consume that same Finished instead of overwriting it
+     * with cancellation. Otherwise mark cancellation immediately, without
+     * invoking the runtime: the UI must detach ownership before calling the
+     * ordinary cancel() method to preserve its native cancellation ordering.
+     */
+    internal fun markCancelledOrReadCommittedExplicitFinish(): AgentTraceEvent.Finished? =
+        synchronized(checkpointLock) {
+            explicitLaunchTerminal.readUnderLock().also {
+                if (it == null) isCancelled = true
+            }
+        }
 
     fun cancel() {
         synchronized(checkpointLock) { isCancelled = true }
@@ -284,6 +382,7 @@ class AgentOrchestrator(
             CrashDiagnosticStore.recordEvent("AGENT_BOUNDARY", failure.javaClass.simpleName)
             if (!terminalReported) {
                 report(if (lanHandoffAdmitted) AgentTraceEvent.Failed(lanExecutionUncertainNotice(settings.language != "en"))
+                else if (explicitLaunchAdmittedOrUncertain) AgentTraceEvent.Failed(explicitLaunchReviewNotice())
                 else if (cancelled) AgentTraceEvent.Cancelled else AgentTraceEvent.Failed(
                     if (settings.language == "en")
                         "Agent execution was interrupted by an error. Review the last action before trying again."
@@ -488,12 +587,164 @@ class AgentOrchestrator(
         }
     }
 
+    /** Optional, confirmed exact app launch only. Never enter the model loop. */
+    private fun runExplicitAppLaunch(
+        goal: String,
+        binding: ConfirmedExplicitAppLaunch,
+        onEvent: (AgentTraceEvent) -> Unit
+    ) {
+        fun stopped() = isCancelled || Thread.currentThread().isInterrupted
+        fun enabled() = settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE &&
+            settings.executionMode == ExecutionMode.INTERACTIVE
+        fun consent() = runCatching { binding.consentCurrent() }.getOrDefault(false)
+        fun connected() = runCatching { screenControlAvailable?.invoke() == true }.getOrDefault(false)
+        fun fail(en: String, ar: String) =
+            onEvent(AgentTraceEvent.Failed(if (settings.language == "en") en else ar, step = 1))
+        val ctx = context
+        if (!binding.consumeOnce() || ctx == null || resumedCheckpoint != null ||
+            fastIntent != null || deterministicSearchEnabled || youtubeSearchIntent != null ||
+            binding.exactGoal != goal || !enabled() || !consent() ||
+            !explicitLaunchGoalEligible(goal, binding.identity, ctx.packageName)) {
+            fail("The confirmed local app launch is no longer eligible. No action was dispatched.",
+                "فتح التطبيق المحلي المؤكد لم يعد متاحًا. لم يُنفّذ أي إجراء.")
+            return
+        }
+        if (stopped()) { onEvent(AgentTraceEvent.Cancelled); return }
+        if (!connected()) {
+            CrashDiagnosticStore.recordEvent("AGENT_ADMISSION",
+                AgentAdmissionDiagnostics.denied(AgentAdmissionDiagnostics.Denial.SERVICE_DISCONNECTED))
+            fail("Screen control is not connected. No action was dispatched.",
+                "التحكم بالشاشة غير متصل. لم يُنفّذ أي إجراء.")
+            return
+        }
+        val host = ctx.packageName
+        val cmd = ActionCommand(ActionType.OPEN_ANDROID_APP, target = binding.identity.packageName,
+            platform = Platform.ANDROID, confidence = 1.0)
+        // A current consumed explicit user choice satisfies RequireConfirm;
+        // SafetyGate.Block is never overridden.
+        fun policyAllows() = SafetyGate.evaluate(cmd) !is SafetyDecision.Block
+        // The caller supplies the existing strict safe foreground observer.
+        // Reject generic planning records or a non-host window. The strict
+        // observer verifies sensitive/password/overlay state before returning
+        // this local identity-only signature; never record it in diagnostics.
+        fun safeHost(): ScreenObservation? = runCatching {
+            val observed = binding.strictHostObservation()
+            val window = observed.signatureHash.removePrefix("$host|").toIntOrNull()
+            observed.takeIf {
+                it.packageName == host && it.signatureHash.startsWith("$host|") && window != null && window >= 0 &&
+                    it.elements.isEmpty() && it.planningWindow == null && it.indexedTargets == null &&
+                    SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = it.elements) == null
+            }
+        }.getOrNull()
+        phaseObserver(AgentPhase.OBSERVING)
+        val before = safeHost()
+        if (stopped()) { onEvent(AgentTraceEvent.Cancelled); return }
+        if (before == null || !policyAllows() || !consent() || !enabled()) {
+            fail("The active host or app launch confirmation could not be verified. No action was dispatched.",
+                "تعذّر التحقق من النافذة النشطة أو تأكيد فتح التطبيق. لم يُنفّذ أي إجراء.")
+            return
+        }
+
+        phaseObserver(AgentPhase.APPROVAL)
+        val pending = explicitAppLaunchReviewCheckpoint()
+        val saved = synchronized(checkpointLock) {
+            if (stopped() || !enabled() || !consent()) null
+            else TaskStateStore.saveIfEmpty(ctx, pending)
+        }
+        if (saved == null) {
+            if (stopped()) onEvent(AgentTraceEvent.Cancelled)
+            else fail("The launch settings or confirmation changed. No action was dispatched.",
+                "تغيّرت إعدادات فتح التطبيق أو تأكيده. لم يُنفّذ أي إجراء.")
+            return
+        }
+        if (saved != EmptyTaskSaveResult.SAVED) {
+            fail("The saved task must be reviewed or its storage verified before a new app launch. No action was dispatched.",
+                "يجب مراجعة المهمة المحفوظة أو التحقق من تخزينها قبل فتح تطبيق جديد. لم يُنفّذ أي إجراء.")
+            return
+        }
+
+        var claimed = false
+        phaseObserver(AgentPhase.DISPATCH)
+        val dispatch = ExplicitAppLaunchDispatch(binding.identity, host)
+        val outcome = dispatch.run(object : ExplicitAppLaunchDispatch.Driver {
+            override fun stillEligible(identity: LocalLauncherIdentity): Boolean =
+                enabled() && consent() && connected() && binding.driver.stillEligible(identity)
+
+            override fun dispatchExact(identity: LocalLauncherIdentity, admit: () -> Boolean): Boolean =
+                binding.driver.dispatchExact(identity, admit)
+
+            override fun observeForeground(): String? {
+                phaseObserver(AgentPhase.VERIFYING)
+                return binding.driver.observeForeground()
+            }
+        }, claimAdmission = { selected ->
+            // Strict foreground and service reads happen outside the lock.
+            // The driver has just re-resolved its exact component and invokes
+            // this callback immediately before the only possible start call.
+            val fresh = if (!stopped()) safeHost() else null
+            val serviceConnected = connected()
+            val safe = fresh != null && fresh.packageName == before.packageName &&
+                fresh.signatureHash == before.signatureHash && policyAllows()
+            synchronized(checkpointLock) {
+                safe && serviceConnected && selected == binding.identity && !stopped() &&
+                    enabled() && consent() && !claimed &&
+                    TaskStateStore.claimIfCurrent(ctx, pending) {
+                        claimed = true
+                        explicitLaunchAdmittedOrUncertain = true
+                    }
+            }
+        }, cancelled = ::stopped)
+
+        val verifiedFinish = AgentTraceEvent.Finished(
+            if (settings.language == "en") "Selected app is visible." else "ظهر التطبيق المحدد.",
+            1, AgentCompletionSource.APP_VISIBLE)
+        val (settlement, committedFinish) = synchronized(checkpointLock) {
+            if (outcome == ExplicitAppLaunchDispatch.Outcome.DISPATCH_ATTEMPT_UNCERTAIN ||
+                outcome == ExplicitAppLaunchDispatch.Outcome.DISPATCHED_UNVERIFIED)
+                explicitLaunchAdmittedOrUncertain = true
+            val cancelledAtSettlement = stopped()
+            val result = settleExplicitLaunchCheckpoint(claimed, cancelledAtSettlement, outcome) {
+                TaskStateStore.retireIfCurrent(ctx, pending)
+            }
+            // Retirement and publication ownership are one linearization
+            // point. Main may process Stop before the queued Finished arrives.
+            val committed = explicitLaunchTerminal.recordVerifiedUnderLock(
+                claimed, cancelledAtSettlement, outcome, result, verifiedFinish)
+            result to committed
+        }
+        when (settlement) {
+            ExplicitLaunchCheckpointSettlement.REVIEW_ONLY -> onEvent(AgentTraceEvent.Failed(explicitLaunchReviewNotice(), step = 1))
+            ExplicitLaunchCheckpointSettlement.CLEANUP_UNCERTAIN -> fail(
+                if (explicitLaunchAdmittedOrUncertain) explicitLaunchReviewNotice()
+                else "Task checkpoint cleanup is uncertain. No action was dispatched; review the saved task.",
+                if (explicitLaunchAdmittedOrUncertain) explicitLaunchReviewNotice()
+                else "تعذّر التأكد من تنظيف نقطة المهمة. لم يُنفّذ أي إجراء؛ راجع المهمة المحفوظة.")
+            ExplicitLaunchCheckpointSettlement.RETIRED -> when (outcome) {
+                ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE -> onEvent(checkNotNull(committedFinish))
+                ExplicitAppLaunchDispatch.Outcome.CANCELLED_BEFORE_DISPATCH -> onEvent(AgentTraceEvent.Cancelled)
+                else -> fail("The exact app launch was unavailable or no longer confirmed. No action was dispatched.",
+                    "فتح التطبيق المحدد غير متاح أو لم يعد مؤكدًا. لم يُنفّذ أي إجراء.")
+            }
+        }
+    }
+
     private fun runWithWorker(
         cleanGoal: String,
         inferenceWorker: ExecutorService,
         onEvent: (AgentTraceEvent) -> Unit
     ) {
+        if (resumedCheckpoint?.isExplicitAppLaunchReviewOnly() == true ||
+            cleanGoal == EXPLICIT_APP_LAUNCH_REVIEW_GOAL) {
+            onEvent(AgentTraceEvent.Failed(if (settings.language == "en")
+                "This saved app launch is review-only. Check the phone manually; it will not be replayed."
+                else "فتح التطبيق المحفوظ للمراجعة فقط. تحقّق من الهاتف يدويًا؛ لن يُعاد التنفيذ."))
+            return
+        }
         onEvent(AgentTraceEvent.Started(cleanGoal))
+        if (explicitAppLaunch != null) {
+            runExplicitAppLaunch(cleanGoal, explicitAppLaunch, onEvent)
+            return
+        }
         if (youtubeSearchIntent != null) {
             runYouTubeSearch(cleanGoal, youtubeSearchIntent, onEvent)
             return

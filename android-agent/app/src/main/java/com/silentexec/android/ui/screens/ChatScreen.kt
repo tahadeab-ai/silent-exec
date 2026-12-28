@@ -227,7 +227,9 @@ fun ChatScreen(
     onRetryCheckpointCleanup: (String) -> Unit = {},
     onResumeInterruptedTask: (PersistedTaskState) -> Unit = {},
     onDismissResumableTask: (PersistedTaskState) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSendAgentComposerGoal: (String) -> Boolean = onSendAgentGoal,
+    onBeforeScopeMutation: () -> Unit = {}
 ) {
     val ar = agentState.isArabic
     val listState = rememberLazyListState()
@@ -678,7 +680,8 @@ fun ChatScreen(
         } else if (unreadable != null && !agentState.isRunning) {
             UnreadableCheckpointControls(unreadable, ar, onIsolateUnreadableCheckpoint)
         } else if (resumable != null && !agentState.isRunning) {
-            val reviewOnlyNotice = youTubeCheckpointReviewOnlyNotice(resumable.goal, resumable.modelFree, ar)
+            val explicitLaunchReview = resumable.isExplicitAppLaunchReviewOnly()
+            val reviewOnlyNotice = checkpointReviewOnlyNotice(resumable, ar)
             val reviewOnly = reviewOnlyNotice != null
             Surface(
                 shape = DesignTokens.CardShape,
@@ -704,14 +707,16 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
                     ) {
                         Text(
-                            text = if (reviewOnly) {
+                            text = if (explicitLaunchReview) {
+                                if (ar) "راجع فتح التطبيق السابق" else "Review interrupted app launch"
+                            } else if (reviewOnly) {
                                 if (ar) "راجع مهمة البحث السابقة" else "Review interrupted search"
                             } else if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
-                        Text(
+                        if (!explicitLaunchReview) Text(
                             text = resumable.goal,
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 2,
@@ -982,6 +987,7 @@ fun ChatScreen(
         }
 
         fun chooseComposerMode(agent: Boolean) {
+            onBeforeScopeMutation()
             chatState.chooseComposerMode(agent)
             agentState.activeTab = if (agent) AgentTab.AGENT else AgentTab.CHAT
         }
@@ -1047,7 +1053,10 @@ fun ChatScreen(
                     ) {
                         BasicTextField(
                             value = chatState.composerText,
-                            onValueChange = { chatState.acceptComposerText(it) },
+                            onValueChange = {
+                                if (it != chatState.composerText) onBeforeScopeMutation()
+                                chatState.acceptComposerText(it)
+                            },
                             textStyle = MaterialTheme.typography.bodyMedium.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 textDirection = TextDirection.Content
@@ -1064,8 +1073,9 @@ fun ChatScreen(
                                         (!chatState.historyInteractionBlocked && (chatState.isAgentMode || chatState.historyLoaded))
                                     ) {
                                         if (chatState.isAgentMode) {
-                                            submitAgentComposerDraft(chatState, onSendAgentGoal)
+                                            submitAgentComposerDraft(chatState, onSendAgentComposerGoal)
                                         } else {
+                                            onBeforeScopeMutation()
                                             chatState.composerText = ""
                                             onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
                                         }
@@ -1107,7 +1117,10 @@ fun ChatScreen(
                         ) {
                             Box {
                                 IconButton(
-                                    onClick = { showAttachMenu = true },
+                                    onClick = {
+                                        onBeforeScopeMutation()
+                                        showAttachMenu = true
+                                    },
                                     enabled = !chatState.isStreaming,
                                     modifier = Modifier.size(ChatActionSize).semantics {
                                         contentDescription = if (ar) "إرفاق ملف أو صورة" else "Attach file or image"
@@ -1128,6 +1141,7 @@ fun ChatScreen(
                                         text = { Text(if (ar) "إرفاق مستند (PDF / نص / كود)" else "Attach Document (PDF / Text / Code)") },
                                         leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
                                         onClick = {
+                                            onBeforeScopeMutation()
                                             showAttachMenu = false
                                             docPickerLauncher.launch(arrayOf("application/pdf", "text/*"))
                                         }
@@ -1136,6 +1150,7 @@ fun ChatScreen(
                                         text = { Text(if (ar) "إرفاق صورة" else "Attach Image") },
                                         leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
                                         onClick = {
+                                            onBeforeScopeMutation()
                                             showAttachMenu = false
                                             imagePickerLauncher.launch(
                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -1235,8 +1250,9 @@ fun ChatScreen(
                                     } else if (canSend) {
                                         val text = chatState.composerText.trim()
                                         if (chatState.isAgentMode) {
-                                            submitAgentComposerDraft(chatState, onSendAgentGoal)
+                                            submitAgentComposerDraft(chatState, onSendAgentComposerGoal)
                                         } else {
+                                            onBeforeScopeMutation()
                                             chatState.composerText = ""
                                             onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
                                         }
@@ -1341,6 +1357,13 @@ internal fun oneShotCheckpointNotice(isArabic: Boolean): String =
  * route. Keep it visible until the user reviews and explicitly dismisses it.
  * Ordinary model-backed single searches and other tasks keep their resume policy.
  */
+internal fun checkpointReviewOnlyNotice(task: PersistedTaskState, isArabic: Boolean): String? {
+    if (task.isExplicitAppLaunchReviewOnly()) return if (isArabic)
+        "قد يكون طلب فتح التطبيق السابق نُفّذ. راجع الهاتف، ثم احذف نقطة المهمة فقط؛ لن يُعاد التنفيذ ولن يُتراجع عنه."
+    else "The previous app launch may have taken effect. Check the phone, then dismiss the checkpoint only; this neither replays nor undoes the launch."
+    return youTubeCheckpointReviewOnlyNotice(task.goal, task.modelFree, isArabic)
+}
+
 internal fun youTubeCheckpointReviewOnlyNotice(goal: String, modelFree: Boolean, isArabic: Boolean): String? {
     if (YouTubeSearchHarness.isNonReplayableCheckpoint(goal, modelFree)) {
         return oneShotCheckpointNotice(isArabic)
