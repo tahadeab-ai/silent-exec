@@ -96,6 +96,55 @@ internal class StrictSearchEventLease(private val host: String, private val targ
         data object Denied : PostProofResult
         class RetryEligible internal constructor(val permit: PostRetryPermit) : PostProofResult
     }
+    // Separate TYPE postcondition custody. It cannot reuse a generic proof
+    // or the CLICK permit/token, and retains only this mission's exact
+    // already-begun/direct-consumed receipt and owner until lease close.
+    private val typePostSeal = Any()
+    private var typePostStarted = false
+    private var typePostAccepted = false
+    private var typeRetryIssued = false
+    private var typePostState: TypePostState? = null
+    private var pendingTypeRetry: PendingTypeRetry? = null
+
+    internal class TypePostContext internal constructor(private val issuer: Any) {
+        internal fun issuedBy(expected: Any): Boolean = issuer === expected
+        override fun toString() = "StrictSearchTypeContext(redacted)"
+    }
+    private class TypePostState(val context: TypePostContext, val owner: Any,
+                                val receipt: StrictGenericActionGate.AttemptReceipt,
+                                val expected: StrictGenericWindowIdentity)
+    internal class TypePostProof internal constructor(private val issuer: Any, private val context: TypePostContext,
+                                                       private val generation: Long, private val retry: Boolean) {
+        private val used = java.util.concurrent.atomic.AtomicBoolean(false)
+        internal fun consumeFor(expectedIssuer: Any, expectedContext: TypePostContext): Pair<Long, Boolean>? =
+            if (used.compareAndSet(false, true) && issuer === expectedIssuer && context === expectedContext)
+                generation to retry else null
+        override fun toString() = "StrictSearchTypeProof(redacted)"
+    }
+    internal class TypePostStart internal constructor(val context: TypePostContext, val proof: TypePostProof)
+    internal class TypeRetryPermit internal constructor(private val issuer: Any, private val context: TypePostContext,
+                                                        private val originalGeneration: Long) {
+        private val used = java.util.concurrent.atomic.AtomicBoolean(false)
+        internal fun isUnusedFor(expectedIssuer: Any, expectedContext: TypePostContext): Boolean =
+            issuer === expectedIssuer && context === expectedContext && !used.get()
+        internal fun consumeFor(expectedIssuer: Any, expectedContext: TypePostContext): Long? =
+            if (used.compareAndSet(false, true) && issuer === expectedIssuer && context === expectedContext)
+                originalGeneration else null
+        override fun toString() = "StrictSearchTypeRetryPermit(redacted)"
+    }
+    internal class TypeQuietGeneration internal constructor(private val issuer: Any, private val generation: Long) {
+        internal fun matches(expectedIssuer: Any, currentGeneration: Long): Boolean =
+            issuer === expectedIssuer && generation == currentGeneration
+        override fun toString() = "StrictSearchTypeQuietGeneration(redacted)"
+    }
+    private class PendingTypeRetry(val permit: TypeRetryPermit, val originalGeneration: Long) {
+        var quiet: TypeQuietGeneration? = null
+    }
+    sealed interface TypePostResult {
+        data object Accepted : TypePostResult
+        data object Denied : TypePostResult
+        class RetryEligible internal constructor(val permit: TypeRetryPermit) : TypePostResult
+    }
     private var revoked = host.isBlank() || target.isBlank() || host == target
 
     @Synchronized
@@ -191,7 +240,7 @@ internal class StrictSearchEventLease(private val host: String, private val targ
 
     @Synchronized
     fun beginTargetProof(): Proof? {
-        if (isLive() && phase == Phase.TARGET_ACTIVE) return Proof(seal, generation)
+        if (isLive() && phase == Phase.TARGET_ACTIVE && !typePostStarted) return Proof(seal, generation)
         diagnostic(Denial.WRONG_PHASE)
         return null
     }
@@ -224,7 +273,9 @@ internal class StrictSearchEventLease(private val host: String, private val targ
             diagnostic(Denial.PROOF_NOT_ISSUED)
             return PostProofResult.Denied
         }
-        if (!isLive() || phase != Phase.TARGET_ACTIVE) {
+        if (!isLive() || phase != Phase.TARGET_ACTIVE || typePostStarted) {
+            // Even a genuine old generic proof is consumed above, never
+            // accepted after the distinct TYPE postcondition has begun.
             diagnostic(Denial.WRONG_PHASE)
             return PostProofResult.Denied
         }
@@ -256,6 +307,7 @@ internal class StrictSearchEventLease(private val host: String, private val targ
      */
     @Synchronized
     fun retryQuietGeneration(permit: PostRetryPermit): QuietGeneration? {
+        if (typePostStarted) return null
         val pending = pendingPostRetry ?: return null
         if (pending.permit !== permit || !permit.isUnusedFor(postRetrySeal) ||
             acceptedGeneration > pending.originalGeneration ||
@@ -277,13 +329,105 @@ internal class StrictSearchEventLease(private val host: String, private val targ
         val (prior, windowId) = permit.consumeFor(postRetrySeal) ?: return null
         if (pending == null || pending.originalGeneration != prior || pending.windowId != windowId ||
             pending.quiet !== quiet || !quiet.matches(postRetrySeal, generation)) return null
-        return if (clickPostRetryIssued && acceptedGeneration <= prior &&
+        return if (!typePostStarted && clickPostRetryIssued && acceptedGeneration <= prior &&
             onlyTargetContentSince(prior, windowId)) Proof(seal, generation, windowId) else null
+    }
+
+    private fun typeReceiptCurrent(receipt: StrictGenericActionGate.AttemptReceipt,
+                                   expected: StrictGenericWindowIdentity): Boolean {
+        val before = receipt.before
+        return receipt.ticket.kind == StrictGenericActionGate.Kind.TYPE &&
+            receipt.ticket.ownsReceipt(receipt) && receipt.wasBegun() && receipt.wasDirectConsumed() &&
+            expected.packageName == target && expected.windowId >= 0 &&
+            before.packageName == expected.packageName && before.windowId == expected.windowId &&
+            before.orientation == expected.orientation
+    }
+
+    private fun currentTypeContext(context: TypePostContext, owner: Any,
+                                   receipt: StrictGenericActionGate.AttemptReceipt): TypePostState? =
+        typePostState?.takeIf {
+            isLive() && phase == Phase.TARGET_ACTIVE && !typePostAccepted && context.issuedBy(typePostSeal) &&
+                it.context === context && it.owner === owner && it.receipt === receipt &&
+                typeReceiptCurrent(receipt, it.expected)
+        }
+
+    /** One initial TYPE observational proof; caller already checked actual ACK. */
+    @Synchronized
+    fun beginTypePostProof(owner: Any, receipt: StrictGenericActionGate.AttemptReceipt,
+                           expected: StrictGenericWindowIdentity): TypePostStart? {
+        if (typePostStarted) return null
+        typePostStarted = true
+        if (!isLive() || phase != Phase.TARGET_ACTIVE || pendingPostRetry != null ||
+            !typeReceiptCurrent(receipt, expected)) return null
+        val context = TypePostContext(typePostSeal)
+        typePostState = TypePostState(context, owner, receipt, expected)
+        return TypePostStart(context, TypePostProof(typePostSeal, context, generation, false))
+    }
+
+    /** Only a full exact TYPE sample with literal match may call this boundary. */
+    @Synchronized
+    fun acceptTypePostProof(context: TypePostContext, proof: TypePostProof, owner: Any,
+                            receipt: StrictGenericActionGate.AttemptReceipt,
+                            observed: StrictGenericWindowIdentity, allowRetry: Boolean): TypePostResult {
+        val (prior, retry) = proof.consumeFor(typePostSeal, context) ?: run {
+            diagnostic(Denial.PROOF_NOT_ISSUED)
+            return TypePostResult.Denied
+        }
+        val state = currentTypeContext(context, owner, receipt) ?: return TypePostResult.Denied
+        if (observed != state.expected) {
+            diagnostic(Denial.WRONG_ACTIVE)
+            revoked = true
+            return TypePostResult.Denied
+        }
+        if (prior != generation) {
+            diagnostic(Denial.DIRTY_GENERATION)
+            if (!retry && allowRetry && !typeRetryIssued && onlyTargetContentSince(prior, observed.windowId)) {
+                typeRetryIssued = true
+                val permit = TypeRetryPermit(typePostSeal, context, prior)
+                pendingTypeRetry = PendingTypeRetry(permit, prior)
+                return TypePostResult.RetryEligible(permit)
+            }
+            return TypePostResult.Denied
+        }
+        acceptedGeneration = generation
+        typePostAccepted = true
+        if (fixtureDiagnostics) fixtureTargetWindow = observed.windowId
+        return TypePostResult.Accepted
+    }
+
+    @Synchronized
+    fun typeRetryQuietGeneration(context: TypePostContext, owner: Any,
+                                 receipt: StrictGenericActionGate.AttemptReceipt,
+                                 permit: TypeRetryPermit): TypeQuietGeneration? {
+        val state = currentTypeContext(context, owner, receipt) ?: return null
+        val pending = pendingTypeRetry ?: return null
+        if (pending.permit !== permit || !permit.isUnusedFor(typePostSeal, context) ||
+            acceptedGeneration > pending.originalGeneration ||
+            !onlyTargetContentSince(pending.originalGeneration, state.expected.windowId)) return null
+        val previous = pending.quiet
+        if (previous?.matches(typePostSeal, generation) == true) return previous
+        return TypeQuietGeneration(typePostSeal, generation).also { pending.quiet = it }
+    }
+
+    @Synchronized
+    fun beginTypePostRetry(context: TypePostContext, owner: Any,
+                           receipt: StrictGenericActionGate.AttemptReceipt,
+                           permit: TypeRetryPermit, quiet: TypeQuietGeneration): TypePostProof? {
+        val pending = pendingTypeRetry?.takeIf { it.permit === permit }
+        if (pending != null) pendingTypeRetry = null
+        val prior = permit.consumeFor(typePostSeal, context) ?: return null
+        val state = currentTypeContext(context, owner, receipt) ?: return null
+        if (pending == null || pending.originalGeneration != prior || pending.quiet !== quiet ||
+            !quiet.matches(typePostSeal, generation)) return null
+        return if (typeRetryIssued && acceptedGeneration <= prior &&
+            onlyTargetContentSince(prior, state.expected.windowId))
+            TypePostProof(typePostSeal, context, generation, true) else null
     }
 
     @Synchronized
     fun cleanTarget(): Boolean {
-        val clean = isLive() && phase == Phase.TARGET_ACTIVE && acceptedGeneration == generation
+        val clean = isLive() && phase == Phase.TARGET_ACTIVE &&
+            (!typePostStarted || typePostAccepted) && acceptedGeneration == generation
         if (!clean && isLive() && phase == Phase.TARGET_ACTIVE) diagnostic(Denial.DIRTY_GENERATION)
         return clean
     }
@@ -296,6 +440,7 @@ internal class StrictSearchEventLease(private val host: String, private val targ
      */
     @Synchronized
     fun sealVerifiedTerminal(stillInstalled: () -> Boolean): Boolean {
+        if (typePostStarted && !typePostAccepted) return false
         if (!cleanTarget()) return false
         // Service release/revoke closes the same lease BEFORE clearing its
         // slot. Recheck exact installed ownership while holding this lease
@@ -318,6 +463,8 @@ internal class StrictSearchEventLease(private val host: String, private val targ
         fixtureTargetWindow = null
         lastTargetContentWindow = null
         pendingPostRetry = null
+        typePostState = null
+        pendingTypeRetry = null
     }
 
     override fun toString() = "StrictSearchEventLease(redacted)"

@@ -21,8 +21,7 @@ internal object StrictSearchClickPostProof {
     enum class QuietChurn { NONE, ONE, MULTIPLE }
     data class QuietDiagnostic(val state: QuietState, val elapsed: QuietElapsed, val gap: QuietGap,
                                val churn: QuietChurn)
-    private class QuietResult(val token: StrictSearchEventLease.QuietGeneration,
-                              val evidence: QuietDiagnostic)
+    internal class QuietResult<G : Any>(val token: G, val evidence: QuietDiagnostic)
 
     private const val QUIET_NANOS = 150_000_000L
     private const val MAX_WAIT_NANOS = 300_000_000L
@@ -34,11 +33,10 @@ internal object StrictSearchClickPostProof {
      * Uses our monotonic polling clock, not event timestamps and never an
      * Android read. The existing postcondition time remains authoritative.
      */
-    private fun awaitQuiet(
-        lease: StrictSearchEventLease, permit: StrictSearchEventLease.PostRetryPermit,
-        time: StrictGenericObservationBudget, current: () -> Boolean, worker: () -> Boolean,
+    internal fun <G : Any> awaitQuiet(
+        poll: () -> G?, time: StrictGenericObservationBudget, current: () -> Boolean, worker: () -> Boolean,
         nowNanos: () -> Long, pause: (Long) -> Unit, report: (QuietDiagnostic) -> Unit
-    ): QuietResult? {
+    ): QuietResult<G>? {
         val started = nowNanos()
         var quietSince = started
         var elapsed = 0L
@@ -52,7 +50,7 @@ internal object StrictSearchClickPostProof {
                 else -> QuietElapsed.OVER_300
             }, if (observedGap >= QUIET_NANOS) QuietGap.AT_LEAST_150 else QuietGap.UNDER_150,
             when (changes) { 0 -> QuietChurn.NONE; 1 -> QuietChurn.ONE; else -> QuietChurn.MULTIPLE })
-        fun deny(state: QuietState): QuietResult? {
+        fun deny(state: QuietState): QuietResult<G>? {
             report(evidence(state))
             return null
         }
@@ -61,13 +59,13 @@ internal object StrictSearchClickPostProof {
             time.check()
             if (!worker()) return deny(QuietState.WORKER_DENIED)
             if (!current()) return deny(QuietState.OWNER_DENIED)
-            var token = lease.retryQuietGeneration(permit) ?: return deny(QuietState.CONTAMINATED)
+            var token = poll() ?: return deny(QuietState.CONTAMINATED)
             quietSince = nowNanos()
             for (slice in 0..MAX_SLICES) {
                 time.check()
                 if (!worker()) return deny(QuietState.WORKER_DENIED)
                 if (!current()) return deny(QuietState.OWNER_DENIED)
-                val fresh = lease.retryQuietGeneration(permit)
+                val fresh = poll()
                 val now = nowNanos()
                 val sinceStart = now - started
                 if (sinceStart < elapsed || sinceStart < 0L || now < quietSince) return deny(QuietState.TIMEOUT)
@@ -142,7 +140,8 @@ internal object StrictSearchClickPostProof {
                 is StrictSearchEventLease.PostProofResult.RetryEligible -> {
                     // Only an already-authorized complete first candidate
                     // gets this quiet gate. No new observation or proof here.
-                    val quiet = awaitQuiet(lease, firstResult.permit, time, current, quietWorker,
+                    val quiet = awaitQuiet<StrictSearchEventLease.QuietGeneration>(
+                        { lease.retryQuietGeneration(firstResult.permit) }, time, current, quietWorker,
                         quietNowNanos, quietPause, onQuiet) ?: return reject(Denial.RETRY_QUIET_DENIED)
                     // Existing exact reviewed-install check, moved after the
                     // quiet interval. A change during this query denies the

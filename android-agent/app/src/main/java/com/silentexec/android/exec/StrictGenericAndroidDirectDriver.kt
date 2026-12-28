@@ -92,7 +92,16 @@ internal enum class StrictGenericDirectDiagnostic {
     TYPE_POST_FINAL_DIRTY, TYPE_POST_READY, TYPE_POST_EXCEPTION,
     TYPE_POST_READ_STRICT_READY, TYPE_POST_REPROOF_STRICT_READY,
     TYPE_POST_REVIEW_STAMP_DENIED, TYPE_POST_PROOF_UNAVAILABLE,
-    TYPE_POST_PROOF_STALE, TYPE_POST_OWNER_OR_SERVICE, TYPE_POST_TIME_BUDGET
+    TYPE_POST_PROOF_STALE, TYPE_POST_OWNER_OR_SERVICE, TYPE_POST_TIME_BUDGET,
+    TYPE_POST_RETRY_ENTERED, TYPE_POST_RETRY_QUIET_DENIED, TYPE_POST_RETRY_PROOF_DENIED,
+    TYPE_POST_RETRY_WITNESS_MISMATCH, TYPE_POST_RETRY_PROOF_STALE,
+    TYPE_POST_RETRY_QUIET_ENTERED, TYPE_POST_RETRY_QUIET_SATISFIED, TYPE_POST_RETRY_QUIET_TIMEOUT,
+    TYPE_POST_RETRY_QUIET_CONTAMINATED, TYPE_POST_RETRY_QUIET_OWNER_DENIED, TYPE_POST_RETRY_QUIET_WORKER_DENIED,
+    TYPE_POST_RETRY_QUIET_DEADLINE, TYPE_POST_RETRY_QUIET_INTERRUPTED, TYPE_POST_RETRY_QUIET_LATE_CHANGE,
+    TYPE_POST_RETRY_QUIET_ELAPSED_UNDER_150, TYPE_POST_RETRY_QUIET_ELAPSED_FROM_150_TO_224,
+    TYPE_POST_RETRY_QUIET_ELAPSED_FROM_225_TO_300, TYPE_POST_RETRY_QUIET_ELAPSED_OVER_300,
+    TYPE_POST_RETRY_QUIET_GAP_UNDER_150, TYPE_POST_RETRY_QUIET_GAP_AT_LEAST_150,
+    TYPE_POST_RETRY_QUIET_CHURN_NONE, TYPE_POST_RETRY_QUIET_CHURN_ONE, TYPE_POST_RETRY_QUIET_CHURN_MULTIPLE
 }
 
 /**
@@ -568,8 +577,14 @@ internal class StrictGenericAndroidDirectDriver private constructor(
 
     private fun sameMarkedPostWitness(first: MarkedPostCandidate, second: MarkedPostCandidate,
                                       time: StrictGenericObservationBudget): Boolean {
-        val a = first.frame
-        val b = second.frame
+        return sameExactPostWitness(first.frame, first.field, second.frame, second.field, time)
+    }
+
+    private fun sameExactPostWitness(a: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
+                                     firstField: StrictGenericRawBinding<AccessibilityNodeInfo>,
+                                     b: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
+                                     secondField: StrictGenericRawBinding<AccessibilityNodeInfo>,
+                                     time: StrictGenericObservationBudget): Boolean {
         val aw = a.geometryWitness ?: return false
         val bw = b.geometryWitness ?: return false
         // Full normalized structural witness includes invisible source handles;
@@ -579,7 +594,7 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             a.offeredSourceIds != b.offeredSourceIds ||
             a.visibleRecognitionInventory.size != b.visibleRecognitionInventory.size ||
             a.preDedupBindings.size != b.preDedupBindings.size ||
-            !exactOriginal(first.field, second.field)) return false
+            !exactOriginal(firstField, secondField)) return false
         for (index in a.visibleRecognitionInventory.indices) {
             time.check()
             if (a.visibleRecognitionInventory[index] != b.visibleRecognitionInventory[index]) return false
@@ -730,6 +745,42 @@ internal class StrictGenericAndroidDirectDriver private constructor(
      * Gated continuation-only TYPE after an already acknowledged direct
      * receipt. Exactly one complete spanning observation proof; no retries.
      */
+    private fun reportTypeQuiet(quiet: StrictSearchClickPostProof.QuietDiagnostic) {
+        gatedTypeDiagnostic(when (quiet.state) {
+            StrictSearchClickPostProof.QuietState.ENTERED -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_ENTERED
+            StrictSearchClickPostProof.QuietState.SATISFIED -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_SATISFIED
+            StrictSearchClickPostProof.QuietState.TIMEOUT -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_TIMEOUT
+            StrictSearchClickPostProof.QuietState.CONTAMINATED -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_CONTAMINATED
+            StrictSearchClickPostProof.QuietState.OWNER_DENIED -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_OWNER_DENIED
+            StrictSearchClickPostProof.QuietState.WORKER_DENIED -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_WORKER_DENIED
+            StrictSearchClickPostProof.QuietState.DEADLINE -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_DEADLINE
+            StrictSearchClickPostProof.QuietState.INTERRUPTED -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_INTERRUPTED
+            StrictSearchClickPostProof.QuietState.LATE_CHANGE -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_LATE_CHANGE
+        })
+        gatedTypeDiagnostic(when (quiet.elapsed) {
+            StrictSearchClickPostProof.QuietElapsed.UNDER_150 -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_ELAPSED_UNDER_150
+            StrictSearchClickPostProof.QuietElapsed.FROM_150_TO_224 -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_ELAPSED_FROM_150_TO_224
+            StrictSearchClickPostProof.QuietElapsed.FROM_225_TO_300 -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_ELAPSED_FROM_225_TO_300
+            StrictSearchClickPostProof.QuietElapsed.OVER_300 -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_ELAPSED_OVER_300
+        })
+        gatedTypeDiagnostic(when (quiet.gap) {
+            StrictSearchClickPostProof.QuietGap.UNDER_150 -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_GAP_UNDER_150
+            StrictSearchClickPostProof.QuietGap.AT_LEAST_150 -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_GAP_AT_LEAST_150
+        })
+        gatedTypeDiagnostic(when (quiet.churn) {
+            StrictSearchClickPostProof.QuietChurn.NONE -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_CHURN_NONE
+            StrictSearchClickPostProof.QuietChurn.ONE -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_CHURN_ONE
+            StrictSearchClickPostProof.QuietChurn.MULTIPLE -> StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_CHURN_MULTIPLE
+        })
+    }
+
+    private class TypePostCandidate(val post: PostObservation,
+                                    val frame: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
+                                    val field: StrictGenericRawBinding<AccessibilityNodeInfo>,
+                                    val actual: String) {
+        override fun toString() = "TypePostCandidate(redacted)"
+    }
+
     private fun observeGatedSearchType(
         binding: PreparedUnique<Binding>, receipt: AttemptReceipt, local: Binding,
         actionNode: AccessibilityNodeInfo, lease: StrictSearchEventLease,
@@ -742,14 +793,14 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             return null
         }
         fun sampleDenied(reason: StrictGenericDirectDiagnostic):
-                StrictSearchTypePostProof.Candidate<PostObservation>? {
+                StrictSearchTypePostProof.Candidate<TypePostCandidate>? {
             gatedTypeDiagnostic(reason)
             return null
         }
         val beforeWindow = binding.ready.planningWindow
         val expected = StrictGenericWindowIdentity(beforeWindow.packageName, beforeWindow.windowId,
             beforeWindow.orientation)
-        return StrictSearchTypePostProof.verify<PostObservation>(lease, time, expected, ::current, reviewedCheck,
+        return StrictSearchTypePostProof.verify<TypePostCandidate>(lease, time, expected, this, receipt, ::current, reviewedCheck,
             sample = sample@{
                 // Scope exact original active app/window/orientation before
                 // reading any tree content. Unavailable (even geometry-only)
@@ -786,9 +837,15 @@ internal class StrictGenericAndroidDirectDriver private constructor(
                 val after = StrictGenericPlanningResult.Ready(afterWindow)
                 StrictSearchTypePostProof.Candidate(
                     StrictGenericWindowIdentity(afterWindow.packageName, afterWindow.windowId, afterWindow.orientation),
-                    PostObservation(after, Proof.TypeReadback(receipt, binding.ready, after,
-                        expectedTicket.nodeKey, actual)))
-            }, denied = { reason ->
+                    TypePostCandidate(PostObservation(after, Proof.TypeReadback(receipt, binding.ready, after,
+                        expectedTicket.nodeKey, actual)), detailed, selected, actual))
+            }, matches = { first, second ->
+                first.actual == second.actual && sameExactPostWitness(first.frame, first.field,
+                    second.frame, second.field, time)
+            }, quietWorker = { android.os.Looper.myLooper() != android.os.Looper.getMainLooper() },
+            onQuiet = { quiet -> reportTypeQuiet(quiet) },
+            onRetry = { gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_RETRY_ENTERED) },
+            denied = { reason ->
                 when (reason) {
                     StrictSearchTypePostProof.Denial.OWNER_OR_SERVICE -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_OWNER_OR_SERVICE)
                     StrictSearchTypePostProof.Denial.REVIEW_STAMP_DENIED -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_REVIEW_STAMP_DENIED)
@@ -796,11 +853,15 @@ internal class StrictGenericAndroidDirectDriver private constructor(
                     StrictSearchTypePostProof.Denial.SAMPLE_UNAVAILABLE -> Unit // exact sample reason already recorded
                     StrictSearchTypePostProof.Denial.IDENTITY_MISMATCH -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_WINDOW_MISMATCH)
                     StrictSearchTypePostProof.Denial.PROOF_STALE -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_PROOF_STALE)
+                    StrictSearchTypePostProof.Denial.RETRY_QUIET_DENIED -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_DENIED)
+                    StrictSearchTypePostProof.Denial.RETRY_PROOF_DENIED -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_RETRY_PROOF_DENIED)
+                    StrictSearchTypePostProof.Denial.RETRY_WITNESS_MISMATCH -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_RETRY_WITNESS_MISMATCH)
+                    StrictSearchTypePostProof.Denial.RETRY_PROOF_STALE -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_RETRY_PROOF_STALE)
                     StrictSearchTypePostProof.Denial.FINAL_OWNER_OR_DIRTY -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_FINAL_DIRTY)
                     StrictSearchTypePostProof.Denial.TIME_BUDGET -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_TIME_BUDGET)
                     StrictSearchTypePostProof.Denial.EXCEPTION -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_EXCEPTION)
                 }
-            })?.also { gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_READY) }
+            })?.also { gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_READY) }?.post
     }
 
     override fun observeAfter(

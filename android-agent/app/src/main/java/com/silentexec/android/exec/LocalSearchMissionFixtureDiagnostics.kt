@@ -64,6 +64,12 @@ internal object LocalSearchMissionFixtureDiagnostics {
         val typePostReproof: StrictGenericDirectDiagnostic?,
         val typePostReadback: StrictGenericDirectDiagnostic?,
         val typePostTerminal: StrictGenericDirectDiagnostic?,
+        val typePostRetryEntered: Boolean,
+        val typeQuietEntered: Boolean,
+        val typeQuietState: StrictGenericDirectDiagnostic?,
+        val typeQuietElapsed: StrictGenericDirectDiagnostic?,
+        val typeQuietGap: StrictGenericDirectDiagnostic?,
+        val typeQuietChurn: StrictGenericDirectDiagnostic?,
         val lease: StrictSearchEventLease.FixtureSnapshot?,
         val overlay: OverlaySnapshot,
         val terminal: LocalSearchEntryCustody.Outcome?,
@@ -103,6 +109,12 @@ internal object LocalSearchMissionFixtureDiagnostics {
         @Volatile private var typePostReproof: StrictGenericDirectDiagnostic? = null
         @Volatile private var typePostReadback: StrictGenericDirectDiagnostic? = null
         @Volatile private var typePostTerminal: StrictGenericDirectDiagnostic? = null
+        @Volatile private var typePostRetryEntered = false
+        @Volatile private var typeQuietEntered = false
+        @Volatile private var typeQuietState: StrictGenericDirectDiagnostic? = null
+        @Volatile private var typeQuietElapsed: StrictGenericDirectDiagnostic? = null
+        @Volatile private var typeQuietGap: StrictGenericDirectDiagnostic? = null
+        @Volatile private var typeQuietChurn: StrictGenericDirectDiagnostic? = null
 
         fun recordPrepare(click: Boolean, value: StrictGenericDirectDiagnostic) {
             // Classify only the fixed enum categories from the actual driver.
@@ -113,6 +125,13 @@ internal object LocalSearchMissionFixtureDiagnostics {
                 value.name.startsWith("TYPE_POST_READ_") -> if (!click) typePostRead = value
                 value.name.startsWith("TYPE_POST_REPROOF_") -> if (!click) typePostReproof = value
                 value.name.startsWith("TYPE_POST_READBACK_") -> if (!click) typePostReadback = value
+                value.name.startsWith("TYPE_POST_RETRY_QUIET_ELAPSED_") -> if (!click) typeQuietElapsed = value
+                value.name.startsWith("TYPE_POST_RETRY_QUIET_GAP_") -> if (!click) typeQuietGap = value
+                value.name.startsWith("TYPE_POST_RETRY_QUIET_CHURN_") -> if (!click) typeQuietChurn = value
+                value == StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_ENTERED -> if (!click) typeQuietEntered = true
+                value.name.startsWith("TYPE_POST_RETRY_QUIET_") &&
+                    value != StrictGenericDirectDiagnostic.TYPE_POST_RETRY_QUIET_DENIED -> if (!click) typeQuietState = value
+                value == StrictGenericDirectDiagnostic.TYPE_POST_RETRY_ENTERED -> if (!click) typePostRetryEntered = true
                 value.name.startsWith("TYPE_POST_") -> if (!click) typePostTerminal = value
                 value.name.startsWith("POST_RETRY_QUIET_ELAPSED_") -> if (click) clickQuietElapsed = value
                 value.name.startsWith("POST_RETRY_QUIET_GAP_") -> if (click) clickQuietGap = value
@@ -161,6 +180,7 @@ internal object LocalSearchMissionFixtureDiagnostics {
             typePrepareReason, typePrepareStage, typePrepareProgress, typeRunner,
             typeAction, typePostRead, typePostReadReason, typePostReadStage,
             typePostReproof, typePostReadback, typePostTerminal,
+            typePostRetryEntered, typeQuietEntered, typeQuietState, typeQuietElapsed, typeQuietGap, typeQuietChurn,
             lease, overlaySnapshot(), terminal, exceptionAt)
     }
 
