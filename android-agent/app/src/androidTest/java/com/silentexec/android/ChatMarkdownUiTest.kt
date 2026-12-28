@@ -296,6 +296,482 @@ class VoiceOverlayUiTest {
 
 }
 
+
+/** Actual catalog component/engine metadata; never a microphone or playback test. */
+class VoiceCatalogActualUiTest {
+    @Test
+    fun settingsReadinessAndBilingualOfflineCatalog() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments()
+            .getString("voiceCatalogActualFixture") == "true")
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val packageName = context.packageName
+        val connection = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+            as android.net.ConnectivityManager
+        fun assertOfflineNoMic() {
+            assertTrue("Active network during offline catalog fixture", connection.activeNetwork == null)
+            assertTrue("Microphone permission must remain ungranted",
+                context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED)
+        }
+        fun mark(value: String) = inst.sendStatus(2, Bundle().apply {
+            putString("voice_catalog_actual", value)
+        })
+        assertOfflineNoMic()
+        withFixtureLocale(inst, "en") {
+            AppSettings(context).onboardingReadinessShown = true
+            val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+            val arabic = mutableStateOf(false)
+            var transcriptDelivered = false
+            var fixtureController: VoiceController? = null
+            try {
+                awaitUiFixtureOwner(inst, activity)
+                inst.runOnMainSync {
+                    val controller = VoiceController(activity, isArabicUi = { arabic.value },
+                        onFinalTranscript = { transcriptDelivered = true })
+                    fixtureController = controller
+                    controller.state.isOverlayOpen = true
+                    // Do not query or fake recognition, or call startListening.
+                    activity.setContent {
+                        SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                            Box(Modifier.fillMaxSize()) {
+                                VoiceModeOverlay(controller, arabic.value) {
+                                    controller.state.isOverlayOpen = false
+                                }
+                            }
+                        }
+                    }
+                }
+                val controller = checkNotNull(fixtureController)
+                val fixtureDeadline = SystemClock.uptimeMillis() + 150_000L
+                var modalWindowId: Int? = null
+                fun <T> onMain(action: () -> T): T {
+                    var value: Result<T>? = null
+                    inst.runOnMainSync { value = runCatching(action) }
+                    return checkNotNull(value).getOrThrow()
+                }
+
+                fun visibleNodes(): List<AccessibilityNodeInfo> {
+                    val root = inst.uiAutomation.rootInActiveWindow ?: return emptyList()
+                    if (root.packageName?.toString() != packageName) return emptyList()
+                    val pending = ArrayDeque<AccessibilityNodeInfo>()
+                    val result = mutableListOf<AccessibilityNodeInfo>()
+                    pending.add(root)
+                    var visited = 0
+                    while (pending.isNotEmpty() && visited++ < 512) {
+                        val node = pending.removeFirst()
+                        if (node.packageName?.toString() == packageName && node.isVisibleToUser) result += node
+                        for (index in 0 until node.childCount) node.getChild(index)?.let(pending::add)
+                    }
+                    // Incomplete traversal cannot prove that a gesture corridor is free of controls.
+                    if (pending.isNotEmpty()) return emptyList()
+                    return result
+                }
+
+                fun visibleLabel(label: String): AccessibilityNodeInfo? = visibleNodes().firstOrNull {
+                    it.text?.toString() == label || it.contentDescription?.toString() == label
+                }
+
+                fun clickVisible(label: String) {
+                    val named = awaitText(inst, packageName, label, waitForIdle = false, exactLabel = true)
+                    val target = generateSequence(named) { it.parent }.firstOrNull {
+                        it.packageName?.toString() == packageName && it.isVisibleToUser &&
+                            it.isEnabled && it.isClickable
+                    } ?: error("No enabled visible catalog control")
+                    tap(inst, target)
+                }
+
+                // This is test-only observation: do not assume an accepted accessibility
+                // action moved the sheet. Keep every gesture inside the active app modal,
+                // away from any observed actionable control, and prove directional movement.
+                var catalogTraceStage = "initial"
+                fun trace(value: String) = inst.sendStatus(2, Bundle().apply {
+                    putString("voice_catalog_scroll", "$catalogTraceStage:$value")
+                })
+                data class ModalScan(
+                    val windowId: Int,
+                    val nodes: List<AccessibilityNodeInfo>,
+                    val body: AccessibilityNodeInfo?,
+                    val viewport: Rect?,
+                    val anchors: Map<String, Rect>
+                )
+                fun ownModalActive(window: Int): Boolean {
+                    val active = inst.uiAutomation.rootInActiveWindow ?: return false
+                    return modalWindowId == window && active.windowId == window &&
+                        active.packageName?.toString() == packageName
+                }
+                fun modalScan(): ModalScan? {
+                    val window = modalWindowId ?: return null
+                    val root = inst.uiAutomation.rootInActiveWindow ?: return null
+                    if (root.windowId != window || root.packageName?.toString() != packageName) return null
+                    val rootBounds = Rect().also(root::getBoundsInScreen)
+                    val screen = activity.resources.displayMetrics
+                    if (!rootBounds.intersect(0, 0, screen.widthPixels, screen.heightPixels)) return null
+                    val nodes = visibleNodes().filter { node ->
+                        node.windowId == window && Rect().also(node::getBoundsInScreen).intersect(rootBounds)
+                    }
+                    if (nodes.isEmpty() || !ownModalActive(window)) return null
+                    val density = activity.resources.displayMetrics.density
+                    val minPx = (48f * density).toInt().coerceAtLeast(48)
+                    val candidate = nodes.filter { it.isScrollable }.mapNotNull { node ->
+                        val r = Rect().also(node::getBoundsInScreen)
+                        if (r.intersect(rootBounds) && r.width() >= minPx &&
+                            r.height() >= minPx * 2) node to r else null
+                    }.maxByOrNull { (_, r) -> r.width().toLong() * r.height() }
+                    val viewport = candidate?.second
+                    val anchors = if (viewport == null) emptyMap() else nodes.mapNotNull { node ->
+                        val label = node.text?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        val r = Rect().also(node::getBoundsInScreen)
+                        if (r.intersect(viewport)) label to r else null
+                    }.groupBy({ it.first }, { it.second }).mapNotNull { (label, positions) ->
+                        positions.singleOrNull()?.let { label to it }
+                    }.toMap()
+                    return ModalScan(window, nodes, candidate?.first, viewport, anchors)
+                }
+                fun matchingLabel(scan: ModalScan?, labels: Set<String>, textOnly: Boolean): String? =
+                    scan?.nodes?.firstNotNullOfOrNull { node ->
+                        node.text?.toString()?.takeIf { it in labels }
+                            ?: if (!textOnly) node.contentDescription?.toString()?.takeIf { it in labels } else null
+                    }
+                fun shifted(before: ModalScan, after: ModalScan, forward: Boolean): Boolean {
+                    if (before.windowId != after.windowId) return false
+                    val threshold = (4f * activity.resources.displayMetrics.density).toInt().coerceAtLeast(4)
+                    val common = before.anchors.mapNotNull { (label, r) ->
+                        after.anchors[label]?.let { next ->
+                            val delta = (next.top + next.bottom) - (r.top + r.bottom)
+                            if (forward) -delta else delta
+                        }
+                    }
+                    return common.any { it >= threshold * 2 } && common.none { it <= -threshold * 2 }
+                }
+                fun observeProgress(
+                    before: ModalScan,
+                    forward: Boolean,
+                    labels: Set<String>,
+                    textOnly: Boolean,
+                    deadline: Long
+                ): String {
+                    val until = minOf(deadline, SystemClock.uptimeMillis() + 850L)
+                    var consecutive = 0
+                    while (SystemClock.uptimeMillis() < until) {
+                        val after = modalScan()
+                        if (after == null) {
+                            val active = inst.uiAutomation.rootInActiveWindow
+                            if (active != null && (active.windowId != before.windowId ||
+                                    active.packageName?.toString() != packageName)) return "WINDOW_LOST"
+                            consecutive = 0
+                            SystemClock.sleep(100)
+                            continue
+                        }
+                        if (matchingLabel(after, labels, textOnly) != null) return "LABEL"
+                        consecutive = if (shifted(before, after, forward)) consecutive + 1 else 0
+                        if (consecutive >= 2) return "MOVED"
+                        SystemClock.sleep(100)
+                    }
+                    return "NO_MOVEMENT"
+                }
+                fun actionBounds(scan: ModalScan): List<Rect> {
+                    val guard = (4f * activity.resources.displayMetrics.density).toInt().coerceAtLeast(4)
+                    return scan.nodes.filter { node ->
+                        node.isClickable || node.isLongClickable || node.isCheckable || node.isEditable ||
+                            node.actionList.any { action ->
+                                action.id == AccessibilityNodeInfo.ACTION_CLICK ||
+                                    action.id == AccessibilityNodeInfo.ACTION_LONG_CLICK ||
+                                    action.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id ||
+                                    action.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT.id
+                            }
+                    }.map { node -> Rect().also(node::getBoundsInScreen).apply { inset(-guard, -guard) } }
+                }
+                fun safeGutter(scan: ModalScan, x: Int, y1: Int, y2: Int): Boolean {
+                    val body = scan.viewport ?: return false
+                    val corridor = Rect(x, minOf(y1, y2), x + 1, maxOf(y1, y2) + 1)
+                    return body.contains(corridor) && actionBounds(scan).none { Rect.intersects(it, corridor) }
+                }
+                fun swipeModal(scan: ModalScan, forward: Boolean, deadline: Long): Boolean {
+                    val viewport = scan.viewport ?: return false
+                    val density = activity.resources.displayMetrics.density
+                    val sideInset = (6f * density).toInt().coerceAtLeast(6)
+                    // Leave overlap between views for a real shared-anchor movement proof.
+                    val inset = (viewport.height() * .20f).toInt().coerceAtLeast(
+                        (12f * density).toInt().coerceAtLeast(12))
+                    val top = viewport.top + inset
+                    val bottom = viewport.bottom - inset
+                    if (bottom - top < (48f * density).toInt().coerceAtLeast(48)) return false
+                    val x = listOf(viewport.left + sideInset, viewport.right - sideInset - 1)
+                        .firstOrNull { safeGutter(scan, it, top, bottom) } ?: return false
+                    if (deadline - SystemClock.uptimeMillis() < 650L || !ownModalActive(scan.windowId)) return false
+                    assertOfflineNoMic()
+                    val start = if (forward) bottom else top
+                    val end = if (forward) top else bottom
+                    val down = SystemClock.uptimeMillis()
+                    var lastY = start.toFloat()
+                    fun motion(kind: Int, y: Float): Boolean {
+                        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), kind, x.toFloat(), y, 0)
+                        return try {
+                            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                            inst.uiAutomation.injectInputEvent(event, true)
+                        } finally { event.recycle() }
+                    }
+                    // Recheck the current own-modal bounds before DOWN; never use stale coordinates.
+                    val fresh = modalScan() ?: return false
+                    if (fresh.windowId != scan.windowId || !safeGutter(fresh, x, top, bottom)) return false
+                    var began = false
+                    var completed = false
+                    try {
+                        began = motion(MotionEvent.ACTION_DOWN, lastY)
+                        if (!began) return false
+                        for (step in 1..12) {
+                            if (!ownModalActive(scan.windowId) || SystemClock.uptimeMillis() >= deadline) return false
+                            SystemClock.sleep(35)
+                            lastY = start + (end - start) * step / 12f
+                            if (!ownModalActive(scan.windowId) || !motion(MotionEvent.ACTION_MOVE, lastY)) return false
+                        }
+                        val afterDrag = modalScan() ?: return false
+                        if (afterDrag.windowId != scan.windowId || !safeGutter(afterDrag, x, end, end)) return false
+                        completed = motion(MotionEvent.ACTION_UP, end.toFloat())
+                        return completed
+                    } finally {
+                        // Never end an interrupted drag with UP on another window or control.
+                        if (began && !completed) motion(MotionEvent.ACTION_CANCEL, lastY)
+                        assertOfflineNoMic()
+                    }
+                }
+                fun scrollModal(
+                    forward: Boolean,
+                    labels: Set<String>,
+                    textOnly: Boolean,
+                    deadline: Long
+                ): Boolean {
+                    val before = modalScan() ?: return false
+                    if (matchingLabel(before, labels, textOnly) != null) return true
+                    val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                        else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                    val body = before.body
+                    val candidate = body != null && body.actionList.any { it.id == action }
+                    val accepted = candidate && ownModalActive(before.windowId) &&
+                        body?.performAction(action) == true
+                    val observed = observeProgress(before, forward, labels, textOnly, deadline)
+                    trace("semantic_candidate=$candidate,accepted=$accepted,observed=$observed")
+                    if (observed == "MOVED" || observed == "LABEL") return true
+                    if (observed == "WINDOW_LOST") return false
+                    // One physical attempt after a semantic observation with no movement.
+                    // No control-area fallback and no repeated identical failed gesture.
+                    val fresh = modalScan() ?: return false
+                    if (!swipeModal(fresh, forward, deadline)) {
+                        trace("physical_safe_or_delivered=false")
+                        return false
+                    }
+                    val physical = observeProgress(fresh, forward, labels, textOnly, deadline)
+                    trace("physical_observed=$physical")
+                    return physical == "MOVED" || physical == "LABEL"
+                }
+
+                fun findAny(labels: Set<String>, forward: Boolean = true, textOnly: Boolean = false): String {
+                    val deadline = minOf(fixtureDeadline, SystemClock.uptimeMillis() + 12_000L)
+                    var nextScroll = SystemClock.uptimeMillis() + 500L
+                    var scrolls = 0
+                    var mayScroll = true
+                    while (SystemClock.uptimeMillis() < deadline) {
+                        val found = matchingLabel(modalScan(), labels, textOnly)
+                        if (found != null) return found
+                        if (mayScroll && scrolls < 6 && SystemClock.uptimeMillis() >= nextScroll) {
+                            scrolls++
+                            mayScroll = scrollModal(forward, labels, textOnly, deadline)
+                            nextScroll = SystemClock.uptimeMillis() + 250L
+                        }
+                        SystemClock.sleep(100)
+                    }
+                    error("Expected bounded catalog label was not visible at $catalogTraceStage")
+                }
+
+                fun scrollToStart(title: String) {
+                    // The real title is the first column item, not the underlying icon's
+                    // content description. No backward gesture is issued after it is visible.
+                    findAny(setOf(title), forward = false, textOnly = true)
+                }
+
+                fun assertIdle() {
+                    assertOfflineNoMic()
+                    onMain {
+                        assertEquals(VoicePhase.IDLE, controller.state.phase)
+                        assertTrue(controller.state.liveTranscript.isEmpty())
+                        assertTrue(!transcriptDelivered)
+                    }
+                }
+
+                fun waitForReadiness(): com.silentexec.android.voice.LocalPlaybackSession.Readiness {
+                    val deadline = minOf(fixtureDeadline, SystemClock.uptimeMillis() + 12_000L)
+                    var ready = onMain { controller.playbackReadiness }
+                    while (ready == com.silentexec.android.voice.LocalPlaybackSession.Readiness.INITIALIZING &&
+                        SystemClock.uptimeMillis() < deadline) {
+                        assertOfflineNoMic()
+                        SystemClock.sleep(100)
+                        ready = onMain { controller.playbackReadiness }
+                    }
+                    assertTrue("Engine initialization remained inconclusive or controller was destroyed",
+                        ready == com.silentexec.android.voice.LocalPlaybackSession.Readiness.READY ||
+                            ready == com.silentexec.android.voice.LocalPlaybackSession.Readiness.FAILED)
+                    return ready
+                }
+
+                fun openSheet(settings: String) {
+                    clickVisible(settings)
+                    val deadline = minOf(fixtureDeadline, SystemClock.uptimeMillis() + 6_000L)
+                    while (SystemClock.uptimeMillis() < deadline) {
+                        // The title's text is distinct from the underlying icon's content description.
+                        val title = visibleNodes().firstOrNull { it.text?.toString() == settings }
+                        val active = inst.uiAutomation.rootInActiveWindow
+                        if (title != null && active != null && active.windowId == title.windowId &&
+                            active.packageName?.toString() == packageName) {
+                            modalWindowId = title.windowId
+                            return
+                        }
+                        SystemClock.sleep(100)
+                    }
+                    error("Actual catalog sheet title was not visible")
+                }
+
+                fun dismissSheet(settings: String, recheck: String, header: String) {
+                    findAny(setOf(recheck))
+                    inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                    val deadline = minOf(fixtureDeadline, SystemClock.uptimeMillis() + 4_000L)
+                    while (SystemClock.uptimeMillis() < deadline) {
+                        val underlyingIcon = visibleNodes().firstOrNull {
+                            it.contentDescription?.toString() == settings &&
+                                generateSequence(it) { node -> node.parent }.any { node ->
+                                    node.packageName?.toString() == packageName && node.isVisibleToUser &&
+                                        node.isEnabled && node.isClickable
+                                }
+                        }
+                        if (underlyingIcon != null && visibleLabel(recheck) == null && visibleLabel(header) == null &&
+                            visibleNodes().none { it.text?.toString() == settings }) {
+                            modalWindowId = null
+                            return
+                        }
+                        SystemClock.sleep(100)
+                    }
+                    error("Catalog sheet did not dismiss to the underlying settings icon")
+                }
+
+                var pendingActuallyVisible = false
+                for (ar in listOf(false, true)) {
+                    onMain { arabic.value = ar }
+                    val lang = if (ar) "ar" else "en"
+                    val settings = if (ar) "إعدادات الصوت" else "Voice Settings"
+                    val header = if (ar) "القراءة بصوت عالٍ (محليًا)" else "Read aloud (offline)"
+                    val initializing = if (ar) "جارٍ تهيئة محرك قراءة النص."
+                        else "Starting the text-to-speech engine."
+                    val unavailable = if (ar)
+                        "محرك قراءة النص غير متاح. تحقّق من إعدادات تحويل النص إلى كلام في الهاتف ثم أعد فتح التطبيق."
+                        else "Text-to-speech is unavailable. Check phone text-to-speech settings, then reopen the app."
+                    val queryFailure = if (ar)
+                        "تعذّر التحقق من الأصوات المحلية. أعد التحقق أو راجع إعدادات تحويل النص إلى كلام في الهاتف."
+                        else "Could not check offline voices. Recheck or review phone text-to-speech settings."
+                    val missing = if (ar)
+                        "لا يوجد صوت محلي لهذه اللغة. تحقّق من حزم الأصوات دون اتصال في إعدادات تحويل النص إلى كلام في الهاتف."
+                        else "No offline voice for this language. Check offline voice packs in phone text-to-speech settings."
+                    val recheck = if (ar) "إعادة التحقق من أصوات القراءة المحلية" else "Recheck offline voices"
+
+                    catalogTraceStage = "$lang:OPEN"
+                    openSheet(settings)
+                    findAny(setOf(header))
+                    if (visibleLabel(initializing) != null &&
+                        onMain { controller.playbackReadiness } ==
+                            com.silentexec.android.voice.LocalPlaybackSession.Readiness.INITIALIZING) {
+                        pendingActuallyVisible = true
+                    }
+                    val readiness = waitForReadiness()
+                    val ready = readiness == com.silentexec.android.voice.LocalPlaybackSession.Readiness.READY
+
+                    fun verifyCatalog(stage: String) {
+                        catalogTraceStage = "$lang:$stage"
+                        assertIdle()
+                        scrollToStart(settings)
+                        findAny(setOf(header))
+                        if (!ready) {
+                            findAny(setOf(unavailable))
+                            findAny(setOf(recheck))
+                            val node = checkNotNull(visibleLabel(recheck))
+                            assertTrue("Engine-unavailable Recheck must not be enabled",
+                                generateSequence(node) { it.parent }.none {
+                                    it.packageName?.toString() == packageName && it.isEnabled && it.isClickable
+                                })
+                            mark("$lang:$stage:ENGINE_UNAVAILABLE")
+                            return
+                        }
+                        // Independent real Android Voice metadata read, not the catalog summary.
+                        val counts = onMain {
+                            val voices = controller.availableVoices()
+                            listOf("en", "ar").associateWith { language ->
+                                voices.filter { it.locale.language == language }.distinctBy { it.name }.size
+                            }
+                        }
+                        trace("independent_counts_en=${counts.getValue("en")},ar=${counts.getValue("ar")}")
+                        fun label(language: String): String {
+                            val count = counts.getValue(language)
+                            return if (ar) {
+                                val name = if (language == "ar") "العربية" else "الإنجليزية"
+                                "$name: $count أصوات محلية"
+                            } else {
+                                val name = if (language == "ar") "Arabic" else "English"
+                                "$name: $count offline voices"
+                            }
+                        }
+                        val first = if (ar) "ar" else "en"
+                        val second = if (ar) "en" else "ar"
+                        val firstLabel = label(first)
+                        val observed = findAny(setOf(firstLabel, queryFailure))
+                        if (observed == queryFailure) {
+                            assertTrue("Catalog query unavailable despite independent nonempty metadata",
+                                counts.values.all { it == 0 })
+                            // Empty independent legacy read alone does not prove a failed
+                            // query; require the exact typed fresh result too.
+                            assertEquals(com.silentexec.android.voice.LocalVoiceCatalog.QueryUnavailable,
+                                onMain { controller.queryOfflineVoiceCatalog() })
+                            mark("$lang:$stage:QUERY_UNAVAILABLE")
+                        } else {
+                            if (counts.getValue(first) == 0) findAny(setOf(missing))
+                            findAny(setOf(label(second)))
+                            if (counts.getValue(second) == 0) findAny(setOf(missing))
+                            mark("$lang:$stage:COUNTS_MATCH")
+                        }
+                        assertIdle()
+                    }
+
+                    verifyCatalog("OPEN")
+                    if (ready) {
+                        catalogTraceStage = "$lang:RECHECK"
+                        findAny(setOf(recheck))
+                        clickVisible(recheck)
+                        // UI re-check may report identical counts. No invented query-count claim.
+                        verifyCatalog("RECHECK")
+                    }
+                    catalogTraceStage = "$lang:DISMISS_AFTER_OPEN"
+                    dismissSheet(settings, recheck, header)
+                    catalogTraceStage = "$lang:REOPEN"
+                    openSheet(settings)
+                    verifyCatalog("REOPEN")
+                    catalogTraceStage = "$lang:DISMISS_AFTER_REOPEN"
+                    dismissSheet(settings, recheck, header)
+                    assertIdle()
+                    mark("$lang:DISMISSED_IDLE")
+                }
+                mark("pending_visible:" + pendingActuallyVisible.toString())
+                assertIdle()
+            } finally {
+                inst.runOnMainSync {
+                    fixtureController?.destroy()
+                    activity.finish()
+                }
+            }
+            assertOfflineNoMic()
+            assertTrue(!transcriptDelivered)
+            mark("DESTROYED_NO_MIC_ASR")
+        }
+    }
+}
+
 class ChatMarkdownUiTest {
     @Test
     fun missingLocalChatModelShowsErrorAndKeepsUserTurn() {
