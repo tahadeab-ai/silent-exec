@@ -9,6 +9,7 @@ import com.silentexec.android.exec.StrictGenericActionGate.Proof
 import com.silentexec.android.exec.StrictGenericActionGate.Ticket
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Unwired one-attempt orchestration. The future Android adapter must produce
@@ -136,6 +137,29 @@ internal class StrictGenericDirectAttempt<B : Any>(
 
     private val invoked = AtomicBoolean(false)
 
+    // An arbitrary Admitted object is not a settlement capability. Hold
+    // only the exact result this runner returned after verified marker proof;
+    // use referent identity and the same private driver/cancellation state.
+    private class VerifiedMarkerSettlement(
+        val result: Result.Admitted,
+        private val isStopped: () -> Boolean
+    ) {
+        private val revoked = AtomicBoolean(false)
+        fun stillCurrent(): Boolean {
+            if (isStopped()) revoked.set(true)
+            return !revoked.get()
+        }
+    }
+    private val verifiedMarker = AtomicReference<VerifiedMarkerSettlement?>(null)
+
+    internal fun consumeVerifiedMarkerSettlement(candidateDriver: Driver<B>,
+                                                   result: Result.Admitted): (() -> Boolean)? {
+        val settlement = verifiedMarker.getAndSet(null) ?: return null
+        if (candidateDriver !== driver || settlement.result !== result ||
+            result.effect != Effect.VERIFIED_PROGRESS || !settlement.stillCurrent()) return null
+        return settlement::stillCurrent
+    }
+
     fun run(
         exactPayload: String? = null,
         // Pure atomic/monotonic cancellation check; callable inside the caller's fence.
@@ -239,7 +263,12 @@ internal class StrictGenericDirectAttempt<B : Any>(
         // An asynchronously invoked callback is a contract violation. If
         // observable before return, never promote its result. A callback after
         // return cannot undo a platform action; the caller must not retain it.
-        return Result.Admitted(receipt, if (effect == Effect.VERIFIED_PROGRESS && !invalidCallback.get())
+        val result = Result.Admitted(receipt, if (effect == Effect.VERIFIED_PROGRESS && !invalidCallback.get())
             effect else Effect.UNCERTAIN)
+        // The platform's raw continuation stays private to the actual driver.
+        // Only this verified marker settlement may unlock that continuation.
+        if (result.effect == Effect.VERIFIED_PROGRESS && observed.proof is Proof.ClickMarker &&
+            !stopped()) verifiedMarker.compareAndSet(null, VerifiedMarkerSettlement(result, ::stopped))
+        return result
     }
 }
