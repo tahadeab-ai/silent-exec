@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="strict_generic_marker" type="id" />
+    <item name="strict_generic_catalog" type="id" />
+    <item name="strict_generic_negative" type="id" />
+    <item name="strict_generic_empty" type="id" />
+    <item name="checkout" type="id" />
+    <item name="strict_generic_next" type="id" />
+    <item name="strict_generic_label" type="id" />
+    <item name="strict_generic_input" type="id" />
+</resources>
