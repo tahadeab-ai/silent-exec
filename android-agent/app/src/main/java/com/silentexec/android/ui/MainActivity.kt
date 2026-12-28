@@ -480,7 +480,7 @@ class MainActivity : AppCompatActivity() {
         lifecycle.addObserver(OtaForegroundDiscovery(
             isCurrentOwner = { ownedActivityInitialized && !isDestroyed && !isFinishing &&
                 activeInstance === this && sessionVm.hasRuntimeAdmission() },
-            due = appUpdater::automaticDue,
+            due = { appUpdater.localMaintenanceDue() || appUpdater.automaticDue() },
             start = ::maybeAutoUpdateCheck,
             pause = { if (appUpdateAutomatic) appUpdateJob?.cancel() }
         ))
@@ -2565,11 +2565,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun maybeAutoUpdateCheck() {
         if (!ownedActivityInitialized || isDestroyed || isFinishing || activeInstance !== this ||
-            !sessionVm.hasRuntimeAdmission() || appUpdateJob?.isCompleted == false || !appUpdater.automaticDue() ||
+            !sessionVm.hasRuntimeAdmission() || appUpdateJob?.isCompleted == false ||
+            (!appUpdater.localMaintenanceDue() && !appUpdater.automaticDue()) ||
             !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
         appUpdateAutomatic = true
         appUpdateJob = lifecycleScope.launch {
             try {
+                appUpdater.maintainLocalCache()
+                if (!appUpdater.automaticDue()) return@launch
                 val before = appUpdater.status.value
                 appUpdater.check(automatic = true)
                 val latest = appUpdater.status.value
