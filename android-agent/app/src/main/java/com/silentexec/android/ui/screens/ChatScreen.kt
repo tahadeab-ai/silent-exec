@@ -78,6 +78,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -158,6 +159,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
+
+internal val ConversationDrawerWidth = 304.dp
 
 private val ChatActionSize = DesignTokens.MinimumTouchTarget
 private val ChatActionIconSize = DesignTokens.IconSize
@@ -271,7 +274,9 @@ fun ChatScreen(
     onOpenAgentPermissions: () -> Unit = {},
     onOpenAgentSettings: () -> Unit = {},
     onSetAgentExecutionMode: (ExecutionMode) -> Unit = {},
-    onSetAgentLanguage: (Boolean) -> Unit = {}
+    onSetAgentLanguage: (Boolean) -> Unit = {},
+    showToolbarAgentStop: Boolean = false,
+    drawerState: DrawerState = rememberDrawerState(DrawerValue.Closed)
 ) {
     val ar = agentState.isArabic
     val renderedDestination = agentState.activeTab
@@ -313,7 +318,6 @@ fun ChatScreen(
         chatState.composerText.isNotBlank()
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var showAttachMenu by remember { mutableStateOf(false) }
     var showChatActions by remember { mutableStateOf(false) }
@@ -411,7 +415,7 @@ fun ChatScreen(
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.width(304.dp)
+                modifier = Modifier.width(ConversationDrawerWidth)
             ) {
                 Column(
                     modifier = Modifier
@@ -600,7 +604,9 @@ fun ChatScreen(
                 .background(MaterialTheme.colorScheme.background)
         ) {
             // Keep history, model selection, and new chat directly accessible outside compact typing.
-            if (!compactIme && !agentDestination) Surface(
+            // If the Activity delegates Stop to this row, never hide that
+            // row until the Activity has reclaimed Stop (including IME changes).
+            if ((!compactIme || showToolbarAgentStop) && !agentDestination) Surface(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -712,6 +718,21 @@ fun ChatScreen(
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(ChatActionIconSize)
                             )
+                        }
+                        if (showToolbarAgentStop) {
+                            IconButton(
+                                onClick = onStopAgent,
+                                modifier = Modifier.size(ChatActionSize).semantics {
+                                    contentDescription = if (ar) "إيقاف مهمة الوكيل" else "Stop agent task"
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Stop,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(ChatActionIconSize)
+                                )
+                            }
                         }
                     }
 
