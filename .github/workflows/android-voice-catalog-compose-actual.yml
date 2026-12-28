@@ -1,0 +1,374 @@
+name: Android actual Compose paginated offline voice catalog
+on:
+  push:
+    branches:
+      - test/android-voice-catalog-compose-20261228
+permissions:
+  contents: read
+jobs:
+  catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact source and three isolated test-only paths
+        shell: bash
+        run: |
+          test "$GITHUB_REF_NAME" = test/android-voice-catalog-compose-20261228
+          test "$(git rev-parse HEAD^)" = 4bce52fa3160558819f4cc082c3f72a707ff0b32
+          test "$(git rev-parse 'HEAD^^{tree}')" = 8f6c8909027f011585adb9dae79fc172da1bb53c
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' '.github/workflows/android-voice-catalog-compose-actual.yml' 'android-agent/app/src/voiceCatalogComposeAndroidTest/java/com/silentexec/android/VoiceCatalogComposeActualUiTest.kt' 'android-agent/app/build.gradle.kts' | sort)"
+          test "$(git diff --diff-filter=A --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' '.github/workflows/android-voice-catalog-compose-actual.yml' 'android-agent/app/src/voiceCatalogComposeAndroidTest/java/com/silentexec/android/VoiceCatalogComposeActualUiTest.kt' | sort)"
+          test "$(git diff --diff-filter=M --name-only HEAD^ HEAD)" = android-agent/app/build.gradle.kts
+          test "$(git rev-parse HEAD^:android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt)" = 2867579bd920aba333fe01e370b352f8a43bcec7
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt)" = 2867579bd920aba333fe01e370b352f8a43bcec7
+          test "$(git rev-parse HEAD:android-agent/app/src/voiceCatalogComposeAndroidTest/java/com/silentexec/android/VoiceCatalogComposeActualUiTest.kt)" = bbcbd50f02242ddc2fa3f585e6712c6666d66cbd
+          test "$(git rev-parse HEAD^:android-agent/app/build.gradle.kts)" = e5763454e2a2d77d3f0a23823d164b24ad53a6c5
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/components/VoiceModeOverlay.kt)" = a79112b3c329dc62d10bf047457f440a9c4ac9da
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/voice/LocalVoiceCatalog.kt)" = a300f0ee2a1985df72cd0c6c93a1e498a4918c89
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/voice/VoiceCaptureFence.kt)" = 4bb85bec3c66fefe2eef0f031165946b6708cea3
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/voice/VoiceController.kt)" = 971cbbfbb5d04b5e8914121684e3f2ae3c62e67f
+          test "$(git rev-parse HEAD:android-agent/app/src/test/java/com/silentexec/android/VoiceCaptureFenceTest.kt)" = 421c02343e066143a0a6e38d348c8b329768917e
+          test "$(git rev-parse HEAD:android-agent/app/src/test/java/com/silentexec/android/voice/LocalVoiceCatalogTest.kt)" = 4e56e0b1dd85980414705912e5335d56d950c01a
+          test "$(git rev-parse HEAD:android-agent/app/src/main/AndroidManifest.xml)" = c23918038552d7be9b84f1e158e5f24c4ccd66f1
+          test "$(git rev-parse HEAD:android-agent/app/build.gradle.kts)" = e5f38031c6b5956799103fa2b23ab47bd4e248b1
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          cache-read-only: true
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-35;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble isolated x86 debug APK and test APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true -PsilentexecVoiceCatalogComposeFixture=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/silentexec-apk-files.txt"; then
+            echo 'Unexpected release ABI in isolated emulator fixture'
+            exit 1
+          fi
+          test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$test_apk"
+          # Production's existing pinned ML Kit OCR assets are not user LLM/ASR
+          # models. The exact four TFLite paths and sizes were independently
+          # observed from the published v6.8.3 RC1 ZIP directory (no payload).
+          # Inspect directory metadata only; reject any other model-like assets.
+          python3 - "$apk" "$test_apk" <<'PY'
+          import re, sys, zipfile
+          prefix = "assets/mlkit-google-ocr-models/"
+          allowed = {
+              prefix+"gocr/gocr_models/line_recognition_legacy_mobile/tflite_langid.tflite": 315520,
+              prefix+"gocr/layout/line_clustering_custom_ops/model.tflite": 129612,
+              prefix+"gocr/layout/line_splitting_custom_ops/model.tflite": 114384,
+              prefix+"taser/detector/rpn_text_detector_mobile_space_to_depth_quantized_mbv2_v1.tflite": 340760,
+          }
+          model = re.compile(r"\.(gguf|safetensors|onnx|tflite|pte|litertlm|ncnn\.bin)$", re.I)
+          for index, path in enumerate(sys.argv[1:]):
+              seen, verified, rejected = set(), set(), []
+              with zipfile.ZipFile(path) as archive:
+                  for info in archive.infolist():
+                      name = info.filename
+                      if info.is_dir():
+                          continue
+                      if model.search(name):
+                          if name in seen or allowed.get(name) != info.file_size:
+                              rejected.append(name)
+                          else:
+                              verified.add(name)
+                      seen.add(name)
+              if rejected:
+                  print(f"UNEXPECTED_MODEL_METADATA apk_index={index} count={len(rejected)}")
+                  for name in rejected[:12]:
+                      print(ascii(name[:220]))
+                  raise SystemExit(1)
+              if index == 0 and verified != set(allowed):
+                  raise SystemExit("Expected exact preexisting OCR resource set absent")
+              if index == 1 and verified:
+                  raise SystemExit("Test APK must contain zero model-like entries")
+              print(f"PINNED_OCR_DIRECTORY_METADATA_OK apk_index={index} entries={len(verified)} no_other_model_suffixes")
+          PY
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          analyzer="$sdk_root/cmdline-tools/latest/bin/apkanalyzer"
+          if [[ ! -x "$analyzer" ]]; then
+            analyzer="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/apkanalyzer' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$analyzer"
+          "$analyzer" manifest application-id "$apk" | grep -Fx com.silentexec.android.debug
+          "$analyzer" manifest application-id "$test_apk" | grep -Fx com.silentexec.android.debug.test
+          "$analyzer" dex packages --defined-only "$apk" > "$RUNNER_TEMP/voice-catalog-app-dex.txt"
+          "$analyzer" dex packages --defined-only "$test_apk" > "$RUNNER_TEMP/voice-catalog-test-dex.txt"
+          if grep -Eq 'VoiceCatalogComposeActualUiTest|androidx[.]compose[.]ui[.]test([.]|$)' "$RUNNER_TEMP/voice-catalog-app-dex.txt"; then echo 'Fixture/test library must not enter app APK'; exit 1; fi
+          grep -Fq 'VoiceCatalogComposeActualUiTest' "$RUNNER_TEMP/voice-catalog-test-dex.txt"
+          grep -Eq 'androidx[.]compose[.]ui[.]test([.]|$)' "$RUNNER_TEMP/voice-catalog-test-dex.txt"
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+          echo 'VOICE_CATALOG_DEBUG_ASSEMBLY_OK'
+      - name: Verify actual Compose semantics and pointer navigation without scrolling
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          emulator_log="$RUNNER_TEMP/silentexec-emulator.log"
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$emulator_log" 2>&1 &
+          emulator_pid=$!
+          cleanup() {
+            status=$?
+            if (( status != 0 )); then
+              "$adb_bin" devices -l || true
+              tail -n 60 "$emulator_log" || true
+            fi
+            kill "$emulator_pid" 2>/dev/null || true
+            return "$status"
+          }
+          trap cleanup EXIT
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          for attempt in $(seq 1 90); do
+            kill -0 "$emulator_pid" 2>/dev/null || { echo 'Emulator process exited before ADB connected'; exit 1; }
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null || true)" == device ]]; then break; fi
+            sleep 2
+          done
+          test "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null)" = device
+          echo 'Emulator connected to ADB; waiting for Android boot'
+          for attempt in $(seq 1 90); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == '1' ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          # Network state may be temporarily absent while Android services settle.
+          # Require successful disable commands plus three consecutive independent
+          # readbacks, never enabling a radio or accepting missing service output.
+          read_setting() {
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings get "$1" "$2" |
+              tr -d '\r'
+          }
+          verify_offline_once() {
+            local expected_accessibility="${1:-none}"
+            local airplane wifi_setting wifi_status mobile default_state accessibility
+            local airplane_ok=false wifi_ok=false mobile_ok=false default_ok=false accessibility_ok=false
+            if airplane=$(read_setting global airplane_mode_on) && [[ "$airplane" == 1 ]]; then airplane_ok=true; fi
+            if wifi_setting=$(read_setting global wifi_on) && [[ "$wifi_setting" == 0 || "$wifi_setting" == 3 ]] &&
+               wifi_status=$(timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi status | tr -d '\r') &&
+               grep -Eixq 'Wi-?fi is disabled' <<< "$wifi_status"; then wifi_ok=true; fi
+            if mobile=$(read_setting global mobile_data) && [[ "$mobile" == 0 ]]; then mobile_ok=true; fi
+            if default_state=$(timeout 8 "$adb_bin" -s emulator-5554 shell dumpsys connectivity | tr -d '\r') &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$default_state" || true)" == 1 ]] &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$default_state" || true)" == 1 ]]; then default_ok=true; fi
+            if accessibility=$(read_setting secure enabled_accessibility_services); then
+              if [[ "$expected_accessibility" == none ]]; then
+                [[ "$accessibility" == null || -z "$accessibility" ]] && accessibility_ok=true
+              elif [[ "$accessibility" == "$expected_accessibility" ]]; then accessibility_ok=true; fi
+            fi
+            printf 'OFFLINE_READBACK airplane=%s wifi=%s mobile=%s default_none=%s expected_accessibility=%s\n' \
+              "$airplane_ok" "$wifi_ok" "$mobile_ok" "$default_ok" "$accessibility_ok"
+            [[ "$airplane_ok" == true && "$wifi_ok" == true && "$mobile_ok" == true &&
+               "$default_ok" == true && "$accessibility_ok" == true ]]
+          }
+          disable_radios_once() {
+            # Only disabling operations on this disposable emulator.
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings put global mobile_data 0 >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell svc data disable >/dev/null 2>&1
+          }
+          establish_offline() {
+            local consecutive=0 attempt reassert=true
+            # Android's boot/unlock and radio transitions may briefly undo an
+            # earlier disable. Reassert within the same bounded stabilization
+            # window after any failed reading. Do not disturb successful samples.
+            for attempt in $(seq 1 18); do
+              if [[ "$reassert" == true ]]; then
+                if disable_radios_once; then
+                  echo "OFFLINE_DISABLE_OK attempt=$attempt"
+                  reassert=false
+                  sleep 3
+                else
+                  echo "OFFLINE_DISABLE_WAIT attempt=$attempt"
+                  consecutive=0
+                  sleep 3
+                  continue
+                fi
+              fi
+              if verify_offline_once; then
+                consecutive=$((consecutive+1))
+                echo "OFFLINE_STABLE_SAMPLE consecutive=$consecutive attempt=$attempt"
+              else
+                consecutive=0
+                reassert=true
+                echo "OFFLINE_REASSERT_NEEDED attempt=$attempt"
+              fi
+              if (( consecutive >= 3 )); then echo 'OFFLINE_VERIFIED consecutive=3'; return 0; fi
+              sleep 2
+            done
+            echo 'OFFLINE_UNVERIFIED'; return 1
+          }
+          # Display size/density and unlock may cause Android services to settle.
+          # No app has been installed, so establish verified offline state only
+          # after those setup operations, not during the boot transition.
+          adb shell wm size 800x1200
+          adb shell wm density 160
+          adb shell input keyevent 82
+          echo 'OFFLINE_PROOF_BEGIN post-unlock-before-install'
+          establish_offline
+          adb install --no-streaming "$SMOKE_APK"
+          adb install --no-streaming "$SMOKE_TEST_APK"
+          echo 'OFFLINE_PROOF_BEGIN post-install'
+          establish_offline
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '35'
+          adb shell getprop ro.product.cpu.abi | tr -d '\r' | grep -Fx 'x86_64'
+          instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
+          adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
+          target_pkg=com.silentexec.android.debug
+          fixture_pkg=com.silentexec.android.debug.test
+          # No permissions, service enablement, engine/language-pack downloads or
+          # app account setup are requested. This is catalog UI/metadata only;
+          # no capture, playback, recording, or voice-pack/engine installation.
+          verify_offline_once
+          report="$RUNNER_TEMP/voice-catalog-report.txt"
+          class=com.silentexec.android.VoiceCatalogComposeActualUiTest
+          method=settingsReadinessAndBilingualOfflineCatalog
+          result=0
+          timeout 300 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e class "$class#$method" -e voiceCatalogComposeActualFixture true "$instrumentation" | tr -d '\r' | tee "$report" || result=$?
+          establish_offline
+          test "$result" = 0
+          grep -Fx 'OK (1 test)' "$report"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+          test "$(grep -Fxc "INSTRUMENTATION_STATUS: class=$class" "$report")" = 2
+          test "$(grep -Fxc "INSTRUMENTATION_STATUS: test=$method" "$report")" = 2
+          test "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 1' "$report")" = 1
+          test "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 0' "$report")" = 1
+          python3 - "$report" <<'PY'
+          import sys
+          prefix = "INSTRUMENTATION_STATUS: voice_catalog_actual="
+          with open(sys.argv[1], encoding="utf-8") as report:
+              markers = [line.strip()[len(prefix):] for line in report if line.strip().startswith(prefix)]
+          ready_categories = {"COUNTS_MATCH", "QUERY_UNAVAILABLE"}
+          allowed = ready_categories | {"ENGINE_UNAVAILABLE"}
+          def take(language, stage, allowed_results):
+              expected = f"{language}:{stage}:"
+              assert markers and markers[0].startswith(expected), f"Missing ordered {language} {stage}"
+              value = markers.pop(0)[len(expected):]
+              assert value in allowed_results, f"Unexpected catalog status for {language} {stage}"
+              print(f"VOICE_CATALOG_{language.upper()}_{stage}={value}")
+              return value
+          import re
+          def summary_for(language, stage):
+              value = take(language, 'SUMMARY:'+stage, {'COUNTS_VISIBLE', 'QUERY_UNAVAILABLE', 'ENGINE_UNAVAILABLE'})
+              return 'COUNTS_MATCH' if value == 'COUNTS_VISIBLE' else value
+          selection_clicks = 0
+          any_actual_choice = False
+          for language in ("en", "ar"):
+              observed_open = summary_for(language, "OPEN")
+              opened = take(language, "OPEN", allowed)
+              assert observed_open == opened
+              if opened == "COUNTS_MATCH":
+                  assert markers and markers[0].startswith(language+":CHOICES:"), "Missing independent page coverage"
+                  raw = markers.pop(0)[len(language+":CHOICES:"):]
+                  counts = re.fullmatch(r"en=([0-9]+),([0-9]+),([0-9]+);ar=([0-9]+),([0-9]+),([0-9]+)", raw)
+                  assert counts, "Invalid independent group evidence"
+                  values = [int(v) for v in counts.groups()]
+                  available_here = False
+                  for index, group in ((0, "en"), (3, "ar")):
+                      total, shown, pages = values[index:index+3]
+                      assert shown == min(total, 8) and pages == (shown+1)//2, "Incomplete bounded page coverage"
+                      available_here |= shown > 0
+                      print(f"VOICE_CATALOG_{language.upper()}_{group.upper()}_COUNT={total} CHOICES={shown} PAGES={pages}")
+                  any_actual_choice |= available_here
+                  selected = take(language, "SELECTION", {"CLICKED_METADATA_ONLY", "RETAINED", "NO_LOCAL_CHOICE"})
+                  if not available_here:
+                      assert selected == "NO_LOCAL_CHOICE"
+                  elif selection_clicks == 0:
+                      assert selected == "CLICKED_METADATA_ONLY", "First real choice needs an actual selection"
+                      selection_clicks += 1
+                  else:
+                      assert selected == "RETAINED", "Selection must survive navigation and locale"
+              if opened in ready_categories:
+                  assert summary_for(language, "RECHECK") == opened
+                  assert take(language, "RECHECK", ready_categories) == opened
+                  assert summary_for(language, "REOPEN") == opened
+                  assert take(language, "REOPEN", ready_categories) == opened
+              else:
+                  assert summary_for(language, "REOPEN") == "ENGINE_UNAVAILABLE"
+                  take(language, "REOPEN", {"ENGINE_UNAVAILABLE"})
+                  print(f"VOICE_CATALOG_{language.upper()}_RECHECK_DISABLED_ENGINE_UNAVAILABLE")
+              assert markers and markers.pop(0) == language+":DISMISSED_IDLE", "Missing idle dismissal proof"
+          assert selection_clicks == int(any_actual_choice)
+          print(f"VOICE_CATALOG_ACTUAL_METADATA_SELECTIONS={selection_clicks} NO_SCROLL=true")
+          assert len(markers) == 2 and markers[0] in ("pending_visible:true", "pending_visible:false"), "Missing actual pending status"
+          print("VOICE_CATALOG_INITIALIZING_VISIBLE="+markers[0].split(":", 1)[1])
+          assert markers[1] == "DESTROYED_NO_MIC_ASR", "Missing final offline destroy/no-microphone/ASR-callback proof"
+          print("VOICE_CATALOG_COMPONENT_ONLY_NO_MAIN_ENTRY_OR_QUERY_COUNT_OR_AUDIO_CLAIM")
+          PY
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:|INSTRUMENTATION_STATUS_CODE: -[1-9]|No tests found|OK \(0 tests\)' "$report"; then exit 1; fi
+          echo 'VOICE_CATALOG_ACTUAL_COMPOSE_PAGINATED_UI_OUTCOMES_VERIFIED'
