@@ -159,4 +159,98 @@ class StrictGenericSearchEntryMarkerTest {
         assertNull(marker.findAfterField(frame(raw(2, text = "Search results", editable = true), folded = mapOf(2 to "Search"))) { true })
         assertNull(marker.findAfterField(frame(raw(2, description = "Password", resource = "$pkg:id/search_input", editable = true))) { true })
     }
+
+    private fun clickReceipt(marker: StrictGenericSearchEntryMarker, begun: Boolean = true,
+                             consumed: Boolean = true): StrictGenericActionGate.AttemptReceipt {
+        val before = frame(trigger)
+        val ticket = requireNotNull(StrictGenericActionGate.bind(StrictGenericPlanningResult.Ready(before.planningWindow),
+            CompactAgentTargetAdmission(setOf(1), setOf(1), emptySet()),
+            Request(Kind.CLICK, Target.Id(1), expectedClickMarker = marker.expectedClickMarker)))
+        val receipt = requireNotNull(StrictGenericActionGate.claim(ticket,
+            StrictGenericPlanningResult.Ready(before.planningWindow), serviceConnected = true,
+            policyAndApprovalCurrent = true, checkpointCurrent = true, cancelled = false))
+        if (begun) assertTrue(receipt.beginAttempt(false))
+        if (consumed) assertTrue(receipt.consumeDirectAttempt())
+        return receipt
+    }
+
+    private fun typeTicket(after: StrictGenericDetailedResult.Ready<Int>, id: Int = 2) =
+        requireNotNull(StrictGenericActionGate.bind(StrictGenericPlanningResult.Ready(after.planningWindow),
+            CompactAgentTargetAdmission(after.offeredSourceIds.keys, emptySet(),
+                after.planningWindow.elements.filter { it.isEditable }.map { it.index }.toSet()),
+            Request(Kind.TYPE, Target.Id(id), typedPayload = "private fixture query")))
+
+    private fun continuity(after: StrictGenericDetailedResult.Ready<Int>, now: () -> Long = { 0L }):
+        StrictGenericSearchInputContinuity<Int> {
+        val marker = requireNotNull(marker())
+        return requireNotNull(StrictGenericSearchInputContinuity.capture(marker, clickReceipt(marker),
+            after, requireNotNull(marker.findAfterField(after) { true }), now))
+    }
+
+    @Test fun searchContinuationBindsExactNewWindowAndFieldAndConsumesOnce() {
+        val post = frame(field, unrelated, window = 8)
+        val fresh = frame(field, unrelated, window = 8)
+        val token = continuity(post)
+        val ticket = typeTicket(fresh)
+        assertEquals(2, token.offeredId)
+        assertTrue(token.matchesFresh(fresh))
+        assertTrue(token.consume(fresh, ticket) { false })
+        assertFalse(token.consume(fresh, ticket) { false })
+        assertFalse(token.toString().contains("fixture"))
+        assertFalse(token.toString().contains("private fixture query"))
+    }
+
+    @Test fun continuationRejectsAnyChangedFrameOrRawFieldBeforeType() {
+        val after = frame(field, unrelated)
+        val ticket = typeTicket(after)
+        val original = after.preDedupBindings.single { it.sourceId == 2 }
+        fun replacement(path: List<Int> = original.childPath, handle: Int = original.handle) =
+            StrictGenericDetailedResult.Ready(after.planningWindow,
+                after.preDedupBindings.map { binding ->
+                    if (binding !== original) binding else StrictGenericRawBinding(binding.sourceId,
+                        binding.rawSnapshot, binding.header, binding.candidate, path, handle)
+                }, after.offeredSourceIds, after.visibleRecognitionInventory)
+        val variants = listOf(frame(field, unrelated, window = 8),
+            frame(field, unrelated, orientation = 2), frame(field, unrelated, packageName = "foreign.app"),
+            frame(field.copy(text = "changed"), unrelated), frame(field, unrelated.copy(text = "other")),
+            frame(field, unrelated, disabled = setOf(2)), replacement(path = listOf(99)), replacement(handle = 99))
+        for (changed in variants) {
+            val token = continuity(after)
+            assertFalse(token.matchesFresh(changed))
+            assertFalse(token.consume(changed, ticket) { false })
+            assertFalse(token.consume(after, ticket) { false })
+        }
+        // An omitted but visible inventory change still rejects when compact
+        // offered records and selected field identity are identical.
+        val omitted = raw(9, text = "Other")
+        val post = frame(field, omitted, offeredIds = setOf(2))
+        val changed = frame(field, omitted.copy(text = "Changed"), offeredIds = setOf(2))
+        assertEquals(post.planningWindow, changed.planningWindow)
+        assertFalse(continuity(post).consume(changed, typeTicket(post)) { false })
+    }
+
+    @Test fun continuationRejectsWrongOfferedTypeCancellationExpiryAndPreclaim() {
+        val post = frame(field, raw(3, description = "Other field", editable = true))
+        val correct = typeTicket(post)
+        val wrong = typeTicket(post, 3)
+        val wrongToken = continuity(post)
+        assertFalse(wrongToken.consume(post, wrong) { false })
+        assertFalse(wrongToken.consume(post, correct) { false })
+        val cancelled = continuity(post)
+        assertFalse(cancelled.consume(post, correct) { true })
+        assertFalse(cancelled.consume(post, correct) { false })
+        var clock = 0L
+        val expired = continuity(post) { clock }
+        clock = 10_000_000_000L
+        assertFalse(expired.isLive())
+        assertFalse(expired.consume(post, correct) { false })
+        val marker = requireNotNull(marker())
+        val verified = requireNotNull(marker.findAfterField(post) { true })
+        assertNull(StrictGenericSearchInputContinuity.capture(marker,
+            clickReceipt(marker, begun = false, consumed = false), post, verified))
+        assertNull(StrictGenericSearchInputContinuity.capture(marker,
+            clickReceipt(marker, begun = true, consumed = false), post, verified))
+        assertNull(StrictGenericSearchInputContinuity.capture(marker, clickReceipt(marker),
+            post, post.preDedupBindings.single { it.sourceId == 3 }))
+    }
 }
