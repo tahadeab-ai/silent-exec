@@ -1,0 +1,294 @@
+name: Isolated compact running Chat inline Stop acceptance
+
+on:
+  push:
+    branches: [test/android-agent-running-chat-inline-stop-20261228]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-running-chat-inline-stop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workspace:
+    if: github.repository == 'tahadeab-ai/silent-exec'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 7
+      - name: Verify exact inline Stop source tree, ancestry, fixture child and nine blobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=e5d1b5ce29612c908130c943542798de689d1859
+          canonical_source=643201f9661642d5712a80d7b7e7f9945c986706
+          test "$(git rev-parse "$source^{tree}")" = 9317d9aecd7804d161d0b8bf947acb648ebb8946
+          compact_source=0461ed7384d5a239339732fece7e65dae0bb50a0
+          original=e280cf7a6c6e9d87e94993a46ce1dde2bde47178
+          prior=6623329f99323a995b42febf9e13098986e3aee7
+          base=bfc83eebbc3c028c36a6b897e81cc803b0c3dd5b
+          test "$(git rev-parse HEAD^)" = "$source"
+          test "$(git rev-parse HEAD^^)" = "$canonical_source"
+          test "$(git rev-parse HEAD^^^)" = "$compact_source"
+          test "$(git rev-parse HEAD^^^^)" = "$original"
+          test "$(git rev-parse HEAD^^^^^)" = "$prior"
+          test "$(git rev-parse HEAD^^^^^^)" = "$base"
+          test "$(git rev-list --parents -n 1 HEAD^^^^^ | wc -w)" = 2
+          test "$(git diff --name-only "$canonical_source" "$source" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt | sort)"
+          test "$(git rev-list --parents -n 1 HEAD^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^^ | wc -w)" = 2
+          test "$(git diff --name-only "$compact_source" "$canonical_source" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt | sort)"
+          test "$(git diff --name-only "$original" "$compact_source" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt | sort)"
+          test "$(git diff --name-only "$prior" "$original" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt | sort)"
+          test "$(git rev-list --parents -n 1 HEAD | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^ | wc -w)" = 2
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/android-agent-workspace-fixture.yml android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt | sort)"
+          test "$(git rev-parse "$source:android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt")" = 475e5ec412c67119c23e68ed22b5e38e556539fa
+          expected="$RUNNER_TEMP/agent-workspace-paths.txt"
+          cat > "$expected" <<'PIN'
+          d0c08ae1d2d7d49341cd5a414395a6f233dad43e android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt
+          1d9f08727030d1fa37011100b4c03c64f605198e android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt
+          dc7bcc173e1fcd5b7404eed69ed5ed1ebe6867e1 android-agent/app/src/main/java/com/silentexec/android/ui/components/CompactNavigationBar.kt
+          2820a63e23c934596ac76fca5774b6d0c8e35f83 android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt
+          58a803fcd8f41faca375508e8e025c2cd4fc5d34 android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          a273539f5e3d918c8965ded61f226b99bb530767 android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt
+          2916b86af318acf7a6105720093d784f89a42d27 android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt
+          7507428d97df9c519d1545cb587859fd53edea06 android-agent/app/src/androidTest/java/com/silentexec/android/CompactNavigationUiTest.kt
+          dc2f06d005798d6eee8d29b165b8310df2f6a6d9 android-agent/app/src/androidTest/java/com/silentexec/android/ForegroundAgentApprovalFixtureTest.kt
+          PIN
+          test "$(wc -l < "$expected")" = 9
+          test "$(git diff --name-only "$base" "$source" | sort)" = "$(cut -d' ' -f2 "$expected" | sort)"
+          while read -r blob path; do
+            test "$(git rev-parse "HEAD:$path")" = "$blob"
+          done < "$expected"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: true
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-34;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          mapfile -t host_apks < <(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk')
+          test "${#host_apks[@]}" = 1
+          apk="${host_apks[0]}"
+          test -s "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          test "$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-apk-files.txt" | sort -u)" = x86_64
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk')
+          test "${#test_apks[@]}" = 1
+          test_apk="${test_apks[0]}"
+          test -s "$test_apk"
+          unzip -Z1 "$test_apk" > "$RUNNER_TEMP/silentexec-test-apk-files.txt"
+          test_abis="$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-test-apk-files.txt" | sort -u)"
+          test -z "$test_abis" || test "$test_abis" = x86_64
+          sha256sum "$apk" "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+      - name: Verify EN compact font1.3 running Chat geometry and one guarded inline Stop
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$RUNNER_TEMP/workspace-emulator.log" 2>&1 &
+          pid=$!
+          cleanup() {
+            status=$?
+            set +e
+            timeout 10 "$adb_bin" -s emulator-5554 shell settings put system font_scale 1.0
+            timeout 10 "$adb_bin" -s emulator-5554 shell wm size reset
+            timeout 10 "$adb_bin" -s emulator-5554 shell wm density reset
+            if (( status != 0 )); then tail -n 60 "$RUNNER_TEMP/workspace-emulator.log"; fi
+            kill "$pid" 2>/dev/null || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+          for attempt in $(seq 1 90); do
+            kill -0 "$pid"
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          for attempt in $(seq 1 12); do
+            if timeout 5 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable && timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable && timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then offline=1; break; fi
+            sleep 2
+          done
+          test "${offline:-0}" = 1
+          adb shell wm density 160
+          adb shell input keyevent 82
+          adb install --no-streaming "$SMOKE_APK"
+          adb install -t --no-streaming "$SMOKE_TEST_APK"
+          app=com.silentexec.android.debug
+          runner="$app.test/androidx.test.runner.AndroidJUnitRunner"
+          adb shell pm list instrumentation | tr -d '\r' | grep -Fx "instrumentation:$runner (target=$app)"
+          adb shell settings put global mobile_data 0
+          verify_offline_shell() {
+            local conn
+            conn="$(adb shell dumpsys connectivity | tr -d '\r')" || return 1
+            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1 || return 1
+            adb shell cmd wifi status | tr -d '\r' | grep -Fxq 'Wifi is disabled' || return 1
+            test "$(adb shell settings get global mobile_data | tr -d '\r')" = 0 || return 1
+            test "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$conn" || true)" = 1 || return 1
+            test "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$conn" || true)" = 1 || return 1
+            test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0 || return 1
+            test "$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')" = null ||
+              test -z "$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')"
+          }
+          # One synthetic EN/light/1.3 compact acceptance on exact inline Stop source.
+          adb shell wm size 480x420
+          adb shell wm size | tr -d '\r' | grep -Fx 'Override size: 480x420'
+          adb shell settings put system font_scale 1.3
+          test "$(adb shell settings get system font_scale | tr -d '\r')" = 1.3
+          adb shell am force-stop "$app"
+          adb shell settings delete secure enabled_accessibility_services
+          adb shell settings put secure accessibility_enabled 0
+          adb shell pm clear "$app" | grep -Fx Success
+          adb shell input keyevent 82
+          ready=0
+          for _ in $(seq 1 8); do
+            if verify_offline_shell; then ready=1; break; fi
+            sleep 2
+          done
+          test "$ready" = 1
+          report="$RUNNER_TEMP/agent-running-chat-large-text.log"
+          timeout 120 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+            -e class com.silentexec.android.AgentWorkspaceUiTest#compactLargeTextRunningChatGeometryAndStopDiagnostic \
+            "$runner" | tr -d '\r' | tee "$report"
+          verify_offline_shell
+          grep -Fx 'OK (1 test)' "$report"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+          python3 - "$report" <<'PYTHON'
+          import sys
+          lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          def values(key):
+              return [x.split("=", 1)[1] for x in lines if x.startswith(f"INSTRUMENTATION_STATUS: {key}=")]
+          states = values("agent_running_chat_state")
+          rows = values("agent_running_chat_geometry")
+          results = values("agent_running_chat_result")
+          drawer = values("agent_drawer_stop_state")
+          assert len(results) == 1
+          result = results[0]
+          assert result in {"PRE_STATE_NOT_PROVEN", "PRE_WINDOW_OR_STOP_NOT_PROVEN", "PRE_WINDOW_CHANGED",
+              "PRE_DRAWER_GLOBAL_STOP_NOT_PROVEN", "PRE_DRAWER_RECLOSED_NOT_PROVEN",
+              "STOP_STATE_NOT_PROVEN", "STOP_RETIRED_CHAT_VISIBILITY_NOT_PROVEN",
+              "RUNNING_AND_STOPPED_CHAT_VISIBLE", "RUNNING_CHAT_HIDDEN_STOP_RESTORED"}
+          pre = [x for x in rows if x.startswith("PRE,")]
+          post = [x for x in rows if x.startswith("POST,")]
+          assert rows == pre + post and len(pre) <= 24 and len(post) <= 12
+          assert len(states) in (1, 2) and states[0].startswith("PRE,")
+          if result.startswith("PRE_"):
+              assert len(states) == 1 and not post
+          else:
+              assert len(states) == 2 and states[1].startswith("POST,")
+              assert len(pre) >= 2 and pre[-1] == pre[-2]
+              assert ",stopFull=1,imeHidden=1," in pre[-1] and ",mission=0," in pre[-1]
+          if result in {"RUNNING_AND_STOPPED_CHAT_VISIBLE", "RUNNING_CHAT_HIDDEN_STOP_RESTORED"}:
+              assert states == ["PRE,session=1,message=1,draft=1,chatTab=1,running=1,exactEngine=1,retired=0,checkpointNull=1",
+                                "POST,session=1,message=1,draft=1,chatTab=1,running=0,exactEngine=0,retired=1,checkpointNull=1"]
+              assert len(post) >= 2 and post[-1] == post[-2]
+              assert ",message=1,mission=0,stopFull=0,imeHidden=1,stop=NONE," in post[-1]
+              assert (",message=1," in pre[-1]) == (result == "RUNNING_AND_STOPPED_CHAT_VISIBLE")
+              assert pre[-1].split(",")[1] == post[-1].split(",")[1]
+          for state in states:
+              print("AGENT_RUNNING_CHAT_STATE", state)
+          for row in rows:
+              print("AGENT_RUNNING_CHAT_GEOMETRY", row)
+          for phase in drawer:
+              print("AGENT_DRAWER_STOP_STATE", phase)
+          print("AGENT_RUNNING_CHAT_DIAGNOSTIC_RESULT", result)
+          # Unlike the prior diagnostic, all running/stopped visibility and
+          # actual toolbar/review geometry are mandatory for success.
+          assert result == "RUNNING_AND_STOPPED_CHAT_VISIBLE"
+          assert drawer == ["CLOSED_INLINE", "OPEN_GLOBAL", "RECLOSED_INLINE"]
+          assert ",toolbarFull=1,inlineStop=1,reviewFull=1," in pre[-1]
+          assert ",toolbarFull=1,inlineStop=0,reviewFull=1," in post[-1]
+          import re
+          def readable_dimensions(row):
+              match = re.search(r",gapTop=(\d+),gapBottom=(\d+),messageRect=(\d+):(\d+):(\d+):(\d+),", row)
+              assert match is not None, "Unique readable message geometry required"
+              gap_top, gap_bottom, left, top, right, bottom = map(int, match.groups())
+              assert 0 <= left < right and gap_top <= top < bottom <= gap_bottom
+              return right - left, bottom - top
+          assert readable_dimensions(pre[-1]) == readable_dimensions(post[-1]), "Message must be fully sized before and after Stop"
+          PYTHON
