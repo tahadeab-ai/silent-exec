@@ -2179,9 +2179,25 @@ class AgentOrchestrator(
         }
 
         fun defaultObserver(): ScreenObserver = ScreenObserver {
+            fun report(observation: ScreenObservation, noService: Boolean = false, fallback: Boolean = false): ScreenObservation {
+                // Classify only the returned data. The generic resolver may
+                // exclude its own UI or use an inactive fallback; no missing
+                // result can establish which cause occurred.
+                val result = AgentAdmissionDiagnostics.genericObservation(
+                    noService = noService,
+                    hasIdentity = observation.packageName.isNotBlank(),
+                    hasElements = observation.elements.isNotEmpty(),
+                    indexed = !fallback && observation.planningWindow != null &&
+                        !observation.indexedTargets.isNullOrEmpty()
+                )
+                AgentAdmissionDiagnostics.recordObserved(AgentAdmissionDiagnostics.Observer.GENERIC, result) {
+                    CrashDiagnosticStore.recordEvent("AGENT_OBSERVATION", it)
+                }
+                return observation
+            }
             val svc = SilentExecAccessibilityService.get()
             if (svc == null) {
-                ScreenObservation(packageName = "", elements = emptyList(), indexedTargets = emptySet())
+                report(ScreenObservation(packageName = "", elements = emptyList(), indexedTargets = emptySet()), noService = true)
             } else {
                 var planningWindow = svc.extractCompressedPlanningWindow()
                 var pkg = planningWindow?.packageName.orEmpty()
@@ -2216,23 +2232,23 @@ class AgentOrchestrator(
                             },
                             goal = ""
                         )
-                        return@ScreenObserver ScreenObservation(
+                        return@ScreenObserver report(ScreenObservation(
                             packageName = pkg,
                             elements = compact.nodeMap.values.map { it.formatUltraCompact() },
                             // These fallback IDs are not backed by the live compressed executor map.
                             indexedTargets = emptySet()
-                        )
+                        ), fallback = true)
                     }
                 }
                 val compact = TreeCompressor.compressElementsForAgent(compressed)
-                ScreenObservation(
+                report(ScreenObservation(
                     packageName = pkg,
                     elements = compact.nodeMap.values.map { it.formatUltraCompact() },
                     indexedTargets = compact.nodeMap.keys,
                     clickableTargets = compact.nodeMap.filterValues { it.isClickable }.keys,
                     planningWindow = planningWindow,
                     editableTargets = compact.nodeMap.filterValues { it.isEditable }.keys
-                )
+                ))
             }
         }
     }

@@ -53,4 +53,32 @@ class AgentAdmissionDiagnosticsTest {
         assertEquals("observer=GENERIC result=FALLBACK_UNINDEXED",
             AgentAdmissionDiagnostics.observed(AgentAdmissionDiagnostics.Observer.GENERIC, AgentAdmissionDiagnostics.Observation.FALLBACK_UNINDEXED))
     }
+
+    @Test fun genericResultDoesNotGuessWhyAWindowWasUnavailable() {
+        val observation = AgentAdmissionDiagnostics.Observation.SERVICE_DISCONNECTED
+        assertEquals(observation, AgentAdmissionDiagnostics.genericObservation(true, false, false, false))
+        assertEquals(AgentAdmissionDiagnostics.Observation.NO_ELIGIBLE_OBSERVATION,
+            AgentAdmissionDiagnostics.genericObservation(false, false, false, false))
+        assertEquals(AgentAdmissionDiagnostics.Observation.EMPTY_TREE,
+            AgentAdmissionDiagnostics.genericObservation(false, true, false, true))
+        assertEquals(AgentAdmissionDiagnostics.Observation.FALLBACK_UNINDEXED,
+            AgentAdmissionDiagnostics.genericObservation(false, true, true, false))
+        assertEquals(AgentAdmissionDiagnostics.Observation.INDEXED_READY,
+            AgentAdmissionDiagnostics.genericObservation(false, true, true, true))
+    }
+
+    @Test fun observerDiagnosticIsOneEnumOnlyEventAndSinkFailureIsNonfatal() {
+        val events = mutableListOf<String>()
+        AgentAdmissionDiagnostics.recordObserved(AgentAdmissionDiagnostics.Observer.STRICT_SEARCH,
+            AgentAdmissionDiagnostics.Observation.SEARCH_TARGET_AMBIGUOUS) { events.add(it) }
+        assertEquals(listOf("observer=STRICT_SEARCH result=SEARCH_TARGET_AMBIGUOUS"), events)
+        var attempts = 0
+        AgentAdmissionDiagnostics.recordObserved(AgentAdmissionDiagnostics.Observer.STRICT_LAUNCH,
+            AgentAdmissionDiagnostics.Observation.ROOT_UNAVAILABLE) {
+            attempts++
+            error("private diagnostic sink exception")
+        }
+        assertEquals(1, attempts)
+        assertEquals(1, events.size)
+    }
 }
