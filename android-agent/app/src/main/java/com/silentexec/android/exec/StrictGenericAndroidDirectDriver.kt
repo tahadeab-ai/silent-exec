@@ -54,7 +54,12 @@ internal enum class StrictGenericDirectDiagnostic {
     PREPARE_STAGE_FINAL_POST_READ_HEADER,
     PREPARE_STAGE_ACTIVE_BEFORE_GUARD,
     PREPARE_STAGE_ACTIVE_BEFORE_RETURN,
-    PREPARE_LEASE_PROOF_UNAVAILABLE, PREPARE_LEASE_PROOF_STALE
+    PREPARE_LEASE_PROOF_UNAVAILABLE, PREPARE_LEASE_PROOF_STALE,
+    POST_OWNER_OR_SERVICE, POST_PROOF_UNAVAILABLE, POST_SAMPLE_UNAVAILABLE,
+    POST_PROOF_STALE, POST_FINAL_OWNER_OR_DIRTY, POST_TIME_BUDGET, POST_EXCEPTION,
+    POST_STRICT_UNAVAILABLE, POST_WINDOW_MISMATCH, POST_MARKER_MISMATCH,
+    POST_FIELD_UNAVAILABLE, POST_FIELD_REPROOF_DENIED, POST_FIELD_CAPABILITY_DENIED,
+    POST_CONTINUATION_DENIED, POST_PUBLICATION_DENIED, POST_READY
 }
 
 /**
@@ -435,6 +440,102 @@ internal class StrictGenericAndroidDirectDriver private constructor(
         return acknowledged
     }
 
+    private class MarkedPostCandidate(
+        val post: PostObservation,
+        val input: ActualVerifiedSearchInput
+    ) {
+        override fun toString() = "MarkedPostCandidate(redacted)"
+    }
+
+    private fun observeGatedSearchClick(
+        binding: PreparedUnique<Binding>, receipt: AttemptReceipt, local: Binding,
+        marker: StrictGenericSearchEntryMarker, lease: StrictSearchEventLease,
+        time: StrictGenericObservationBudget
+    ): PostObservation? {
+        fun current() = !local.cancelled() && currentService()
+        fun sampleDenied(reason: StrictGenericDirectDiagnostic): StrictSearchClickPostProof.Candidate<MarkedPostCandidate>? {
+            diagnostic(reason)
+            return null
+        }
+        val candidate = StrictSearchClickPostProof.verify(lease, time, ::current, sample = sample@{
+            val detailed = service.observeStrictGenericDetailed(goal, time) as?
+                StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
+                ?: return@sample sampleDenied(StrictGenericDirectDiagnostic.POST_STRICT_UNAVAILABLE)
+            val beforeWindow = binding.ready.planningWindow
+            val afterWindow = detailed.planningWindow
+            if (beforeWindow.packageName != afterWindow.packageName ||
+                beforeWindow.orientation != afterWindow.orientation)
+                return@sample sampleDenied(StrictGenericDirectDiagnostic.POST_WINDOW_MISMATCH)
+            if (!marker.matchesTicket(expectedTicket) || !marker.matchesBefore(local.detailed))
+                return@sample sampleDenied(StrictGenericDirectDiagnostic.POST_MARKER_MISMATCH)
+            val field = marker.findAfterField(detailed) { node ->
+                time.call { node.handle.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT } }
+            } ?: return@sample sampleDenied(StrictGenericDirectDiagnostic.POST_FIELD_UNAVAILABLE)
+            // Exactly the existing full independent raw field reproof,
+            // without an intermediate lease acceptance. A same-package new
+            // window is allowed only by the existing trusted marker rules.
+            val verified = service.revalidateStrictGenericNode(
+                detailed, field, AccessibilityNodeInfo.ACTION_SET_TEXT, time, goal)
+                ?: return@sample sampleDenied(StrictGenericDirectDiagnostic.POST_FIELD_REPROOF_DENIED)
+            if (verified != field.handle || !time.call {
+                    verified.isEditable && verified.isEnabled && verified.isVisibleToUser &&
+                        !verified.isPassword && verified.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }
+                }) return@sample sampleDenied(StrictGenericDirectDiagnostic.POST_FIELD_CAPABILITY_DENIED)
+            time.check()
+            val continuation = StrictGenericSearchInputContinuity.capture(marker, receipt, detailed, field)
+                ?: return@sample sampleDenied(StrictGenericDirectDiagnostic.POST_CONTINUATION_DENIED)
+            time.check()
+            val after = StrictGenericPlanningResult.Ready(afterWindow)
+            StrictSearchClickPostProof.Candidate(afterWindow.packageName, afterWindow.windowId,
+                MarkedPostCandidate(PostObservation(after, Proof.ClickMarker(receipt, binding.ready, after,
+                    emptySet(), setOf(marker.expectedClickMarker.key))),
+                    ActualVerifiedSearchInput(service, continuation, lease)))
+        }, denied = { reason ->
+            // Preserve the more precise sample denial already emitted.
+            when (reason) {
+                StrictSearchClickPostProof.Denial.OWNER_OR_SERVICE -> diagnostic(StrictGenericDirectDiagnostic.POST_OWNER_OR_SERVICE)
+                StrictSearchClickPostProof.Denial.PROOF_UNAVAILABLE -> diagnostic(StrictGenericDirectDiagnostic.POST_PROOF_UNAVAILABLE)
+                StrictSearchClickPostProof.Denial.SAMPLE_UNAVAILABLE -> Unit
+                StrictSearchClickPostProof.Denial.PROOF_STALE -> diagnostic(StrictGenericDirectDiagnostic.POST_PROOF_STALE)
+                StrictSearchClickPostProof.Denial.FINAL_OWNER_OR_DIRTY -> diagnostic(StrictGenericDirectDiagnostic.POST_FINAL_OWNER_OR_DIRTY)
+                StrictSearchClickPostProof.Denial.TIME_BUDGET -> diagnostic(StrictGenericDirectDiagnostic.POST_TIME_BUDGET)
+                StrictSearchClickPostProof.Denial.EXCEPTION -> diagnostic(StrictGenericDirectDiagnostic.POST_EXCEPTION)
+            }
+        }) ?: return null
+        // Nothing from a failed proof is published. Recheck the same
+        // installed lease immediately around local continuation publication.
+        var published = false
+        var returned = false
+        try {
+            time.check()
+            if (!current() || !lease.cleanTarget() ||
+                !pendingSearchInput.compareAndSet(null, candidate.input)) {
+                diagnostic(StrictGenericDirectDiagnostic.POST_PUBLICATION_DENIED)
+                return null
+            }
+            published = true
+            time.check()
+            if (!current() || !lease.cleanTarget()) {
+                diagnostic(StrictGenericDirectDiagnostic.POST_FINAL_OWNER_OR_DIRTY)
+                return null
+            }
+            diagnostic(StrictGenericDirectDiagnostic.POST_READY)
+            returned = true
+            return candidate.post
+        } catch (_: StrictGenericObservationBudget.Exceeded) {
+            diagnostic(StrictGenericDirectDiagnostic.POST_TIME_BUDGET)
+            return null
+        } catch (_: Exception) {
+            diagnostic(StrictGenericDirectDiagnostic.POST_EXCEPTION)
+            return null
+        } finally {
+            if (!returned) {
+                if (published) pendingSearchInput.compareAndSet(candidate.input, null)
+                lease.close()
+            }
+        }
+    }
+
     override fun observeAfter(
         binding: PreparedUnique<Binding>,
         receipt: AttemptReceipt,
@@ -457,6 +558,14 @@ internal class StrictGenericAndroidDirectDriver private constructor(
                 budget.check()
                 check(!local.cancelled() && currentService())
             })
+            val lease = eventLease
+            val markedSearch = searchEntryMarker
+            if (lease != null && markedSearch != null) {
+                // The marked gated CLICK has a single proof spanning every
+                // postcondition read, with no intermediate generation accept.
+                // Existing null-lease and TYPE paths below are unchanged.
+                return observeGatedSearchClick(binding, receipt, local, markedSearch, lease, time)
+            }
             val detailed = readDetailed(time) ?: return null
             val beforeWindow = binding.ready.planningWindow
             val afterWindow = detailed.planningWindow

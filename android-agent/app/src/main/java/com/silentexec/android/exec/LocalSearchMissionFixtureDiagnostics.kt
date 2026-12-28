@@ -40,6 +40,7 @@ internal object LocalSearchMissionFixtureDiagnostics {
         val clickPrepareStage: StrictGenericDirectDiagnostic?,
         val clickPrepareProgress: StrictGenericDirectDiagnostic?,
         val clickRunner: StrictGenericDirectAttempt.Diagnostic?,
+        val clickPost: StrictGenericDirectDiagnostic?,
         val typePrepareReason: StrictGenericDirectDiagnostic?,
         val typePrepareStage: StrictGenericDirectDiagnostic?,
         val typePrepareProgress: StrictGenericDirectDiagnostic?,
@@ -64,6 +65,7 @@ internal object LocalSearchMissionFixtureDiagnostics {
         @Volatile private var clickPrepareStage: StrictGenericDirectDiagnostic? = null
         @Volatile private var clickPrepareProgress: StrictGenericDirectDiagnostic? = null
         @Volatile var clickRunner: StrictGenericDirectAttempt.Diagnostic? = null
+        @Volatile private var clickPost: StrictGenericDirectDiagnostic? = null
         @Volatile private var typePrepareReason: StrictGenericDirectDiagnostic? = null
         @Volatile private var typePrepareStage: StrictGenericDirectDiagnostic? = null
         @Volatile private var typePrepareProgress: StrictGenericDirectDiagnostic? = null
@@ -72,6 +74,10 @@ internal object LocalSearchMissionFixtureDiagnostics {
         fun recordPrepare(click: Boolean, value: StrictGenericDirectDiagnostic) {
             // Classify only the fixed enum categories from the actual driver.
             when {
+                value.name.startsWith("POST_") -> {
+                    // Only the gated marked CLICK emits postcondition status.
+                    if (click) clickPost = value
+                }
                 value.name.startsWith("PREPARE_STAGE_") -> {
                     if (click) clickPrepareStage = value else typePrepareStage = value
                 }
@@ -89,7 +95,7 @@ internal object LocalSearchMissionFixtureDiagnostics {
         @Volatile var exceptionAt: Stage? = null
         fun snapshot() = Snapshot(stage, launch, readDenial, strictDenial, strictStage,
             fenceStep, fenceOutcome, click, type,
-            clickPrepareReason, clickPrepareStage, clickPrepareProgress, clickRunner,
+            clickPrepareReason, clickPrepareStage, clickPrepareProgress, clickRunner, clickPost,
             typePrepareReason, typePrepareStage, typePrepareProgress, typeRunner,
             lease, terminal, exceptionAt)
     }
