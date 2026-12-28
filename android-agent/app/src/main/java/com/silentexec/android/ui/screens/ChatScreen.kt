@@ -114,6 +114,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -1455,6 +1458,11 @@ fun ChatScreen(
                                 ar -> "التبديل إلى وضع الوكيل"
                                 else -> "Switch to Agent mode"
                             }
+                            val currentModeLabel = if (agentActive) {
+                                if (ar) "الوكيل" else "Agent"
+                            } else {
+                                if (ar) "محادثة" else "Chat"
+                            }
                             Box(
                                 modifier = Modifier
                                     .weight(1f, fill = false)
@@ -1470,7 +1478,14 @@ fun ChatScreen(
                                             }
                                         }
                                     }
-                                    .semantics { contentDescription = switchLabel },
+                                    // Keep the clickable action and expose a single
+                                    // control instead of separate visual Surface/Text
+                                    // descendants. Preserve the displayed mode as state.
+                                    .clearAndSetSemantics {
+                                        contentDescription = switchLabel
+                                        stateDescription = currentModeLabel
+                                        role = Role.Button
+                                    },
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 Surface(
@@ -1491,11 +1506,7 @@ fun ChatScreen(
                                             modifier = Modifier.size(ChatActionIconSize)
                                         )
                                         Text(
-                                            text = if (agentActive) {
-                                                if (ar) "الوكيل" else "Agent"
-                                            } else {
-                                                if (ar) "محادثة" else "Chat"
-                                            },
+                                            text = currentModeLabel,
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = if (agentActive) FontWeight.SemiBold else FontWeight.Medium
                                         )
