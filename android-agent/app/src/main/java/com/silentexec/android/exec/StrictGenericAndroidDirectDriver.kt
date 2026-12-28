@@ -82,7 +82,10 @@ internal enum class StrictGenericDirectDiagnostic {
     TYPE_POST_REPROOF_PROOF_UNAVAILABLE, TYPE_POST_REPROOF_STRICT_DENIED,
     TYPE_POST_REPROOF_LEASE_STALE, TYPE_POST_REPROOF_LEASE_ACCEPTED,
     TYPE_POST_READBACK_UNAVAILABLE, TYPE_POST_READBACK_MATCH, TYPE_POST_READBACK_MISMATCH,
-    TYPE_POST_FINAL_DIRTY, TYPE_POST_READY, TYPE_POST_EXCEPTION
+    TYPE_POST_FINAL_DIRTY, TYPE_POST_READY, TYPE_POST_EXCEPTION,
+    TYPE_POST_READ_STRICT_READY, TYPE_POST_REPROOF_STRICT_READY,
+    TYPE_POST_REVIEW_STAMP_DENIED, TYPE_POST_PROOF_UNAVAILABLE,
+    TYPE_POST_PROOF_STALE, TYPE_POST_OWNER_OR_SERVICE, TYPE_POST_TIME_BUDGET
 }
 
 /**
@@ -148,6 +151,13 @@ internal class StrictGenericAndroidDirectDriver private constructor(
 
     private val pendingSearchInput = AtomicReference<ActualVerifiedSearchInput?>(null)
     private var gatedPostRetryCurrent: (() -> Boolean)? = null
+    private var gatedTypePostReviewedCurrent: (() -> Boolean)? = null
+
+    /** Exact viewed-install check from the owning continuation-only mission. */
+    internal fun attachGatedTypePostReviewedCurrent(current: () -> Boolean) {
+        if (eventLease != null && searchContinuation != null &&
+            expectedTicket.kind == Kind.TYPE && !preparedOnce.get()) gatedTypePostReviewedCurrent = current
+    }
 
     /** Only the actual marked, leased mission supplies its exact stamp check. */
     internal fun attachGatedPostRetryCurrent(current: () -> Boolean) {
@@ -302,6 +312,42 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             diagnostic(stage)
     }
 
+    private fun reportTypePostReadUnavailable(observed: StrictGenericDetailedResult<AccessibilityNodeInfo>) {
+        if (diagnosticObserver != null) {
+            gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_READ_STRICT_UNAVAILABLE)
+            val unavailable = (observed as? StrictGenericDetailedResult.Unavailable)?.result
+            if (unavailable != null) {
+                gatedTypeDiagnostic(when (unavailable.reason) {
+                    StrictGenericPlanningResult.Denial.WINDOW_UNAVAILABLE -> StrictGenericDirectDiagnostic.TYPE_POST_READ_REASON_WINDOW_UNAVAILABLE
+                    StrictGenericPlanningResult.Denial.TREE_INCOMPLETE -> StrictGenericDirectDiagnostic.TYPE_POST_READ_REASON_TREE_INCOMPLETE
+                    StrictGenericPlanningResult.Denial.UNSAFE_CONTENT -> StrictGenericDirectDiagnostic.TYPE_POST_READ_REASON_UNSAFE_CONTENT
+                    StrictGenericPlanningResult.Denial.WINDOW_CHANGED -> StrictGenericDirectDiagnostic.TYPE_POST_READ_REASON_WINDOW_CHANGED
+                    StrictGenericPlanningResult.Denial.NO_TARGETS -> StrictGenericDirectDiagnostic.TYPE_POST_READ_REASON_NO_TARGETS
+                    StrictGenericPlanningResult.Denial.TIME_BUDGET -> StrictGenericDirectDiagnostic.TYPE_POST_READ_REASON_TIME_BUDGET
+                })
+                gatedTypeDiagnostic(when (unavailable.stage) {
+                    StrictGenericPlanningResult.FailureStage.ACTIVE_AFTER_STRUCTURE -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_ACTIVE_AFTER_STRUCTURE
+                    StrictGenericPlanningResult.FailureStage.CONTENT_HEADER -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_CONTENT_HEADER
+                    StrictGenericPlanningResult.FailureStage.CONTENT_COUNT -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_CONTENT_COUNT
+                    StrictGenericPlanningResult.FailureStage.CONTENT_POST_READ_HEADER -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_CONTENT_POST_READ_HEADER
+                    StrictGenericPlanningResult.FailureStage.CONTENT_DATA -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_CONTENT_DATA
+                    StrictGenericPlanningResult.FailureStage.FINAL_HEADER -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_HEADER
+                    StrictGenericPlanningResult.FailureStage.FINAL_COUNT -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_COUNT
+                    StrictGenericPlanningResult.FailureStage.FINAL_CHILD_ID -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_CHILD_ID
+                    StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_REFRESH -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_VISIBLE_REFRESH
+                    StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_MISSING -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_VISIBLE_MISSING
+                    StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_DATA -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_VISIBLE_DATA
+                    StrictGenericPlanningResult.FailureStage.FINAL_POST_READ_HEADER -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_POST_READ_HEADER
+                    StrictGenericPlanningResult.FailureStage.ACTIVE_BEFORE_GUARD -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_ACTIVE_BEFORE_GUARD
+                    StrictGenericPlanningResult.FailureStage.ACTIVE_BEFORE_RETURN -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_ACTIVE_BEFORE_RETURN
+                    null -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_NONE
+                })
+
+            }
+        }
+
+    }
+
     private fun readDetailed(time: StrictGenericObservationBudget, reportPrepare: Boolean = false,
                              reportTypePost: Boolean = false):
         StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>? {
@@ -338,38 +384,7 @@ internal class StrictGenericAndroidDirectDriver private constructor(
                     })
                 }
             }
-            if (ready == null && reportTypePost && diagnosticObserver != null) {
-                gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_READ_STRICT_UNAVAILABLE)
-                val unavailable = (observed as? StrictGenericDetailedResult.Unavailable)?.result
-                if (unavailable != null) {
-                    gatedTypeDiagnostic(when (unavailable.reason) {
-                        StrictGenericPlanningResult.Denial.WINDOW_UNAVAILABLE -> StrictGenericDirectDiagnostic.TYPE_POST_READ_REASON_WINDOW_UNAVAILABLE
-                        StrictGenericPlanningResult.Denial.TREE_INCOMPLETE -> StrictGenericDirectDiagnostic.TYPE_POST_READ_REASON_TREE_INCOMPLETE
-                        StrictGenericPlanningResult.Denial.UNSAFE_CONTENT -> StrictGenericDirectDiagnostic.TYPE_POST_READ_REASON_UNSAFE_CONTENT
-                        StrictGenericPlanningResult.Denial.WINDOW_CHANGED -> StrictGenericDirectDiagnostic.TYPE_POST_READ_REASON_WINDOW_CHANGED
-                        StrictGenericPlanningResult.Denial.NO_TARGETS -> StrictGenericDirectDiagnostic.TYPE_POST_READ_REASON_NO_TARGETS
-                        StrictGenericPlanningResult.Denial.TIME_BUDGET -> StrictGenericDirectDiagnostic.TYPE_POST_READ_REASON_TIME_BUDGET
-                    })
-                    gatedTypeDiagnostic(when (unavailable.stage) {
-                        StrictGenericPlanningResult.FailureStage.ACTIVE_AFTER_STRUCTURE -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_ACTIVE_AFTER_STRUCTURE
-                        StrictGenericPlanningResult.FailureStage.CONTENT_HEADER -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_CONTENT_HEADER
-                        StrictGenericPlanningResult.FailureStage.CONTENT_COUNT -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_CONTENT_COUNT
-                        StrictGenericPlanningResult.FailureStage.CONTENT_POST_READ_HEADER -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_CONTENT_POST_READ_HEADER
-                        StrictGenericPlanningResult.FailureStage.CONTENT_DATA -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_CONTENT_DATA
-                        StrictGenericPlanningResult.FailureStage.FINAL_HEADER -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_HEADER
-                        StrictGenericPlanningResult.FailureStage.FINAL_COUNT -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_COUNT
-                        StrictGenericPlanningResult.FailureStage.FINAL_CHILD_ID -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_CHILD_ID
-                        StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_REFRESH -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_VISIBLE_REFRESH
-                        StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_MISSING -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_VISIBLE_MISSING
-                        StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_DATA -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_VISIBLE_DATA
-                        StrictGenericPlanningResult.FailureStage.FINAL_POST_READ_HEADER -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_FINAL_POST_READ_HEADER
-                        StrictGenericPlanningResult.FailureStage.ACTIVE_BEFORE_GUARD -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_ACTIVE_BEFORE_GUARD
-                        StrictGenericPlanningResult.FailureStage.ACTIVE_BEFORE_RETURN -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_ACTIVE_BEFORE_RETURN
-                        null -> StrictGenericDirectDiagnostic.TYPE_POST_READ_STAGE_NONE
-                    })
-
-                }
-            }
+            if (ready == null && reportTypePost) reportTypePostReadUnavailable(observed)
             return ready
         }
         val lease = eventLease ?: return observe()
@@ -606,7 +621,8 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             // without an intermediate lease acceptance. A same-package new
             // window is allowed only by the existing trusted marker rules.
             val verified = service.revalidateStrictGenericNode(
-                detailed, field, AccessibilityNodeInfo.ACTION_SET_TEXT, time, goal)
+                detailed, field, AccessibilityNodeInfo.ACTION_SET_TEXT, time, goal,
+                pinActiveBeforeContent = true)
                 ?: return@sample sampleDenied(StrictGenericDirectDiagnostic.POST_FIELD_REPROOF_DENIED)
             if (verified != field.handle || !time.call {
                     verified.isEditable && verified.isEnabled && verified.isVisibleToUser &&
@@ -673,6 +689,83 @@ internal class StrictGenericAndroidDirectDriver private constructor(
         }
     }
 
+    /**
+     * Gated continuation-only TYPE after an already acknowledged direct
+     * receipt. Exactly one complete spanning observation proof; no retries.
+     */
+    private fun observeGatedSearchType(
+        binding: PreparedUnique<Binding>, receipt: AttemptReceipt, local: Binding,
+        actionNode: AccessibilityNodeInfo, lease: StrictSearchEventLease,
+        time: StrictGenericObservationBudget
+    ): PostObservation? {
+        fun current() = !local.cancelled() && currentService()
+        val reviewedCheck = gatedTypePostReviewedCurrent ?: run {
+            gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_REVIEW_STAMP_DENIED)
+            lease.close()
+            return null
+        }
+        fun sampleDenied(reason: StrictGenericDirectDiagnostic):
+                StrictSearchTypePostProof.Candidate<PostObservation>? {
+            gatedTypeDiagnostic(reason)
+            return null
+        }
+        val beforeWindow = binding.ready.planningWindow
+        val expected = StrictGenericWindowIdentity(beforeWindow.packageName, beforeWindow.windowId,
+            beforeWindow.orientation)
+        return StrictSearchTypePostProof.verify<PostObservation>(lease, time, expected, ::current, reviewedCheck,
+            sample = sample@{
+                // Scope exact original active app/window/orientation before
+                // reading any tree content. Unavailable (even geometry-only)
+                // is terminal. The complete strict witness is local only.
+                val observed = service.observeStrictGenericDetailedForIdentity(expected, goal, time)
+                val detailed = observed as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
+                    ?: run { reportTypePostReadUnavailable(observed); return@sample null }
+                if (detailed.geometryWitness == null)
+                    return@sample sampleDenied(StrictGenericDirectDiagnostic.TYPE_POST_READ_STRICT_UNAVAILABLE)
+                val afterWindow = detailed.planningWindow
+                if (afterWindow.packageName != expected.packageName || afterWindow.windowId != expected.windowId ||
+                    afterWindow.orientation != expected.orientation)
+                    return@sample sampleDenied(StrictGenericDirectDiagnostic.TYPE_POST_WINDOW_MISMATCH)
+                gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_READ_STRICT_READY)
+
+                val selected = detailed.preDedupBindings.singleOrNull {
+                    sameStructuralNode(local.selected, it, actionNode)
+                } ?: return@sample sampleDenied(StrictGenericDirectDiagnostic.TYPE_POST_FIELD_NOT_UNIQUE)
+                // Existing full raw independent reproof; do not consume a
+                // generation here, even if the platform node is confirmed.
+                val node = service.revalidateStrictGenericNode(
+                    detailed, selected, AccessibilityNodeInfo.ACTION_SET_TEXT, time, goal,
+                    pinActiveBeforeContent = true)
+                    ?: return@sample sampleDenied(StrictGenericDirectDiagnostic.TYPE_POST_REPROOF_STRICT_DENIED)
+                if (node != actionNode)
+                    return@sample sampleDenied(StrictGenericDirectDiagnostic.TYPE_POST_HANDLE_MISMATCH)
+                gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_REPROOF_STRICT_READY)
+                val actual = time.call { node.text?.toString() }
+                    ?: return@sample sampleDenied(StrictGenericDirectDiagnostic.TYPE_POST_READBACK_UNAVAILABLE)
+                if (!expectedTicket.payloadMatches(actual))
+                    return@sample sampleDenied(StrictGenericDirectDiagnostic.TYPE_POST_READBACK_MISMATCH)
+                gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_READBACK_MATCH)
+                time.check()
+                val after = StrictGenericPlanningResult.Ready(afterWindow)
+                StrictSearchTypePostProof.Candidate(
+                    StrictGenericWindowIdentity(afterWindow.packageName, afterWindow.windowId, afterWindow.orientation),
+                    PostObservation(after, Proof.TypeReadback(receipt, binding.ready, after,
+                        expectedTicket.nodeKey, actual)))
+            }, denied = { reason ->
+                when (reason) {
+                    StrictSearchTypePostProof.Denial.OWNER_OR_SERVICE -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_OWNER_OR_SERVICE)
+                    StrictSearchTypePostProof.Denial.REVIEW_STAMP_DENIED -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_REVIEW_STAMP_DENIED)
+                    StrictSearchTypePostProof.Denial.PROOF_UNAVAILABLE -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_PROOF_UNAVAILABLE)
+                    StrictSearchTypePostProof.Denial.SAMPLE_UNAVAILABLE -> Unit // exact sample reason already recorded
+                    StrictSearchTypePostProof.Denial.IDENTITY_MISMATCH -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_WINDOW_MISMATCH)
+                    StrictSearchTypePostProof.Denial.PROOF_STALE -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_PROOF_STALE)
+                    StrictSearchTypePostProof.Denial.FINAL_OWNER_OR_DIRTY -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_FINAL_DIRTY)
+                    StrictSearchTypePostProof.Denial.TIME_BUDGET -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_TIME_BUDGET)
+                    StrictSearchTypePostProof.Denial.EXCEPTION -> gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_EXCEPTION)
+                }
+            })?.also { gatedTypeDiagnostic(StrictGenericDirectDiagnostic.TYPE_POST_READY) }
+    }
+
     override fun observeAfter(
         binding: PreparedUnique<Binding>,
         receipt: AttemptReceipt,
@@ -709,9 +802,11 @@ internal class StrictGenericAndroidDirectDriver private constructor(
             if (lease != null && markedSearch != null) {
                 // The marked gated CLICK has a single proof spanning every
                 // postcondition read, with no intermediate generation accept.
-                // Existing null-lease and TYPE paths below are unchanged.
+                // Existing null-lease path below is unchanged.
                 return observeGatedSearchClick(binding, receipt, local, markedSearch, lease, time)
             }
+            if (lease != null && searchContinuation != null && expectedTicket.kind == Kind.TYPE)
+                return observeGatedSearchType(binding, receipt, local, actionNode, lease, time)
             val detailed = readDetailed(time, reportTypePost = reportTypePost) ?: return null
             val beforeWindow = binding.ready.planningWindow
             val afterWindow = detailed.planningWindow

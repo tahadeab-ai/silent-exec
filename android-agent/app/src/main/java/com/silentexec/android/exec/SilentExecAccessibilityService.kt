@@ -491,13 +491,14 @@ class SilentExecAccessibilityService : AccessibilityService() {
 
     /** Read-only stabilization sample, never reads content of a different active window. */
     internal fun observeStrictGenericDetailedForIdentity(
-        expectedIdentity: StrictGenericWindowIdentity, goal: String, time: StrictGenericObservationBudget
+        expectedIdentity: StrictGenericWindowIdentity, goal: String, time: StrictGenericObservationBudget,
+        qualifyGeometryRetry: Boolean = true
     ): StrictGenericDetailedResult<AccessibilityNodeInfo> =
         withStrictGenericRead<StrictGenericDetailedResult<AccessibilityNodeInfo>>(time, { StrictGenericDetailedResult.Unavailable(it) }) { read, expected, root, budget ->
             if (expected != expectedIdentity) StrictGenericDetailedResult.Unavailable(
                 StrictGenericPlanningResult.Unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED))
             else StrictGenericPlanningCollector.collectDetailed(root, expected, read, goal,
-                resources.displayMetrics.heightPixels, time = budget, qualifyGeometryRetry = true)
+                resources.displayMetrics.heightPixels, time = budget, qualifyGeometryRetry = qualifyGeometryRetry)
         }
 
     private fun <T> withStrictGenericRead(
@@ -603,7 +604,8 @@ class SilentExecAccessibilityService : AccessibilityService() {
     internal fun revalidateStrictGenericNode(
         expected: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
         binding: StrictGenericRawBinding<AccessibilityNodeInfo>,
-        actionId: Int, time: StrictGenericObservationBudget, goal: String = ""
+        actionId: Int, time: StrictGenericObservationBudget, goal: String = "",
+        pinActiveBeforeContent: Boolean = false
     ): AccessibilityNodeInfo? = runCatching {
         time.check()
         // The selected raw candidate must actually be one of the offered
@@ -625,7 +627,14 @@ class SilentExecAccessibilityService : AccessibilityService() {
         }
         if (!supported) return@runCatching null
 
-        val fresh = observeStrictGenericDetailed(goal, time) as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
+        val window = expected.planningWindow
+        val expectedIdentity = StrictGenericWindowIdentity(window.packageName, window.windowId, window.orientation)
+        // Gated postcondition only: reject a different active identity before
+        // collecting its tree. No additional read or geometry witness needed.
+        val observed = if (pinActiveBeforeContent)
+            observeStrictGenericDetailedForIdentity(expectedIdentity, goal, time, qualifyGeometryRetry = false)
+        else observeStrictGenericDetailed(goal, time)
+        val fresh = observed as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
             ?: return@runCatching null
         if (fresh.planningWindow != expected.planningWindow ||
             fresh.offeredSourceIds != expected.offeredSourceIds ||
@@ -646,8 +655,6 @@ class SilentExecAccessibilityService : AccessibilityService() {
         }
         val selected = fresh.preDedupBindings.singleOrNull { it.sourceId == binding.sourceId }
             ?: return@runCatching null
-        val window = expected.planningWindow
-        val expectedIdentity = StrictGenericWindowIdentity(window.packageName, window.windowId, window.orientation)
         val localRead = StrictGenericRead(time)
         val (activeIdentity, root) = localRead.acquire() ?: return@runCatching null
         if (activeIdentity != expectedIdentity || selected.childPath.size > IndexedTreeLimits.MAX_DEPTH)

@@ -469,6 +469,9 @@ internal class ExplicitLocalSearchMission(
                 { reason: StrictGenericDirectDiagnostic -> recorder.recordPrepare(click = false, value = reason) }
             })
             ?: run { stage(Stage.TYPE_DRIVER_DENIED); return }
+        typeDriver.attachGatedTypePostReviewedCurrent {
+            currentService() && stillReviewed() && !custody.stopped()
+        }
         val type = StrictGenericDirectAttempt(typeTicket, typeDriver,
             diagnosticObserver = diagnostic?.let { recorder ->
                 { reason: StrictGenericDirectAttempt.Diagnostic -> recorder.typeRunner = reason }
