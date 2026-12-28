@@ -52,6 +52,13 @@ internal object LocalSearchMissionFixtureDiagnostics {
         val typePrepareStage: StrictGenericDirectDiagnostic?,
         val typePrepareProgress: StrictGenericDirectDiagnostic?,
         val typeRunner: StrictGenericDirectAttempt.Diagnostic?,
+        val typeAction: StrictGenericDirectDiagnostic?,
+        val typePostRead: StrictGenericDirectDiagnostic?,
+        val typePostReadReason: StrictGenericDirectDiagnostic?,
+        val typePostReadStage: StrictGenericDirectDiagnostic?,
+        val typePostReproof: StrictGenericDirectDiagnostic?,
+        val typePostReadback: StrictGenericDirectDiagnostic?,
+        val typePostTerminal: StrictGenericDirectDiagnostic?,
         val lease: StrictSearchEventLease.FixtureSnapshot?,
         val overlay: OverlaySnapshot,
         val terminal: LocalSearchEntryCustody.Outcome?,
@@ -79,10 +86,24 @@ internal object LocalSearchMissionFixtureDiagnostics {
         @Volatile private var typePrepareStage: StrictGenericDirectDiagnostic? = null
         @Volatile private var typePrepareProgress: StrictGenericDirectDiagnostic? = null
         @Volatile var typeRunner: StrictGenericDirectAttempt.Diagnostic? = null
+        @Volatile private var typeAction: StrictGenericDirectDiagnostic? = null
+        @Volatile private var typePostRead: StrictGenericDirectDiagnostic? = null
+        @Volatile private var typePostReadReason: StrictGenericDirectDiagnostic? = null
+        @Volatile private var typePostReadStage: StrictGenericDirectDiagnostic? = null
+        @Volatile private var typePostReproof: StrictGenericDirectDiagnostic? = null
+        @Volatile private var typePostReadback: StrictGenericDirectDiagnostic? = null
+        @Volatile private var typePostTerminal: StrictGenericDirectDiagnostic? = null
 
         fun recordPrepare(click: Boolean, value: StrictGenericDirectDiagnostic) {
             // Classify only the fixed enum categories from the actual driver.
             when {
+                value.name.startsWith("TYPE_ACTION_") -> if (!click) typeAction = value
+                value.name.startsWith("TYPE_POST_READ_REASON_") -> if (!click) typePostReadReason = value
+                value.name.startsWith("TYPE_POST_READ_STAGE_") -> if (!click) typePostReadStage = value
+                value.name.startsWith("TYPE_POST_READ_") -> if (!click) typePostRead = value
+                value.name.startsWith("TYPE_POST_REPROOF_") -> if (!click) typePostReproof = value
+                value.name.startsWith("TYPE_POST_READBACK_") -> if (!click) typePostReadback = value
+                value.name.startsWith("TYPE_POST_") -> if (!click) typePostTerminal = value
                 value.name.startsWith("POST_") -> {
                     // Only the gated marked CLICK emits postcondition status.
                     if (click) {
@@ -121,6 +142,8 @@ internal object LocalSearchMissionFixtureDiagnostics {
             fenceStep, fenceOutcome, click, type,
             clickPrepareReason, clickPrepareStage, clickPrepareProgress, clickRunner, clickPost, clickPostRetryEntered,
             typePrepareReason, typePrepareStage, typePrepareProgress, typeRunner,
+            typeAction, typePostRead, typePostReadReason, typePostReadStage,
+            typePostReproof, typePostReadback, typePostTerminal,
             lease, overlaySnapshot(), terminal, exceptionAt)
     }
 
