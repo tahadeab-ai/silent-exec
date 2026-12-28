@@ -1,5 +1,7 @@
 package com.silentexec.android
 
+import com.silentexec.android.nlp.GgufLoadContextPlan
+import com.silentexec.android.nlp.selectGgufLoadContextPlan
 import com.silentexec.android.nlp.loadedGgufContextResult
 import com.silentexec.android.nlp.selectGgufContextForBudget
 import org.junit.Assert.assertEquals
@@ -58,5 +60,47 @@ class GgufContextBudgetTest {
     @Test
     fun preservesExistingFourKFallbackWhenItFits() {
         assertEquals(4096, selectGgufContextForBudget(8192, 512, ::estimate))
+    }
+
+    @Test fun unmeasuredRamOrMissingMetadataNeverAuthorizesFp16Fallback() {
+        assertEquals(GgufLoadContextPlan(1280, 0),
+            selectGgufLoadContextPlan(1500, null, ::estimate, ::estimate))
+        assertEquals(GgufLoadContextPlan(4096, 0),
+            selectGgufLoadContextPlan(4096, 512, ::estimate, null))
+    }
+
+    @Test fun quantizedLoadCanFitWhenNoFp16FallbackFits() {
+        assertEquals(GgufLoadContextPlan(4096, 0),
+            selectGgufLoadContextPlan(4096, 512, ::estimate, { it.toLong() / 2 }))
+    }
+
+    @Test fun fp16FallbackFitsSameBudgetAndNeverExceedsPrimaryContext() {
+        assertEquals(GgufLoadContextPlan(8192, 4096),
+            selectGgufLoadContextPlan(8192, 1024, { it.toLong() / 16 }, { it.toLong() / 4 }))
+        assertEquals(GgufLoadContextPlan(4096, 4096),
+            selectGgufLoadContextPlan(4096, 1024, ::estimate, { it.toLong() / 4 }))
+        assertEquals(GgufLoadContextPlan(4096, 2048),
+            selectGgufLoadContextPlan(8192, 512, ::estimate, { it.toLong() / 4 }))
+    }
+
+    @Test fun deniedPrimaryDoesNotAuthorizeAnyNativeAttempt() {
+        assertEquals(GgufLoadContextPlan(null, 0),
+            selectGgufLoadContextPlan(4096, 255, ::estimate, ::estimate))
+    }
+
+    @Test fun newAllocationsAlignDownBeforeBothEstimatesToAvoidNativePadding() {
+        val observed = mutableListOf<Int>()
+        val plan = selectGgufLoadContextPlan(1500, 320,
+            { observed.add(it); it.toLong() / 8 },
+            { observed.add(it); it.toLong() / 4 })
+        assertEquals(GgufLoadContextPlan(1280, 1280), plan)
+        assertEquals(listOf(1280, 1280), observed)
+        assertEquals(GgufLoadContextPlan(1024, 0),
+            selectGgufLoadContextPlan(1025, 128, ::estimate, { it.toLong() / 4 }))
+    }
+
+    @Test fun existingFp16RequestRemainsBoundedBySameEstimate() {
+        assertEquals(GgufLoadContextPlan(2048, 2048),
+            selectGgufLoadContextPlan(4096, 512, { it.toLong() / 4 }, { it.toLong() / 4 }))
     }
 }

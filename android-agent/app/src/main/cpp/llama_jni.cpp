@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <algorithm>
+#include <array>
 #include <thread>
 #include <mutex>
 #include <atomic>
@@ -91,6 +92,7 @@ static bool generation_abort_callback(void*) noexcept {
 
 static std::atomic<bool> g_is_loaded{false};
 static std::atomic<int> g_active_ctx{0};
+static std::atomic<int> g_active_kv_mode{-1};
 static llama_model* g_model = nullptr;
 static llama_context* g_ctx = nullptr;
 static const llama_vocab* g_vocab = nullptr;
@@ -116,6 +118,7 @@ static void release_llama_state_locked() {
     g_loaded_ara_reason = false;
     g_loaded_model_path.clear();
     g_active_ctx.store(0);
+    g_active_kv_mode.store(-1);
     if (g_ctx != nullptr) {
         clear_kv_cache_locked();
         llama_free(g_ctx);
@@ -128,12 +131,47 @@ static void release_llama_state_locked() {
     g_vocab = nullptr;
 }
 
+// The Kotlin memory admission explicitly authorizes a maximum FP16 retry
+// context. Native must never manufacture an FP16 allocation without it.
+struct ContextAttempt { uint32_t context; int kv_mode; };
+constexpr std::array<ContextAttempt, 3> context_attempts(
+    int requested_ctx, int kv_quant_mode, int fp16_fallback_cap
+) noexcept {
+    // Kotlin aligns the estimate to llama.cpp's pinned 256-token padding.
+    // Reject malformed JNI inputs rather than round an admitted size up.
+    if (requested_ctx < 512 || requested_ctx > 262144 || requested_ctx % 256 != 0 ||
+        kv_quant_mode < 0 || kv_quant_mode > 2) return {};
+    const auto safe_ctx = static_cast<uint32_t>(requested_ctx);
+    const auto cap = fp16_fallback_cap >= 512 && fp16_fallback_cap % 256 == 0 &&
+        static_cast<uint32_t>(fp16_fallback_cap) <= safe_ctx
+        ? static_cast<uint32_t>(fp16_fallback_cap) : 0u;
+    std::array<ContextAttempt, 3> attempts{ ContextAttempt{safe_ctx, kv_quant_mode}, {}, {} };
+    size_t next = 1;
+    if (kv_quant_mode != 0 && cap > 0) attempts[next++] = {cap, 0};
+    if (cap >= 2048 && ((kv_quant_mode == 0 && safe_ctx > 2048) ||
+                        (kv_quant_mode != 0 && cap > 2048))) {
+        attempts[next] = {2048, 0};
+    }
+    return attempts;
+}
+static_assert(context_attempts(4096, 2, 0)[1].context == 0);
+static_assert(context_attempts(4096, 1, 1024)[1].context == 1024);
+static_assert(context_attempts(4096, 1, 1024)[2].context == 0);
+static_assert(context_attempts(4096, 2, 4096)[1].context == 4096);
+static_assert(context_attempts(4096, 2, 4096)[2].context == 2048);
+static_assert(context_attempts(4096, 0, 4096)[1].context == 2048);
+static_assert(context_attempts(4096, 0, 0)[1].context == 0);
+static_assert(context_attempts(1024, 1, 2048)[1].context == 0);
+static_assert(context_attempts(4096, 1, 1500)[1].context == 0);
+static_assert(context_attempts(1500, 1, 1024)[0].context == 0);
+static_assert(context_attempts(4096, 3, 4096)[0].context == 0);
+
 static bool init_context_with_config_locked(
     int safe_threads,
     int requested_ctx,
-    int kv_quant_mode
+    int kv_quant_mode,
+    int fp16_fallback_cap
 ) {
-    uint32_t safe_ctx = static_cast<uint32_t>(std::clamp(requested_ctx, 512, 262144));
 
     auto build_params = [&](uint32_t ctx_len, int q_mode) -> llama_context_params {
         llama_context_params p = llama_context_default_params();
@@ -161,24 +199,27 @@ static bool init_context_with_config_locked(
         return p;
     };
 
-    llama_context_params ctx_params = build_params(safe_ctx, kv_quant_mode);
-    g_ctx = llama_init_from_model(g_model, ctx_params);
-
-    // Safe fallback to FP16 if quantized KV + Flash Attention fails on this model/architecture
-    if (g_ctx == nullptr && kv_quant_mode != 0) {
-        LOGE("[LLAMA_FALLBACK] KV quant mode %d failed for n_ctx=%u, falling back to FP16", kv_quant_mode, safe_ctx);
-        ctx_params = build_params(safe_ctx, 0);
-        g_ctx = llama_init_from_model(g_model, ctx_params);
+    auto attempts = context_attempts(requested_ctx, kv_quant_mode, fp16_fallback_cap);
+    for (const auto& attempt : attempts) {
+        if (attempt.context == 0) continue;
+        llama_context_params params = build_params(attempt.context, attempt.kv_mode);
+        g_ctx = llama_init_from_model(g_model, params);
+        if (g_ctx != nullptr &&
+            (llama_n_ctx(g_ctx) == 0 || llama_n_ctx(g_ctx) > attempt.context)) {
+            LOGE("GGUF context exceeded admitted size (requested_ctx=%u)", attempt.context);
+            llama_free(g_ctx);
+            g_ctx = nullptr;
+        }
+        if (g_ctx != nullptr) {
+            g_active_kv_mode.store(attempt.kv_mode);
+            LOGI("GGUF context initialized (n_ctx=%u, effective_kv_mode=%d)",
+                 llama_n_ctx(g_ctx), attempt.kv_mode);
+            return true;
+        }
+        LOGE("GGUF context attempt failed (requested_ctx=%u, kv_mode=%d)",
+             attempt.context, attempt.kv_mode);
     }
-
-    // Safe fallback to 2048 FP16 if high n_ctx fails due to mobile RAM limits
-    if (g_ctx == nullptr && safe_ctx > 2048) {
-        LOGE("[LLAMA_FALLBACK] n_ctx=%u failed, falling back to n_ctx=2048 FP16", safe_ctx);
-        ctx_params = build_params(2048, 0);
-        g_ctx = llama_init_from_model(g_model, ctx_params);
-    }
-
-    return g_ctx != nullptr;
+    return false;
 }
 
 static jboolean load_model_internal(
@@ -187,6 +228,7 @@ static jboolean load_model_internal(
     jint threads,
     jint n_ctx,
     jint kv_quant_mode,
+    jint fp16_fallback_cap,
     jboolean ara_reason
 ) {
     if (env == nullptr || model_path == nullptr) {
@@ -254,7 +296,7 @@ static jboolean load_model_internal(
     int req_threads = threads > 0 ? threads : max_threads;
     int safe_threads = std::clamp(req_threads, 1, max_threads);
 
-    if (!init_context_with_config_locked(safe_threads, n_ctx, kv_quant_mode)) {
+    if (!init_context_with_config_locked(safe_threads, n_ctx, kv_quant_mode, fp16_fallback_cap)) {
         g_last_error = "llama_init_from_model failed (n_ctx=" + std::to_string(n_ctx) + ", n_batch=256, n_threads=" + std::to_string(safe_threads) + ", insufficient RAM)";
         LOGE("%s", g_last_error.c_str());
         release_llama_state_locked();
@@ -267,8 +309,8 @@ static jboolean load_model_internal(
     g_loaded_model_path = path_str;
     ++g_loaded_model_generation;
     g_is_loaded.store(true);
-    LOGI("Model loaded successfully (n_ctx=%u, n_batch=256, n_threads=%d, kv_mode=%d)",
-         loaded_ctx, safe_threads, kv_quant_mode);
+    LOGI("Model loaded successfully (n_ctx=%u, n_batch=256, n_threads=%d, requested_kv_mode=%d, effective_kv_mode=%d)",
+         loaded_ctx, safe_threads, kv_quant_mode, g_active_kv_mode.load());
     return JNI_TRUE;
 }
 
@@ -282,9 +324,10 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeLoadClassifiedModel(
     jint threads,
     jint n_ctx,
     jint kv_quant_mode,
+    jint fp16_fallback_cap,
     jboolean ara_reason
 ) {
-    return load_model_internal(env, model_path, threads, n_ctx, kv_quant_mode, ara_reason);
+    return load_model_internal(env, model_path, threads, n_ctx, kv_quant_mode, fp16_fallback_cap, ara_reason);
 }
 
 JNIEXPORT jint JNICALL
@@ -303,6 +346,14 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGetActiveCtx(
     jobject /* this */
 ) {
     return static_cast<jint>(g_active_ctx.load());
+}
+
+JNIEXPORT jint JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGetActiveKvMode(
+    JNIEnv* /* env */,
+    jobject /* this */
+) {
+    return static_cast<jint>(g_active_kv_mode.load());
 }
 
 JNIEXPORT jstring JNICALL

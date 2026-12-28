@@ -192,6 +192,12 @@ class OnDeviceLlamaEngine(
     internal var loadedKvRequest: KvCacheQuant? = null
         private set
 
+    // Effective successful native initialization mode (not an introspection
+    // of backend tensor allocation or a measured memory guarantee).
+    @Volatile
+    internal var loadedEffectiveKvQuant: KvCacheQuant? = null
+        private set
+
     @Volatile
     private var configuredModelFile: File? = null
 
@@ -210,8 +216,12 @@ class OnDeviceLlamaEngine(
     @Volatile
     private var agentContextAdmissionConfirmed = false
 
+    private data class StampedKvMetadata(val stamp: GgufFileStamp, val metadata: GgufKvMetadata?)
     @Volatile
-    private var cachedModelKvMeta: GgufKvMetadata? = null
+    private var cachedModelKvMeta: StampedKvMetadata? = null
+    private data class StampedStrictFp16Metadata(val stamp: GgufFileStamp, val metadata: StrictFp16KvMetadata?)
+    @Volatile
+    private var cachedStrictFp16Metadata: StampedStrictFp16Metadata? = null
 
     @Volatile
     var configuredKvQuant: KvCacheQuant = KvCacheQuant.Q8_0
@@ -236,10 +246,12 @@ class OnDeviceLlamaEngine(
         threads: Int,
         nCtx: Int,
         kvQuantMode: Int,
+        fp16FallbackCap: Int,
         araReason: Boolean
     ): Boolean
     external fun nativeGetModelTrainCtx(): Int
     external fun nativeGetActiveCtx(): Int
+    private external fun nativeGetActiveKvMode(): Int
     external fun nativeGetChatTemplate(): String
     external fun nativeGetLastError(): String
     external fun nativeIsLoaded(): Boolean
@@ -331,7 +343,12 @@ class OnDeviceLlamaEngine(
         check(!terminalClosure.started) { "Local runtime has closed" }
         configuredModelFile = modelFile
         configuredThreads = threads
-        cachedModelKvMeta = readGgufKvMetadata(modelFile)
+        val stamp = modelFile?.let { GgufFileStamp.read(it) }
+        if (modelFile != null && stamp != null) metadataForStamp(modelFile, stamp)
+        else {
+            cachedModelKvMeta = null
+            cachedStrictFp16Metadata = null
+        }
     }
 
     fun getConfiguredModelName(): String = configuredModelFile?.name.orEmpty()
@@ -437,8 +454,33 @@ class OnDeviceLlamaEngine(
      * Estimates KV-cache RAM in MB using real GGUF metadata (`n_layer`, `n_head_kv`, `head_dim`)
      * when available, falling back to 28 x 8 x 128 only if metadata is unavailable.
      */
+    private fun metadataForStamp(file: File, stamp: GgufFileStamp): GgufKvMetadata? {
+        cachedModelKvMeta?.takeIf { it.stamp == stamp }?.let { return it.metadata }
+        val metadata = readGgufKvMetadata(file)
+        if (GgufFileStamp.read(file) != stamp) return null
+        cachedModelKvMeta = StampedKvMetadata(stamp, metadata)
+        return metadata
+    }
+
+    private fun strictFp16MetadataForStamp(file: File, stamp: GgufFileStamp): StrictFp16KvMetadata? {
+        cachedStrictFp16Metadata?.takeIf { it.stamp == stamp }?.let { return it.metadata }
+        // Separate bounded metadata-only read. The primary estimator retains
+        // its historical heuristic; only the FP16 fallback requires strict
+        // architecture-scoped, fully explicit K and V dimensions.
+        val metadata = runCatching { FileInputStream(file).use { readStrictFp16KvMetadata(it) } }.getOrNull()
+        if (GgufFileStamp.read(file) != stamp) return null
+        cachedStrictFp16Metadata = StampedStrictFp16Metadata(stamp, metadata)
+        return metadata
+    }
+
     fun estimateKvCacheRamMb(nCtx: Int, kvQuant: KvCacheQuant): Long {
-        val meta = cachedModelKvMeta ?: readGgufKvMetadata(configuredModelFile)?.also { cachedModelKvMeta = it }
+        val file = configuredModelFile
+        val stamp = file?.let { GgufFileStamp.read(it) }
+        val meta = if (file != null && stamp != null) metadataForStamp(file, stamp) else null
+        return estimateKvCacheRamMb(nCtx, kvQuant, meta)
+    }
+
+    private fun estimateKvCacheRamMb(nCtx: Int, kvQuant: KvCacheQuant, meta: GgufKvMetadata?): Long {
         val layers = (meta?.nLayer ?: 28).toDouble()
         val headsKv = (meta?.nHeadKv ?: 8).toDouble()
         val headDim = (meta?.headDim ?: 128).toDouble()
@@ -483,6 +525,13 @@ class OnDeviceLlamaEngine(
      * Preserves `configuredContextSize` (the user's requested setting) even when RAM-clamped;
      * updates `activeRuntimeCtx` to the actual clamped runtime value.
      */
+    private fun effectiveKvWarning(requested: KvCacheQuant, warning: String?): String? {
+        val effective = loadedEffectiveKvQuant
+        return if (effective != null && effective != requested) {
+            listOfNotNull(warning, "Requested ${requested.label} KV; the GGUF runtime is using ${effective.label}.").joinToString(" ")
+        } else warning
+    }
+
     fun reloadContextConfig(nCtx: Int, kvQuant: KvCacheQuant): Result<Pair<Int, String?>> =
         reloadContextConfig(nCtx, kvQuant, ::clampContextForAvailableRam)
 
@@ -503,7 +552,7 @@ class OnDeviceLlamaEngine(
         if (activeFile != null && isLoadedFor(activeFile) &&
             getActiveContextSize() == requested && loadedKvRequest == kvQuant) {
             activeRuntimeCtx = requested
-            return@runCatching (requested to null)
+            return@runCatching (requested to effectiveKvWarning(kvQuant, null))
         }
         val (safeCtx, warning) = budget(requested, kvQuant)
         if (safeCtx == null) throw IllegalStateException(checkNotNull(warning))
@@ -514,7 +563,7 @@ class OnDeviceLlamaEngine(
         if (isLoaded()) {
             if (isLoadedFor(activeFile) && getActiveContextSize() == safeCtx && loadedKvRequest == kvQuant) {
                 activeRuntimeCtx = safeCtx
-                return@runCatching (safeCtx to warning)
+                return@runCatching (safeCtx to effectiveKvWarning(kvQuant, warning))
             }
             activeRuntimeCtx = safeCtx
             val ok = loadModelLocked(activeFile, configuredThreads, safeCtx, kvQuant, updateContextRequest = false)
@@ -522,7 +571,7 @@ class OnDeviceLlamaEngine(
                 val err = runCatching { nativeGetLastError() }.getOrDefault("Failed to reload context")
                 throw IllegalStateException(err)
             }
-            return@runCatching loadedGgufContextResult(safeCtx, getActiveContextSize(), warning)
+            return@runCatching loadedGgufContextResult(safeCtx, getActiveContextSize(), effectiveKvWarning(kvQuant, warning))
         }
         activeRuntimeCtx = safeCtx
         safeCtx to warning
@@ -631,13 +680,37 @@ class OnDeviceLlamaEngine(
         if (validateModelFile(modelFile) != null) {
             return false
         }
-        val (safeCtx, warn) = clampContextForAvailableRam(nCtx, kvQuant)
-        if (safeCtx == null) return false
-        if (warn != null) {
-            CrashDiagnosticStore.recordEvent("LLAMA_CTX_CLAMP", warn)
-        }
+        val requested = nCtx.coerceIn(512, 262144)
         val targetStamp = GgufFileStamp.read(modelFile) ?: return false
-        if (updateContextRequest) configuredContextSize = nCtx.coerceIn(512, 262144)
+        // Exact warm reuse needs no new memory admission.
+        if (isLoaded() && loadedFileStamp == targetStamp && getActiveContextSize() == requested && loadedKvRequest == kvQuant) {
+            if (updateContextRequest) configuredContextSize = requested
+            return true
+        }
+        val metadata = metadataForStamp(modelFile, targetStamp)
+        if (GgufFileStamp.read(modelFile) != targetStamp) return false
+        // Both estimates share a measured RAM snapshot and exact target
+        // file stamp. Only strict, complete architecture metadata can
+        // authorize FP16 retries; no legacy guesses qualify.
+        val strictFp16 = if (appContext != null) strictFp16MetadataForStamp(modelFile, targetStamp) else null
+        if (GgufFileStamp.read(modelFile) != targetStamp) return false
+        // Sample available RAM after both bounded metadata reads, not
+        // before potentially slow provider/filesystem work.
+        val budgetMb = getFreeRamMb()?.let { (it * 0.70).toLong() }
+        val plan = selectGgufLoadContextPlan(
+            requested, budgetMb,
+            estimateRequestedMb = { estimateKvCacheRamMb(it, kvQuant, metadata) },
+            estimateFp16Mb = strictFp16?.let { meta -> { size: Int -> meta.estimateMb(size) ?: Long.MAX_VALUE } }
+        )
+        val safeCtx = plan.primaryContext
+        if (safeCtx == null) {
+            CrashDiagnosticStore.recordEvent("LLAMA_CTX_CLAMP", "Not enough free RAM for estimated GGUF KV cache")
+            return false
+        }
+        if (safeCtx != requested) {
+            CrashDiagnosticStore.recordEvent("LLAMA_CTX_CLAMP", "Reduced requested context from $requested to $safeCtx tokens")
+        }
+        if (updateContextRequest) configuredContextSize = requested
         if (isLoaded() && loadedFileStamp == targetStamp && getActiveContextSize() == safeCtx && loadedKvRequest == kvQuant) {
             return true
         }
@@ -654,9 +727,10 @@ class OnDeviceLlamaEngine(
             cachedLoaded = false
             loadedFileStamp = null
             loadedKvRequest = null
+            loadedEffectiveKvQuant = null
             loadedAraReasonFilename = null
             nativeStateMayNeedRelease = true
-            val initialized = nativeLoadClassifiedModel(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId, araReason)
+            val initialized = nativeLoadClassifiedModel(modelFile.absolutePath, threads, safeCtx, kvQuant.modeId, plan.fp16FallbackCap, araReason)
             val ok = initialized && GgufFileStamp.read(modelFile) == targetStamp
             if (initialized && !ok) {
                 try {
@@ -671,13 +745,36 @@ class OnDeviceLlamaEngine(
                 return false
             }
             if (ok) {
+                val actualCtx = runCatching { nativeGetActiveCtx() }.getOrNull()
+                val effectiveMode = runCatching { nativeGetActiveKvMode() }.getOrNull()
+                val effective = KvCacheQuant.entries.firstOrNull { it.modeId == effectiveMode }
+                val effectiveCap = when {
+                    effective == kvQuant -> safeCtx
+                    effective == KvCacheQuant.FP16 -> plan.fp16FallbackCap
+                    else -> 0
+                }
+                if (actualCtx == null || actualCtx !in 1..effectiveCap || effective == null) {
+                    // Do not publish a runtime whose actual admission cannot
+                    // be independently read back. Same conservative unload
+                    // ownership as a changed model during native load.
+                    try {
+                        nativeUnload()
+                        check(!nativeIsLoaded()) { "GGUF native state is still loaded" }
+                        nativeStateMayNeedRelease = false
+                    } catch (failure: Throwable) {
+                        releaseUncertain = true
+                        throw failure
+                    }
+                    CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Native context or KV admission could not be verified")
+                    return false
+                }
                 loadedFileStamp = targetStamp
                 loadedKvRequest = kvQuant
+                loadedEffectiveKvQuant = effective
                 loadedAraReasonFilename = modelFile.name.takeIf { araReason }
-                val actualCtx = runCatching { nativeGetActiveCtx() }.getOrDefault(safeCtx)
-                if (actualCtx > 0) activeRuntimeCtx = actualCtx
+                activeRuntimeCtx = actualCtx
                 cachedLoaded = true
-                CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loaded ${modelFile.name} OK (n_ctx=$actualCtx, kv=${kvQuant.label})")
+                CrashDiagnosticStore.recordEvent("LLAMA_LOAD", "Loaded ${modelFile.name} OK (n_ctx=$actualCtx, requested_kv=${kvQuant.label}, effective_kv=${effective.label})")
             } else {
                 val err = runCatching { nativeGetLastError() }.getOrDefault("unknown")
                 CrashDiagnosticStore.recordEvent("LLAMA_ERR", "Load failed for ${modelFile.name}: $err")
@@ -778,6 +875,7 @@ class OnDeviceLlamaEngine(
         cachedLoaded = false
         loadedFileStamp = null
         loadedKvRequest = null
+        loadedEffectiveKvQuant = null
         loadedAraReasonFilename = null
         if (nativeStateMayNeedRelease) {
             try {
@@ -804,8 +902,11 @@ class OnDeviceLlamaEngine(
                 cachedLoaded = false
                 loadedFileStamp = null
                 loadedKvRequest = null
+                loadedEffectiveKvQuant = null
                 loadedAraReasonFilename = null
                 configuredModelFile = null
+                cachedModelKvMeta = null
+                cachedStrictFp16Metadata = null
                 if (isNativeLoaded && nativeStateMayNeedRelease) {
                     nativeUnload()
                     check(!nativeIsLoaded()) { "GGUF native state is still loaded" }
