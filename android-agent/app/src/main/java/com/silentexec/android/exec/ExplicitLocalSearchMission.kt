@@ -94,6 +94,24 @@ internal class ExplicitLocalSearchMission(
         return { event -> runCatching { observer(Diagnostic(stage, DiagnosticState.EVIDENCE, directDiagnostic = event)) } }
     }
 
+    private fun attemptObserver(stage: DiagnosticStage): ((StrictGenericDirectAttempt.Diagnostic) -> Unit)? {
+        val observer = directObserver(stage) ?: return null
+        return { event ->
+            observer(when (event) {
+                StrictGenericDirectAttempt.Diagnostic.ALREADY_INVOKED -> StrictGenericDirectDiagnostic.RUNNER_ALREADY_INVOKED
+                StrictGenericDirectAttempt.Diagnostic.STOPPED_BEFORE_PREPARE -> StrictGenericDirectDiagnostic.RUNNER_STOPPED_BEFORE_PREPARE
+                StrictGenericDirectAttempt.Diagnostic.PAYLOAD_DENIED -> StrictGenericDirectDiagnostic.RUNNER_PAYLOAD_DENIED
+                StrictGenericDirectAttempt.Diagnostic.UNSUPPORTED_KIND -> StrictGenericDirectDiagnostic.RUNNER_UNSUPPORTED_KIND
+                StrictGenericDirectAttempt.Diagnostic.PREPARE_DENIED -> StrictGenericDirectDiagnostic.RUNNER_PREPARE_DENIED
+                StrictGenericDirectAttempt.Diagnostic.PREPARE_EXCEPTION -> StrictGenericDirectDiagnostic.RUNNER_PREPARE_EXCEPTION
+                StrictGenericDirectAttempt.Diagnostic.STOPPED_AFTER_PREPARE -> StrictGenericDirectDiagnostic.RUNNER_STOPPED_AFTER_PREPARE
+                StrictGenericDirectAttempt.Diagnostic.KEY_DENIED -> StrictGenericDirectDiagnostic.RUNNER_KEY_DENIED
+                StrictGenericDirectAttempt.Diagnostic.CAPABILITY_DENIED -> StrictGenericDirectDiagnostic.RUNNER_CAPABILITY_DENIED
+                StrictGenericDirectAttempt.Diagnostic.FENCE_NO_RECEIPT -> StrictGenericDirectDiagnostic.RUNNER_FENCE_NO_RECEIPT
+            })
+        }
+    }
+
     private fun reportAttempt(stage: DiagnosticStage, result: StrictGenericDirectAttempt.Result) {
         when (result) {
             StrictGenericDirectAttempt.Result.NoDispatch -> report(stage, DiagnosticState.NO_DISPATCH)
@@ -383,7 +401,7 @@ internal class ExplicitLocalSearchMission(
             directObserver(DiagnosticStage.CLICK_DRIVER))
         report(DiagnosticStage.CLICK_FACTORY, if (clickDriver != null) DiagnosticState.OK else DiagnosticState.DENIED)
         if (clickDriver == null) return
-        val click = StrictGenericDirectAttempt(clickTicket, clickDriver)
+        val click = StrictGenericDirectAttempt(clickTicket, clickDriver, attemptObserver(DiagnosticStage.CLICK_DRIVER))
         val actualClick = click.run(cancelled = custody::stopped, fence = fence(LocalSearchEntryCustody.Step.SEARCH_CLICK, clickPolicy))
         reportAttempt(DiagnosticStage.CLICK_ATTEMPT, actualClick)
         val clickResult = actualClick as? StrictGenericDirectAttempt.Result.Admitted ?: return
@@ -420,7 +438,7 @@ internal class ExplicitLocalSearchMission(
             service, typeTicket, beforeType, continuation, LOCAL_GOAL, directObserver(DiagnosticStage.TYPE_DRIVER))
         report(DiagnosticStage.TYPE_FACTORY, if (typeDriver != null) DiagnosticState.OK else DiagnosticState.DENIED)
         if (typeDriver == null) return
-        val type = StrictGenericDirectAttempt(typeTicket, typeDriver)
+        val type = StrictGenericDirectAttempt(typeTicket, typeDriver, attemptObserver(DiagnosticStage.TYPE_DRIVER))
         val actualType = type.run(exactPayload = query, cancelled = custody::stopped,
             fence = fence(LocalSearchEntryCustody.Step.SEARCH_TYPE, typePolicy))
         reportAttempt(DiagnosticStage.TYPE_ATTEMPT, actualType)

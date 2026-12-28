@@ -25,7 +25,54 @@ internal enum class StrictGenericDirectDiagnostic {
     REPROOF_HANDLE_CHANGED, REPROOF_NODE_CHANGED, REPROOF_FINAL_WINDOW_CHANGED,
     REPROOF_EXCEPTION, REPROOF_READY, DRIVER_HANDLE_CHANGED, DRIVER_BUDGET_EXCEEDED,
     CLICK_STATE_DENIED, DRIVER_PRE_ACTION_EXCEPTION, ACTION_ENTERED, ACTION_ACKNOWLEDGED, ACTION_NOT_ACKNOWLEDGED,
-    ACTION_EXCEPTION, POST_SEARCH_FIELD_UNVERIFIED
+    ACTION_EXCEPTION, POST_SEARCH_FIELD_UNVERIFIED,
+    PREPARE_ENTERED,
+    PREPARE_ONE_SHOT_DENIED,
+    PREPARE_TICKET_DENIED,
+    PREPARE_CANCELLED,
+    PREPARE_SERVICE_LOST,
+    PREPARE_PLANNED_WINDOW_CHANGED,
+    PREPARE_SELECTION_DENIED,
+    PREPARE_ORIGINAL_CHANGED,
+    PREPARE_MARKER_BEFORE_DENIED,
+    PREPARE_CONTINUATION_DENIED,
+    PREPARE_ACTION_UNAVAILABLE,
+    PREPARE_UNSUPPORTED_KIND,
+    PREPARE_ISSUED_BINDING_DENIED,
+    PREPARE_BUDGET_EXCEEDED,
+    PREPARE_EXCEPTION,
+    PREPARE_READY,
+    PREPARE_STAGE_NONE,
+    PREPARE_READ_WINDOW_UNAVAILABLE,
+    PREPARE_READ_TREE_INCOMPLETE,
+    PREPARE_READ_UNSAFE_CONTENT,
+    PREPARE_READ_WINDOW_CHANGED,
+    PREPARE_READ_NO_TARGETS,
+    PREPARE_READ_TIME_BUDGET,
+    PREPARE_STAGE_ACTIVE_AFTER_STRUCTURE,
+    PREPARE_STAGE_CONTENT_HEADER,
+    PREPARE_STAGE_CONTENT_COUNT,
+    PREPARE_STAGE_CONTENT_POST_READ_HEADER,
+    PREPARE_STAGE_CONTENT_DATA,
+    PREPARE_STAGE_FINAL_HEADER,
+    PREPARE_STAGE_FINAL_COUNT,
+    PREPARE_STAGE_FINAL_CHILD_ID,
+    PREPARE_STAGE_FINAL_VISIBLE_REFRESH,
+    PREPARE_STAGE_FINAL_VISIBLE_MISSING,
+    PREPARE_STAGE_FINAL_VISIBLE_DATA,
+    PREPARE_STAGE_FINAL_POST_READ_HEADER,
+    PREPARE_STAGE_ACTIVE_BEFORE_GUARD,
+    PREPARE_STAGE_ACTIVE_BEFORE_RETURN,
+    RUNNER_ALREADY_INVOKED,
+    RUNNER_STOPPED_BEFORE_PREPARE,
+    RUNNER_PAYLOAD_DENIED,
+    RUNNER_UNSUPPORTED_KIND,
+    RUNNER_PREPARE_DENIED,
+    RUNNER_PREPARE_EXCEPTION,
+    RUNNER_STOPPED_AFTER_PREPARE,
+    RUNNER_KEY_DENIED,
+    RUNNER_CAPABILITY_DENIED,
+    RUNNER_FENCE_NO_RECEIPT
 }
 internal fun emitStrictGenericDirectDiagnostic(
     observer: ((StrictGenericDirectDiagnostic) -> Unit)?, stage: StrictGenericDirectDiagnostic
@@ -234,31 +281,74 @@ internal class StrictGenericAndroidDirectDriver private constructor(
     }
 
     override fun prepare(ticket: Ticket, cancelled: () -> Boolean): PreparedUnique<Binding>? {
-        if (!preparedOnce.compareAndSet(false, true) ||
-            ticket !== expectedTicket || cancelled() || !currentService()) return null
+        diagnostic(StrictGenericDirectDiagnostic.PREPARE_ENTERED)
+        fun denied(stage: StrictGenericDirectDiagnostic): PreparedUnique<Binding>? {
+            diagnostic(stage)
+            return null
+        }
+        if (!preparedOnce.compareAndSet(false, true)) return denied(StrictGenericDirectDiagnostic.PREPARE_ONE_SHOT_DENIED)
+        if (ticket !== expectedTicket) return denied(StrictGenericDirectDiagnostic.PREPARE_TICKET_DENIED)
+        if (cancelled()) return denied(StrictGenericDirectDiagnostic.PREPARE_CANCELLED)
+        if (!currentService()) return denied(StrictGenericDirectDiagnostic.PREPARE_SERVICE_LOST)
         val time = StrictGenericObservationBudget(externalCheck = {
             check(!cancelled() && currentService())
         })
         return try {
-            val detailed = service.observeStrictGenericDetailed(goal, time) as?
-                StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: return null
-            val selected = selectExact(detailed, ticket) ?: return null
-            if (!exactOriginal(original, selected) || searchEntryMarker?.matchesBefore(detailed) == false ||
-                searchContinuation?.continuity?.matchesFresh(detailed) == false) return null
+            val observed = service.observeStrictGenericDetailed(goal, time)
+            val detailed = observed as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: run {
+                val unavailable = if (diagnosticObserver != null)
+                    (observed as? StrictGenericDetailedResult.Unavailable)?.result else null
+                if (unavailable != null) {
+                    diagnostic(when (unavailable.reason) {
+                        StrictGenericPlanningResult.Denial.WINDOW_UNAVAILABLE -> StrictGenericDirectDiagnostic.PREPARE_READ_WINDOW_UNAVAILABLE
+                        StrictGenericPlanningResult.Denial.TREE_INCOMPLETE -> StrictGenericDirectDiagnostic.PREPARE_READ_TREE_INCOMPLETE
+                        StrictGenericPlanningResult.Denial.UNSAFE_CONTENT -> StrictGenericDirectDiagnostic.PREPARE_READ_UNSAFE_CONTENT
+                        StrictGenericPlanningResult.Denial.WINDOW_CHANGED -> StrictGenericDirectDiagnostic.PREPARE_READ_WINDOW_CHANGED
+                        StrictGenericPlanningResult.Denial.NO_TARGETS -> StrictGenericDirectDiagnostic.PREPARE_READ_NO_TARGETS
+                        StrictGenericPlanningResult.Denial.TIME_BUDGET -> StrictGenericDirectDiagnostic.PREPARE_READ_TIME_BUDGET
+                    })
+                    diagnostic(when (unavailable.stage) {
+                        StrictGenericPlanningResult.FailureStage.ACTIVE_AFTER_STRUCTURE -> StrictGenericDirectDiagnostic.PREPARE_STAGE_ACTIVE_AFTER_STRUCTURE
+                        StrictGenericPlanningResult.FailureStage.CONTENT_HEADER -> StrictGenericDirectDiagnostic.PREPARE_STAGE_CONTENT_HEADER
+                        StrictGenericPlanningResult.FailureStage.CONTENT_COUNT -> StrictGenericDirectDiagnostic.PREPARE_STAGE_CONTENT_COUNT
+                        StrictGenericPlanningResult.FailureStage.CONTENT_POST_READ_HEADER -> StrictGenericDirectDiagnostic.PREPARE_STAGE_CONTENT_POST_READ_HEADER
+                        StrictGenericPlanningResult.FailureStage.CONTENT_DATA -> StrictGenericDirectDiagnostic.PREPARE_STAGE_CONTENT_DATA
+                        StrictGenericPlanningResult.FailureStage.FINAL_HEADER -> StrictGenericDirectDiagnostic.PREPARE_STAGE_FINAL_HEADER
+                        StrictGenericPlanningResult.FailureStage.FINAL_COUNT -> StrictGenericDirectDiagnostic.PREPARE_STAGE_FINAL_COUNT
+                        StrictGenericPlanningResult.FailureStage.FINAL_CHILD_ID -> StrictGenericDirectDiagnostic.PREPARE_STAGE_FINAL_CHILD_ID
+                        StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_REFRESH -> StrictGenericDirectDiagnostic.PREPARE_STAGE_FINAL_VISIBLE_REFRESH
+                        StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_MISSING -> StrictGenericDirectDiagnostic.PREPARE_STAGE_FINAL_VISIBLE_MISSING
+                        StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_DATA -> StrictGenericDirectDiagnostic.PREPARE_STAGE_FINAL_VISIBLE_DATA
+                        StrictGenericPlanningResult.FailureStage.FINAL_POST_READ_HEADER -> StrictGenericDirectDiagnostic.PREPARE_STAGE_FINAL_POST_READ_HEADER
+                        StrictGenericPlanningResult.FailureStage.ACTIVE_BEFORE_GUARD -> StrictGenericDirectDiagnostic.PREPARE_STAGE_ACTIVE_BEFORE_GUARD
+                        StrictGenericPlanningResult.FailureStage.ACTIVE_BEFORE_RETURN -> StrictGenericDirectDiagnostic.PREPARE_STAGE_ACTIVE_BEFORE_RETURN
+                        null -> StrictGenericDirectDiagnostic.PREPARE_STAGE_NONE
+                    })
+                }
+                return null
+            }
+            val selected = selectExact(detailed, ticket) ?: return denied(
+                if (diagnosticObserver != null && detailed.planningWindow != ticket.planned) StrictGenericDirectDiagnostic.PREPARE_PLANNED_WINDOW_CHANGED
+                else StrictGenericDirectDiagnostic.PREPARE_SELECTION_DENIED)
+            if (!exactOriginal(original, selected)) return denied(StrictGenericDirectDiagnostic.PREPARE_ORIGINAL_CHANGED)
+            if (searchEntryMarker?.matchesBefore(detailed) == false) return denied(StrictGenericDirectDiagnostic.PREPARE_MARKER_BEFORE_DENIED)
+            if (searchContinuation?.continuity?.matchesFresh(detailed) == false) return denied(StrictGenericDirectDiagnostic.PREPARE_CONTINUATION_DENIED)
             val actions = time.call { selected.handle.actionList.map { it.id } }
             val capability = when (ticket.kind) {
                 Kind.CLICK -> Capability.ACTION_CLICK
                 Kind.TYPE -> Capability.ACTION_SET_TEXT
-                Kind.SCROLL -> return null
+                Kind.SCROLL -> return denied(StrictGenericDirectDiagnostic.PREPARE_UNSUPPORTED_KIND)
             }
-            if (actionId() !in actions) return null
+            if (actionId() !in actions) return denied(StrictGenericDirectDiagnostic.PREPARE_ACTION_UNAVAILABLE)
             time.check()
             val binding = Binding(this, detailed, selected, time, cancelled)
-            if (!issuedBinding.compareAndSet(null, binding)) return null
+            if (!issuedBinding.compareAndSet(null, binding)) return denied(StrictGenericDirectDiagnostic.PREPARE_ISSUED_BINDING_DENIED)
+            diagnostic(StrictGenericDirectDiagnostic.PREPARE_READY)
             PreparedUnique(StrictGenericPlanningResult.Ready(detailed.planningWindow), ticket.nodeKey,
                 binding, setOf(capability))
-        } catch (_: Exception) {
-            null
+        } catch (failure: Exception) {
+            denied(if (failure is StrictGenericObservationBudget.Exceeded)
+                StrictGenericDirectDiagnostic.PREPARE_BUDGET_EXCEEDED else StrictGenericDirectDiagnostic.PREPARE_EXCEPTION)
         }
     }
 
