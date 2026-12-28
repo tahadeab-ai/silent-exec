@@ -515,77 +515,96 @@ class SilentExecAccessibilityService : AccessibilityService() {
     internal fun revalidateStrictGenericNode(
         expected: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
         binding: StrictGenericRawBinding<AccessibilityNodeInfo>,
-        actionId: Int, time: StrictGenericObservationBudget, goal: String = ""
-    ): AccessibilityNodeInfo? = runCatching {
-        time.check()
-        // The selected raw candidate must actually be one of the offered
-        // bindings from this exact transient observation, not a substituted peer.
-        if (expected.preDedupBindings.count { it === binding } != 1 ||
-            expected.offeredSourceIds.values.count { it == binding.sourceId } != 1 ||
-            !binding.header.visible || !binding.header.enabled || binding.header.password ||
-            binding.rawSnapshot.width <= 0 || binding.rawSnapshot.height <= 0) return@runCatching null
-        val supported = when (actionId) {
-            AccessibilityNodeInfo.ACTION_CLICK -> binding.candidate.isClickable
-            AccessibilityNodeInfo.ACTION_SET_TEXT -> binding.candidate.isEditable
-            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> binding.candidate.isScrollable &&
-                binding.candidate.canScrollForward && !binding.candidate.isClickable &&
-                !binding.candidate.isEditable && !binding.candidate.isCheckable
-            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> binding.candidate.isScrollable &&
-                binding.candidate.canScrollBackward && !binding.candidate.isClickable &&
-                !binding.candidate.isEditable && !binding.candidate.isCheckable
-            else -> false
+        actionId: Int, time: StrictGenericObservationBudget, goal: String = "",
+        diagnosticObserver: ((StrictGenericDirectDiagnostic) -> Unit)? = null
+    ): AccessibilityNodeInfo? {
+        fun denied(stage: StrictGenericDirectDiagnostic): AccessibilityNodeInfo? {
+            emitStrictGenericDirectDiagnostic(diagnosticObserver, stage)
+            return null
         }
-        if (!supported) return@runCatching null
+        return runCatching {
+            time.check()
+            // The selected raw candidate must actually be one of the offered
+            // bindings from this exact transient observation, not a substituted peer.
+            if (expected.preDedupBindings.count { it === binding } != 1 ||
+                expected.offeredSourceIds.values.count { it == binding.sourceId } != 1 ||
+                !binding.header.visible || !binding.header.enabled || binding.header.password ||
+                binding.rawSnapshot.width <= 0 || binding.rawSnapshot.height <= 0) return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_OFFER_DENIED)
+            val supported = when (actionId) {
+                AccessibilityNodeInfo.ACTION_CLICK -> binding.candidate.isClickable
+                AccessibilityNodeInfo.ACTION_SET_TEXT -> binding.candidate.isEditable
+                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> binding.candidate.isScrollable &&
+                    binding.candidate.canScrollForward && !binding.candidate.isClickable &&
+                    !binding.candidate.isEditable && !binding.candidate.isCheckable
+                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> binding.candidate.isScrollable &&
+                    binding.candidate.canScrollBackward && !binding.candidate.isClickable &&
+                    !binding.candidate.isEditable && !binding.candidate.isCheckable
+                else -> false
+            }
+            if (!supported) return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_CAPABILITY_DENIED)
 
-        val fresh = observeStrictGenericDetailed(goal, time) as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
-            ?: return@runCatching null
-        if (fresh.planningWindow != expected.planningWindow ||
-            fresh.offeredSourceIds != expected.offeredSourceIds ||
-            fresh.preDedupBindings.size != expected.preDedupBindings.size ||
-            fresh.visibleRecognitionInventory.size != expected.visibleRecognitionInventory.size) return@runCatching null
-        for (index in expected.visibleRecognitionInventory.indices) {
+            val observed = observeStrictGenericDetailed(goal, time)
+            val fresh = observed as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
+                ?: return@runCatching denied(when ((observed as StrictGenericDetailedResult.Unavailable).result.reason) {
+                    StrictGenericPlanningResult.Denial.WINDOW_UNAVAILABLE -> StrictGenericDirectDiagnostic.REPROOF_WINDOW_UNAVAILABLE
+                    StrictGenericPlanningResult.Denial.TREE_INCOMPLETE -> StrictGenericDirectDiagnostic.REPROOF_TREE_INCOMPLETE
+                    StrictGenericPlanningResult.Denial.UNSAFE_CONTENT -> StrictGenericDirectDiagnostic.REPROOF_UNSAFE_CONTENT
+                    StrictGenericPlanningResult.Denial.WINDOW_CHANGED -> StrictGenericDirectDiagnostic.REPROOF_WINDOW_CHANGED
+                    StrictGenericPlanningResult.Denial.NO_TARGETS -> StrictGenericDirectDiagnostic.REPROOF_NO_TARGETS
+                    StrictGenericPlanningResult.Denial.TIME_BUDGET -> StrictGenericDirectDiagnostic.REPROOF_TIME_BUDGET
+                })
+            if (fresh.planningWindow != expected.planningWindow ||
+                fresh.offeredSourceIds != expected.offeredSourceIds ||
+                fresh.preDedupBindings.size != expected.preDedupBindings.size ||
+                fresh.visibleRecognitionInventory.size != expected.visibleRecognitionInventory.size) return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_FRAME_CHANGED)
+            for (index in expected.visibleRecognitionInventory.indices) {
+                time.check()
+                if (expected.visibleRecognitionInventory[index] != fresh.visibleRecognitionInventory[index])
+                    return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_RECOGNITION_CHANGED)
+            }
+            for (index in expected.preDedupBindings.indices) {
+                time.check()
+                val before = expected.preDedupBindings[index]
+                val after = fresh.preDedupBindings[index]
+                if (before.sourceId != after.sourceId || before.rawSnapshot != after.rawSnapshot ||
+                    before.header != after.header || before.candidate != after.candidate ||
+                    before.childPath != after.childPath || before.handle != after.handle) return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_BINDINGS_CHANGED)
+            }
+            val selected = fresh.preDedupBindings.singleOrNull { it.sourceId == binding.sourceId }
+                ?: return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_SOURCE_MISSING)
+            val window = expected.planningWindow
+            val expectedIdentity = StrictGenericWindowIdentity(window.packageName, window.windowId, window.orientation)
+            val localRead = StrictGenericRead(time)
+            val (activeIdentity, root) = localRead.acquire() ?: return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_ACTIVE_PATH_DENIED)
+            if (activeIdentity != expectedIdentity || selected.childPath.size > IndexedTreeLimits.MAX_DEPTH)
+                return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_ACTIVE_PATH_DENIED)
+            var node = root
+            for (index in selected.childPath) {
+                val header = time.call { localRead.header(node) } ?: return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_ACTIVE_PATH_DENIED)
+                if (header.packageName != window.packageName || header.windowId != window.windowId ||
+                    header.password || !header.visible) return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_ACTIVE_PATH_DENIED)
+                val count = time.call { localRead.childCount(node) }
+                if (count !in 0..IndexedTreeLimits.MAX_NODES || index !in 0 until count) return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_ACTIVE_PATH_DENIED)
+                node = time.call { localRead.child(node, index) } ?: return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_ACTIVE_PATH_DENIED)
+            }
+            if (node != selected.handle || node != binding.handle) return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_HANDLE_CHANGED)
+            // Exact refreshed raw snapshot, not the compact label, index or
+            // approximate coordinate. Confirm the action is explicitly available.
+            repeat(2) {
+                if (time.call { localRead.header(node) } != binding.header ||
+                    time.call { localRead.visibleSnapshot(node, binding.sourceId, binding.rawSnapshot.parentId) } != binding.rawSnapshot ||
+                    !time.call { node.actionList.any { it.id == actionId } }) return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_NODE_CHANGED)
+            }
+            if (time.call { localRead.currentWindow() } != expectedIdentity || get() !== this)
+                return@runCatching denied(StrictGenericDirectDiagnostic.REPROOF_FINAL_WINDOW_CHANGED)
             time.check()
-            if (expected.visibleRecognitionInventory[index] != fresh.visibleRecognitionInventory[index])
-                return@runCatching null
+            emitStrictGenericDirectDiagnostic(diagnosticObserver, StrictGenericDirectDiagnostic.REPROOF_READY)
+            node
+        }.getOrElse { failure ->
+            denied(if (failure is StrictGenericObservationBudget.Exceeded) StrictGenericDirectDiagnostic.REPROOF_TIME_BUDGET
+                else StrictGenericDirectDiagnostic.REPROOF_EXCEPTION)
         }
-        for (index in expected.preDedupBindings.indices) {
-            time.check()
-            val before = expected.preDedupBindings[index]
-            val after = fresh.preDedupBindings[index]
-            if (before.sourceId != after.sourceId || before.rawSnapshot != after.rawSnapshot ||
-                before.header != after.header || before.candidate != after.candidate ||
-                before.childPath != after.childPath || before.handle != after.handle) return@runCatching null
-        }
-        val selected = fresh.preDedupBindings.singleOrNull { it.sourceId == binding.sourceId }
-            ?: return@runCatching null
-        val window = expected.planningWindow
-        val expectedIdentity = StrictGenericWindowIdentity(window.packageName, window.windowId, window.orientation)
-        val localRead = StrictGenericRead(time)
-        val (activeIdentity, root) = localRead.acquire() ?: return@runCatching null
-        if (activeIdentity != expectedIdentity || selected.childPath.size > IndexedTreeLimits.MAX_DEPTH)
-            return@runCatching null
-        var node = root
-        for (index in selected.childPath) {
-            val header = time.call { localRead.header(node) } ?: return@runCatching null
-            if (header.packageName != window.packageName || header.windowId != window.windowId ||
-                header.password || !header.visible) return@runCatching null
-            val count = time.call { localRead.childCount(node) }
-            if (count !in 0..IndexedTreeLimits.MAX_NODES || index !in 0 until count) return@runCatching null
-            node = time.call { localRead.child(node, index) } ?: return@runCatching null
-        }
-        if (node != selected.handle || node != binding.handle) return@runCatching null
-        // Exact refreshed raw snapshot, not the compact label, index or
-        // approximate coordinate. Confirm the action is explicitly available.
-        repeat(2) {
-            if (time.call { localRead.header(node) } != binding.header ||
-                time.call { localRead.visibleSnapshot(node, binding.sourceId, binding.rawSnapshot.parentId) } != binding.rawSnapshot ||
-                !time.call { node.actionList.any { it.id == actionId } }) return@runCatching null
-        }
-        if (time.call { localRead.currentWindow() } != expectedIdentity || get() !== this)
-            return@runCatching null
-        time.check()
-        node
-    }.getOrNull()
+    }
 
     fun extractCompressedPlanningWindow(goal: String = ""): IndexedPlanningWindow? {
         val observed = runCatching {

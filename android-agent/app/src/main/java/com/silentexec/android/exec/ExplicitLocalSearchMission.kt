@@ -58,14 +58,14 @@ internal class ExplicitLocalSearchMission(
         RESERVE, LAUNCH_RESULT, LAUNCH_CUSTODY, CLICK_STAMP, CLICK_READ, CLICK_MARKER,
         CLICK_BINDING, CLICK_POLICY, CLICK_TARGET_ADMISSION, CLICK_TICKET, CLICK_FACTORY,
         CLICK_FENCE_POLICY, CLICK_FENCE_STAMP, CLICK_FENCE_CURRENT, CLICK_FENCE_CLAIM,
-        CLICK_ATTEMPT, CLICK_CUSTODY, CLICK_CONTINUATION,
+        CLICK_ATTEMPT, CLICK_DRIVER, CLICK_CUSTODY, CLICK_CONTINUATION,
         TYPE_STAMP, TYPE_READ, TYPE_FIELD, TYPE_POLICY, TYPE_TARGET_ADMISSION,
         TYPE_TICKET, TYPE_FACTORY, TYPE_FENCE_POLICY, TYPE_FENCE_STAMP, TYPE_FENCE_CURRENT,
-        TYPE_FENCE_CLAIM, TYPE_ATTEMPT, TYPE_CUSTODY, STAGE_EXCEPTION, FINISH
+        TYPE_FENCE_CLAIM, TYPE_ATTEMPT, TYPE_DRIVER, TYPE_CUSTODY, STAGE_EXCEPTION, FINISH
     }
 
     enum class DiagnosticState {
-        OK, DENIED, STOPPED, UNAVAILABLE, ZERO, ONE, MULTIPLE, NO_DISPATCH, ALREADY_INVOKED, ADMITTED
+        OK, DENIED, STOPPED, UNAVAILABLE, ZERO, ONE, MULTIPLE, NO_DISPATCH, ALREADY_INVOKED, ADMITTED, EVIDENCE
     }
 
     data class Diagnostic(
@@ -75,7 +75,8 @@ internal class ExplicitLocalSearchMission(
         val observationStage: StrictGenericPlanningResult.FailureStage? = null,
         val launchOutcome: ExplicitAppLaunchDispatch.Outcome? = null,
         val directEffect: StrictGenericActionGate.Effect? = null,
-        val custodyOutcome: LocalSearchEntryCustody.Outcome? = null
+        val custodyOutcome: LocalSearchEntryCustody.Outcome? = null,
+        val directDiagnostic: StrictGenericDirectDiagnostic? = null
     )
 
     private fun report(stage: DiagnosticStage, state: DiagnosticState,
@@ -86,6 +87,11 @@ internal class ExplicitLocalSearchMission(
                        custodyOutcome: LocalSearchEntryCustody.Outcome? = null) {
         val observer = stageObserver ?: return
         runCatching { observer(Diagnostic(stage, state, denial, observationStage, launchOutcome, directEffect, custodyOutcome)) }
+    }
+
+    private fun directObserver(stage: DiagnosticStage): ((StrictGenericDirectDiagnostic) -> Unit)? {
+        val observer = stageObserver ?: return null
+        return { event -> runCatching { observer(Diagnostic(stage, DiagnosticState.EVIDENCE, directDiagnostic = event)) } }
     }
 
     private fun reportAttempt(stage: DiagnosticStage, result: StrictGenericDirectAttempt.Result) {
@@ -341,7 +347,8 @@ internal class ExplicitLocalSearchMission(
         if (!initialClickPolicy) return
         if (custody.stopped()) { report(DiagnosticStage.CLICK_POLICY, DiagnosticState.STOPPED); return }
         val clickTicket = ticket(beforeClick, clickId, StrictGenericActionGate.Kind.CLICK, marker) ?: return
-        val clickDriver = StrictGenericAndroidDirectDriver.create(service, clickTicket, beforeClick, LOCAL_GOAL, marker)
+        val clickDriver = StrictGenericAndroidDirectDriver.create(service, clickTicket, beforeClick, LOCAL_GOAL, marker,
+            directObserver(DiagnosticStage.CLICK_DRIVER))
         report(DiagnosticStage.CLICK_FACTORY, if (clickDriver != null) DiagnosticState.OK else DiagnosticState.DENIED)
         if (clickDriver == null) return
         val click = StrictGenericDirectAttempt(clickTicket, clickDriver)
@@ -378,7 +385,7 @@ internal class ExplicitLocalSearchMission(
         // Never replace this with the generic TYPE factory. The exact previous
         // click proof and one-use, live continuation bind this particular field.
         val typeDriver = StrictGenericAndroidDirectDriver.createForVerifiedSearchInput(
-            service, typeTicket, beforeType, continuation, LOCAL_GOAL)
+            service, typeTicket, beforeType, continuation, LOCAL_GOAL, directObserver(DiagnosticStage.TYPE_DRIVER))
         report(DiagnosticStage.TYPE_FACTORY, if (typeDriver != null) DiagnosticState.OK else DiagnosticState.DENIED)
         if (typeDriver == null) return
         val type = StrictGenericDirectAttempt(typeTicket, typeDriver)
