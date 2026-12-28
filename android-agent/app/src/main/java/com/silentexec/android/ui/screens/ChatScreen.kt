@@ -195,7 +195,7 @@ internal fun renderedComposerSubmission(
         submitAgentComposerDraft(state, sendAgent)
     } else {
         beforeScopeMutation()
-        if (!canDispatch() || state.composerText != draft || state.pendingAttachments != attachments) return@submit
+        if (!canDispatch() || state.composerText != draft || state.pendingAttachments.toList() != attachments) return@submit
         state.composerText = ""
         sendChat(text.ifEmpty { attachmentPrompt })
     }

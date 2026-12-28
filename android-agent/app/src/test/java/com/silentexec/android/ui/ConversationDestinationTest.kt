@@ -1,5 +1,7 @@
 package com.silentexec.android.ui
 
+import com.silentexec.android.core.AttachmentKind
+import com.silentexec.android.core.ChatAttachment
 import com.silentexec.android.ui.screens.renderedComposerSubmission
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -171,6 +173,65 @@ class ConversationDestinationTest {
         assertTrue(chats.isEmpty())
         assertEquals(listOf("Replacement draft"), agents)
         assertEquals("Replacement draft", state.composerText)
+    }
+
+    @Test fun unchangedAttachmentOnlyChatSubmissionDispatchesOnce() {
+        val state = ChatUiState()
+        state.hydrateHistory(emptyList())
+        val attachment = ChatAttachment(
+            kind = AttachmentKind.DOCUMENT, displayName = "fixture.txt",
+            mimeType = "text/plain", sizeBytes = 7, extractedText = "fixture"
+        )
+        state.pendingAttachments.add(attachment)
+        val chats = mutableListOf<Pair<String, List<ChatAttachment>>>()
+        val agents = mutableListOf<String>()
+        var mutations = 0
+        val submit = renderedComposerSubmission(
+            state, AgentTab.CHAT, state.activeSessionId, { AgentTab.CHAT }, { false }, { false },
+            { mutations++ },
+            {
+                chats.add(it to state.pendingAttachments.toList())
+                // Model the existing Chat consumer clearing its admitted attachments.
+                state.pendingAttachments.clear()
+            },
+            { agents.add(it); true }, "Analyze the attachment"
+        )
+        submit()
+        submit()
+        assertEquals(listOf("Analyze the attachment" to listOf(attachment)), chats)
+        assertTrue(agents.isEmpty())
+        assertEquals(1, mutations)
+        assertEquals("", state.composerText)
+        assertTrue(state.pendingAttachments.isEmpty())
+    }
+
+    @Test fun replacementAttachmentDuringScopeMutationDoesNotDispatchOrLoseDraft() {
+        val state = ChatUiState()
+        state.hydrateHistory(emptyList())
+        fun document(name: String) = ChatAttachment(
+            kind = AttachmentKind.DOCUMENT, displayName = name,
+            mimeType = "text/plain", sizeBytes = 7, extractedText = "fixture"
+        )
+        val original = document("original.txt")
+        val replacement = document("replacement.txt")
+        state.pendingAttachments.add(original)
+        state.acceptComposerText("Review attachment")
+        var mutations = 0
+        val chats = mutableListOf<String>()
+        val agents = mutableListOf<String>()
+        val submit = renderedComposerSubmission(
+            state, AgentTab.CHAT, state.activeSessionId, { AgentTab.CHAT }, { false }, { false },
+            {
+                mutations++
+                state.pendingAttachments[0] = replacement
+            },
+            { chats.add(it) }, { agents.add(it); true }, "Analyze the attachment"
+        )
+        submit()
+        assertEquals(1, mutations)
+        assertTrue(chats.isEmpty() && agents.isEmpty())
+        assertEquals("Review attachment", state.composerText)
+        assertEquals(listOf(replacement), state.pendingAttachments.toList())
     }
 
     @Test fun activeAgentDraftIsNotSilentlySentToChat() {
