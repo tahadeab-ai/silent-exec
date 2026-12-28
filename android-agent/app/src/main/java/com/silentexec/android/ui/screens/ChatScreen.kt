@@ -1,6 +1,8 @@
 package com.silentexec.android.ui.screens
 
 import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.STRICT_GENERIC_REVIEW_GOAL
+import com.silentexec.android.core.TaskRouteProvenance
 import com.silentexec.android.core.UnreadableTaskRecovery
 import com.silentexec.android.core.UnreadableTaskKind
 import com.silentexec.android.exec.YouTubeSearchHarness
@@ -680,9 +682,7 @@ fun ChatScreen(
         } else if (unreadable != null && !agentState.isRunning) {
             UnreadableCheckpointControls(unreadable, ar, onIsolateUnreadableCheckpoint)
         } else if (resumable != null && !agentState.isRunning) {
-            val explicitLaunchReview = resumable.isExplicitAppLaunchReviewOnly()
-            val reviewOnlyNotice = checkpointReviewOnlyNotice(resumable, ar)
-            val reviewOnly = reviewOnlyNotice != null
+            val recovery = checkpointRecoveryPresentation(resumable, ar)
             Surface(
                 shape = DesignTokens.CardShape,
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -692,8 +692,7 @@ fun ChatScreen(
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Column {
-                    val notice = reviewOnlyNotice ?: modelFreeResumeNotice(resumable.modelFree, ar)
-                    notice?.let { notice ->
+                    recovery.notice?.let { notice ->
                         Text(
                             text = notice,
                             style = MaterialTheme.typography.bodySmall,
@@ -707,22 +706,18 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
                     ) {
                         Text(
-                            text = if (explicitLaunchReview) {
-                                if (ar) "راجع فتح التطبيق السابق" else "Review interrupted app launch"
-                            } else if (reviewOnly) {
-                                if (ar) "راجع مهمة البحث السابقة" else "Review interrupted search"
-                            } else if (ar) "استئناف المهمة المتوقفة" else "Resume interrupted task",
+                            text = recovery.title,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
-                        if (!explicitLaunchReview) Text(
-                            text = resumable.goal,
+                        recovery.goal?.let { shownGoal -> Text(
+                            text = shownGoal,
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        ) }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -732,7 +727,7 @@ fun ChatScreen(
                                 isArabic = ar,
                                 onResume = { onResumeInterruptedTask(resumable) },
                                 onDismiss = { onDismissResumableTask(resumable) },
-                                reviewOnly = reviewOnly
+                                reviewOnly = recovery.reviewOnly
                             )
                         }
                     }
@@ -1352,16 +1347,50 @@ internal fun oneShotCheckpointNotice(isArabic: Boolean): String =
     if (isArabic) "قد يكون طلب البحث السابق قد أُرسل. راجع يوتيوب ثم احذف نقطة المهمة فقط؛ الحذف لا يتراجع عن الإجراء ولا يستأنفه."
     else "The previous search may have been dispatched. Check YouTube, then dismiss the checkpoint only; this neither undoes nor resumes the action."
 
+internal fun strictGenericCheckpointReviewNotice(isArabic: Boolean): String =
+    if (isArabic) "قد تكون إجراءات الشاشة السابقة نُفّذت. راجع الهاتف يدويًا، ثم احذف نقطة المهمة فقط؛ الحذف لا يعيد التنفيذ ولا يتراجع عن الإجراءات."
+    else "Previous screen actions may have taken effect. Review the phone manually, then dismiss the checkpoint only; this neither replays nor undoes any action."
+
+private fun isOrdinaryLegacyReservedStrictGoal(task: PersistedTaskState): Boolean =
+    task.routeProvenance == TaskRouteProvenance.LEGACY && !task.modelFree &&
+        task.goal.trim() == STRICT_GENERIC_REVIEW_GOAL
+
 /** Same decision for the real recovery card and the MainActivity admission guard.
  * An older model-backed compound search cannot safely use the new fresh-only
  * route. Keep it visible until the user reviews and explicitly dismisses it.
  * Ordinary model-backed single searches and other tasks keep their resume policy.
  */
 internal fun checkpointReviewOnlyNotice(task: PersistedTaskState, isArabic: Boolean): String? {
+    if (task.isStrictGenericReviewOnly()) return strictGenericCheckpointReviewNotice(isArabic)
+    if (isOrdinaryLegacyReservedStrictGoal(task)) return if (isArabic)
+        "نص هذه المهمة المحفوظة أصبح محجوزًا للاسترداد الداخلي، لذا لا يمكن استئنافها. راجع الهاتف ثم احذف نقطة المهمة؛ الحذف لا يتراجع عن أي إجراء سابق."
+    else "This saved task uses text now reserved for internal recovery, so it cannot be resumed. Check the phone, then dismiss the checkpoint; this does not undo any prior action."
     if (task.isExplicitAppLaunchReviewOnly()) return if (isArabic)
         "قد يكون طلب فتح التطبيق السابق نُفّذ. راجع الهاتف، ثم احذف نقطة المهمة فقط؛ لن يُعاد التنفيذ ولن يُتراجع عنه."
     else "The previous app launch may have taken effect. Check the phone, then dismiss the checkpoint only; this neither replays nor undoes the launch."
     return youTubeCheckpointReviewOnlyNotice(task.goal, task.modelFree, isArabic)
+}
+
+/** Pure recovery-card presentation used by the actual Compose controls.
+ * Local review-only markers never expose the stored sentinel/goal.
+ */
+internal data class CheckpointRecoveryPresentation(
+    val title: String, val notice: String?, val goal: String?, val reviewOnly: Boolean
+) {
+    override fun toString(): String = "CheckpointRecoveryPresentation(reviewOnly=$reviewOnly)"
+}
+
+internal fun checkpointRecoveryPresentation(task: PersistedTaskState, isArabic: Boolean): CheckpointRecoveryPresentation {
+    val reviewNotice = checkpointReviewOnlyNotice(task, isArabic)
+    val title = when {
+        task.isStrictGenericReviewOnly() -> if (isArabic) "راجع مهمة الشاشة السابقة" else "Review interrupted screen task"
+        task.isExplicitAppLaunchReviewOnly() -> if (isArabic) "راجع فتح التطبيق السابق" else "Review interrupted app launch"
+        isOrdinaryLegacyReservedStrictGoal(task) -> if (isArabic) "راجع المهمة المحفوظة" else "Review saved task"
+        reviewNotice != null -> if (isArabic) "راجع مهمة البحث السابقة" else "Review interrupted search"
+        else -> if (isArabic) "استئناف المهمة المتوقفة" else "Resume interrupted task"
+    }
+    return CheckpointRecoveryPresentation(title, reviewNotice ?: modelFreeResumeNotice(task.modelFree, isArabic),
+        task.goal.takeUnless { task.isLocalReviewOnly() }, reviewOnly = reviewNotice != null)
 }
 
 internal fun youTubeCheckpointReviewOnlyNotice(goal: String, modelFree: Boolean, isArabic: Boolean): String? {
