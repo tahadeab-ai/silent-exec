@@ -51,10 +51,12 @@ class CompactNavigationUiTest {
                 val ar = language == "ar"
                 val tabs = if (ar) listOf(
                     Tab("محادثة", AgentTab.CHAT, "محادثة SilentExec"),
+                    Tab("الوكيل", AgentTab.AGENT, "وكيل SilentExec"),
                     Tab("النماذج", AgentTab.MODELS, "النماذج المحلية (بدون إنترنت)"),
                     Tab("الإعدادات", AgentTab.SETTINGS, "بسيط")
                 ) else listOf(
                     Tab("Chat", AgentTab.CHAT, "SilentExec Chat"),
+                    Tab("Agent", AgentTab.AGENT, "SilentExec Agent"),
                     Tab("Models", AgentTab.MODELS, "On-Device Edge Models"),
                     Tab("Settings", AgentTab.SETTINGS, "Simple")
                 )
@@ -143,7 +145,7 @@ class CompactNavigationUiTest {
                     var current = tabs[0]
                     awaitDestination(current)
                     verifyRow(stableRow(current))
-                    for (destination in listOf(tabs[1], tabs[2], tabs[0])) {
+                    for (destination in listOf(tabs[1], tabs[2], tabs[3], tabs[0])) {
                         val row = stableRow(current)
                         val next = row.single { it.destination == destination.destination }
                         assertTrue("Destination must not already be selected", !next.selected)
@@ -192,6 +194,7 @@ class CompactNavigationUiTest {
             result.add(node)
             for (index in 0 until node.childCount) node.getChild(index)?.let(queue::add)
         }
+        check(queue.isEmpty()) { "Navigation active tree exceeded complete scan budget" }
         return window to result
     }
 
@@ -203,9 +206,9 @@ class CompactNavigationUiTest {
 
     private fun tag(tab: AgentTab): String = when (tab) {
         AgentTab.CHAT -> "silentexec_nav_chat"
+        AgentTab.AGENT -> "silentexec_nav_agent"
         AgentTab.MODELS -> "silentexec_nav_models"
         AgentTab.SETTINGS -> "silentexec_nav_settings"
-        else -> error("Unexpected nav destination")
     }
 
     /** Locate the actual tab, not the similarly named composer action. */

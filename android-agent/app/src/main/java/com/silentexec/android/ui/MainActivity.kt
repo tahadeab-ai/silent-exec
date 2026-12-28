@@ -3748,8 +3748,13 @@ private fun SilentExecApp(
                 activeTab = state.activeTab,
                 isArabic = ar,
                 onSelect = {
-                    if (state.activeTab != it) onBeforeScopeMutation()
-                    state.activeTab = it
+                    if (state.activeTab != it) {
+                        onBeforeScopeMutation()
+                        if (it == AgentTab.CHAT || it == AgentTab.AGENT) {
+                            chatState.enterConversationDestination(it == AgentTab.AGENT)
+                        }
+                        state.activeTab = it
+                    }
                 }
             )
         }
@@ -3790,6 +3795,16 @@ private fun SilentExecApp(
                         skillsList = SkillRegistry.listSkills()
                         showSkillsSheet = true
                     },
+                    onOpenAgentPermissions = {
+                        onBeforeScopeMutation()
+                        state.showPermissionsHub = true
+                    },
+                    onOpenAgentSettings = {
+                        onBeforeScopeMutation()
+                        state.activeTab = AgentTab.SETTINGS
+                    },
+                    onSetAgentExecutionMode = onSetExecutionMode,
+                    onSetAgentLanguage = onSetLanguage,
                     onSendAgentGoal = onSendGoal,
                     onSendAgentComposerGoal = onSendComposerGoal,
                     onBeforeScopeMutation = onBeforeScopeMutation,

@@ -471,6 +471,37 @@ class ChatUiState {
         isAgentMode = agent
         requiresComposerModeReview = false
     }
+    /**
+     * Navigation chooses a route only for an empty draft. Changing destination
+     * must not reclassify text, attachments, or a restored ambiguous draft.
+     */
+    internal fun enterConversationDestination(agent: Boolean) {
+        if (agent == isAgentMode) return
+        if (composerText.isNotBlank() || pendingAttachments.isNotEmpty() || requiresComposerModeReview) {
+            requireComposerModeReview()
+        } else {
+            chooseComposerMode(agent)
+        }
+    }
+    /** Every rendered conversation action must re-check the live owner and route. */
+    internal fun ownsConversationDestination(expected: AgentTab, current: AgentTab, renderedSessionId: String): Boolean =
+        expected == current && activeSessionId == renderedSessionId &&
+            (expected == AgentTab.CHAT || expected == AgentTab.AGENT)
+
+    internal fun matchesConversationDestination(expected: AgentTab, current: AgentTab, renderedSessionId: String): Boolean =
+        ownsConversationDestination(expected, current, renderedSessionId) &&
+            isAgentMode == (expected == AgentTab.AGENT) && !requiresComposerModeReview
+
+    internal fun canSubmitConversationDestination(
+        expected: AgentTab,
+        current: AgentTab,
+        renderedSessionId: String,
+        agentRunning: Boolean,
+        agentModelBlocked: Boolean
+    ): Boolean = matchesConversationDestination(expected, current, renderedSessionId) &&
+        !agentRunning && !isStreaming && !isModelLoading && !historyInteractionBlocked &&
+        (if (expected == AgentTab.AGENT) !agentModelBlocked && pendingAttachments.isEmpty() else historyLoaded)
+
     var isStreaming by mutableStateOf(false)
     internal var activeReplyId: String? = null
         private set

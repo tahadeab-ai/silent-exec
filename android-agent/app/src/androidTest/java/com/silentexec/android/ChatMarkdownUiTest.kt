@@ -603,6 +603,11 @@ class ChatMarkdownUiTest {
                 assertEquals("MainActivity must load the saved checkpoint", saved, vm.uiState.resumableTask)
                 assertTrue("The agent must be idle before Resume", !vm.uiState.isRunning)
             }
+            tap(inst, awaitTextButton(inst, context.packageName, "Review saved Agent task"))
+            inst.runOnMainSync {
+                assertEquals(AgentTab.AGENT, vm.uiState.activeTab)
+                assertTrue(vm.chatState.isAgentMode)
+            }
             awaitText(inst, context.packageName, goal, waitForIdle = false)
             val draft = "Synthetic editable draft"
             lateinit var originalTrace: List<com.silentexec.android.ui.TraceItem>
@@ -619,7 +624,7 @@ class ChatMarkdownUiTest {
                 // No accessibility service is enabled or replaced by this fixture.
                 vm.uiState.accessibilityEnabled = true
             }
-            assertTrue("Draft must be editable in the visible Chat composer before Resume",
+            assertTrue("Draft must be editable in the visible Agent composer before Resume",
                 awaitText(inst, context.packageName, draft, waitForIdle = false, exactLabel = true).isEditable)
             val permissionNotice = "Screen control is not connected. Enable SilentExec in Manage permissions, then retry manually. Chat and simulation do not need this permission."
             val interactiveResume = awaitTextButton(inst, context.packageName, "Resume")
@@ -657,7 +662,7 @@ class ChatMarkdownUiTest {
                 assertEquals(com.silentexec.android.core.ExecutionMode.DRY_RUN, settings.executionMode)
                 assertEquals(com.silentexec.android.core.ExecutionMode.DRY_RUN, vm.uiState.executionMode)
             }
-            assertTrue("Permission rejection must retain the visible editable Chat draft",
+            assertTrue("Permission rejection must retain the visible editable Agent draft",
                 awaitText(inst, context.packageName, draft, waitForIdle = false, exactLabel = true).isEditable)
             inst.waitForIdleSync()
             tap(inst, awaitTextButton(inst, context.packageName, "Resume"), sync = true)
@@ -1615,6 +1620,584 @@ class ChatPermissionScaledUiTest {
             }
             inst.runOnMainSync { AppCompatDelegate.setApplicationLocales(savedLocale) }
         }
+    }
+}
+
+/**
+ * Real shell fixture: only synthetic local data, no model, no Accessibility
+ * grant, no remote provider and no actual external action. The synthetic
+ * running engine is installed solely for the Stop ownership assertion.
+ */
+class AgentWorkspaceUiTest {
+    private var fixtureActivity: MainActivity? = null
+    private var fixtureVm: SilentExecSessionViewModel? = null
+    private data class ActiveWindow(val id: Int, val area: Rect, val nodes: List<AccessibilityNodeInfo>)
+    private data class Target(
+        val window: Int,
+        val area: Rect,
+        val match: (AccessibilityNodeInfo) -> Boolean,
+        val actionable: Boolean,
+        val viewport: Rect? = null
+    )
+    @Test
+    fun separatedAgentWorkspacePreservesDraftAndDoesNotExecuteOnNavigation() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        check(ctx.packageName == "com.silentexec.android.debug")
+        val settings = AppSettings(ctx)
+        val oldSource = settings.inferenceSource
+        val oldModel = settings.activeModelFile
+        val oldMode = settings.executionMode
+        val oldOnboarding = settings.onboardingReadinessShown
+        val automation = inst.uiAutomation
+        val oldFlags = automation.serviceInfo.flags
+        automation.serviceInfo = automation.serviceInfo.apply {
+            flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        }
+        val dark = InstrumentationRegistry.getArguments().getString("workspaceTheme") == "dark"
+        val expectedScale = InstrumentationRegistry.getArguments().getString("expectFontScale")?.toFloatOrNull()
+        val expectedCompactIme = InstrumentationRegistry.getArguments().getString("expectCompactIme")?.toBooleanStrictOrNull()
+        try {
+            settings.inferenceSource = InferenceSource.OFFLINE
+            settings.executionMode = com.silentexec.android.core.ExecutionMode.INTERACTIVE
+            settings.activeModelFile = "workspace-fixture-missing-${java.util.UUID.randomUUID()}.gguf"
+            settings.onboardingReadinessShown = true
+            check(TaskStateStore.load(ctx) == null) { "Expected an isolated emulator without a saved task" }
+            assertOffline(inst)
+            for (language in listOf("en", "ar")) withFixtureLocale(inst, language) {
+                val ar = language == "ar"
+                val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+                fixtureActivity = activity
+                lateinit var vm: SilentExecSessionViewModel
+                var vmReady = false
+                var originalStateCaptured = false
+                val draft = if (ar) "اقرأ عنوان شاشة الاختبار المحلية" else "Read the local fixture screen label"
+                val fixtureGoal = "Isolated stop fixture $language"
+                val chatText = "Synthetic chat history $language"
+                lateinit var originalMessages: List<ChatMessage>
+                lateinit var originalAttachments: List<ChatAttachment>
+                var originalDraft = ""
+                var originalMode = false
+                var originalReview = false
+                try {
+                    awaitUiFixtureOwner(inst, activity)
+                    inst.runOnMainSync {
+                        vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                        vmReady = true
+                        fixtureVm = vm
+                    }
+                    waitState(inst, "History hydration required") { vm.chatState.historyLoaded }
+                    inst.runOnMainSync {
+                        originalMessages = vm.chatState.messages.toList()
+                        originalAttachments = vm.chatState.pendingAttachments.toList()
+                        originalDraft = vm.chatState.composerText
+                        originalMode = vm.chatState.isAgentMode
+                        originalReview = vm.chatState.requiresComposerModeReview
+                        originalStateCaptured = true
+                        vm.uiState.showPermissionsHub = false
+                        vm.uiState.themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT
+                        vm.chatState.chooseComposerMode(false)
+                        vm.uiState.activeTab = AgentTab.CHAT
+                        vm.chatState.pendingAttachments.clear()
+                        vm.chatState.messages.add(ChatMessage(role = ChatRole.USER, content = chatText))
+                        vm.chatState.acceptComposerText(draft)
+                        assertEquals(ar, vm.uiState.isArabic)
+                        assertEquals(language, activity.resources.configuration.locales[0].language)
+                        assertEquals(if (ar) android.view.View.LAYOUT_DIRECTION_RTL else android.view.View.LAYOUT_DIRECTION_LTR,
+                            activity.resources.configuration.layoutDirection)
+                        expectedScale?.let { expected ->
+                            assertTrue(kotlin.math.abs(activity.resources.configuration.fontScale - expected) < 0.015f)
+                        }
+                    }
+                    awaitPresent(inst) { it.text?.toString() == chatText }
+                    tapTab(inst, "agent")
+                    awaitPresent(inst) { exact(it, if (ar) "وكيل SilentExec" else "SilentExec Agent") }
+                    waitState(inst, "Agent destination must require explicit draft choice") {
+                        vm.uiState.activeTab == AgentTab.AGENT && vm.chatState.requiresComposerModeReview &&
+                        !vm.chatState.isAgentMode && vm.chatState.composerText == draft
+                    }
+                    assertAbsent(inst, "Ordinary chat history displayed in Agent") { it.text?.toString() == chatText }
+                    assertIdle(inst, vm, draft)
+                    marker(inst, language, dark, "review-preserves-draft")
+
+                    val choose = if (ar) "اختيار الوكيل للمسودة المستعادة" else "Choose Agent for restored draft"
+                    clickLabel(inst, choose, scroll = false)
+                    waitState(inst, "Explicit agent choice missing") {
+                        vm.chatState.isAgentMode && !vm.chatState.requiresComposerModeReview && vm.chatState.composerText == draft
+                    }
+                    assertIdle(inst, vm, draft)
+                    // Model a restored or delayed mode update that no longer
+                    // matches the visible Agent destination. Both send affordances
+                    // must fail closed; a reviewed callback may not use a stale route.
+                    inst.runOnMainSync {
+                        vm.chatState.isAgentMode = false
+                        assertTrue(!vm.chatState.requiresComposerModeReview)
+                    }
+                    awaitTarget(inst, { exact(it, choose) }, actionable = true, scroll = false)
+                    val blockedSend = if (ar) "إرسال" else "Send"
+                    val blockedDeadline = SystemClock.uptimeMillis() + 8_000
+                    var sendBlocked = false
+                    while (SystemClock.uptimeMillis() < blockedDeadline) {
+                        val node = snapshot(inst)?.let { window -> select(window, { exact(it, blockedSend) }, false) }
+                        if (node != null && !node.isEnabled) {
+                            sendBlocked = true
+                            break
+                        }
+                        SystemClock.sleep(100)
+                    }
+                    assertTrue("Mismatched current mode must disable Send", sendBlocked)
+                    assertIdle(inst, vm, draft)
+                    clickLabel(inst, choose, scroll = false)
+                    waitState(inst, "Explicit repair of mismatch did not preserve draft") {
+                        vm.chatState.isAgentMode && vm.chatState.composerText == draft
+                    }
+                    marker(inst, language, dark, "stale-mode-send-disabled")
+                    // The model selector opens the existing engine switcher; opening
+                    // or dismissing it must neither load a model nor execute a draft.
+                    var modelLabel = ""
+                    inst.runOnMainSync { modelLabel = vm.uiState.activeProviderLabel }
+                    clickLabel(inst, modelLabel.ifBlank { if (ar) "اختر نموذجًا" else "Choose model" }, scroll = true)
+                    waitState(inst, "Agent model selector did not open engine switcher") { vm.uiState.showEngineSwitcherSheet }
+                    assertTrue(inst.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+                    waitState(inst, "Engine switcher did not dismiss") { !vm.uiState.showEngineSwitcherSheet }
+                    assertIdle(inst, vm, draft)
+                    val interactive = if (ar) "تفاعلي" else "Interactive"
+                    val preview = if (ar) "معاينة" else "Preview"
+                    clickLabel(inst, interactive, scroll = true)
+                    clickLabel(inst, preview, scroll = false)
+                    waitState(inst, "Preview selection did not update actual mode") {
+                        vm.uiState.executionMode == com.silentexec.android.core.ExecutionMode.DRY_RUN &&
+                        settings.executionMode == com.silentexec.android.core.ExecutionMode.DRY_RUN
+                    }
+                    clickLabel(inst, preview, scroll = true)
+                    clickLabel(inst, interactive, scroll = false)
+                    waitState(inst, "Interactive selection did not update actual mode") {
+                        vm.uiState.executionMode == com.silentexec.android.core.ExecutionMode.INTERACTIVE &&
+                        settings.executionMode == com.silentexec.android.core.ExecutionMode.INTERACTIVE
+                    }
+                    assertIdle(inst, vm, draft)
+                    marker(inst, language, dark, "real-model-and-mode-controls")
+                    inst.runOnMainSync { vm.chatState.acceptComposerText("") }
+                    val suggestion = if (ar) "افتح YouTube" else "Open YouTube"
+                    clickLabel(inst, suggestion, scroll = true)
+                    waitState(inst, "Suggestion must fill, not send") { vm.chatState.composerText == suggestion }
+                    assertIdle(inst, vm, suggestion)
+                    marker(inst, language, dark, "suggestion-prefill-only")
+
+                    // Generic command, missing model and absent real screen permission.
+                    // Start must reach existing admission, then preserve exact draft.
+                    inst.runOnMainSync { vm.chatState.acceptComposerText(draft) }
+                    val start = if (ar) "بدء المهمة" else "Start task"
+                    val screenDenied = if (ar) "التحكم بالشاشة غير متصل" else "Screen control is not connected"
+                    val startControl = awaitTarget(inst, { exact(it, start) }, actionable = true, scroll = true)
+                    checkTouchTarget(activity, startControl)
+                    inst.uiAutomation.executeAndWaitForEvent(
+                        { click(inst, startControl, sync = false) },
+                        { event -> event.eventType == android.view.accessibility.AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+                            event.text.any { it.toString().contains(screenDenied) } }, 6_000
+                    ).recycle()
+                    assertIdle(inst, vm, draft)
+                    marker(inst, language, dark, "start-denied-draft-preserved")
+
+                    val manage = if (ar) "إدارة الصلاحيات" else "Manage permissions"
+                    val hub = awaitTarget(inst, { exact(it, manage) }, actionable = true, scroll = true)
+                    checkTouchTarget(activity, hub)
+                    click(inst, hub)
+                    waitState(inst, "Agent permission hub did not open") { vm.uiState.showPermissionsHub }
+                    clickLabel(inst, if (ar) "ليس الآن" else "Not now", scroll = false)
+                    waitState(inst, "Permission hub did not close") { !vm.uiState.showPermissionsHub }
+                    assertOffline(inst)
+                    marker(inst, language, dark, "permissions-hub-skip")
+
+                    // Physically focus the editable field, check Android's real IME
+                    // inset, Send hit target, hidden bottom nav, then dismiss.
+                    val editable = awaitTarget(inst, { it.isEditable && it.text?.toString() == draft },
+                        actionable = false, scroll = false)
+                    click(inst, editable, sync = false)
+                    val send = if (ar) "إرسال" else "Send"
+                    val imeDeadline = SystemClock.uptimeMillis() + 12_000
+                    var imeVerified = false
+                    while (SystemClock.uptimeMillis() < imeDeadline) {
+                        val top = keyboardTop(inst, activity)
+                        // A complete snapshot of the active app is mandatory;
+                        // do not mistake an inaccessible/foreign keyboard window for hidden navigation.
+                        val window = snapshot(inst)
+                        val field = window?.let { select(it, { n -> n.isEditable && n.text?.toString() == draft }, false) }
+                        val control = window?.let { select(it, { n -> n.contentDescription?.toString() == send }, true) }
+                        val navVisible = window?.nodes?.any {
+                            it.isVisibleToUser && !bounds(it).isEmpty && it.viewIdResourceName == "silentexec_nav_agent"
+                        }
+                        if (top != null && window != null && field != null && control != null && navVisible == false) {
+                            val fieldBounds = bounds(field)
+                            val target = bounds(control)
+                            val min = 48 * activity.resources.displayMetrics.density
+                            if (!fieldBounds.isEmpty && fieldBounds.bottom <= top + 2 &&
+                                !target.isEmpty && target.bottom <= top + 2 &&
+                                target.width() + 2 >= min && target.height() + 2 >= min) {
+                                imeVerified = true
+                                break
+                            }
+                        }
+                        SystemClock.sleep(100)
+                    }
+                    assertTrue("Agent composer Send must remain fully above the visible keyboard", imeVerified)
+                    expectedCompactIme?.let { expected ->
+                        inst.runOnMainSync {
+                            val actual = activity.resources.configuration.screenHeightDp in 1..400
+                            assertEquals("Test did not exercise requested compact IME branch", expected, actual)
+                        }
+                    }
+                    assertTrue(inst.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+                    val hideDeadline = SystemClock.uptimeMillis() + 8_000
+                    while (keyboardTop(inst, activity) != null && SystemClock.uptimeMillis() < hideDeadline) SystemClock.sleep(100)
+                    assertEquals(null, keyboardTop(inst, activity))
+                    assertIdle(inst, vm, draft)
+                    marker(inst, language, dark, "ime-send-and-draft")
+
+                    // Install an inert engine exactly as in the existing approval
+                    // fixture. Any inference/action call fails the test loudly.
+                    val engine = com.silentexec.android.exec.AgentOrchestrator(
+                        settings = AppSettings().apply { executionMode = com.silentexec.android.core.ExecutionMode.DRY_RUN },
+                        observer = com.silentexec.android.exec.ScreenObserver {
+                            com.silentexec.android.exec.ScreenObservation("isolated.fixture", emptyList())
+                        },
+                        customDecider = { error("Workspace fixture must never infer") },
+                        verifiedPerformer = { _, _ -> error("Workspace fixture must never dispatch") }
+                    )
+                    inst.runOnMainSync {
+                        vm.uiState.traceItems.add(com.silentexec.android.ui.TraceItem.UserGoal(text = fixtureGoal))
+                        vm.activeEngine = engine
+                        vm.uiState.runningSessionId = vm.chatState.activeSessionId
+                        vm.uiState.isRunning = true
+                    }
+                    awaitTarget(inst, { exact(it, fixtureGoal) }, actionable = false, scroll = true)
+                    tapTab(inst, "chat")
+                    waitState(inst, "Chat destination lost current Agent run") {
+                        vm.uiState.activeTab == AgentTab.CHAT && vm.activeEngine === engine && vm.uiState.isRunning &&
+                        vm.chatState.requiresComposerModeReview && vm.chatState.composerText == draft
+                    }
+                    awaitPresent(inst) { it.text?.toString() == chatText }
+                    assertAbsent(inst, "Mission displayed in Chat surface") { it.text?.toString() == fixtureGoal }
+                    val stop = if (ar) "إيقاف مهمة الوكيل" else "Stop agent task"
+                    clickLabel(inst, stop, scroll = false)
+                    waitState(inst, "Global Stop must retire exact engine from Chat") {
+                        vm.activeEngine == null && !vm.uiState.isRunning && vm.uiState.runningSessionId == null
+                    }
+                    assertEquals(null, TaskStateStore.load(ctx))
+                    marker(inst, language, dark, "global-stop-from-chat")
+
+                    val chooseChat = if (ar) "اختيار المحادثة للمسودة المستعادة" else "Choose Chat for restored draft"
+                    clickLabel(inst, chooseChat, scroll = false)
+                    waitState(inst, "Explicit Chat choice must preserve task text for editing only") {
+                        !vm.chatState.isAgentMode && !vm.chatState.requiresComposerModeReview && vm.chatState.composerText == draft
+                    }
+                    // A synthetic attachment also must survive navigation without
+                    // automatic reclassification or an implicit send.
+                    val attachment = ChatAttachment(kind = AttachmentKind.DOCUMENT,
+                        displayName = "workspace-fixture.txt", mimeType = "text/plain",
+                        sizeBytes = 8, extractedText = "fixture")
+                    inst.runOnMainSync {
+                        vm.chatState.acceptComposerText("")
+                        vm.chatState.pendingAttachments.add(attachment)
+                    }
+                    tapTab(inst, "agent")
+                    waitState(inst, "Attachment-bearing draft requires review") {
+                        vm.chatState.requiresComposerModeReview &&
+                        vm.chatState.pendingAttachments.singleOrNull() == attachment
+                    }
+                    inst.runOnMainSync {
+                        assertTrue(!vm.uiState.isRunning && vm.activeEngine == null && !vm.chatState.isStreaming)
+                    }
+                    marker(inst, language, dark, "attachment-preserved")
+                } finally {
+                    activity.cancelAgentLoop()
+                    inst.runOnMainSync {
+                        if (vmReady && originalStateCaptured) {
+                            vm.chatState.messages.clear()
+                            vm.chatState.messages.addAll(originalMessages)
+                            vm.chatState.pendingAttachments.clear()
+                            vm.chatState.pendingAttachments.addAll(originalAttachments)
+                            vm.chatState.acceptComposerText(originalDraft)
+                            vm.chatState.chooseComposerMode(originalMode)
+                            if (originalReview) vm.chatState.requireComposerModeReview()
+                            vm.uiState.traceItems.clear()
+                        }
+                        activity.finish()
+                    }
+                    inst.waitForIdleSync()
+                    fixtureActivity = null
+                    fixtureVm = null
+                    assertOffline(inst)
+                }
+            }
+        } finally {
+            automation.serviceInfo = automation.serviceInfo.apply { flags = oldFlags }
+            settings.inferenceSource = oldSource
+            settings.activeModelFile = oldModel
+            settings.executionMode = oldMode
+            settings.onboardingReadinessShown = oldOnboarding
+        }
+    }
+
+    private fun assertIdle(inst: Instrumentation, vm: SilentExecSessionViewModel, draft: String) {
+        inst.runOnMainSync {
+            assertEquals(draft, vm.chatState.composerText)
+            assertTrue(!vm.uiState.isRunning && !vm.chatState.isStreaming && !vm.chatState.isModelLoading)
+            assertTrue(vm.activeEngine == null && vm.activeAgentJob == null && !vm.agentModelWork.hasOutstandingWork())
+            assertTrue(vm.uiState.traceItems.isEmpty())
+        }
+        assertEquals(null, TaskStateStore.load(inst.targetContext))
+    }
+
+    private fun waitState(inst: Instrumentation, message: String, condition: () -> Boolean) {
+        val until = SystemClock.uptimeMillis() + 12_000
+        while (SystemClock.uptimeMillis() < until) {
+            var ok = false
+            inst.runOnMainSync { ok = condition() }
+            if (ok) return
+            SystemClock.sleep(100)
+        }
+        error(message)
+    }
+
+    private fun assertOffline(inst: Instrumentation) {
+        val ctx = inst.targetContext
+        val connectivity = checkNotNull(ctx.getSystemService(android.net.ConnectivityManager::class.java))
+        assertEquals("Agent fixture must have NO active network", null, connectivity.activeNetwork)
+        assertTrue("RECORD_AUDIO must remain denied",
+            ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+        assertEquals("Agent fixture must not bind real Accessibility service", null,
+            com.silentexec.android.exec.SilentExecAccessibilityService.get())
+    }
+
+    private fun ownsActivity(inst: Instrumentation): Boolean {
+        val activity = fixtureActivity ?: return false
+        val vm = fixtureVm ?: return false
+        var own = false
+        inst.runOnMainSync {
+            own = !activity.isDestroyed && !activity.isFinishing &&
+                MainActivity.activeInstance === activity && vm.hasRuntimeAdmission() &&
+                androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED).contains(activity)
+        }
+        return own
+    }
+
+    /**
+     * Reject foreign, inactive, incomplete, or changing windows. A capped scan
+     * is evidence only when completed; an overflow is a failure, never absence.
+     */
+    private fun snapshot(inst: Instrumentation): ActiveWindow? {
+        if (!ownsActivity(inst)) return null
+        val pkg = inst.targetContext.packageName
+        val ui = inst.uiAutomation
+        val root = ui.rootInActiveWindow ?: return null
+        if (root.packageName?.toString() != pkg) return null
+        val id = root.windowId
+        val info = ui.windows.singleOrNull {
+            it.id == id && it.isActive && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+        } ?: return null
+        if (info.root?.packageName?.toString() != pkg) return null
+        val area = bounds(root)
+        if (area.isEmpty) return null
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            if (nodes.size >= 512) error("Active application tree exceeded complete 512-node fixture budget")
+            val node = queue.removeFirst()
+            if (node.windowId != id || node.packageName?.toString() != pkg) return null
+            nodes.add(node)
+            val childCount = node.childCount
+            check(childCount <= 512 - nodes.size - queue.size) { "Active application tree exceeded complete 512-node fixture budget" }
+            for (index in 0 until childCount) queue.add(node.getChild(index) ?: return null)
+        }
+        val latest = ui.rootInActiveWindow ?: return null
+        if (latest.windowId != id || latest.packageName?.toString() != pkg || !ownsActivity(inst)) return null
+        return ActiveWindow(id, area, nodes)
+    }
+
+    private fun exact(node: AccessibilityNodeInfo, label: String): Boolean =
+        node.text?.toString() == label || node.contentDescription?.toString() == label
+
+    private fun fullyVisible(window: ActiveWindow, node: AccessibilityNodeInfo): Boolean {
+        val r = bounds(node)
+        return node.isVisibleToUser && !r.isEmpty && window.area.contains(r)
+    }
+
+    private fun select(window: ActiveWindow, match: (AccessibilityNodeInfo) -> Boolean, actionable: Boolean): AccessibilityNodeInfo? {
+        val candidates = window.nodes.filter { fullyVisible(window, it) && match(it) }.mapNotNull { node ->
+            if (!actionable) node else generateSequence(node) { it.parent }
+                .take(32).firstOrNull {
+                    it.windowId == window.id && fullyVisible(window, it) && it.isClickable && it.isEnabled &&
+                        it.actionList.any { a -> a.id == AccessibilityNodeInfo.ACTION_CLICK }
+                }
+        }.distinctBy { listOf(it.windowId, bounds(it), it.viewIdResourceName, it.className?.toString()) }
+        check(candidates.size <= 1) { "Ambiguous exact control in active application window: ${candidates.size}" }
+        return candidates.singleOrNull()
+    }
+
+    private fun awaitPresent(inst: Instrumentation, match: (AccessibilityNodeInfo) -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val window = snapshot(inst)
+            if (window != null && window.nodes.any { fullyVisible(window, it) && match(it) }) return
+            SystemClock.sleep(100)
+        }
+        error("Expected content not visible in complete owned active window")
+    }
+
+    private fun assertAbsent(inst: Instrumentation, message: String, match: (AccessibilityNodeInfo) -> Boolean) {
+        val window = checkNotNull(snapshot(inst)) { "Cannot prove absence without complete active owned window" }
+        assertTrue(message, window.nodes.none {
+            it.isVisibleToUser && !bounds(it).isEmpty && Rect.intersects(window.area, bounds(it)) && match(it)
+        })
+    }
+
+    private fun signature(window: ActiveWindow, viewport: AccessibilityNodeInfo): List<String> {
+        val area = bounds(viewport)
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val evidence = mutableListOf<String>()
+        var visited = 0
+        queue.add(viewport)
+        while (queue.isNotEmpty()) {
+            check(++visited <= 512) { "Agent scroll subtree exceeded complete scan budget" }
+            val node = queue.removeFirst()
+            check(node.windowId == window.id) { "Agent scroll subtree left owned window" }
+            if (node !== viewport && fullyVisible(window, node) && Rect.intersects(area, bounds(node))) {
+                evidence.add("${node.viewIdResourceName}|${node.text}|${node.contentDescription}|${bounds(node)}")
+            }
+            val childCount = node.childCount
+            check(childCount <= 512 - visited - queue.size) { "Agent scroll subtree exceeded complete scan budget" }
+            for (index in 0 until childCount) queue.add(
+                node.getChild(index) ?: error("Incomplete Agent scroll subtree"))
+        }
+        check(evidence.isNotEmpty()) { "No visible content evidence in tagged Agent scroll subtree" }
+        return evidence.sorted()
+    }
+
+    private fun awaitTarget(
+        inst: Instrumentation,
+        match: (AccessibilityNodeInfo) -> Boolean,
+        actionable: Boolean,
+        scroll: Boolean
+    ): Target {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        fun stable(window: ActiveWindow, node: AccessibilityNodeInfo, viewport: Rect? = null): Target? {
+            val r = bounds(node)
+            if (viewport != null && !viewport.contains(r)) return null
+            SystemClock.sleep(120)
+            val latest = snapshot(inst) ?: return null
+            if (latest.id != window.id) return null
+            val next = select(latest, match, actionable) ?: return null
+            if (viewport != null) {
+                val freshViewport = select(latest, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
+                    ?: return null
+                if (bounds(freshViewport) != viewport || !viewport.contains(bounds(next))) return null
+            }
+            return if (bounds(next) == r) Target(window.id, r, match, actionable, viewport) else null
+        }
+        if (!scroll) {
+            while (SystemClock.uptimeMillis() < deadline) {
+                val window = snapshot(inst)
+                if (window != null) select(window, match, actionable)?.let { stable(window, it)?.let { out -> return out } }
+                SystemClock.sleep(100)
+            }
+            error("Exact unique control not visible in complete active owned window")
+        }
+
+        // The production Agent LazyColumn is the ONLY permitted scroll surface.
+        // Never physically swipe a broad area containing task controls.
+        var initial = snapshot(inst)
+        while (initial == null && SystemClock.uptimeMillis() < deadline) {
+            SystemClock.sleep(100)
+            initial = snapshot(inst)
+        }
+        val expectedWindow = checkNotNull(initial) { "No complete owned window before scroll" }.id
+        for (action in listOf(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+            for (attempt in 0 until 8) {
+                check(SystemClock.uptimeMillis() < deadline) { "Bounded Agent semantic scroll deadline" }
+                val window = checkNotNull(snapshot(inst)) { "Lost owned active window while scrolling" }
+                check(window.id == expectedWindow) { "Agent scroll window changed" }
+                val viewport = select(window, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
+                    ?: error("Missing unique Agent workspace scroll anchor")
+                val vp = bounds(viewport)
+                select(window, match, actionable)?.let { stable(window, it, vp)?.let { out -> return out } }
+                if (viewport.actionList.none { it.id == action }) break
+                check(viewport.isScrollable) { "Agent scroll tag not a scrollable surface" }
+                val before = signature(window, viewport)
+                check(viewport.performAction(action)) { "Advertised Agent semantic scroll did not execute" }
+                val movementDeadline = minOf(deadline, SystemClock.uptimeMillis() + 2_000)
+                var changed = false
+                while (SystemClock.uptimeMillis() < movementDeadline) {
+                    val latest = checkNotNull(snapshot(inst)) { "Lost active owned window after semantic scroll" }
+                    check(latest.id == expectedWindow) { "Agent scroll retargeted a different window" }
+                    val freshViewport = select(latest, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
+                        ?: error("Agent scroll surface disappeared")
+                    check(bounds(freshViewport) == vp) { "Agent scroll viewport moved" }
+                    if (signature(latest, freshViewport) != before) {
+                        changed = true
+                        break
+                    }
+                    SystemClock.sleep(100)
+                }
+                check(changed) { "Semantic scroll produced no observable progress" }
+            }
+        }
+        error("Exact unique Agent control unavailable after bounded semantic scroll")
+    }
+
+    private fun click(inst: Instrumentation, target: Target, sync: Boolean = true) {
+        val current = checkNotNull(snapshot(inst)) { "No complete active owned window before tap" }
+        check(current.id == target.window) { "Refusing stale control in changed window" }
+        val node = select(current, target.match, target.actionable) ?: error("Exact target disappeared before tap")
+        check(bounds(node) == target.area) { "Control moved before tap" }
+        target.viewport?.let { viewport ->
+            val scrollView = select(current, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
+                ?: error("Agent scroll surface missing immediately before tap")
+            check(bounds(scrollView) == viewport && viewport.contains(bounds(node))) {
+                "Refusing clipped or moved Agent viewport control"
+            }
+        }
+        tap(inst, node, sync)
+    }
+
+    private fun clickLabel(inst: Instrumentation, label: String, scroll: Boolean) {
+        click(inst, awaitTarget(inst, { exact(it, label) }, actionable = true, scroll = scroll))
+    }
+
+    private fun tapTab(inst: Instrumentation, id: String) {
+        click(inst, awaitTarget(inst, { it.viewIdResourceName == "silentexec_nav_$id" }, actionable = true, scroll = false))
+    }
+
+    private fun bounds(node: AccessibilityNodeInfo): Rect = Rect().also(node::getBoundsInScreen)
+
+    private fun checkTouchTarget(activity: MainActivity, target: Target) {
+        val min = 48 * activity.resources.displayMetrics.density
+        val r = target.area
+        assertTrue("Expected a fully visible 48dp target, got $r", r.width() + 2 >= min && r.height() + 2 >= min)
+    }
+
+    private fun keyboardTop(inst: Instrumentation, activity: MainActivity): Int? {
+        var result: Int? = null
+        inst.runOnMainSync {
+            val ime = androidx.core.view.WindowInsetsCompat.Type.ime()
+            val insets = androidx.core.view.ViewCompat.getRootWindowInsets(activity.window.decorView)
+            val bottom = insets?.getInsets(ime)?.bottom ?: 0
+            if (insets?.isVisible(ime) == true && bottom > 0) {
+                result = activity.windowManager.currentWindowMetrics.bounds.bottom - bottom
+            }
+        }
+        return result
+    }
+
+    private fun marker(inst: Instrumentation, language: String, dark: Boolean, phase: String) {
+        assertOffline(inst)
+        val value = "$language:${if (dark) "dark" else "light"}:$phase"
+        inst.sendStatus(2, Bundle().apply { putString("agent_workspace", value) })
+        Log.i("AgentWorkspaceFixture", "SILENTEXEC_AGENT_WORKSPACE $value")
     }
 }
 

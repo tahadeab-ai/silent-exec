@@ -114,6 +114,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
@@ -125,6 +126,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -134,6 +137,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.R
 import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.core.AttachmentKind
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.nlp.ModelRuntimeType
@@ -166,6 +170,37 @@ internal fun submitAgentComposerDraft(state: ChatUiState, submit: (String) -> Bo
     }
 }
 
+/** One callback object shared by Start, Send and IME; the rendered route is immutable. */
+internal fun renderedComposerSubmission(
+    state: ChatUiState,
+    destination: AgentTab,
+    sessionId: String,
+    currentDestination: () -> AgentTab,
+    agentRunning: () -> Boolean,
+    agentModelBlocked: () -> Boolean,
+    beforeScopeMutation: () -> Unit,
+    sendChat: (String) -> Unit,
+    sendAgent: (String) -> Boolean,
+    attachmentPrompt: String
+): () -> Unit = submit@{
+    fun canDispatch() = state.canSubmitConversationDestination(
+        destination, currentDestination(), sessionId, agentRunning(), agentModelBlocked()
+    )
+    if (!canDispatch()) return@submit
+    val draft = state.composerText
+    val attachments = state.pendingAttachments.toList()
+    val text = draft.trim()
+    if (text.isEmpty() && attachments.isEmpty()) return@submit
+    if (destination == AgentTab.AGENT) {
+        submitAgentComposerDraft(state, sendAgent)
+    } else {
+        beforeScopeMutation()
+        if (!canDispatch() || state.composerText != draft || state.pendingAttachments != attachments) return@submit
+        state.composerText = ""
+        sendChat(text.ifEmpty { attachmentPrompt })
+    }
+}
+
 @Composable
 private fun HistoryRecoveryActions(ar: Boolean, onRetry: () -> Unit, onPreserve: () -> Unit) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -192,7 +227,7 @@ private fun HistorySaveNotice(ar: Boolean, chatState: ChatUiState, onRetry: () -
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun ChatScreen(
     agentState: AgentUiState,
@@ -231,9 +266,50 @@ fun ChatScreen(
     onDismissResumableTask: (PersistedTaskState) -> Unit = {},
     modifier: Modifier = Modifier,
     onSendAgentComposerGoal: (String) -> Boolean = onSendAgentGoal,
-    onBeforeScopeMutation: () -> Unit = {}
+    onBeforeScopeMutation: () -> Unit = {},
+    onOpenAgentPermissions: () -> Unit = {},
+    onOpenAgentSettings: () -> Unit = {},
+    onSetAgentExecutionMode: (ExecutionMode) -> Unit = {},
+    onSetAgentLanguage: (Boolean) -> Unit = {}
 ) {
     val ar = agentState.isArabic
+    val renderedDestination = agentState.activeTab
+    val renderedSessionId = chatState.activeSessionId
+    val agentDestination = renderedDestination == AgentTab.AGENT
+    val modeMatches = chatState.isAgentMode == agentDestination
+    val modeReview = chatState.requiresComposerModeReview || !modeMatches
+    val attachmentsBlockAgent = (agentDestination || chatState.isAgentMode) &&
+        chatState.pendingAttachments.isNotEmpty()
+
+    fun ownsRenderedDestination(): Boolean = chatState.ownsConversationDestination(
+        renderedDestination, agentState.activeTab, renderedSessionId
+    )
+    fun currentAgentModelBlocked(): Boolean = agentDestination &&
+        agentState.inferenceSource == InferenceSource.OFFLINE &&
+        ModelCatalog.isAraReasonGguf(agentState.activeModelFile)
+    fun canDispatchRenderedDestination(): Boolean = chatState.canSubmitConversationDestination(
+        renderedDestination, agentState.activeTab, renderedSessionId,
+        agentState.isRunning, currentAgentModelBlocked()
+    )
+    fun canUseAgentControls(): Boolean = agentDestination && ownsRenderedDestination() &&
+        !agentState.isRunning && !chatState.isStreaming && !chatState.isModelLoading
+
+    val submitRenderedComposer = renderedComposerSubmission(
+        state = chatState,
+        destination = renderedDestination,
+        sessionId = renderedSessionId,
+        currentDestination = { agentState.activeTab },
+        agentRunning = { agentState.isRunning },
+        agentModelBlocked = ::currentAgentModelBlocked,
+        beforeScopeMutation = onBeforeScopeMutation,
+        sendChat = onSendMessage,
+        sendAgent = onSendAgentComposerGoal,
+        attachmentPrompt = if (ar) "حلّل المرفق" else "Analyze the attachment"
+    )
+
+    val agentModelBlocked = currentAgentModelBlocked()
+    val agentStartEnabled = agentDestination && canDispatchRenderedDestination() &&
+        chatState.composerText.isNotBlank()
     val listState = rememberLazyListState()
     val clipboard = LocalClipboardManager.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -284,7 +360,8 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, agentDestination) {
+        if (agentDestination) return@LaunchedEffect
         snapshotFlow {
             Triple(
                 listState.isScrollInProgress,
@@ -303,8 +380,8 @@ fun ChatScreen(
     }
 
     val lastMsg = chatState.messages.lastOrNull()
-    LaunchedEffect(chatState.messages.size, lastMsg?.content?.length, lastMsg?.reasoningContent?.length) {
-        if (chatState.messages.isNotEmpty() && autoScrollEngaged) {
+    LaunchedEffect(agentDestination, chatState.messages.size, lastMsg?.content?.length, lastMsg?.reasoningContent?.length) {
+        if (!agentDestination && chatState.messages.isNotEmpty() && autoScrollEngaged) {
             isProgrammaticScroll = true
             try {
                 val lastIdx = chatState.messages.lastIndex
@@ -520,7 +597,7 @@ fun ChatScreen(
                 .background(MaterialTheme.colorScheme.background)
         ) {
             // Keep history, model selection, and new chat directly accessible outside compact typing.
-            if (!compactIme) Surface(
+            if (!compactIme && !agentDestination) Surface(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -650,10 +727,19 @@ fun ChatScreen(
                 }
             }
 
+        // Agent tasks and recovery live on their own destination, using the same
+        // retained session and checkpoint controls. Chat remains a conversation.
+        if (!compactIme && agentDestination) {
+            AgentWorkspaceHeader(
+                isArabic = ar,
+                onOpenHistory = { scope.launch { drawerState.open() } },
+                onOpenSettings = onOpenAgentSettings
+            )
+        }
         // Resumable Interrupted Task Banner
         val resumable = agentState.resumableTask
         val unreadable = agentState.unreadableCheckpoint
-        if (checkpointCleanupRetryId != null && !agentState.isRunning) {
+        if (agentDestination && checkpointCleanupRetryId != null && !agentState.isRunning) {
             Surface(
                 shape = DesignTokens.CardShape,
                 color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
@@ -679,9 +765,9 @@ fun ChatScreen(
                     }
                 }
             }
-        } else if (unreadable != null && !agentState.isRunning) {
+        } else if (agentDestination && unreadable != null && !agentState.isRunning) {
             UnreadableCheckpointControls(unreadable, ar, onIsolateUnreadableCheckpoint)
-        } else if (resumable != null && !agentState.isRunning) {
+        } else if (agentDestination && resumable != null && !agentState.isRunning) {
             val recovery = checkpointRecoveryPresentation(resumable, ar)
             Surface(
                 shape = DesignTokens.CardShape,
@@ -735,7 +821,17 @@ fun ChatScreen(
             }
         }
 
-        if (chatState.isAgentMode) {
+        if (!agentDestination && !agentState.isRunning &&
+            (checkpointCleanupRetryId != null || unreadable != null || resumable != null)) {
+            TextButton(onClick = {
+                onBeforeScopeMutation()
+                chatState.enterConversationDestination(true)
+                agentState.activeTab = AgentTab.AGENT
+            }, modifier = Modifier.fillMaxWidth().heightIn(min = ChatActionSize)) {
+                Text(if (ar) "راجع مهمة الوكيل المحفوظة" else "Review saved Agent task")
+            }
+        }
+        if (agentDestination) {
             val mode = agentState.executionMode
             val preview = mode == ExecutionMode.DRY_RUN
             Text(
@@ -751,7 +847,7 @@ fun ChatScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
             )
         }
-        if (chatState.isAgentMode && !agentState.accessibilityEnabled) {
+        if (agentDestination && !agentState.accessibilityEnabled) {
             Text(
                 text = if (ar) "التحكم بالشاشة غير مفعّل" else "Screen control is off",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -760,7 +856,13 @@ fun ChatScreen(
             )
         }
 
-        if (!chatState.historyLoaded && (!chatState.isAgentMode || chatState.historyInteractionBlocked)) {
+        if (agentModelBlocked) {
+            Text(if (ar) "نموذج Ara-Reason مخصص للمحادثة فقط. اختر نموذجًا آخر للوكيل."
+                else "Ara-Reason is for Chat only. Choose another model for Agent.",
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+        }
+        if (!chatState.historyLoaded && (!agentDestination || chatState.historyInteractionBlocked)) {
             Text(chatState.historyStatusLabel(ar), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
@@ -792,16 +894,56 @@ fun ChatScreen(
             val isRunningForThisSession = agentState.isRunning &&
                 (agentState.runningSessionId == null || agentState.runningSessionId == chatState.activeSessionId)
             val hasAgentCard = isRunningForThisSession || agentState.traceItems.isNotEmpty()
-            if (chatState.messages.isEmpty() && !hasAgentCard) {
+            if (agentDestination) {
+                LazyColumn(
+                    contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = DesignTokens.SpacingSm),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm),
+                    modifier = Modifier.fillMaxSize()
+                        .testTag("silentexec_agent_workspace_scroll")
+                        .semantics { testTagsAsResourceId = true }
+                ) {
+                    if (!imeVisible) {
+                        item(key = "agent_dashboard") {
+                            AgentWorkspaceDashboard(
+                                state = agentState,
+                                ownSessionRunning = isRunningForThisSession,
+                                hasMission = hasAgentCard,
+                                startEnabled = agentStartEnabled,
+                                controlsEnabled = canUseAgentControls(),
+                                suggestionsEnabled = canDispatchRenderedDestination() && chatState.composerText.isBlank(),
+                                onOpenModel = { if (canUseAgentControls()) onOpenEngineSwitcher() },
+                                onOpenPermissions = {
+                                    if (agentDestination && ownsRenderedDestination() && !agentState.isRunning) onOpenAgentPermissions()
+                                },
+                                onSetExecutionMode = { if (canUseAgentControls()) onSetAgentExecutionMode(it) },
+                                onSetLanguage = { if (canUseAgentControls()) onSetAgentLanguage(it) },
+                                onStart = { if (agentDestination) submitRenderedComposer() },
+                                onSuggestion = { prompt ->
+                                    if (agentDestination && canDispatchRenderedDestination() &&
+                                        chatState.composerText.isBlank()) {
+                                        onBeforeScopeMutation()
+                                        if (canDispatchRenderedDestination() && chatState.composerText.isBlank()) {
+                                            chatState.acceptComposerText(prompt)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    if (hasAgentCard) item(key = "live_agent_mission_card") {
+                        LiveAgentMissionCard(agentState = agentState, isRunningForThisSession = isRunningForThisSession)
+                    }
+                }
+            } else if (chatState.messages.isEmpty()) {
                 EmptyChatStarterGrid(
                     isArabic = ar,
                     modifier = Modifier.align(Alignment.TopCenter),
-                    showShortcuts = !imeVisible && !chatState.isAgentMode,
-                    isAgentMode = chatState.isAgentMode,
+                    showShortcuts = !imeVisible,
+                    isAgentMode = false,
                     onPickStarter = { prompt ->
-                        if (!chatState.isStreaming && !agentState.isRunning &&
-                            (!chatState.historyInteractionBlocked && (chatState.isAgentMode || chatState.historyLoaded))) {
-                            if (chatState.isAgentMode) onSendAgentGoal(prompt) else onSendMessage(prompt)
+                        if (!agentDestination && canDispatchRenderedDestination() &&
+                            chatState.composerText.isBlank() && chatState.pendingAttachments.isEmpty()) {
+                            onSendMessage(prompt)
                         }
                     }
                 )
@@ -824,11 +966,6 @@ fun ChatScreen(
                             onRegenerate = { onRegenerateMessage(msg.id) },
                             onSpeak = onReadAloud
                         )
-                    }
-                    if (hasAgentCard) {
-                        item(key = "live_agent_mission_card") {
-                            LiveAgentMissionCard(agentState = agentState, isRunningForThisSession = isRunningForThisSession)
-                        }
                     }
                 }
             }
@@ -857,7 +994,7 @@ fun ChatScreen(
             }
 
             // Floating "↓" Jump to latest button when user disengaged auto-scroll
-            val showJumpToLatest = !autoScrollEngaged && (!isNearBottom || chatState.isStreaming) && chatState.messages.isNotEmpty()
+            val showJumpToLatest = !agentDestination && !autoScrollEngaged && (!isNearBottom || chatState.isStreaming) && chatState.messages.isNotEmpty()
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -896,7 +1033,6 @@ fun ChatScreen(
         }
 
         // Attachment Preview Chips + Vision Notice
-        val attachmentsBlockAgent = chatState.isAgentMode && chatState.pendingAttachments.isNotEmpty()
         if (chatState.pendingAttachments.isNotEmpty()) {
             val hasImage = chatState.pendingAttachments.any { it.kind == AttachmentKind.IMAGE }
             val isLocalTextOnly = agentState.inferenceSource == InferenceSource.OFFLINE &&
@@ -982,7 +1118,10 @@ fun ChatScreen(
         }
 
         fun chooseComposerMode(agent: Boolean) {
+            if (!ownsRenderedDestination() ||
+                chatState.matchesConversationDestination(renderedDestination, agentState.activeTab, renderedSessionId)) return
             onBeforeScopeMutation()
+            if (!ownsRenderedDestination()) return
             chatState.chooseComposerMode(agent)
             agentState.activeTab = if (agent) AgentTab.AGENT else AgentTab.CHAT
         }
@@ -1000,11 +1139,11 @@ fun ChatScreen(
                     .semantics { liveRegion = LiveRegionMode.Polite }
             )
         }
-        if (chatState.requiresComposerModeReview) {
+        if (modeReview) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
                 Text(
-                    text = if (ar) "اختر وضع المسودة المستعادة قبل الإرسال."
-                        else "Choose a mode for the restored draft before sending.",
+                    text = if (ar) "اختر وجهة المسودة قبل الإرسال. لم يتغير نصها."
+                        else "Choose a destination for this draft before sending. Its text is unchanged.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.tertiary,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
@@ -1049,8 +1188,10 @@ fun ChatScreen(
                         BasicTextField(
                             value = chatState.composerText,
                             onValueChange = {
-                                if (it != chatState.composerText) onBeforeScopeMutation()
-                                chatState.acceptComposerText(it)
+                                if (ownsRenderedDestination()) {
+                                    if (it != chatState.composerText) onBeforeScopeMutation()
+                                    if (ownsRenderedDestination()) chatState.acceptComposerText(it)
+                                }
                             },
                             textStyle = MaterialTheme.typography.bodyMedium.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -1060,30 +1201,15 @@ fun ChatScreen(
                             maxLines = 5,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(
-                                onSend = {
-                                    val text = chatState.composerText.trim()
-                                    val busy = chatState.isStreaming || agentState.isRunning
-                                    if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) &&
-                                        !busy && !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
-                                        (!chatState.historyInteractionBlocked && (chatState.isAgentMode || chatState.historyLoaded))
-                                    ) {
-                                        if (chatState.isAgentMode) {
-                                            submitAgentComposerDraft(chatState, onSendAgentComposerGoal)
-                                        } else {
-                                            onBeforeScopeMutation()
-                                            chatState.composerText = ""
-                                            onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
-                                        }
-                                    }
-                                }
+                                onSend = { submitRenderedComposer() }
                             ),
                             decorationBox = { innerTextField ->
                                 Box(modifier = Modifier.fillMaxWidth()) {
                                     if (chatState.composerText.isEmpty()) {
                                         Text(
                                             text = when {
-                                                chatState.isAgentMode && ar -> "أمر الوكيل للتحكم بالجهاز..."
-                                                chatState.isAgentMode -> "Command Agent to control phone..."
+                                                agentDestination && ar -> "أمر الوكيل للتحكم بالجهاز..."
+                                                agentDestination -> "Command Agent to control phone..."
                                                 ar -> "اكتب رسالتك هنا..."
                                                 else -> "Message SilentExec..."
                                             },
@@ -1110,7 +1236,7 @@ fun ChatScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Box {
+                            if (!agentDestination) Box {
                                 IconButton(
                                     onClick = {
                                         onBeforeScopeMutation()
@@ -1156,7 +1282,7 @@ fun ChatScreen(
                             }
 
                             // Give the mode switch a different accessible label from the Chat tab.
-                            val agentActive = chatState.isAgentMode
+                            val agentActive = agentDestination
                             val switchLabel = when {
                                 agentActive && ar -> "التبديل إلى وضع المحادثة"
                                 agentActive -> "Switch to Chat mode"
@@ -1169,7 +1295,15 @@ fun ChatScreen(
                                     .widthIn(min = ChatActionSize)
                                     .heightIn(min = ChatActionSize)
                                     .clip(DesignTokens.InnerControlShape)
-                                    .clickable(role = Role.Button) { chooseComposerMode(!agentActive) }
+                                    .clickable(role = Role.Button) {
+                                        if (ownsRenderedDestination()) {
+                                            onBeforeScopeMutation()
+                                            if (ownsRenderedDestination()) {
+                                                chatState.enterConversationDestination(!agentActive)
+                                                agentState.activeTab = if (agentActive) AgentTab.CHAT else AgentTab.AGENT
+                                            }
+                                        }
+                                    }
                                     .semantics { contentDescription = switchLabel },
                                 contentAlignment = Alignment.CenterStart
                             ) {
@@ -1208,7 +1342,7 @@ fun ChatScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            IconButton(
+                            if (!agentDestination) IconButton(
                                 onClick = onVoiceClick,
                                 enabled = !chatState.isStreaming,
                                 modifier = Modifier.size(ChatActionSize).semantics {
@@ -1223,8 +1357,7 @@ fun ChatScreen(
                                 )
                             }
 
-                            val canSend = !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
-                                (!chatState.historyInteractionBlocked && (chatState.isAgentMode || chatState.historyLoaded)) &&
+                            val canSend = canDispatchRenderedDestination() &&
                                 (chatState.composerText.isNotBlank() || chatState.pendingAttachments.isNotEmpty())
                             val isBusy = chatState.isStreaming || agentState.isRunning
                             val actionEnabled = isBusy || canSend
@@ -1241,16 +1374,10 @@ fun ChatScreen(
                             IconButton(
                                 onClick = {
                                     if (isBusy) {
-                                        if (agentState.isRunning) onStopAgent() else onStopStreaming()
-                                    } else if (canSend) {
-                                        val text = chatState.composerText.trim()
-                                        if (chatState.isAgentMode) {
-                                            submitAgentComposerDraft(chatState, onSendAgentComposerGoal)
-                                        } else {
-                                            onBeforeScopeMutation()
-                                            chatState.composerText = ""
-                                            onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
-                                        }
+                                        if (agentState.isRunning) onStopAgent()
+                                        else if (chatState.isStreaming) onStopStreaming()
+                                    } else {
+                                        submitRenderedComposer()
                                     }
                                 },
                                 enabled = actionEnabled,
