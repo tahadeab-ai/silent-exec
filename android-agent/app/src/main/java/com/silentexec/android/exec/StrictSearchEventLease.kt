@@ -70,11 +70,23 @@ internal class StrictSearchEventLease(private val host: String, private val targ
     private var lastTargetContentWindow: Int? = null
     private val postRetrySeal = Any()
     private var clickPostRetryIssued = false
+    private var pendingPostRetry: PendingPostRetry? = null
+
+    /** Opaque diagnostic-free observation of one delivered generation. */
+    internal class QuietGeneration internal constructor(private val issuer: Any, private val generation: Long) {
+        internal fun matches(expectedIssuer: Any, currentGeneration: Long): Boolean =
+            issuer === expectedIssuer && generation == currentGeneration
+        override fun toString() = "StrictSearchQuietGeneration(redacted)"
+    }
+    private class PendingPostRetry(val permit: PostRetryPermit, val originalGeneration: Long, val windowId: Int) {
+        var quiet: QuietGeneration? = null
+    }
 
     internal class PostRetryPermit internal constructor(
         private val issuer: Any, private val originalGeneration: Long, private val windowId: Int
     ) {
         private val used = java.util.concurrent.atomic.AtomicBoolean(false)
+        internal fun isUnusedFor(expected: Any): Boolean = issuer === expected && !used.get()
         internal fun consumeFor(expected: Any): Pair<Long, Int>? =
             if (used.compareAndSet(false, true) && issuer === expected) originalGeneration to windowId else null
         override fun toString() = "StrictSearchPostRetryPermit(redacted)"
@@ -225,7 +237,9 @@ internal class StrictSearchEventLease(private val host: String, private val targ
             diagnostic(Denial.DIRTY_GENERATION)
             if (allowPostRetry && !clickPostRetryIssued && onlyTargetContentSince(proofGeneration, windowId)) {
                 clickPostRetryIssued = true
-                return PostProofResult.RetryEligible(PostRetryPermit(postRetrySeal, proofGeneration, windowId))
+                val permit = PostRetryPermit(postRetrySeal, proofGeneration, windowId)
+                pendingPostRetry = PendingPostRetry(permit, proofGeneration, windowId)
+                return PostProofResult.RetryEligible(permit)
             }
             return PostProofResult.Denied
         }
@@ -235,13 +249,34 @@ internal class StrictSearchEventLease(private val host: String, private val targ
     }
 
     /**
-     * Consume the exact issuer's retry permit. Recheck the whole interval,
-     * including events after first sample rejection and before retry starts.
-     * The second sample itself still needs a new current generation proof.
+     * Read-only quiet poll of the exact issued permit. No generation value
+     * or window ID is exposed: referent equality identifies an unchanged
+     * generation. The entire interval from the original proof must remain
+     * eligible; a contaminating event cannot be made quiet by later events.
      */
     @Synchronized
-    fun beginClickPostRetry(permit: PostRetryPermit): Proof? {
+    fun retryQuietGeneration(permit: PostRetryPermit): QuietGeneration? {
+        val pending = pendingPostRetry ?: return null
+        if (pending.permit !== permit || !permit.isUnusedFor(postRetrySeal) ||
+            acceptedGeneration > pending.originalGeneration ||
+            !onlyTargetContentSince(pending.originalGeneration, pending.windowId)) return null
+        val previous = pending.quiet
+        if (previous?.matches(postRetrySeal, generation) == true) return previous
+        return QuietGeneration(postRetrySeal, generation).also { pending.quiet = it }
+    }
+
+    /**
+     * Consume the exact issuer's retry permit and atomically require the
+     * generation observed quiet to still be current after stamp recheck.
+     * No new wait/permit if delivery changed in that gap.
+     */
+    @Synchronized
+    fun beginClickPostRetry(permit: PostRetryPermit, quiet: QuietGeneration): Proof? {
+        val pending = pendingPostRetry?.takeIf { it.permit === permit }
+        if (pending != null) pendingPostRetry = null
         val (prior, windowId) = permit.consumeFor(postRetrySeal) ?: return null
+        if (pending == null || pending.originalGeneration != prior || pending.windowId != windowId ||
+            pending.quiet !== quiet || !quiet.matches(postRetrySeal, generation)) return null
         return if (clickPostRetryIssued && acceptedGeneration <= prior &&
             onlyTargetContentSince(prior, windowId)) Proof(seal, generation, windowId) else null
     }
@@ -282,6 +317,7 @@ internal class StrictSearchEventLease(private val host: String, private val targ
         fixtureHostWindow = null
         fixtureTargetWindow = null
         lastTargetContentWindow = null
+        pendingPostRetry = null
     }
 
     override fun toString() = "StrictSearchEventLease(redacted)"

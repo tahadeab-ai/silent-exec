@@ -61,7 +61,14 @@ internal enum class StrictGenericDirectDiagnostic {
     POST_FIELD_UNAVAILABLE, POST_FIELD_REPROOF_DENIED, POST_FIELD_CAPABILITY_DENIED,
     POST_CONTINUATION_DENIED, POST_PUBLICATION_DENIED, POST_READY,
     POST_RETRY_ENTERED, POST_RETRY_CURRENT_DENIED, POST_RETRY_PROOF_DENIED,
-    POST_RETRY_WITNESS_MISMATCH, POST_RETRY_PROOF_STALE,
+    POST_RETRY_WITNESS_MISMATCH, POST_RETRY_PROOF_STALE, POST_RETRY_QUIET_DENIED,
+    POST_RETRY_QUIET_ENTERED, POST_RETRY_QUIET_SATISFIED, POST_RETRY_QUIET_TIMEOUT,
+    POST_RETRY_QUIET_CONTAMINATED, POST_RETRY_QUIET_OWNER_DENIED, POST_RETRY_QUIET_WORKER_DENIED,
+    POST_RETRY_QUIET_DEADLINE, POST_RETRY_QUIET_INTERRUPTED, POST_RETRY_QUIET_LATE_CHANGE,
+    POST_RETRY_QUIET_ELAPSED_UNDER_150, POST_RETRY_QUIET_ELAPSED_FROM_150_TO_224,
+    POST_RETRY_QUIET_ELAPSED_FROM_225_TO_300, POST_RETRY_QUIET_ELAPSED_OVER_300,
+    POST_RETRY_QUIET_GAP_UNDER_150, POST_RETRY_QUIET_GAP_AT_LEAST_150,
+    POST_RETRY_QUIET_CHURN_NONE, POST_RETRY_QUIET_CHURN_ONE, POST_RETRY_QUIET_CHURN_MULTIPLE,
     TYPE_ACTION_PRE_DISPATCH_DENIED, TYPE_ACTION_ENTERED, TYPE_ACTION_ACK_TRUE,
     TYPE_ACTION_ACK_FALSE, TYPE_ACTION_EXCEPTION,
     TYPE_POST_ENTRY_DENIED, TYPE_POST_ENTERED, TYPE_POST_ACTION_NODE_MISSING,
@@ -639,7 +646,36 @@ internal class StrictGenericAndroidDirectDriver private constructor(
                     ActualVerifiedSearchInput(service, continuation, lease), detailed, field))
         }, retryCurrent = gatedPostRetryCurrent,
             matches = { first, second -> sameMarkedPostWitness(first, second, time) },
-            onRetry = { diagnostic(StrictGenericDirectDiagnostic.POST_RETRY_ENTERED) }, denied = { reason ->
+            onRetry = { diagnostic(StrictGenericDirectDiagnostic.POST_RETRY_ENTERED) },
+            quietWorker = { android.os.Looper.myLooper() != android.os.Looper.getMainLooper() },
+            onQuiet = { quiet ->
+                diagnostic(when (quiet.state) {
+                    StrictSearchClickPostProof.QuietState.ENTERED -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_ENTERED
+                    StrictSearchClickPostProof.QuietState.SATISFIED -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_SATISFIED
+                    StrictSearchClickPostProof.QuietState.TIMEOUT -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_TIMEOUT
+                    StrictSearchClickPostProof.QuietState.CONTAMINATED -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_CONTAMINATED
+                    StrictSearchClickPostProof.QuietState.OWNER_DENIED -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_OWNER_DENIED
+                    StrictSearchClickPostProof.QuietState.WORKER_DENIED -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_WORKER_DENIED
+                    StrictSearchClickPostProof.QuietState.DEADLINE -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_DEADLINE
+                    StrictSearchClickPostProof.QuietState.INTERRUPTED -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_INTERRUPTED
+                    StrictSearchClickPostProof.QuietState.LATE_CHANGE -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_LATE_CHANGE
+                })
+                diagnostic(when (quiet.elapsed) {
+                    StrictSearchClickPostProof.QuietElapsed.UNDER_150 -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_ELAPSED_UNDER_150
+                    StrictSearchClickPostProof.QuietElapsed.FROM_150_TO_224 -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_ELAPSED_FROM_150_TO_224
+                    StrictSearchClickPostProof.QuietElapsed.FROM_225_TO_300 -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_ELAPSED_FROM_225_TO_300
+                    StrictSearchClickPostProof.QuietElapsed.OVER_300 -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_ELAPSED_OVER_300
+                })
+                diagnostic(when (quiet.gap) {
+                    StrictSearchClickPostProof.QuietGap.UNDER_150 -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_GAP_UNDER_150
+                    StrictSearchClickPostProof.QuietGap.AT_LEAST_150 -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_GAP_AT_LEAST_150
+                })
+                diagnostic(when (quiet.churn) {
+                    StrictSearchClickPostProof.QuietChurn.NONE -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_CHURN_NONE
+                    StrictSearchClickPostProof.QuietChurn.ONE -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_CHURN_ONE
+                    StrictSearchClickPostProof.QuietChurn.MULTIPLE -> StrictGenericDirectDiagnostic.POST_RETRY_QUIET_CHURN_MULTIPLE
+                })
+            }, denied = { reason ->
             // Preserve the more precise sample denial already emitted.
             when (reason) {
                 StrictSearchClickPostProof.Denial.OWNER_OR_SERVICE -> diagnostic(StrictGenericDirectDiagnostic.POST_OWNER_OR_SERVICE)
@@ -647,6 +683,7 @@ internal class StrictGenericAndroidDirectDriver private constructor(
                 StrictSearchClickPostProof.Denial.SAMPLE_UNAVAILABLE -> Unit
                 StrictSearchClickPostProof.Denial.PROOF_STALE -> diagnostic(StrictGenericDirectDiagnostic.POST_PROOF_STALE)
                 StrictSearchClickPostProof.Denial.RETRY_CURRENT_DENIED -> diagnostic(StrictGenericDirectDiagnostic.POST_RETRY_CURRENT_DENIED)
+                StrictSearchClickPostProof.Denial.RETRY_QUIET_DENIED -> diagnostic(StrictGenericDirectDiagnostic.POST_RETRY_QUIET_DENIED)
                 StrictSearchClickPostProof.Denial.RETRY_PROOF_DENIED -> diagnostic(StrictGenericDirectDiagnostic.POST_RETRY_PROOF_DENIED)
                 StrictSearchClickPostProof.Denial.RETRY_WITNESS_MISMATCH -> diagnostic(StrictGenericDirectDiagnostic.POST_RETRY_WITNESS_MISMATCH)
                 StrictSearchClickPostProof.Denial.RETRY_PROOF_STALE -> diagnostic(StrictGenericDirectDiagnostic.POST_RETRY_PROOF_STALE)

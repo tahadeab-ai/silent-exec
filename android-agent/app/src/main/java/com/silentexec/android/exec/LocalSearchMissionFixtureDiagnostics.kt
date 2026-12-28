@@ -48,6 +48,11 @@ internal object LocalSearchMissionFixtureDiagnostics {
         val clickRunner: StrictGenericDirectAttempt.Diagnostic?,
         val clickPost: StrictGenericDirectDiagnostic?,
         val clickPostRetryEntered: Boolean,
+        val clickQuietEntered: Boolean,
+        val clickQuietState: StrictGenericDirectDiagnostic?,
+        val clickQuietElapsed: StrictGenericDirectDiagnostic?,
+        val clickQuietGap: StrictGenericDirectDiagnostic?,
+        val clickQuietChurn: StrictGenericDirectDiagnostic?,
         val typePrepareReason: StrictGenericDirectDiagnostic?,
         val typePrepareStage: StrictGenericDirectDiagnostic?,
         val typePrepareProgress: StrictGenericDirectDiagnostic?,
@@ -82,6 +87,11 @@ internal object LocalSearchMissionFixtureDiagnostics {
         @Volatile var clickRunner: StrictGenericDirectAttempt.Diagnostic? = null
         @Volatile private var clickPost: StrictGenericDirectDiagnostic? = null
         @Volatile private var clickPostRetryEntered = false
+        @Volatile private var clickQuietEntered = false
+        @Volatile private var clickQuietState: StrictGenericDirectDiagnostic? = null
+        @Volatile private var clickQuietElapsed: StrictGenericDirectDiagnostic? = null
+        @Volatile private var clickQuietGap: StrictGenericDirectDiagnostic? = null
+        @Volatile private var clickQuietChurn: StrictGenericDirectDiagnostic? = null
         @Volatile private var typePrepareReason: StrictGenericDirectDiagnostic? = null
         @Volatile private var typePrepareStage: StrictGenericDirectDiagnostic? = null
         @Volatile private var typePrepareProgress: StrictGenericDirectDiagnostic? = null
@@ -104,6 +114,12 @@ internal object LocalSearchMissionFixtureDiagnostics {
                 value.name.startsWith("TYPE_POST_REPROOF_") -> if (!click) typePostReproof = value
                 value.name.startsWith("TYPE_POST_READBACK_") -> if (!click) typePostReadback = value
                 value.name.startsWith("TYPE_POST_") -> if (!click) typePostTerminal = value
+                value.name.startsWith("POST_RETRY_QUIET_ELAPSED_") -> if (click) clickQuietElapsed = value
+                value.name.startsWith("POST_RETRY_QUIET_GAP_") -> if (click) clickQuietGap = value
+                value.name.startsWith("POST_RETRY_QUIET_CHURN_") -> if (click) clickQuietChurn = value
+                value == StrictGenericDirectDiagnostic.POST_RETRY_QUIET_ENTERED -> if (click) clickQuietEntered = true
+                value.name.startsWith("POST_RETRY_QUIET_") &&
+                    value != StrictGenericDirectDiagnostic.POST_RETRY_QUIET_DENIED -> if (click) clickQuietState = value
                 value.name.startsWith("POST_") -> {
                     // Only the gated marked CLICK emits postcondition status.
                     if (click) {
@@ -141,6 +157,7 @@ internal object LocalSearchMissionFixtureDiagnostics {
         fun snapshot() = Snapshot(stage, launch, readDenial, strictDenial, strictStage,
             fenceStep, fenceOutcome, click, type,
             clickPrepareReason, clickPrepareStage, clickPrepareProgress, clickRunner, clickPost, clickPostRetryEntered,
+            clickQuietEntered, clickQuietState, clickQuietElapsed, clickQuietGap, clickQuietChurn,
             typePrepareReason, typePrepareStage, typePrepareProgress, typeRunner,
             typeAction, typePostRead, typePostReadReason, typePostReadStage,
             typePostReproof, typePostReadback, typePostTerminal,
