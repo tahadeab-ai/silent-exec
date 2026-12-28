@@ -296,6 +296,511 @@ class VoiceOverlayUiTest {
 
 }
 
+/**
+ * Component-host actual catalog acceptance: no scroll, fake voice metadata,
+ * microphone permission, recognizer, playback, network or system setting.
+ */
+class VoiceCatalogActualUiTest {
+    @Test
+    fun settingsReadinessAndBilingualOfflineCatalog() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments()
+            .getString("voiceCatalogActualFixture") == "true")
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val packageName = context.packageName
+        val connection = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+            as android.net.ConnectivityManager
+        fun assertOfflineNoMic() {
+            assertTrue("Active network during offline catalog fixture", connection.activeNetwork == null)
+            assertTrue("Microphone permission must remain ungranted",
+                context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED)
+        }
+        fun mark(value: String) = inst.sendStatus(2, Bundle().apply {
+            putString("voice_catalog_actual", value)
+        })
+        assertOfflineNoMic()
+        withFixtureLocale(inst, "en") {
+            AppSettings(context).onboardingReadinessShown = true
+            val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+            val arabic = mutableStateOf(false)
+            var transcriptDelivered = false
+            var fixtureController: VoiceController? = null
+            try {
+                awaitUiFixtureOwner(inst, activity)
+                inst.runOnMainSync {
+                    val controller = VoiceController(activity, isArabicUi = { arabic.value },
+                        onFinalTranscript = { transcriptDelivered = true })
+                    fixtureController = controller
+                    controller.state.isOverlayOpen = true
+                    // Host the real production component in a real resumed activity.
+                    // Never start recognition or alter installed engine metadata/selection.
+                    activity.setContent {
+                        SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                            Box(Modifier.fillMaxSize()) {
+                                VoiceModeOverlay(controller, arabic.value) {
+                                    controller.state.isOverlayOpen = false
+                                }
+                            }
+                        }
+                    }
+                }
+                val controller = checkNotNull(fixtureController)
+                val fixtureDeadline = SystemClock.uptimeMillis() + 150_000L
+                val minPx = (48f * activity.resources.displayMetrics.density).toInt()
+                val textMinPx = (12f * activity.resources.displayMetrics.density).toInt()
+                var modalWindowId: Int? = null
+                var traceStage = "initial"
+                fun <T> onMain(action: () -> T): T {
+                    var value: Result<T>? = null
+                    inst.runOnMainSync { value = runCatching(action) }
+                    return checkNotNull(value).getOrThrow()
+                }
+                fun selectedName() = onMain { controller.state.selectedVoiceName }
+                fun assertIdle() {
+                    assertOfflineNoMic()
+                    onMain {
+                        assertEquals(VoicePhase.IDLE, controller.state.phase)
+                        assertTrue(controller.state.liveTranscript.isEmpty())
+                        assertTrue(!transcriptDelivered)
+                    }
+                }
+                data class Screen(
+                    val window: Int,
+                    val bounds: Rect,
+                    val nodes: List<AccessibilityNodeInfo>
+                )
+                fun screen(expectedWindow: Int? = modalWindowId): Screen? {
+                    val root = inst.uiAutomation.rootInActiveWindow ?: return null
+                    if (root.packageName?.toString() != packageName ||
+                        (expectedWindow != null && root.windowId != expectedWindow)) return null
+                    val window = root.windowId
+                    val viewport = Rect().also(root::getBoundsInScreen)
+                    val metrics = activity.resources.displayMetrics
+                    if (!viewport.intersect(0, 0, metrics.widthPixels, metrics.heightPixels)) return null
+                    val pending = ArrayDeque<AccessibilityNodeInfo>()
+                    val nodes = mutableListOf<AccessibilityNodeInfo>()
+                    pending.add(root)
+                    var visited = 0
+                    while (pending.isNotEmpty() && visited++ < 512) {
+                        val node = pending.removeFirst()
+                        val bounds = Rect().also(node::getBoundsInScreen)
+                        if (node.windowId == window && node.packageName?.toString() == packageName &&
+                            node.isVisibleToUser && bounds.width() > 0 && bounds.height() > 0 &&
+                            viewport.contains(bounds)) nodes += node
+                        for (index in 0 until node.childCount) node.getChild(index)?.let(pending::add)
+                    }
+                    // Reject incomplete scans rather than infer absence from a partial tree.
+                    if (pending.isNotEmpty() || nodes.isEmpty()) return null
+                    val active = inst.uiAutomation.rootInActiveWindow ?: return null
+                    if (active.windowId != window || active.packageName?.toString() != packageName) return null
+                    return Screen(window, viewport, nodes)
+                }
+                fun rect(node: AccessibilityNodeInfo) = Rect().also(node::getBoundsInScreen)
+                fun exact(node: AccessibilityNodeInfo, label: String) =
+                    node.text?.toString() == label || node.contentDescription?.toString() == label
+                fun labelVisible(scan: Screen, label: String, textOnly: Boolean = true): Boolean =
+                    scan.nodes.any { node ->
+                        (if (textOnly) node.text?.toString() == label else exact(node, label)) &&
+                            rect(node).height() >= textMinPx
+                    }
+                fun isRadio(node: AccessibilityNodeInfo): Boolean =
+                    node.className?.toString() == "android.widget.RadioButton" ||
+                        (node.isCheckable && node.className?.toString() != "android.widget.Switch" &&
+                            node.isClickable)
+                fun control(scan: Screen, label: String, radio: Boolean = false): AccessibilityNodeInfo? {
+                    val candidates = scan.nodes.filter { exact(it, label) }.mapNotNull { named ->
+                        generateSequence(named) { it.parent }.firstOrNull { node ->
+                            node.windowId == scan.window && node.packageName?.toString() == packageName &&
+                                node.isVisibleToUser && scan.bounds.contains(rect(node)) &&
+                                (if (radio) isRadio(node) && node.isClickable
+                                else node.className?.toString() == "android.widget.Button" || node.isClickable)
+                        }
+                    }.distinct()
+                    return candidates.singleOrNull()
+                }
+                fun minimumTarget(node: AccessibilityNodeInfo): Boolean =
+                    rect(node).let { it.width() >= minPx && it.height() >= minPx }
+                fun chosen(node: AccessibilityNodeInfo) = node.isChecked || node.isSelected
+                fun awaitScreen(
+                    reason: String,
+                    expectedWindow: Int? = modalWindowId,
+                    predicate: (Screen) -> Boolean
+                ): Screen {
+                    val deadline = minOf(fixtureDeadline, SystemClock.uptimeMillis() + 7_000L)
+                    var previousWindow: Int? = null
+                    while (SystemClock.uptimeMillis() < deadline) {
+                        val current = screen(expectedWindow)
+                        if (current != null && predicate(current)) {
+                            if (previousWindow == current.window) return current
+                            previousWindow = current.window
+                        } else previousWindow = null
+                        SystemClock.sleep(100)
+                    }
+                    error("Catalog acceptance missing $reason at $traceStage")
+                }
+                fun tapControl(label: String, radio: Boolean = false, inModal: Boolean = true) {
+                    assertIdle()
+                    val window = if (inModal) checkNotNull(modalWindowId) else null
+                    val scan = awaitScreen("enabled exact action", window) {
+                        control(it, label, radio)?.let { node -> node.isEnabled && node.isClickable &&
+                            minimumTarget(node) } == true
+                    }
+                    val target = checkNotNull(control(scan, label, radio))
+                    val before = rect(target)
+                    val fresh = checkNotNull(screen(scan.window))
+                    val current = checkNotNull(control(fresh, label, radio))
+                    assertTrue("Stale, clipped or disabled catalog action",
+                        current.isEnabled && current.isClickable && minimumTarget(current) &&
+                            rect(current) == before)
+                    val active = checkNotNull(inst.uiAutomation.rootInActiveWindow)
+                    assertTrue("Catalog action must remain on the observed own window",
+                        active.windowId == fresh.window && active.packageName?.toString() == packageName)
+                    // Existing instrumented touchscreen injection, not semantics dispatch.
+                    tap(inst, current)
+                    assertIdle()
+                }
+                fun openSheet(title: String) {
+                    assertTrue("Already-open catalog", modalWindowId == null)
+                    tapControl(title, inModal = false)
+                    val active = awaitScreen("actual own modal title", null) {
+                        labelVisible(it, title)
+                    }
+                    modalWindowId = active.window
+                }
+                fun dismissSheet(title: String, recheck: String, header: String) {
+                    val before = awaitScreen("visible catalog before Back") {
+                        labelVisible(it, title) && labelVisible(it, header) &&
+                            control(it, recheck)?.let(::minimumTarget) == true
+                    }
+                    assertEquals(modalWindowId, before.window)
+                    assertIdle()
+                    inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                    awaitScreen("return to overlay icon", null) { scan ->
+                        !labelVisible(scan, title) && !labelVisible(scan, header) &&
+                            control(scan, recheck) == null &&
+                            control(scan, title)?.let { it.isEnabled && it.isClickable } == true
+                    }
+                    modalWindowId = null
+                    assertIdle()
+                }
+                fun waitForReadiness(): com.silentexec.android.voice.LocalPlaybackSession.Readiness {
+                    val deadline = minOf(fixtureDeadline, SystemClock.uptimeMillis() + 12_000L)
+                    var current = onMain { controller.playbackReadiness }
+                    while (current == com.silentexec.android.voice.LocalPlaybackSession.Readiness.INITIALIZING &&
+                        SystemClock.uptimeMillis() < deadline) {
+                        assertIdle()
+                        SystemClock.sleep(100)
+                        current = onMain { controller.playbackReadiness }
+                    }
+                    assertTrue("Engine never reached a conclusive state",
+                        current == com.silentexec.android.voice.LocalPlaybackSession.Readiness.READY ||
+                            current == com.silentexec.android.voice.LocalPlaybackSession.Readiness.FAILED)
+                    return current
+                }
+                data class Metadata(val names: Map<String, List<String>>, val selected: String,
+                    val catalogBasis: String = selected) {
+                    fun choices(language: String): List<String> {
+                        val all = names.getValue(language)
+                        val firstEight = all.take(8)
+                        return if (catalogBasis in all && catalogBasis !in firstEight)
+                            firstEight.dropLast(1) + catalogBasis else firstEight
+                    }
+                    fun pages(language: String): List<List<String>> = choices(language).chunked(2)
+                    fun selectedPage(language: String): Int =
+                        choices(language).indexOf(selected).coerceAtLeast(0) / 2
+                    fun initialLanguage(ar: Boolean): String {
+                        val inArabic = selected in choices("ar")
+                        val inEnglish = selected in choices("en")
+                        return if (inArabic != inEnglish) {
+                            if (inArabic) "ar" else "en"
+                        } else if (ar) "ar" else "en"
+                    }
+                }
+                fun metadata(): Metadata = onMain {
+                    // A fresh independent real Android Voice metadata read, never the
+                    // catalog result, pageAt, or a mocked/preset engine voice.
+                    val real = controller.availableVoices()
+                    val grouped = listOf("en", "ar").associateWith { language ->
+                        real.filter { it.locale.language == language }.map { it.name }
+                            .distinct().sorted()
+                    }
+                    Metadata(grouped, controller.state.selectedVoiceName)
+                }
+                var pendingActuallyVisible = false
+                var selectedOnce: String? = null
+                for (ar in listOf(false, true)) {
+                    onMain { arabic.value = ar }
+                    val lang = if (ar) "ar" else "en"
+                    val title = if (ar) "إعدادات الصوت" else "Voice Settings"
+                    val header = if (ar) "القراءة بصوت عالٍ (محليًا)" else "Read aloud (offline)"
+                    val initializing = if (ar) "جارٍ تهيئة محرك قراءة النص."
+                        else "Starting the text-to-speech engine."
+                    val unavailable = if (ar)
+                        "محرك قراءة النص غير متاح. تحقّق من إعدادات تحويل النص إلى كلام في الهاتف ثم أعد فتح التطبيق."
+                        else "Text-to-speech is unavailable. Check phone text-to-speech settings, then reopen the app."
+                    val queryFailure = if (ar)
+                        "تعذّر التحقق من الأصوات المحلية. أعد التحقق أو راجع إعدادات تحويل النص إلى كلام في الهاتف."
+                        else "Could not check offline voices. Recheck or review phone text-to-speech settings."
+                    val zeroNote = if (ar)
+                        "اللغات التي تعرض صفر أصوات تحتاج إلى حزمة أصوات دون اتصال. راجع إعدادات تحويل النص إلى كلام في الهاتف."
+                        else "Languages with zero voices need an offline voice pack. Check phone text-to-speech settings."
+                    val recheck = if (ar) "إعادة التحقق من أصوات القراءة المحلية" else "Recheck offline voices"
+                    val choose = if (ar) "اختيار صوت القراءة" else "Choose a read-aloud voice"
+                    val empty = if (ar) "لا توجد أصوات للاختيار في هذه اللغة."
+                        else "No voices to choose in this language."
+                    val prev = if (ar) "السابق" else "Previous voices"
+                    val next = if (ar) "التالي" else "Next voices"
+                    val filters = mapOf("en" to if (ar) "أصوات إنجليزية" else "English voices",
+                        "ar" to if (ar) "أصوات عربية" else "Arabic voices")
+                    fun countLabel(data: Metadata, language: String): String {
+                        val count = data.names.getValue(language).size
+                        val name = if (ar) { if (language == "ar") "العربية" else "الإنجليزية" }
+                            else { if (language == "ar") "Arabic" else "English" }
+                        return if (ar) "$name: $count أصوات محلية" else "$name: $count offline voices"
+                    }
+                    fun capLabel(data: Metadata, language: String): String {
+                        val count = data.names.getValue(language).size
+                        val shown = data.choices(language).size
+                        return if (ar) "الخيارات المعروضة: $shown من أصل $count."
+                            else "Available choices: $shown of $count."
+                    }
+                    fun pageLabel(index: Int, count: Int) = if (ar) "الصفحة ${index + 1} من $count"
+                        else "Page ${index + 1} of $count"
+                    fun commonSummary(scan: Screen, enabled: Boolean): Boolean =
+                        labelVisible(scan, title) && labelVisible(scan, header) &&
+                            control(scan, recheck)?.let { minimumTarget(it) && it.isEnabled == enabled } == true
+                    fun countsVisibleTogether(scan: Screen, data: Metadata): Boolean =
+                        commonSummary(scan, true) && listOf("en", "ar").all {
+                            labelVisible(scan, countLabel(data, it))
+                        } && labelVisible(scan, zeroNote) == data.names.values.any { it.isEmpty() }
+                    fun modalRadioRows(scan: Screen, known: Set<String>): List<Pair<String, AccessibilityNodeInfo>>? {
+                        val rows = scan.nodes.filter { isRadio(it) && it.isClickable }.distinct()
+                        val named = rows.map { row ->
+                            val labels = scan.nodes.filter { named ->
+                                generateSequence(named) { it.parent }.any { it == row }
+                            }.flatMap { named -> listOfNotNull(named.text?.toString(),
+                                named.contentDescription?.toString()) }
+                                .filter { it in known }.distinct()
+                            val label = labels.singleOrNull() ?: return null
+                            label to row
+                        }
+                        return named.takeIf { it.map { pair -> pair.first }.distinct().size == it.size }
+                    }
+                    fun verifyPage(data: Metadata, language: String, index: Int) {
+                        assertIdle()
+                        assertEquals("Navigation changed actual selected name", data.selected, selectedName())
+                        val group = data.pages(language)
+                        assertTrue("Expected independent page out of range",
+                            if (group.isEmpty()) index == 0 else index in group.indices)
+                        val expected = group.getOrNull(index).orEmpty()
+                        val known = data.names.values.flatten().toSet() + filters.values
+                        assertTrue("Voice metadata collides with filter labels",
+                            data.names.values.flatten().none { it in filters.values })
+                        val scan = awaitScreen("simultaneous summaries and exact page controls") { current ->
+                            if (!countsVisibleTogether(current, data) || !labelVisible(current, choose))
+                                return@awaitScreen false
+                            val rows = modalRadioRows(current, known) ?: return@awaitScreen false
+                            val byName = rows.toMap()
+                            val names = rows.filter { it.first !in filters.values }
+                                .sortedBy { rect(it.second).top }.map { it.first }
+                            if (names != expected || rows.size != expected.size + 2 ||
+                                rows.any { (_, node) -> !minimumTarget(node) || !node.isEnabled })
+                                return@awaitScreen false
+                            if (filters.any { (code, name) ->
+                                    byName[name]?.let { chosen(it) == (code == language) } != true })
+                                return@awaitScreen false
+                            if (expected.any { name ->
+                                    byName[name]?.let { chosen(it) == (name == data.selected) } != true })
+                                return@awaitScreen false
+                            if (labelVisible(current, empty) != group.isEmpty()) return@awaitScreen false
+                            val cap = data.names.getValue(language).size > data.choices(language).size
+                            if (labelVisible(current, capLabel(data, language)) != cap) return@awaitScreen false
+                            val previous = control(current, prev)
+                            val following = control(current, next)
+                            if (group.size > 1) {
+                                labelVisible(current, pageLabel(index, group.size)) &&
+                                    previous?.let { minimumTarget(it) && it.isEnabled == (index > 0) } == true &&
+                                    following?.let { minimumTarget(it) && it.isEnabled == (index < group.lastIndex) } == true
+                            } else {
+                                previous == null && following == null &&
+                                    current.nodes.none { node ->
+                                        val text = node.text?.toString().orEmpty()
+                                        text.startsWith(if (ar) "الصفحة " else "Page ")
+                                    }
+                            }
+                        }
+                        assertTrue("Exact active modal was lost", scan.window == modalWindowId)
+                        assertEquals("Navigation changed selected voice", data.selected, selectedName())
+                        assertIdle()
+                    }
+                    fun inspectStage(stage: String, ready: Boolean): Pair<String, Metadata?> {
+                        traceStage = "$lang:$stage"
+                        assertIdle()
+                        if (!ready) {
+                            awaitScreen("unavailable engine with disabled Recheck") { scan ->
+                                commonSummary(scan, false) && labelVisible(scan, unavailable) &&
+                                    !labelVisible(scan, choose) &&
+                                    filters.values.none { control(scan, it, radio = true) != null }
+                            }
+                            return "ENGINE_UNAVAILABLE" to null
+                        }
+                        val data = metadata()
+                        val observed = awaitScreen("both independent totals or explicit query failure") { scan ->
+                            commonSummary(scan, true) && (countsVisibleTogether(scan, data) ||
+                                labelVisible(scan, queryFailure))
+                        }
+                        if (labelVisible(observed, queryFailure)) {
+                            assertTrue("Query failure conflicts with independently nonempty metadata",
+                                data.names.values.all { it.isEmpty() })
+                            assertEquals(com.silentexec.android.voice.LocalVoiceCatalog.QueryUnavailable,
+                                onMain { controller.queryOfflineVoiceCatalog() })
+                            assertTrue("Unknown query must not present choices",
+                                !labelVisible(observed, choose) &&
+                                    filters.values.none { control(observed, it, radio = true) != null })
+                            return "QUERY_UNAVAILABLE" to null
+                        }
+                        // Expanded layout must display both totals, applicable zero-pack
+                        // note and Recheck together in this single unscrolled snapshot.
+                        assertTrue(countsVisibleTogether(observed, data))
+                        val initial = data.initialLanguage(ar)
+                        verifyPage(data, initial, data.selectedPage(initial))
+                        return "COUNTS_MATCH" to data
+                    }
+                    traceStage = "$lang:OPEN"
+                    openSheet(title)
+                    val initialScan = screen()
+                    if (initialScan != null && labelVisible(initialScan, initializing) &&
+                        onMain { controller.playbackReadiness } ==
+                            com.silentexec.android.voice.LocalPlaybackSession.Readiness.INITIALIZING) {
+                        pendingActuallyVisible = true
+                    }
+                    val ready = waitForReadiness() ==
+                        com.silentexec.android.voice.LocalPlaybackSession.Readiness.READY
+                    val (opened, firstData) = inspectStage("OPEN", ready)
+                    selectedOnce?.let { assertEquals(it, selectedName()) }
+                    mark("$lang:OPEN:$opened")
+                    var retained = selectedName()
+                    var expectedData = firstData
+                    var displayedData = firstData
+                    if (firstData != null) {
+                        // Explicitly click each real language filter, visit all pages in
+                        // both directions, and require disabled end controls.
+                        val initial = firstData.initialLanguage(ar)
+                        val order = listOf(initial, if (initial == "en") "ar" else "en")
+                        for (language in order) {
+                            traceStage = "$lang:ALL_PAGES:$language"
+                            tapControl(filters.getValue(language), radio = true)
+                            var page = firstData.selectedPage(language)
+                            verifyPage(firstData, language, page)
+                            val last = firstData.pages(language).lastIndex.coerceAtLeast(0)
+                            while (page > 0) {
+                                tapControl(prev)
+                                page--
+                                verifyPage(firstData, language, page)
+                            }
+                            while (page < last) {
+                                tapControl(next)
+                                page++
+                                verifyPage(firstData, language, page)
+                            }
+                            while (page > 0) {
+                                tapControl(prev)
+                                page--
+                                verifyPage(firstData, language, page)
+                            }
+                        }
+                        fun evidence(language: String) = listOf(firstData.names.getValue(language).size,
+                            firstData.choices(language).size, firstData.pages(language).size).joinToString(",")
+                        mark("$lang:CHOICES:en=${evidence("en")};ar=${evidence("ar")}")
+                        val nonempty = listOf("en", "ar").firstOrNull { firstData.choices(it).isNotEmpty() }
+                        if (selectedOnce == null && nonempty != null) {
+                            traceStage = "$lang:SELECT_ONE"
+                            // Switch away first if necessary, to initialize the actual
+                            // group page from the current selection. Choose a real visible
+                            // name, preferably a different selection on the final page.
+                            val other = if (nonempty == "en") "ar" else "en"
+                            tapControl(filters.getValue(other), radio = true)
+                            tapControl(filters.getValue(nonempty), radio = true)
+                            var page = firstData.selectedPage(nonempty)
+                            verifyPage(firstData, nonempty, page)
+                            val choices = firstData.choices(nonempty)
+                            val name = choices.lastOrNull { it != firstData.selected } ?: choices.last()
+                            val wanted = choices.indexOf(name) / 2
+                            while (page < wanted) { tapControl(next); page++; verifyPage(firstData, nonempty, page) }
+                            while (page > wanted) { tapControl(prev); page--; verifyPage(firstData, nonempty, page) }
+                            tapControl(name, radio = true)
+                            assertEquals("Actual selected metadata name did not update", name, selectedName())
+                            selectedOnce = name
+                            retained = name
+                            val after = metadata()
+                            assertEquals(firstData.names, after.names)
+                            assertEquals(name, after.selected)
+                            // Selection updates the metadata choice, not the catalog\u0027s frozen
+                            // option list. Only Recheck/reopen may rebuild the capped tail.
+                            val displayed = firstData.copy(selected = name)
+                            verifyPage(displayed, nonempty, page)
+                            tapControl(filters.getValue(other), radio = true)
+                            verifyPage(displayed, other, displayed.selectedPage(other))
+                            tapControl(filters.getValue(nonempty), radio = true)
+                            verifyPage(displayed, nonempty, displayed.selectedPage(nonempty))
+                            displayedData = displayed
+                            expectedData = after
+                            mark("$lang:SELECTION:CLICKED_METADATA_ONLY")
+                        } else {
+                            if (selectedOnce != null) assertEquals(selectedOnce, selectedName())
+                            mark("$lang:SELECTION:" + if (nonempty == null) "NO_LOCAL_CHOICE" else "RETAINED")
+                        }
+                        // Deliberately leave the opposite language selected before
+                        // Recheck. The actual data-derived selection/default page, not
+                        // the old presentation filter, must be restored after a query.
+                        val expected = checkNotNull(displayedData)
+                        val chosenLanguage = expected.initialLanguage(ar)
+                        val opposite = if (chosenLanguage == "en") "ar" else "en"
+                        // Force a switch even when the previous page traversal ended
+                        // in the opposite group; avoid carrying a manually browsed page.
+                        tapControl(filters.getValue(chosenLanguage), radio = true)
+                        tapControl(filters.getValue(opposite), radio = true)
+                        verifyPage(expected, opposite, expected.selectedPage(opposite))
+                    }
+                    if (ready) {
+                        traceStage = "$lang:RECHECK"
+                        tapControl(recheck)
+                        val (checked, after) = inspectStage("RECHECK", true)
+                        assertEquals("Catalog outcome changed in locked offline fixture", opened, checked)
+                        assertEquals(expectedData, after)
+                        assertEquals(retained, selectedName())
+                        mark("$lang:RECHECK:$checked")
+                    }
+                    traceStage = "$lang:DISMISS"
+                    dismissSheet(title, recheck, header)
+                    traceStage = "$lang:REOPEN"
+                    openSheet(title)
+                    val (reopened, afterReopen) = inspectStage("REOPEN", ready)
+                    assertEquals("Catalog outcome changed in locked offline fixture", opened, reopened)
+                    assertEquals(expectedData, afterReopen)
+                    assertEquals(retained, selectedName())
+                    mark("$lang:REOPEN:$reopened")
+                    dismissSheet(title, recheck, header)
+                    assertIdle()
+                    mark("$lang:DISMISSED_IDLE")
+                }
+                mark("pending_visible:" + pendingActuallyVisible.toString())
+                assertIdle()
+            } finally {
+                inst.runOnMainSync {
+                    fixtureController?.destroy()
+                    activity.finish()
+                }
+            }
+            assertOfflineNoMic()
+            assertTrue(!transcriptDelivered)
+            mark("DESTROYED_NO_MIC_ASR")
+        }
+    }
+}
+
 class ChatMarkdownUiTest {
     @Test
     fun missingLocalChatModelShowsErrorAndKeepsUserTurn() {
