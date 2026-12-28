@@ -1,53 +1,60 @@
-name: Android Emulator Smoke
-run-name: ${{ inputs.warm_gguf == true && 'Android warm GGUF only' || 'Android core emulator suite' }}
+name: Workspace core emulator non-model regressions
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, fix/android-adaptive-reviewed]
+    branches: ['test/android-agent-workspace-regressions-e280cf7-20261228']
     paths:
-      - .github/workflows/android-emulator-smoke.yml
-      - 'android-agent/app/src/main/**'
-      - schemas/validate_schemas.py
-      - 'android-agent/app/src/androidTest/**'
-      - android-agent/app/build.gradle.kts
-      - 'android-agent/*.gradle.kts'
-      - android-agent/gradle.properties
-      - 'android-agent/gradle/**'
-      - android-agent/gradlew
-  workflow_dispatch:
-    inputs:
-      warm_gguf:
-        description: Run only the warm GGUF model-switch instrumentation fixture
-        type: boolean
-        default: false
-      wide_ui:
-        description: Capture a wider portrait layout
-        type: boolean
-        default: false
-      landscape_ui:
-        description: Capture a compact landscape-sized layout (instead of wider portrait)
-        type: boolean
-        default: false
-      scaled_composer:
-        description: Check the bilingual composer at 130% font scale
-        type: boolean
-        default: false
+      - '.github/workflows/android-emulator-smoke.yml'
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-emulator-smoke-${{ github.ref }}-${{ inputs.warm_gguf == true && 'warm' || 'core' }}
+  group: workspace-regressions-core-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   launch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          fetch-depth: 4
+      - name: Verify exact isolated source and workflow-only child
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF_NAME" = 'test/android-agent-workspace-regressions-e280cf7-20261228'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 'e280cf7a6c6e9d87e94993a46ce1dde2bde47178'
+          test "$(git rev-parse HEAD^^)" = '6623329f99323a995b42febf9e13098986e3aee7'
+          test "$(git rev-parse HEAD^^^)" = 'bfc83eebbc3c028c36a6b897e81cc803b0c3dd5b'
+          test "$(git rev-parse HEAD^{tree})" != '5f1881664b59f17934efc6e0ac17bca6a1f5ac72'
+          test "$(git rev-parse HEAD^^{tree})" = '5f1881664b59f17934efc6e0ac17bca6a1f5ac72'
+          test "$(git rev-parse HEAD^^^{tree})" = '2a0062bbd586d50f578e9d6e668f341a7d1e9e16'
+          test "$(git rev-parse HEAD^^^^{tree})" = '4d323f064d0664a93caf0db8fdec61ee7d9c4f86'
+          expected_child=$(printf '%s\n' '.github/workflows/android-emulator-smoke.yml' '.github/workflows/android-adaptive-integration.yml' | LC_ALL=C sort)
+          test "$(git diff --name-only --no-renames HEAD^ HEAD | LC_ALL=C sort)" = "$expected_child"
+          expected_fix=$(printf '%s\n' 'android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt' 'android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt' | LC_ALL=C sort)
+          test "$(git diff --name-only --no-renames HEAD^^ HEAD^ | LC_ALL=C sort)" = "$expected_fix"
+          expected_source=$(printf '%s\n' 'android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt' 'android-agent/app/src/androidTest/java/com/silentexec/android/CompactNavigationUiTest.kt' 'android-agent/app/src/androidTest/java/com/silentexec/android/ForegroundAgentApprovalFixtureTest.kt' 'android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt' 'android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt' 'android-agent/app/src/main/java/com/silentexec/android/ui/components/CompactNavigationBar.kt' 'android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt' 'android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt' 'android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt' | LC_ALL=C sort)
+          test "$(git diff --name-only --no-renames HEAD^^^ HEAD^ | LC_ALL=C sort)" = "$expected_source"
+          test "$(git rev-parse HEAD^:.github/workflows/android-emulator-smoke.yml)" = 'cafc480f036f9cf47ea9b64c5b2968a0ca4f701f'
+          test "$(git rev-parse HEAD^:.github/workflows/android-adaptive-integration.yml)" = 'e564351b11c8e39da033a655ac00fc0e8837c5f8'
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt)" = '475e5ec412c67119c23e68ed22b5e38e556539fa'
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/CompactNavigationUiTest.kt)" = '7507428d97df9c519d1545cb587859fd53edea06'
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/ForegroundAgentApprovalFixtureTest.kt)" = 'dc2f06d005798d6eee8d29b165b8310df2f6a6d9'
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt)" = 'd0c08ae1d2d7d49341cd5a414395a6f233dad43e'
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt)" = '96089ed0126c19098f8ae8f58c14aa06b984df61'
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/components/CompactNavigationBar.kt)" = 'dc7bcc173e1fcd5b7404eed69ed5ed1ebe6867e1'
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt)" = 'af88540e925a67e06c12ad17b2bea08a6769690c'
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt)" = '8ffe8d56f9164bad686f2074fe1fabfbff7ad0b0'
+          test "$(git rev-parse HEAD:android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt)" = 'a273539f5e3d918c8965ded61f226b99bb530767'
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          echo 'EXACT_WORKSPACE_SOURCE_VERIFIED no-model workflow-only child'
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
@@ -55,7 +62,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
         with:
           # Reuse emulator-only dependencies on trusted, long-lived development pushes.
-          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/android-v6.8-product-overhaul' }}
+          cache-read-only: true
       - name: Prepare Android SDK emulator image
         shell: bash
         run: |
@@ -136,12 +143,12 @@ jobs:
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
         env:
-          RUN_WARM_GGUF: ${{ inputs.warm_gguf == true }}
-          RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
-          RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
-          RUN_SCALED_COMPOSER: ${{ contains(github.event.head_commit.message, '[android-scaled-composer-evidence]') || inputs.scaled_composer == true }}
-          RUN_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-evidence]') }}
-          RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
+          RUN_WARM_GGUF: "false"
+          RUN_WIDE_UI: "false"
+          RUN_LANDSCAPE_UI: "false"
+          RUN_SCALED_COMPOSER: "false"
+          RUN_LOCAL_MODEL_FIXTURE: "false"
+          RUN_LARGER_LOCAL_MODEL_FIXTURE: "false"
         shell: bash
         run: |
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -504,37 +511,7 @@ jobs:
           establish_offline
           instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
           adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
-          if [[ "$RUN_WARM_GGUF" == true ]]; then
-            # Test-only, Apache-2.0: SmolLM2 135M/360M with exact HF revisions and digests.
-            # No model is added to the APK, persisted as an artifact, or sent to a service.
-            stage_fixture() {
-              local slot="$1" max_bytes="$2" expected="$3" url="$4"
-              local path="$RUNNER_TEMP/ci-warm-gguf-$slot.gguf" target="files/ci-warm-gguf-$slot.gguf" observed
-              curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-                --max-filesize "$max_bytes" --max-time 150 --output "$path" "$url"
-              printf '%s  %s\n' "$expected" "$path" | sha256sum -c -
-              timeout 90 "$adb_bin" -s emulator-5554 shell -T \
-                "run-as com.silentexec.android.debug sh -c 'mkdir -p files && cat > $target'" < "$path"
-              observed="$(adb shell run-as com.silentexec.android.debug sha256sum "$target" | tr -d '\r' | cut -d ' ' -f 1)"
-              [[ "$observed" == "$expected" ]]
-            }
-            stage_fixture a 110000000 bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169 \
-              'https://huggingface.co/lmstudio-community/SmolLM2-135M-Instruct-GGUF/resolve/bc0c9750aafd6018c0bf14262d2e6a58017bf500/SmolLM2-135M-Instruct-Q4_K_M.gguf'
-            stage_fixture b 390000000 48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201 \
-              'https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/smollm2-360m-instruct-q8_0.gguf'
-            report="$RUNNER_TEMP/silentexec-warm-gguf.txt"
-            adb shell am force-stop com.silentexec.android.debug
-            timeout 225 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e warmGgufFixture true \
-              -e class com.silentexec.android.WarmGgufSwitchFixtureTest "$instrumentation" \
-              | tr -d '\r' | tee "$report"
-            grep -Fx 'OK (1 test)' "$report"
-            for stage in native_a_loaded matching_context_reused_before_budget same_path_stale_generation_rejected missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded replaced_model_generation_rejected; do
-              grep -Fx "INSTRUMENTATION_STATUS: warm_gguf=$stage" "$report"
-            done
-            assert_screen_control_off
-            verify_offline_once
-            exit 0
-          fi
+          test "$RUN_WARM_GGUF" = false
           timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
             -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest,com.silentexec.android.ModelRemovalUiTest,com.silentexec.android.LauncherIconTest "$instrumentation" \
             | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
@@ -570,7 +547,7 @@ jobs:
 
           composer_evidence=false
           # Require the same product smoke on main as on the trusted Android integration branch.
-          if [[ "$GITHUB_REF_NAME" == main || "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' || "$GITHUB_REF_NAME" == 'release/android-v6.8.0' || "$GITHUB_REF_NAME" == 'ui/android-v68-visual-finish' ]]; then
+          if [[ "$GITHUB_REF_NAME" == 'test/android-agent-workspace-regressions-e280cf7-20261228' ]]; then
             original_soft_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
             adb shell settings put secure show_ime_with_hard_keyboard 1
             composer_exit=0
@@ -746,7 +723,7 @@ jobs:
           PY
           # Finish baseline permissions and capture evidence before focused fixtures
           # change the active app, keyboard, or DocumentsUI state.
-          if [[ "$GITHUB_REF_NAME" == 'main' || "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' || "$GITHUB_REF_NAME" == 'fix/android-adaptive-reviewed' ]]; then
+          if [[ "$GITHUB_REF_NAME" == 'test/android-agent-workspace-regressions-e280cf7-20261228' ]]; then
             (
               set -euo pipefail
               previous_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
@@ -777,7 +754,7 @@ jobs:
             )
             assert_screen_control_off
           fi
-          if [[ "$GITHUB_REF_NAME" == 'main' || "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' || "$GITHUB_REF_NAME" == 'fix/android-adaptive-reviewed' ]]; then
+          if [[ "$GITHUB_REF_NAME" == 'test/android-agent-workspace-regressions-e280cf7-20261228' ]]; then
             adb shell am force-stop com.silentexec.android.debug
             adb logcat -c
             picker_output="$RUNNER_TEMP/silentexec-system-document-picker.txt"
@@ -795,41 +772,8 @@ jobs:
             assert_screen_control_off
           fi
 
-          if [[ "$RUN_LOCAL_MODEL_FIXTURE" == true || "$RUN_LARGER_LOCAL_MODEL_FIXTURE" == true ]]; then
-            # Fixed public file and SHA-256 from the quantization publisher, no credentials or upload.
-            fixture="$RUNNER_TEMP/ci-agent-fixture.gguf"
-            model_sha="bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169"
-            model_url="https://huggingface.co/lmstudio-community/SmolLM2-135M-Instruct-GGUF/resolve/bc0c9750aafd6018c0bf14262d2e6a58017bf500/SmolLM2-135M-Instruct-Q4_K_M.gguf"
-            model_max_bytes=110000000
-            if [[ "$RUN_LARGER_LOCAL_MODEL_FIXTURE" == true ]]; then
-              # Compare against the publisher's 360M Q8_0 artifact without changing the test.
-              model_sha="48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201"
-              model_url="https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/2633ada/smollm2-360m-instruct-q8_0.gguf"
-              model_max_bytes=390000000
-              echo 'Fixture model: SmolLM2-360M-Instruct Q8_0'
-            else
-              echo 'Fixture model: SmolLM2-135M-Instruct Q4_K_M'
-            fi
-            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-              --max-filesize "$model_max_bytes" --max-time 120 --output "$fixture" "$model_url"
-            printf '%s  %s\n' "$model_sha" "$fixture" | sha256sum -c -
-            timeout 90 "$adb_bin" -s emulator-5554 shell -T \
-              "run-as com.silentexec.android.debug sh -c 'mkdir -p files && cat > files/ci-agent-fixture.gguf'" < "$fixture"
-            staged_hash="$(adb shell run-as com.silentexec.android.debug sha256sum files/ci-agent-fixture.gguf | tr -d '\r' | cut -d ' ' -f 1)"
-            [[ "$staged_hash" == "$model_sha" ]]
-            local_report="$RUNNER_TEMP/silentexec-local-model-fixture.txt"
-            timeout 240 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e offlineModelFixture true \
-              -e class com.silentexec.android.LocalModelAgentFixtureTest "$instrumentation" \
-              | tr -d '\r' | tee "$local_report"
-            grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=native_model_loaded' "$local_report"
-            grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=dependent_fixture_verified' "$local_report"
-            grep -Fx 'OK (1 test)' "$local_report"
-            assert_screen_control_off
-            # Preserve successful native phase timings as well as the failure diagnostics.
-            timeout 8 "$adb_bin" -s emulator-5554 logcat -d -s SilentExecLlama:I \
-              | grep -E 'JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$' || true
-            rm -f "$fixture"
-          fi
+          test "$RUN_LOCAL_MODEL_FIXTURE" = false
+          test "$RUN_LARGER_LOCAL_MODEL_FIXTURE" = false
           # Diagnostic current-build sample only: stop the process, preserve its local data.
           # This is not a regression threshold and does not measure fully drawn or first token.
           adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '35'
@@ -862,17 +806,48 @@ jobs:
           print("No before/after, production, time-to-full-display, or model latency claim.")
           PY
           verify_offline_once
-
-      - name: Attach synthetic Android UI screenshots
-        if: ${{ inputs.warm_gguf != true }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: android-permission-ui-evidence
-          path: ${{ runner.temp }}/silentexec-ui-evidence/*.png
-          if-no-files-found: error
-          retention-days: 7
-
-
-      - name: Core emulator suite verified
-        if: ${{ inputs.warm_gguf != true }}
-        run: echo "All core emulator assertions and evidence steps completed."
+          # Separate unchanged navigation and foreground approval contracts.
+          # Keep synthetic screenshots in runner-local storage; no public artifact.
+          app=com.silentexec.android.debug
+          adb shell wm size 480x800
+          adb shell wm density 160
+          for scale in 1.0 1.3; do
+            adb shell am force-stop "$app"
+            adb shell pm clear "$app" | grep -Fx Success
+            adb shell settings put system font_scale "$scale"
+            test "$(adb shell settings get system font_scale | tr -d '\r')" = "$scale"
+            verify_offline_once
+            report="$RUNNER_TEMP/compact-navigation-$scale.txt"
+            timeout 120 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+              -e expectFontScale "$scale" -e class com.silentexec.android.CompactNavigationUiTest#compactNavigationKeepsBilingualTargetsAndRealDestinations "$instrumentation" \
+              | tr -d '\r' | tee "$report"
+            grep -Fx 'OK (1 test)' "$report"
+            grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+            grep -Fx 'INSTRUMENTATION_STATUS: test=compactNavigationKeepsBilingualTargetsAndRealDestinations' "$report"
+            python3 - "$report" "$scale" <<'PY'
+          import sys
+          lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          prefix = "INSTRUMENTATION_STATUS: compact_nav="
+          actual = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+          transitions = ("CHAT->AGENT", "AGENT->MODELS", "MODELS->SETTINGS", "SETTINGS->CHAT")
+          expected = [f"{language}:{transition}" for language in ("en", "ar") for transition in transitions]
+          assert actual == expected, actual
+          for marker in actual:
+              print(f"WORKSPACE_COMPACT_NAV scale={sys.argv[2]} {marker}")
+          PY
+            verify_offline_once
+          done
+          adb shell settings put system font_scale 1.0
+          adb shell am force-stop "$app"
+          adb shell pm clear "$app" | grep -Fx Success
+          verify_offline_once
+          report="$RUNNER_TEMP/workspace-foreground-approval.txt"
+          timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+            -e class com.silentexec.android.ForegroundAgentApprovalFixtureTest#foregroundApprovalShowsAndResolvesExistingPromptExactlyOnce "$instrumentation" \
+            | tr -d '\r' | tee "$report"
+          grep -Fx 'OK (1 test)' "$report"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+          grep -Fx 'INSTRUMENTATION_STATUS: test=foregroundApprovalShowsAndResolvesExistingPromptExactlyOnce' "$report"
+          verify_offline_once
+          echo 'WORKSPACE_FOREGROUND_APPROVAL verified both locales and exact once response'
+          echo 'WORKSPACE_CORE_NON_MODEL_SUBSET verified 47 core + six supplemental + two compact nav + one foreground approval'

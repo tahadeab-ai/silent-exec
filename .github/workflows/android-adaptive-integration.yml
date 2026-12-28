@@ -1,35 +1,60 @@
-name: Adaptive Android integration emulator
+name: Workspace adaptive non-model regression subset
 
 on:
   push:
-    branches: [main, fix/android-adaptive-reviewed, test/android-adaptive-integration]
+    branches: ['test/android-agent-workspace-regressions-e280cf7-20261228']
     paths:
       - '.github/workflows/android-adaptive-integration.yml'
-      - 'android-agent/app/src/main/**'
-      - 'android-agent/app/src/androidTest/**'
-      - 'android-agent/app/src/debug/**'
-      - 'android-agent/app/build.gradle.kts'
-      - 'android-agent/*.gradle.kts'
-      - 'android-agent/gradle/**'
-      - 'android-agent/gradle.properties'
-      - 'android-agent/gradlew'
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: adaptive-android-integration-${{ github.ref }}
+  group: workspace-regressions-adaptive-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   launch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          fetch-depth: 4
+      - name: Verify exact isolated source and workflow-only child
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF_NAME" = 'test/android-agent-workspace-regressions-e280cf7-20261228'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 'e280cf7a6c6e9d87e94993a46ce1dde2bde47178'
+          test "$(git rev-parse HEAD^^)" = '6623329f99323a995b42febf9e13098986e3aee7'
+          test "$(git rev-parse HEAD^^^)" = 'bfc83eebbc3c028c36a6b897e81cc803b0c3dd5b'
+          test "$(git rev-parse HEAD^{tree})" != '5f1881664b59f17934efc6e0ac17bca6a1f5ac72'
+          test "$(git rev-parse HEAD^^{tree})" = '5f1881664b59f17934efc6e0ac17bca6a1f5ac72'
+          test "$(git rev-parse HEAD^^^{tree})" = '2a0062bbd586d50f578e9d6e668f341a7d1e9e16'
+          test "$(git rev-parse HEAD^^^^{tree})" = '4d323f064d0664a93caf0db8fdec61ee7d9c4f86'
+          expected_child=$(printf '%s\n' '.github/workflows/android-emulator-smoke.yml' '.github/workflows/android-adaptive-integration.yml' | LC_ALL=C sort)
+          test "$(git diff --name-only --no-renames HEAD^ HEAD | LC_ALL=C sort)" = "$expected_child"
+          expected_fix=$(printf '%s\n' 'android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt' 'android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt' | LC_ALL=C sort)
+          test "$(git diff --name-only --no-renames HEAD^^ HEAD^ | LC_ALL=C sort)" = "$expected_fix"
+          expected_source=$(printf '%s\n' 'android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt' 'android-agent/app/src/androidTest/java/com/silentexec/android/CompactNavigationUiTest.kt' 'android-agent/app/src/androidTest/java/com/silentexec/android/ForegroundAgentApprovalFixtureTest.kt' 'android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt' 'android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt' 'android-agent/app/src/main/java/com/silentexec/android/ui/components/CompactNavigationBar.kt' 'android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt' 'android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt' 'android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt' | LC_ALL=C sort)
+          test "$(git diff --name-only --no-renames HEAD^^^ HEAD^ | LC_ALL=C sort)" = "$expected_source"
+          test "$(git rev-parse HEAD^:.github/workflows/android-emulator-smoke.yml)" = 'cafc480f036f9cf47ea9b64c5b2968a0ca4f701f'
+          test "$(git rev-parse HEAD^:.github/workflows/android-adaptive-integration.yml)" = 'e564351b11c8e39da033a655ac00fc0e8837c5f8'
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt)" = '475e5ec412c67119c23e68ed22b5e38e556539fa'
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/CompactNavigationUiTest.kt)" = '7507428d97df9c519d1545cb587859fd53edea06'
+          test "$(git rev-parse HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/ForegroundAgentApprovalFixtureTest.kt)" = 'dc2f06d005798d6eee8d29b165b8310df2f6a6d9'
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt)" = 'd0c08ae1d2d7d49341cd5a414395a6f233dad43e'
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt)" = '96089ed0126c19098f8ae8f58c14aa06b984df61'
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/components/CompactNavigationBar.kt)" = 'dc7bcc173e1fcd5b7404eed69ed5ed1ebe6867e1'
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt)" = 'af88540e925a67e06c12ad17b2bea08a6769690c'
+          test "$(git rev-parse HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt)" = '8ffe8d56f9164bad686f2074fe1fabfbff7ad0b0'
+          test "$(git rev-parse HEAD:android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt)" = 'a273539f5e3d918c8965ded61f226b99bb530767'
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          echo 'EXACT_WORKSPACE_SOURCE_VERIFIED no-model workflow-only child'
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
@@ -116,7 +141,7 @@ jobs:
           test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
           test -n "$test_apk"
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
-      - name: Verify owned search, launch, local voice and GGUF recovery against one candidate APK
+      - name: Verify owned search, admission, launch and local voice against one candidate APK
         shell: bash
         run: |
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -135,16 +160,73 @@ jobs:
           done
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
-          for attempt in $(seq 1 12); do
-            if timeout 5 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable && timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable && timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then offline=1; break; fi
-            sleep 2
-          done
-          test "${offline:-0}" = 1
+          read_setting() {
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings get "$1" "$2" |
+              tr -d '\r'
+          }
+          verify_offline_once() {
+            local airplane wifi_setting wifi_status mobile default_state accessibility
+            local airplane_ok=false wifi_ok=false mobile_ok=false default_ok=false accessibility_ok=false
+            if airplane=$(read_setting global airplane_mode_on) && [[ "$airplane" == 1 ]]; then airplane_ok=true; fi
+            if wifi_setting=$(read_setting global wifi_on) && [[ "$wifi_setting" == 0 || "$wifi_setting" == 3 ]] &&
+               wifi_status=$(timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi status | tr -d '\r') &&
+               grep -Eixq 'Wi-?fi is disabled' <<< "$wifi_status"; then wifi_ok=true; fi
+            if mobile=$(read_setting global mobile_data) && [[ "$mobile" == 0 ]]; then mobile_ok=true; fi
+            if default_state=$(timeout 8 "$adb_bin" -s emulator-5554 shell dumpsys connectivity | tr -d '\r') &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$default_state" || true)" == 1 ]] &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$default_state" || true)" == 1 ]]; then default_ok=true; fi
+            if accessibility=$(read_setting secure enabled_accessibility_services) &&
+               [[ -n "$accessibility" && "$accessibility" != *com.silentexec.android.debug* ]]; then accessibility_ok=true; fi
+            printf 'OFFLINE_READBACK airplane=%s wifi=%s mobile=%s default_none=%s no_app_accessibility=%s\n' \
+              "$airplane_ok" "$wifi_ok" "$mobile_ok" "$default_ok" "$accessibility_ok"
+            [[ "$airplane_ok" == true && "$wifi_ok" == true && "$mobile_ok" == true &&
+               "$default_ok" == true && "$accessibility_ok" == true ]]
+          }
+          disable_radios_once() {
+            # Only disabling operations on this disposable emulator.
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings put global mobile_data 0 >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell svc data disable >/dev/null 2>&1
+          }
+          establish_offline() {
+            local consecutive=0 attempt reassert=true
+            # Android's boot/unlock and radio transitions may briefly undo an
+            # earlier disable. Reassert within the same bounded stabilization
+            # window after any failed reading. Do not disturb successful samples.
+            for attempt in $(seq 1 18); do
+              if [[ "$reassert" == true ]]; then
+                if disable_radios_once; then
+                  echo "OFFLINE_DISABLE_OK attempt=$attempt"
+                  reassert=false
+                  sleep 3
+                else
+                  echo "OFFLINE_DISABLE_WAIT attempt=$attempt"
+                  consecutive=0
+                  sleep 3
+                  continue
+                fi
+              fi
+              if verify_offline_once; then
+                consecutive=$((consecutive+1))
+                echo "OFFLINE_STABLE_SAMPLE consecutive=$consecutive attempt=$attempt"
+              else
+                consecutive=0
+                reassert=true
+                echo "OFFLINE_REASSERT_NEEDED attempt=$attempt"
+              fi
+              if (( consecutive >= 3 )); then echo 'OFFLINE_VERIFIED consecutive=3'; return 0; fi
+              sleep 2
+            done
+            echo 'OFFLINE_UNVERIFIED'; return 1
+          }
           adb shell wm size 480x800
           adb shell wm density 160
           adb shell input keyevent 82
+          establish_offline
           adb install --no-streaming "$SMOKE_APK"
           adb install --no-streaming "$SMOKE_TEST_APK"
+          establish_offline
           app=com.silentexec.android.debug
           report="$RUNNER_TEMP/window-privacy-test.log"
           proof="$RUNNER_TEMP/window-privacy-proof.log"
@@ -157,6 +239,7 @@ jobs:
             timeout 10 "$adb_bin" -s emulator-5554 logcat -d -v brief -s OwnedSearchQA:I AndroidRuntime:E | tail -n 60 || true
             exit "$status"
           fi
+          verify_offline_once
           adb logcat -d -v brief -s OwnedSearchQA:I > "$proof"
           if ! grep -Fx 'OK (1 test)' "$report" || ! grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"; then
             tail -n 60 "$proof"
@@ -198,6 +281,7 @@ jobs:
             adb shell settings put secure accessibility_enabled 0
             adb shell pm clear "$app" | grep -Fx Success
             adb shell input keyevent 82
+            verify_offline_once
             adb logcat -c
             if ! timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e "$flag" true \
               -e class "$class" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"; then
@@ -206,6 +290,7 @@ jobs:
             fi
             adb shell settings delete secure enabled_accessibility_services
             adb shell settings put secure accessibility_enabled 0
+            verify_offline_once
             grep -Fx 'OK (1 test)' "$report"
             grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
             python3 - "$report" "$prefix" "$@" <<'PYTHON'
@@ -248,51 +333,6 @@ jobs:
           test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0
           run_admission_fixture local-speech localSpeechCapabilityFixture com.silentexec.android.voice.LocalSpeechCapabilityFixtureTest local_speech_capability \
             actual_api_guard_matches_on_device_availability arabic_english_voice_selection_is_embedded_or_unavailable offline_no_audio_or_speech_request
-
-          # Actual GGUF fixture assets are pinned independently of app config.
-          # This is cloud-host staging into an isolated offline emulator only.
-          adb shell am force-stop "$app"
-          adb shell pm clear "$app" | grep -Fx Success
-          stage_fixture() {
-            local slot="$1" max_bytes="$2" expected="$3" url="$4"
-            local path="$RUNNER_TEMP/ci-warm-gguf-$slot.gguf" target="files/ci-warm-gguf-$slot.gguf" observed
-            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-              --max-filesize "$max_bytes" --max-time 150 --output "$path" "$url"
-            printf '%s  %s\n' "$expected" "$path" | sha256sum -c -
-            timeout 90 "$adb_bin" -s emulator-5554 shell -T \
-              "run-as com.silentexec.android.debug sh -c 'mkdir -p files && cat > $target'" < "$path"
-            observed="$(adb shell run-as com.silentexec.android.debug sha256sum "$target" | tr -d '\r' | cut -d ' ' -f 1)"
-            [[ "$observed" == "$expected" ]]
-          }
-          stage_fixture a 110000000 bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169 \
-            'https://huggingface.co/lmstudio-community/SmolLM2-135M-Instruct-GGUF/resolve/bc0c9750aafd6018c0bf14262d2e6a58017bf500/SmolLM2-135M-Instruct-Q4_K_M.gguf'
-          stage_fixture b 390000000 48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201 \
-            'https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/smollm2-360m-instruct-q8_0.gguf'
-          instrumentation="$app.test/androidx.test.runner.AndroidJUnitRunner"
-          report="$RUNNER_TEMP/silentexec-warm-gguf.txt"
-          timeout 225 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e warmGgufFixture true \
-            -e class com.silentexec.android.WarmGgufSwitchFixtureTest "$instrumentation" | tr -d '\r' | tee "$report"
-          grep -Fx 'OK (1 test)' "$report"
-          grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
-          for stage in native_a_loaded matching_context_reused_before_budget same_context_kv_request_reloaded same_path_stale_generation_rejected agent_runtime_context_preserves_chat_request missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded replaced_model_generation_rejected; do
-            grep -Fx "INSTRUMENTATION_STATUS: warm_gguf=$stage" "$report"
-          done
-          # Reuse the already verified A asset; no repeat download.
-          adb shell am force-stop "$app"
-          adb shell pm clear "$app" | grep -Fx Success
-          expected=bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169
-          timeout 90 "$adb_bin" -s emulator-5554 shell -T \
-            "run-as $app sh -c 'mkdir -p files && cat > files/ci-chat-retry.gguf'" < "$RUNNER_TEMP/ci-warm-gguf-a.gguf"
-          test "$(adb shell run-as "$app" sha256sum files/ci-chat-retry.gguf | tr -d '\r' | cut -d ' ' -f 1)" = "$expected"
-          report="$RUNNER_TEMP/silentexec-real-chat-retry.txt"
-          timeout 225 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e realChatRetryFixture true \
-            -e class com.silentexec.android.RealChatRetryFixtureTest "$instrumentation" | tr -d '\r' | tee "$report"
-          grep -Fx 'OK (1 test)' "$report"
-          grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
-          for stage in missing_gguf_rejected actual_gguf_reply_after_retry; do
-            grep -Fx "INSTRUMENTATION_STATUS: real_chat_retry=$stage" "$report"
-          done
-          adb shell settings delete secure enabled_accessibility_services
-          adb shell settings put secure accessibility_enabled 0
           test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
           test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0
+          echo 'WORKSPACE_ADAPTIVE_NON_MODEL_SUBSET verified owned search + five admission/local-speech fixtures; warm GGUF and real Chat retry omitted'
