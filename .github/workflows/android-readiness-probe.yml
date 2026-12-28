@@ -1,0 +1,281 @@
+name: Android readiness observation probe
+on:
+  push:
+    branches: [test/cloud-phone-readiness-automation-baseline-20261228]
+permissions:
+  contents: read
+
+jobs:
+  isolated-observation:
+    if: github.repository == 'tahadeab-ai/silent-exec'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact detached test-only source overlay
+        shell: bash
+        run: |
+          base=bfc83eebbc3c028c36a6b897e81cc803b0c3dd5b
+          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git rev-list --parents -n 1 HEAD | wc -w)" = 2
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          expected=$(printf '%s\n' \
+            .github/workflows/android-readiness-probe.yml \
+            android-agent/app/src/androidTest/AndroidManifest.xml \
+            android-agent/app/src/androidTest/java/com/silentexec/android/exec/ReadinessObservationFixtureTest.kt \
+            android-agent/app/src/androidTest/java/com/silentexec/android/exec/ReadinessProbeActivity.kt)
+          test "$(git diff --name-only "$base" HEAD | sort)" = "$(printf '%s\n' "$expected" | sort)"
+          sha256sum -c <<'PIN'
+          125f95b243e7acfc684ceeca75b46fdd59e1a3020daf32851aade3e2188f09cf  android-agent/app/src/androidTest/AndroidManifest.xml
+          deeb9b2502df3b777eb1774a600d9ab6f20a021fd696450244e21f72d7a2c10f  android-agent/app/src/androidTest/java/com/silentexec/android/exec/ReadinessObservationFixtureTest.kt
+          a620548ccea6da8af1b1893c9d6d9454924bb47b93a9c89ab609983730a5534f  android-agent/app/src/androidTest/java/com/silentexec/android/exec/ReadinessProbeActivity.kt
+          PIN
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          cache-read-only: true
+      - name: Assemble isolated emulator debug and test APKs
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon
+          mapfile -t host < <(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk')
+          mapfile -t fixture < <(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk')
+          test "${#host[@]}" = 1
+          test "${#fixture[@]}" = 1
+          unzip -Z1 "${host[0]}" > "$RUNNER_TEMP/readiness-apk-entries.txt"
+          grep -Fxq lib/x86_64/libllama_jni.so "$RUNNER_TEMP/readiness-apk-entries.txt"
+          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/readiness-apk-entries.txt"; then exit 1; fi
+          sha256sum "${host[0]}" "${fixture[0]}"
+          printf 'PROBE_HOST_APK=%s/%s\nPROBE_TEST_APK=%s/%s\n' "$PWD" "${host[0]}" "$PWD" "${fixture[0]}" >> "$GITHUB_ENV"
+      - name: Verify packaged test-only component and instrumentation target before emulator
+        shell: bash
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk:?Android SDK unavailable}"
+          analyzer="$sdk/cmdline-tools/latest/bin/apkanalyzer"
+          test -x "$analyzer"
+          "$analyzer" manifest print "$PROBE_HOST_APK" > "$RUNNER_TEMP/readiness-host.xml"
+          "$analyzer" manifest print "$PROBE_TEST_APK" > "$RUNNER_TEMP/readiness-test.xml"
+          python3 - "$RUNNER_TEMP/readiness-host.xml" "$RUNNER_TEMP/readiness-test.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          ns = "{http://schemas.android.com/apk/res/android}"
+          host, fixture = [ET.parse(p).getroot() for p in sys.argv[1:]]
+          host_pkg = "com.silentexec.android.debug"
+          test_pkg = host_pkg + ".test"
+          assert host.get("package") == host_pkg
+          assert fixture.get("package") == test_pkg
+          runner = fixture.findall("instrumentation")
+          assert len(runner) == 1
+          assert runner[0].get(ns+"name") == "androidx.test.runner.AndroidJUnitRunner"
+          assert runner[0].get(ns+"targetPackage") == host_pkg
+          target = "com.silentexec.android.exec.ReadinessProbeActivity"
+          assert not any(e.get(ns+"name") == target for e in host.iter())
+          apps = fixture.findall("application")
+          assert len(apps) == 1
+          assert apps[0].get(ns+"process") in (None, test_pkg)
+          probe = [e for e in apps[0].findall("activity") if e.get(ns+"name") == target]
+          assert len(probe) == 1 and probe[0].get(ns+"exported") == "true"
+          assert probe[0].get(ns+"excludeFromRecents") == "true"
+          assert not probe[0].findall("intent-filter")
+          assert probe[0].get(ns+"process") is None
+          assert probe[0].get(ns+"permission") is None
+          # No additional agent capability or customized permission in test manifest.
+          assert not fixture.findall("permission")
+          assert not any(e.get(ns+"name") in {
+              "android.permission.INTERNET", "android.permission.RECORD_AUDIO",
+              "android.permission.SYSTEM_ALERT_WINDOW", "android.permission.WRITE_SECURE_SETTINGS"
+          } for e in fixture.findall("uses-permission"))
+          print("READINESS_APK_TOPOLOGY_VERIFIED test_activity_not_in_host exact_instrumentation_target")
+          PY
+      - name: Prepare official API31 emulator image
+        shell: bash
+        run: |
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          avd_manager="$sdk/cmdline-tools/latest/bin/avdmanager"
+          test -x "$manager"
+          test -x "$avd_manager"
+          image='system-images;android-31;google_apis;x86_64'
+          "$manager" --sdk_root="$sdk" --install "$image"
+          "$sdk/emulator/emulator" -version
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-readiness-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --name silentexec_readiness --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_readiness.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_readiness.avd/config.ini"
+      - name: Observe only isolated test package on offline API31 emulator
+        shell: bash
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          adb_bin="$sdk/platform-tools/adb"
+          emulator="$sdk/emulator/emulator"
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_readiness -port 5554 -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader -accel on > "$RUNNER_TEMP/readiness-emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          adb() { timeout 15 "$adb_bin" -s emulator-5554 "$@"; }
+          booted=0
+          for attempt in $(seq 1 90); do
+            kill -0 "$pid"
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then booted=1; break; fi
+            sleep 2
+          done
+          test "$booted" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 31
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell settings put global mobile_data 0
+          offline() {
+            local state
+            state=$(adb shell dumpsys connectivity | tr -d '\r') || return 1
+            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1 &&
+            [[ "$(adb shell settings get global wifi_on | tr -d '\r')" =~ ^(0|3)$ ]] &&
+            adb shell cmd wifi status | tr -d '\r' | grep -Fxq 'Wifi is disabled' &&
+            test "$(adb shell settings get global mobile_data | tr -d '\r')" = 0 &&
+            [[ "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$state" || true)" = 1 ]] &&
+            [[ "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$state" || true)" = 1 ]]
+          }
+          consecutive=0
+          for attempt in $(seq 1 12); do
+            if offline; then consecutive=$((consecutive+1)); else consecutive=0; fi
+            if (( consecutive == 3 )); then break; fi
+            sleep 2
+          done
+          test "$consecutive" = 3
+          read_secure() { adb shell settings get secure "$1" | tr -d '\r'; }
+          no_ordinary_services() {
+            local state field
+            state=$(adb shell dumpsys accessibility | tr -d '\r') || return 1
+            grep -Fxq 'currentUserId=0' <<< "$state" || return 1
+            for field in 'Bound services:' 'Enabled services:' 'Binding services:'; do
+              local total empty
+              total=$(grep -Ec "^[[:space:]]*$field" <<< "$state" || true)
+              empty=$(grep -Ec "^[[:space:]]*$field\{\}[[:space:]]*$" <<< "$state" || true)
+              [[ "$total" =~ ^[0-9]+$ && "$empty" =~ ^[0-9]+$ ]] || return 1
+              (( total >= 1 && total == empty )) || return 1
+            done
+          }
+          initial_disabled() {
+            local services enabled
+            services=$(read_secure enabled_accessibility_services) || return 1
+            enabled=$(read_secure accessibility_enabled) || return 1
+            [[ "$services" == null || -z "$services" ]] && [[ "$enabled" == 0 ]] &&
+              no_ordinary_services
+          }
+          initial_disabled || exit 1
+          adb install --no-streaming "$PROBE_HOST_APK"
+          adb install -t --no-streaming "$PROBE_TEST_APK"
+          app=com.silentexec.android.debug
+          testapp="$app.test"
+          component="$testapp/com.silentexec.android.exec.ReadinessProbeActivity"
+          runner="$testapp/androidx.test.runner.AndroidJUnitRunner"
+          adb shell pm list instrumentation | tr -d '\r' | grep -Fx "instrumentation:$runner (target=$app)"
+          adb shell cmd package resolve-activity --brief -n "$component" | tr -d '\r' | grep -Fx "$component"
+          # Resolution alone is not execution proof; runtime fixture verifies
+          # the live target package/window/service before any strict observation.
+          offline || exit 1
+          initial_disabled || exit 1
+          baseline_services=$(read_secure enabled_accessibility_services)
+          baseline_enabled=$(read_secure accessibility_enabled)
+          case "$baseline_services" in
+            null) baseline_enum=ABSENT ;;
+            '') baseline_enum=EMPTY ;;
+            *) exit 1 ;;
+          esac
+          [[ "$baseline_enabled" == 0 ]] || exit 1
+          no_ordinary_services || exit 1
+          echo 'READINESS_SETUP pre_automation_canonical_disabled_no_ordinary_services'
+          adb logcat -c
+          report="$RUNNER_TEMP/readiness-instrumentation.txt"
+          instrument_status=0
+          if timeout 150 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+            -e readinessObservationFixture true \
+            -e readinessBaselineServices "$baseline_enum" \
+            -e readinessBaselineEnabled ZERO \
+            -e class com.silentexec.android.exec.ReadinessObservationFixtureTest "$runner" \
+            | tr -d '\r' | tee "$report"; then
+            :
+          else
+            instrument_status=$?
+          fi
+          # UiAutomation unregister restores Android's derived flag. Verify
+          # independently, even on test failure, and do not modify unknown states.
+          exact_baseline_restored() {
+            local services enabled
+            services=$(read_secure enabled_accessibility_services) || return 1
+            enabled=$(read_secure accessibility_enabled) || return 1
+            [[ "$services" == "$baseline_services" && "$enabled" == "$baseline_enabled" ]] &&
+              no_ordinary_services
+          }
+          cleanup_samples=0
+          for attempt in $(seq 1 12); do
+            if exact_baseline_restored; then cleanup_samples=$((cleanup_samples+1))
+            else cleanup_samples=0; fi
+            if (( cleanup_samples == 3 )); then break; fi
+            sleep 1
+          done
+          if (( cleanup_samples != 3 )); then
+            echo 'READINESS_SETUP post_automation_baseline_unverified'; exit 1
+          fi
+          offline || exit 1
+          echo 'READINESS_SETUP post_automation_exact_disabled_no_ordinary_services'
+          if (( instrument_status != 0 )); then exit "$instrument_status"; fi
+          grep -Fx 'OK (2 tests)' "$report"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+          python3 - "$report" <<'PY'
+          import sys
+          keys = [line.rstrip().split("=",1)[1] for line in open(sys.argv[1])
+                  if line.startswith("INSTRUMENTATION_STATUS: readiness_setup=")]
+          assert keys == ["automation_derived_one_no_ordinary_services", "sole_owned_service_bound",
+                          "ordinary_baseline_restored_while_automation_running"]
+          print("READINESS_SETUP instrumentation_markers_verified")
+          PY
+          adb logcat -d -v brief -s ReadinessFixture:I > "$RUNNER_TEMP/readiness-proof.log"
+          # Validate only the fixed, synthetic scalar/enum markers; never print a hierarchy.
+          python3 - "$RUNNER_TEMP/readiness-proof.log" <<'PY'
+          import re, sys
+          lines = open(sys.argv[1]).read().splitlines()
+          regex = re.compile(r'(immediate|settled) (?:timing=(QUIET|NO_EVENT|CHANGING|STOPPED|null) )?ready=(true|false) final=(true|false) equal=(true|false) denial=(WINDOW_UNAVAILABLE|TREE_INCOMPLETE|UNSAFE_CONTENT|WINDOW_CHANGED|NO_TARGETS|TIME_BUDGET|null) elapsedMs=([0-9]+)$')
+          matches = [regex.search(line) for line in lines if 'ReadinessFixture' in line]
+          assert len(matches) == 2 and all(matches)
+          immediate, settled = matches
+          assert immediate[1] == 'immediate' and settled[1] == 'settled'
+          for row in matches:
+              print("READINESS_OBSERVATION " + row[0])
+          assert settled[2] == 'QUIET' and settled.group(3, 4, 5) == ('true', 'true', 'true')
+          assert all(int(row[7]) <= 2500 for row in matches)
+          print("READINESS_COMPARISON " + ("INCONCLUSIVE_BOTH_STABLE" if immediate.group(3, 4, 5) == ('true', 'true', 'true') else "SETTLED_STABLE_IMMEDIATE_NOT_STABLE"))
+          PY
+          grep -Fx 'OK (2 tests)' "$report"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+          offline || exit 1
+          exact_baseline_restored || exit 1
+          echo 'Observation-only test: zero agent actions, no model or third-party app'
