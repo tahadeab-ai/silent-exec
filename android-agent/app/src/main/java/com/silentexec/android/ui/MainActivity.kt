@@ -68,6 +68,7 @@ import com.silentexec.android.core.PerformanceMetrics
 import com.silentexec.android.core.SkillManifest
 import com.silentexec.android.core.SkillRegistry
 import com.silentexec.android.core.PersistedTaskState
+import com.silentexec.android.core.STRICT_GENERIC_REVIEW_GOAL
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.FreshLocalLaunchAdmission
 import com.silentexec.android.core.TaskCleanupRetry
@@ -132,6 +133,7 @@ import com.silentexec.android.nlp.ThinkStreamParser
 import com.silentexec.android.ui.screens.AgentScreen
 import com.silentexec.android.ui.screens.ChatScreen
 import com.silentexec.android.ui.screens.checkpointReviewOnlyNotice
+import com.silentexec.android.ui.screens.strictGenericCheckpointReviewNotice
 import com.silentexec.android.ui.screens.ModelsProvidersScreen
 import com.silentexec.android.ui.screens.SettingsScreen
 import com.silentexec.android.ui.theme.SilentExecTheme
@@ -661,11 +663,17 @@ class MainActivity : AppCompatActivity() {
                         beforeLocalLaunchScopeMutation()
                         if (ownedActivityInitialized && activeInstance === this && !isDestroyed &&
                             sessionVm.hasRuntimeAdmission() && !uiState.isRunning &&
+                            !sessionVm.agentModelWork.hasOutstandingWork() &&
                             checkpointIsolationJob?.isCompleted != false) {
                             checkpointIsolationJob = lifecycleScope.launch {
                                 val result = withContext(Dispatchers.IO) {
-                                    TaskStateStore.quarantineUnreadable(applicationContext, shownId)
-                                }
+                                    // The same slot may belong to an admitted Agent whose Stop
+                                    // has detached the UI. Recheck the worker at the IO boundary.
+                                    if (activeInstance !== this@MainActivity ||
+                                        !sessionVm.hasRuntimeAdmission() ||
+                                        sessionVm.agentModelWork.hasOutstandingWork()) null
+                                    else TaskStateStore.quarantineUnreadable(applicationContext, shownId)
+                                } ?: return@launch
                                 if (activeInstance !== this@MainActivity || isDestroyed ||
                                     !sessionVm.hasRuntimeAdmission() || uiState.isRunning) return@launch
                                 reloadInterruptedTask()
@@ -681,7 +689,10 @@ class MainActivity : AppCompatActivity() {
                     },
                     onRetryCheckpointCleanup = { shownId ->
                         beforeLocalLaunchScopeMutation()
-                        if (!uiState.isRunning) {
+                        if (ownedActivityInitialized && activeInstance === this && !isDestroyed &&
+                            sessionVm.hasRuntimeAdmission() && !uiState.isRunning &&
+                            !sessionVm.agentModelWork.hasOutstandingWork() &&
+                            checkpointIsolationJob?.isCompleted != false) {
                             val result = TaskStateStore.retryCleanup(this, TaskCleanupRetry(shownId))
                             reloadInterruptedTask()
                             val message = when (result) {
@@ -699,11 +710,32 @@ class MainActivity : AppCompatActivity() {
                             val current = uiState.resumableTask
                             // Never launch a different goal than the one displayed.
                             if (current != null && shown.isSameCheckpoint(current)) {
-                                runAgentGoal(current.goal, resumedTask = current)
+                                if (current.isStrictGenericReviewOnly()) {
+                                    Toast.makeText(this, strictGenericCheckpointReviewNotice(uiState.isArabic),
+                                        Toast.LENGTH_LONG).show()
+                                } else runAgentGoal(current.goal, resumedTask = current)
                             }
                         }
                     },
-                    onDismissResumableTask = { shown ->
+                    onDismissResumableTask = dismissTask@{ shown ->
+                        if (shown.isStrictGenericReviewOnly()) {
+                            // A stale presentation cannot retire a new run's
+                            // checkpoint or dismiss one while its worker drains.
+                            if (!ownedActivityInitialized || activeInstance !== this || isDestroyed ||
+                                !sessionVm.hasRuntimeAdmission()) return@dismissTask
+                            if (uiState.isRunning || sessionVm.agentModelWork.hasOutstandingWork()) {
+                                Toast.makeText(this, if (uiState.isArabic)
+                                    "انتظر حتى يتوقف تنفيذ المهمة السابقة، ثم راجع الهاتف."
+                                    else "Wait for the previous task to stop, then review the phone.",
+                                    Toast.LENGTH_SHORT).show()
+                                return@dismissTask
+                            }
+                            val current = TaskStateStore.load(this)
+                            if (current?.isStrictGenericReviewOnly() != true || !shown.isSameCheckpoint(current)) {
+                                reloadInterruptedTask()
+                                return@dismissTask
+                            }
+                        }
                         beforeLocalLaunchScopeMutation()
                         if (!uiState.isRunning) {
                             val cleared = TaskStateStore.clearIfCurrent(this, shown)
@@ -1454,6 +1486,16 @@ class MainActivity : AppCompatActivity() {
         confirmedLaunch: ConfirmedExplicitAppLaunch? = null
     ): Boolean {
         if (!sessionVm.hasRuntimeAdmission()) return false
+        // Do not admit a new Agent while this Activity is isolating its checkpoint.
+        if (checkpointIsolationJob?.isCompleted == false) return false
+        // Reserved internal recovery token is never a runnable composer goal.
+        if (goal.trim() == STRICT_GENERIC_REVIEW_GOAL) {
+            Toast.makeText(this, if (uiState.isArabic)
+                "علامة الاسترداد الداخلية ليست أمرًا قابلًا للتنفيذ. راجع بطاقة الاسترداد إن ظهرت."
+                else "This internal recovery marker is not a runnable command. Review the recovery card if present.",
+                Toast.LENGTH_LONG).show()
+            return false
+        }
         pendingLocalLaunchReview?.let { pending ->
             if (!localLaunchScope().matchesOrigin(pending.origin)) cancelPendingLocalLaunchReview()
             else return false
@@ -1531,6 +1573,22 @@ class MainActivity : AppCompatActivity() {
                 "تعذّر التحقق من نقطة المهمة المحفوظة. راجع خيارات الاسترداد أو نفّذ المهمة يدويًا."
                 else "The saved checkpoint cannot be verified. Review recovery or perform the task manually.",
                 Toast.LENGTH_LONG).show()
+            return false
+        }
+        // The strict review marker may be temporarily unreadable while its
+        // exact cleanup is uncertain. Ask the store, not just the UI cache,
+        // before any new Agent route, composer clearing or model preparation.
+        if (TaskStateStore.strictGenericReviewRequired(this)) {
+            val notice = if (uiState.resumableTask?.isStrictGenericReviewOnly() == true)
+                strictGenericCheckpointReviewNotice(uiState.isArabic)
+            else if (checkpointCleanupRetry != null) {
+                if (uiState.isArabic) "حذف نقطة الاستئناف غير مؤكد. أعد محاولة الحذف قبل بدء مهمة جديدة."
+                else "Checkpoint cleanup is uncertain. Retry cleanup before starting a new task."
+            } else {
+                if (uiState.isArabic) "تعذّر التحقق من نقطة المهمة المحفوظة. راجع خيارات الاسترداد قبل بدء مهمة جديدة."
+                else "The saved checkpoint cannot be verified. Review recovery before starting a new task."
+            }
+            Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
             return false
         }
         val modelFreeResume = resumedTask?.modelFree == true

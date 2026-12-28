@@ -20,6 +20,7 @@ import com.silentexec.android.core.ScreenJournal
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.explicitAppLaunchReviewCheckpoint
 import com.silentexec.android.core.EXPLICIT_APP_LAUNCH_REVIEW_GOAL
+import com.silentexec.android.core.STRICT_GENERIC_REVIEW_GOAL
 import com.silentexec.android.net.LanBridgeClient
 import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.InferenceEngine
@@ -733,6 +734,20 @@ class AgentOrchestrator(
         inferenceWorker: ExecutorService,
         onEvent: (AgentTraceEvent) -> Unit
     ) {
+        if (resumedCheckpoint?.isStrictGenericReviewOnly() == true ||
+            resumedCheckpoint?.goal == STRICT_GENERIC_REVIEW_GOAL || cleanGoal == STRICT_GENERIC_REVIEW_GOAL) {
+            val knownReview = resumedCheckpoint?.isStrictGenericReviewOnly() == true
+            onEvent(AgentTraceEvent.Failed(if (knownReview) {
+                if (settings.language == "en")
+                    "This saved screen task is review-only. Check the phone manually; it will not be replayed."
+                else "مهمة الشاشة المحفوظة للمراجعة فقط. تحقّق من الهاتف يدويًا؛ لن يُعاد تنفيذها."
+            } else {
+                if (settings.language == "en")
+                    "This internal recovery marker is not a runnable command. Review the recovery card if present."
+                else "علامة الاسترداد الداخلية ليست أمرًا قابلًا للتنفيذ. راجع بطاقة الاسترداد إن ظهرت."
+            }))
+            return
+        }
         if (resumedCheckpoint?.isExplicitAppLaunchReviewOnly() == true ||
             cleanGoal == EXPLICIT_APP_LAUNCH_REVIEW_GOAL) {
             onEvent(AgentTraceEvent.Failed(if (settings.language == "en")
