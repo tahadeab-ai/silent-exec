@@ -102,22 +102,12 @@ internal fun AgentWorkspaceDashboard(
     onStart: () -> Unit,
     onSuggestion: (String) -> Unit
 ) {
-    val ar = state.isArabic
     val colors = MaterialTheme.colorScheme
     val ready = state.accessibilityEnabled
     val preview = state.executionMode == ExecutionMode.DRY_RUN
-    val status = when {
-        ownSessionRunning -> if (ar) "المهمة قيد التنفيذ" else "Task running"
-        state.isRunning -> if (ar) "مهمة تعمل في جلسة أخرى" else "Task running in another session"
-        hasMission -> if (ar) "نتيجة المهمة أدناه" else "Mission details below"
-        preview -> if (ar) "وضع المعاينة" else "Preview mode"
-        !ready -> if (ar) "فعّل صلاحية التحكم" else "Screen permission needed"
-        else -> if (ar) "جاهز لاستقبال أمرك" else "Ready for your command"
-    }
+    val status = workspaceStatus(state, ownSessionRunning, hasMission)
     val accent = if (!ready && !preview && !state.isRunning) colors.tertiary else colors.primary
     val titleStyle = MaterialTheme.typography.titleLarge
-    var showModes by remember { mutableStateOf(false) }
-    var showLanguage by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm)) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -156,88 +146,191 @@ internal fun AgentWorkspaceDashboard(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 Text(
-                    if (state.inferenceSource == InferenceSource.OFFLINE) {
-                        if (ar) "مصدر الاستدلال: الجهاز" else "Inference: on-device"
-                    } else {
-                        if (ar) "مصدر استدلال غير محلي" else "Inference: not on-device"
-                    },
+                    workspaceInferenceLabel(state),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant, textAlign = TextAlign.Center
                 )
-                OutlinedButton(
-                    onClick = onOpenModel,
-                    enabled = controlsEnabled,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)
-                ) {
-                    Text(state.activeProviderLabel.ifBlank { if (ar) "اختر نموذجًا" else "Choose model" },
-                        modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Icon(Icons.Default.ExpandMore, contentDescription = null,
-                        modifier = Modifier.size(DesignTokens.IconSize))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)) {
-                    Box(Modifier.weight(1f)) {
-                        OutlinedButton(onClick = { showModes = true }, enabled = controlsEnabled,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
-                            Text(executionLabel(state.executionMode, ar), modifier = Modifier.weight(1f))
-                            Icon(Icons.Default.ExpandMore, contentDescription = null,
-                                modifier = Modifier.size(DesignTokens.IconSize))
-                        }
-                        DropdownMenu(expanded = showModes, onDismissRequest = { showModes = false }) {
-                            ExecutionMode.values().forEach { mode ->
-                                DropdownMenuItem(
-                                    text = { Text(executionLabel(mode, ar)) },
-                                    trailingIcon = {
-                                        if (state.executionMode == mode) Icon(Icons.Default.Check,
-                                            if (ar) "محدد" else "Selected")
-                                    },
-                                    onClick = { showModes = false; onSetExecutionMode(mode) }
-                                )
-                            }
-                        }
-                    }
-                    Box(Modifier.weight(1f)) {
-                        OutlinedButton(onClick = { showLanguage = true }, enabled = controlsEnabled,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
-                            Text(if (ar) "العربية" else "English", modifier = Modifier.weight(1f))
-                            Icon(Icons.Default.ExpandMore, contentDescription = null,
-                                modifier = Modifier.size(DesignTokens.IconSize))
-                        }
-                        DropdownMenu(expanded = showLanguage, onDismissRequest = { showLanguage = false }) {
-                            DropdownMenuItem(text = { Text("العربية") }, onClick = {
-                                showLanguage = false; onSetLanguage(true)
-                            })
-                            DropdownMenuItem(text = { Text("English") }, onClick = {
-                                showLanguage = false; onSetLanguage(false)
-                            })
-                        }
-                    }
-                }
-                if (!state.isRunning) {
-                    Button(onClick = onStart, enabled = startEnabled,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
-                        Text(if (ar) "بدء المهمة" else "Start task")
-                    }
-                    if (!ready && !preview) {
-                        OutlinedButton(onClick = onOpenPermissions,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
-                            Text(if (ar) "إدارة الصلاحيات" else "Manage permissions")
-                        }
-                    }
+                AgentWorkspaceModelSelector(state, controlsEnabled, compactLabel = false, onOpenModel = onOpenModel)
+                AgentWorkspaceModeLanguageSelectors(state, controlsEnabled, onSetExecutionMode, onSetLanguage)
+                AgentWorkspaceActionControls(state, startEnabled, onStart, onOpenPermissions)
+            }
+        }
+        AgentWorkspaceSuggestions(state, suggestionsEnabled, onSuggestion)
+    }
+}
+
+private fun workspaceStatus(state: AgentUiState, ownSessionRunning: Boolean, hasMission: Boolean): String {
+    val ar = state.isArabic
+    val ready = state.accessibilityEnabled
+    val preview = state.executionMode == ExecutionMode.DRY_RUN
+    return when {
+        ownSessionRunning -> if (ar) "المهمة قيد التنفيذ" else "Task running"
+        state.isRunning -> if (ar) "مهمة تعمل في جلسة أخرى" else "Task running in another session"
+        hasMission -> if (ar) "نتيجة المهمة أدناه" else "Mission details below"
+        preview -> if (ar) "وضع المعاينة" else "Preview mode"
+        !ready -> if (ar) "فعّل صلاحية التحكم" else "Screen permission needed"
+        else -> if (ar) "جاهز لاستقبال أمرك" else "Ready for your command"
+    }
+}
+
+private fun workspaceInferenceLabel(state: AgentUiState): String =
+    if (state.inferenceSource == InferenceSource.OFFLINE) {
+        if (state.isArabic) "مصدر الاستدلال: الجهاز" else "Inference: on-device"
+    } else {
+        if (state.isArabic) "مصدر استدلال غير محلي" else "Inference: not on-device"
+    }
+
+@Composable
+internal fun AgentWorkspaceModelSelector(
+    state: AgentUiState,
+    controlsEnabled: Boolean,
+    compactLabel: Boolean,
+    onOpenModel: () -> Unit
+) {
+    val ar = state.isArabic
+    OutlinedButton(
+        onClick = onOpenModel,
+        enabled = controlsEnabled,
+        modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)
+    ) {
+        Text(state.activeProviderLabel.ifBlank { if (ar) "اختر نموذجًا" else "Choose model" },
+            modifier = Modifier.weight(1f), maxLines = if (compactLabel) 1 else 2, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.Default.ExpandMore, contentDescription = null,
+            modifier = Modifier.size(DesignTokens.IconSize))
+    }
+}
+
+@Composable
+internal fun AgentWorkspaceModeLanguageSelectors(
+    state: AgentUiState,
+    controlsEnabled: Boolean,
+    onSetExecutionMode: (ExecutionMode) -> Unit,
+    onSetLanguage: (Boolean) -> Unit
+) {
+    val ar = state.isArabic
+    var showModes by remember { mutableStateOf(false) }
+    var showLanguage by remember { mutableStateOf(false) }
+    Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)) {
+        Box(Modifier.weight(1f)) {
+            OutlinedButton(onClick = { showModes = true }, enabled = controlsEnabled,
+                modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
+                Text(executionLabel(state.executionMode, ar), modifier = Modifier.weight(1f))
+                Icon(Icons.Default.ExpandMore, contentDescription = null,
+                    modifier = Modifier.size(DesignTokens.IconSize))
+            }
+            DropdownMenu(expanded = showModes, onDismissRequest = { showModes = false }) {
+                ExecutionMode.values().forEach { mode ->
+                    DropdownMenuItem(
+                        text = { Text(executionLabel(mode, ar)) },
+                        trailingIcon = {
+                            if (state.executionMode == mode) Icon(Icons.Default.Check,
+                                if (ar) "محدد" else "Selected")
+                        },
+                        onClick = { showModes = false; onSetExecutionMode(mode) }
+                    )
                 }
             }
         }
-        if (!state.isRunning) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
-            ) {
-                val prompts = if (ar) listOf("افتح YouTube", "افتح الإعدادات")
-                    else listOf("Open YouTube", "Open Settings")
-                prompts.forEach { prompt ->
-                    OutlinedButton(onClick = { onSuggestion(prompt) }, enabled = suggestionsEnabled,
-                        modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)) {
-                        Text(prompt)
-                    }
+        Box(Modifier.weight(1f)) {
+            OutlinedButton(onClick = { showLanguage = true }, enabled = controlsEnabled,
+                modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
+                Text(if (ar) "العربية" else "English", modifier = Modifier.weight(1f))
+                Icon(Icons.Default.ExpandMore, contentDescription = null,
+                    modifier = Modifier.size(DesignTokens.IconSize))
+            }
+            DropdownMenu(expanded = showLanguage, onDismissRequest = { showLanguage = false }) {
+                DropdownMenuItem(text = { Text("العربية") }, onClick = {
+                    showLanguage = false; onSetLanguage(true)
+                })
+                DropdownMenuItem(text = { Text("English") }, onClick = {
+                    showLanguage = false; onSetLanguage(false)
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentWorkspaceActionControls(
+    state: AgentUiState,
+    startEnabled: Boolean,
+    onStart: () -> Unit,
+    onOpenPermissions: () -> Unit
+) {
+    val ar = state.isArabic
+    val ready = state.accessibilityEnabled
+    val preview = state.executionMode == ExecutionMode.DRY_RUN
+    if (!state.isRunning) {
+        Button(onClick = onStart, enabled = startEnabled,
+            modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
+            Text(if (ar) "بدء المهمة" else "Start task")
+        }
+        if (!ready && !preview) {
+            OutlinedButton(onClick = onOpenPermissions,
+                modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
+                Text(if (ar) "إدارة الصلاحيات" else "Manage permissions")
+            }
+        }
+    }
+}
+
+/**
+ * The decorative idle orb is not useful in a short measured viewport.
+ * Selectors are separate lazy items ahead of this truthful compact status.
+ * Permission handling and Start still use the same callbacks as the full view.
+ */
+@Composable
+internal fun AgentWorkspaceCompactStatus(
+    state: AgentUiState,
+    ownSessionRunning: Boolean,
+    hasMission: Boolean,
+    startEnabled: Boolean,
+    onStart: () -> Unit,
+    onOpenPermissions: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = DesignTokens.CardShape,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+    ) {
+        Column(
+            modifier = Modifier.padding(DesignTokens.SpacingSm),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm)
+        ) {
+            Text(
+                workspaceStatus(state, ownSessionRunning, hasMission),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+            )
+            Text(
+                workspaceInferenceLabel(state),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            AgentWorkspaceActionControls(state, startEnabled, onStart, onOpenPermissions)
+        }
+    }
+}
+
+@Composable
+internal fun AgentWorkspaceSuggestions(
+    state: AgentUiState,
+    suggestionsEnabled: Boolean,
+    onSuggestion: (String) -> Unit
+) {
+    val ar = state.isArabic
+    if (!state.isRunning) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
+        ) {
+            val prompts = if (ar) listOf("افتح YouTube", "افتح الإعدادات")
+                else listOf("Open YouTube", "Open Settings")
+            prompts.forEach { prompt ->
+                OutlinedButton(onClick = { onSuggestion(prompt) }, enabled = suggestionsEnabled,
+                    modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)) {
+                    Text(prompt)
                 }
             }
         }

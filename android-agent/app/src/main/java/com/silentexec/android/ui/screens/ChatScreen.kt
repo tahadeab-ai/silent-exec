@@ -22,6 +22,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -895,43 +896,105 @@ fun ChatScreen(
                 (agentState.runningSessionId == null || agentState.runningSessionId == chatState.activeSessionId)
             val hasAgentCard = isRunningForThisSession || agentState.traceItems.isNotEmpty()
             if (agentDestination) {
-                LazyColumn(
-                    contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = DesignTokens.SpacingSm),
-                    verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm),
-                    modifier = Modifier.fillMaxSize()
-                        .testTag("silentexec_agent_workspace_scroll")
-                        .semantics { testTagsAsResourceId = true }
-                ) {
-                    if (!imeVisible) {
-                        item(key = "agent_dashboard") {
-                            AgentWorkspaceDashboard(
-                                state = agentState,
-                                ownSessionRunning = isRunningForThisSession,
-                                hasMission = hasAgentCard,
-                                startEnabled = agentStartEnabled,
-                                controlsEnabled = canUseAgentControls(),
-                                suggestionsEnabled = canDispatchRenderedDestination() && chatState.composerText.isBlank(),
-                                onOpenModel = { if (canUseAgentControls()) onOpenEngineSwitcher() },
-                                onOpenPermissions = {
-                                    if (agentDestination && ownsRenderedDestination() && !agentState.isRunning) onOpenAgentPermissions()
-                                },
-                                onSetExecutionMode = { if (canUseAgentControls()) onSetAgentExecutionMode(it) },
-                                onSetLanguage = { if (canUseAgentControls()) onSetAgentLanguage(it) },
-                                onStart = { if (agentDestination) submitRenderedComposer() },
-                                onSuggestion = { prompt ->
-                                    if (agentDestination && canDispatchRenderedDestination() &&
-                                        chatState.composerText.isBlank()) {
-                                        onBeforeScopeMutation()
-                                        if (canDispatchRenderedDestination() && chatState.composerText.isBlank()) {
-                                            chatState.acceptComposerText(prompt)
-                                        }
-                                    }
-                                }
-                            )
+                // Measure the actual remaining Agent workspace, not the display
+                // height: header, permission notices, composer and nav already
+                // consume part of it. Idle controls take priority in short
+                // windows. Running missions and normal windows retain the full
+                // dashboard without changing task or composer admission.
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val compactIdleWorkspace = maxHeight < 240.dp && !agentState.isRunning
+                    val workspaceOpenModel: () -> Unit = {
+                        if (canUseAgentControls()) onOpenEngineSwitcher()
+                    }
+                    val workspaceOpenPermissions: () -> Unit = {
+                        if (agentDestination && ownsRenderedDestination() && !agentState.isRunning) onOpenAgentPermissions()
+                    }
+                    val workspaceSetMode: (ExecutionMode) -> Unit = {
+                        if (canUseAgentControls()) onSetAgentExecutionMode(it)
+                    }
+                    val workspaceSetLanguage: (Boolean) -> Unit = {
+                        if (canUseAgentControls()) onSetAgentLanguage(it)
+                    }
+                    val workspaceStart: () -> Unit = {
+                        if (agentDestination) submitRenderedComposer()
+                    }
+                    val workspaceSuggestion: (String) -> Unit = { prompt ->
+                        if (agentDestination && canDispatchRenderedDestination() &&
+                            chatState.composerText.isBlank()) {
+                            onBeforeScopeMutation()
+                            if (canDispatchRenderedDestination() && chatState.composerText.isBlank()) {
+                                chatState.acceptComposerText(prompt)
+                            }
                         }
                     }
-                    if (hasAgentCard) item(key = "live_agent_mission_card") {
-                        LiveAgentMissionCard(agentState = agentState, isRunningForThisSession = isRunningForThisSession)
+
+                    LazyColumn(
+                        contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = DesignTokens.SpacingSm),
+                        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm),
+                        modifier = Modifier.fillMaxSize()
+                            .testTag("silentexec_agent_workspace_scroll")
+                            .semantics { testTagsAsResourceId = true }
+                    ) {
+                        if (!imeVisible) {
+                            if (compactIdleWorkspace) {
+                                // Separate measured rows: model + mode/language
+                                // occupy only two minimum touch targets and the
+                                // inter-item gap before status and action cards.
+                                item(key = "compact_agent_model") {
+                                    AgentWorkspaceModelSelector(
+                                        state = agentState,
+                                        controlsEnabled = canUseAgentControls(),
+                                        compactLabel = true,
+                                        onOpenModel = workspaceOpenModel
+                                    )
+                                }
+                                item(key = "compact_agent_mode_language") {
+                                    AgentWorkspaceModeLanguageSelectors(
+                                        state = agentState,
+                                        controlsEnabled = canUseAgentControls(),
+                                        onSetExecutionMode = workspaceSetMode,
+                                        onSetLanguage = workspaceSetLanguage
+                                    )
+                                }
+                                item(key = "compact_agent_status") {
+                                    AgentWorkspaceCompactStatus(
+                                        state = agentState,
+                                        ownSessionRunning = isRunningForThisSession,
+                                        hasMission = hasAgentCard,
+                                        startEnabled = agentStartEnabled,
+                                        onStart = workspaceStart,
+                                        onOpenPermissions = workspaceOpenPermissions
+                                    )
+                                }
+                                item(key = "compact_agent_suggestions") {
+                                    AgentWorkspaceSuggestions(
+                                        state = agentState,
+                                        suggestionsEnabled = canDispatchRenderedDestination() && chatState.composerText.isBlank(),
+                                        onSuggestion = workspaceSuggestion
+                                    )
+                                }
+                            } else {
+                                item(key = "agent_dashboard") {
+                                    AgentWorkspaceDashboard(
+                                        state = agentState,
+                                        ownSessionRunning = isRunningForThisSession,
+                                        hasMission = hasAgentCard,
+                                        startEnabled = agentStartEnabled,
+                                        controlsEnabled = canUseAgentControls(),
+                                        suggestionsEnabled = canDispatchRenderedDestination() && chatState.composerText.isBlank(),
+                                        onOpenModel = workspaceOpenModel,
+                                        onOpenPermissions = workspaceOpenPermissions,
+                                        onSetExecutionMode = workspaceSetMode,
+                                        onSetLanguage = workspaceSetLanguage,
+                                        onStart = workspaceStart,
+                                        onSuggestion = workspaceSuggestion
+                                    )
+                                }
+                            }
+                        }
+                        if (hasAgentCard) item(key = "live_agent_mission_card") {
+                            LiveAgentMissionCard(agentState = agentState, isRunningForThisSession = isRunningForThisSession)
+                        }
                     }
                 }
             } else if (chatState.messages.isEmpty()) {
