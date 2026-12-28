@@ -41,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,8 +55,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.voice.LocalRecognitionAvailability
+import com.silentexec.android.voice.LocalPlaybackSession
+import com.silentexec.android.voice.LocalVoiceCatalog
 import com.silentexec.android.voice.VoiceController
 import com.silentexec.android.voice.VoicePhase
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -282,7 +287,27 @@ fun VoiceModeOverlay(
     }
 
     if (showVoiceSettings && allowSettingsSheet) {
-        val voices = remember(showVoiceSettings) { voiceController.availableVoices() }
+        val readiness = voiceController.playbackReadiness
+        var refreshToken by remember(voiceController) { mutableStateOf(Any()) }
+        // The sheet owns this result. Changing readiness or the explicit refresh token
+        // discards the old result; closing the sheet disposes its effect and state.
+        val request = refreshToken
+        var catalog by remember(voiceController, readiness, request) {
+            mutableStateOf(LocalVoiceCatalog.beforeRead(readiness))
+        }
+        LaunchedEffect(voiceController, readiness, request) {
+            currentCoroutineContext().ensureActive()
+            if (readiness == LocalPlaybackSession.Readiness.READY &&
+                showVoiceSettings && refreshToken === request &&
+                voiceController.playbackReadiness == readiness
+            ) {
+                val queried = voiceController.queryOfflineVoiceCatalog()
+                currentCoroutineContext().ensureActive()
+                if (showVoiceSettings && refreshToken === request &&
+                    voiceController.playbackReadiness == readiness
+                ) catalog = queried
+            }
+        }
         ModalBottomSheet(
             onDismissRequest = { showVoiceSettings = false },
             containerColor = MaterialTheme.colorScheme.surface
@@ -327,32 +352,81 @@ fun VoiceModeOverlay(
                     )
                 }
 
-                if (voices.isNotEmpty()) {
-                    Text(
-                        text = if (isArabic) "اختيار الصوت" else "Voice Picker",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                Text(
+                    text = if (isArabic) "القراءة بصوت عالٍ (محليًا)" else "Read aloud (offline)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                when (val current = catalog) {
+                    LocalVoiceCatalog.Initializing -> Text(
+                        if (isArabic) "جارٍ تهيئة محرك قراءة النص." else "Starting the text-to-speech engine.",
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                     )
-                    voices.take(8).forEach { v ->
-                        val selected = state.selectedVoiceName == v.name
-                        Row(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                .selectable(
-                                    selected = selected,
-                                    role = Role.RadioButton,
-                                    onClick = { state.selectedVoiceName = v.name }
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            RadioButton(selected = selected, onClick = null)
+                    LocalVoiceCatalog.Checking -> Text(
+                        if (isArabic) "جارٍ التحقق من الأصوات المحلية." else "Checking installed offline voices.",
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                    LocalVoiceCatalog.EngineUnavailable -> Text(
+                        if (isArabic) "محرك قراءة النص غير متاح. تحقّق من إعدادات تحويل النص إلى كلام في الهاتف ثم أعد فتح التطبيق."
+                        else "Text-to-speech is unavailable. Check phone text-to-speech settings, then reopen the app.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    LocalVoiceCatalog.QueryUnavailable -> Text(
+                        if (isArabic) "تعذّر التحقق من الأصوات المحلية. أعد التحقق أو راجع إعدادات تحويل النص إلى كلام في الهاتف."
+                        else "Could not check offline voices. Recheck or review phone text-to-speech settings.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    is LocalVoiceCatalog.Ready -> {
+                        val groups = if (isArabic) listOf(
+                            "العربية" to current.arabic, "الإنجليزية" to current.english
+                        ) else listOf(
+                            "English" to current.english, "Arabic" to current.arabic
+                        )
+                        groups.forEach { (language, group) ->
                             Text(
-                                text = "${v.locale.displayLanguage} (${v.name.takeLast(16)})",
+                                text = if (isArabic) "$language: ${group.count} أصوات محلية"
+                                else "$language: ${group.count} offline voices",
                                 style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f)
+                                color = MaterialTheme.colorScheme.onSurface
                             )
+                            if (group.count == 0) {
+                                Text(
+                                    if (isArabic) "لا يوجد صوت محلي لهذه اللغة. تحقّق من حزم الأصوات دون اتصال في إعدادات تحويل النص إلى كلام في الهاتف."
+                                    else "No offline voice for this language. Check offline voice packs in phone text-to-speech settings.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            group.options.forEach { voice ->
+                                val selected = state.selectedVoiceName == voice.name
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                        .selectable(
+                                            selected = selected,
+                                            role = Role.RadioButton,
+                                            onClick = { state.selectedVoiceName = voice.name }
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    RadioButton(selected = selected, onClick = null)
+                                    Text(
+                                        text = "$language (${voice.name.takeLast(16)})",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
                     }
+                }
+                TextButton(
+                    onClick = { refreshToken = Any() },
+                    enabled = readiness == LocalPlaybackSession.Readiness.READY &&
+                        catalog != LocalVoiceCatalog.Checking,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text(if (isArabic) "إعادة التحقق من أصوات القراءة المحلية" else "Recheck offline voices")
                 }
                 Spacer(Modifier.height(16.dp))
             }
