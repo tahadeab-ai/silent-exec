@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.silentexec.android.exec.StrictGenericPlanningResult.Denial
+import com.silentexec.android.exec.StrictGenericPlanningResult.FailureStage
 
 class StrictGenericPlanningCollectorTest {
     private val active = StrictGenericWindowIdentity("fixture.external", 7, 1)
@@ -38,24 +40,32 @@ class StrictGenericPlanningCollectorTest {
         var reads = 0
         var onRead: ((Node) -> Unit)? = null
         var readHeader: ((Node) -> StrictGenericNodeHeader?)? = null
+        var readWindow: (() -> StrictGenericWindowIdentity?)? = null
+        var readCount: ((Node) -> Int)? = null
+        var transformSnapshot: ((Node, UiNodeSnapshot) -> UiNodeSnapshot?)? = null
         val contentReads = mutableListOf<Node>()
-        override fun currentWindow() = window
+        override fun currentWindow(): StrictGenericWindowIdentity? {
+            val read = readWindow
+            return if (read == null) window else read()
+        }
         override fun header(node: Node): StrictGenericNodeHeader? {
             val read = readHeader
             return if (read == null) node.header else read(node)
         }
-        override fun childCount(node: Node) = node.children.size
+        override fun childCount(node: Node) = readCount?.invoke(node) ?: node.children.size
         override fun child(node: Node, index: Int) = node.children[index]
-        override fun visibleSnapshot(node: Node, id: Int, parentId: Int): UiNodeSnapshot {
+        override fun visibleSnapshot(node: Node, id: Int, parentId: Int): UiNodeSnapshot? {
             reads++
             contentReads.add(node)
             onRead?.invoke(node)
-            return UiNodeSnapshot(id = id, parentId = parentId, className = node.clazz ?: if (node.editable)
+            val snapshot = UiNodeSnapshot(id = id, parentId = parentId, className = node.clazz ?: if (node.editable)
                 "android.widget.EditText" else if (node.clickable) "android.widget.Button" else "android.widget.TextView",
                 text = node.label, contentDescription = node.description, resourceId = node.resourceId,
                 left = id * 20 + node.xOffset, top = id * 40, right = id * 20 + 20 + node.xOffset,
                 bottom = id * 40 + 30, isClickable = node.clickable, isEditable = node.editable,
                 isScrollable = node.scrollable, canScrollForward = node.forward)
+            val transform = transformSnapshot
+            return if (transform == null) snapshot else transform(node, snapshot)
         }
     }
 
@@ -63,8 +73,11 @@ class StrictGenericPlanningCollectorTest {
         StrictGenericPlanningCollector.collect(root, active, source, viewportHeight = 800,
             time = StrictGenericObservationBudget(nowNanos = { 0L }, startedNanos = 0L))
 
-    private fun unavailable(result: StrictGenericPlanningResult, reason: StrictGenericPlanningResult.Denial) {
-        assertEquals(StrictGenericPlanningResult.Unavailable(reason), result)
+    private fun unavailable(result: StrictGenericPlanningResult, reason: Denial, stage: FailureStage? = null) {
+        assertTrue(result is StrictGenericPlanningResult.Unavailable)
+        val denied = result as StrictGenericPlanningResult.Unavailable
+        assertEquals(reason, denied.reason)
+        if (stage != null) assertEquals(stage, denied.stage)
     }
 
     @Test fun safeActiveTreeOffersFrozenSnapshotAndNeverOffersDisabledAction() {
@@ -157,7 +170,8 @@ class StrictGenericPlanningCollectorTest {
             source.readHeader = {
                 if (it === button && ++readsOfButtonHeader > 1) newHeader else it.header
             }
-            unavailable(collect(root, source), StrictGenericPlanningResult.Denial.WINDOW_CHANGED)
+            unavailable(collect(root, source), if (newHeader == null) Denial.WINDOW_CHANGED else Denial.UNSAFE_CONTENT,
+                FailureStage.CONTENT_HEADER)
             assertFalse(source.contentReads.contains(button))
         }
     }
@@ -197,9 +211,61 @@ class StrictGenericPlanningCollectorTest {
             val source = Source(active)
             var buttonReads = 0
             source.onRead = { if (it === button && ++buttonReads == 2) change(button) }
-            unavailable(collect(root, source), StrictGenericPlanningResult.Denial.WINDOW_CHANGED)
+            unavailable(collect(root, source), Denial.WINDOW_CHANGED, FailureStage.FINAL_VISIBLE_DATA)
             assertEquals(2, buttonReads)
         }
+    }
+
+    @Test fun allRefreshedHeaderStagesDistinguishUnsafeFromOrdinaryChange() {
+        val stages = mapOf(
+            2 to FailureStage.CONTENT_HEADER, 3 to FailureStage.CONTENT_POST_READ_HEADER,
+            4 to FailureStage.FINAL_HEADER, 5 to FailureStage.FINAL_VISIBLE_REFRESH,
+            6 to FailureStage.FINAL_POST_READ_HEADER
+        )
+        for ((read, stage) in stages) {
+            val button = Node(label = "Catalog", clickable = true)
+            val root = Node(children = mutableListOf(button))
+            val variants = listOf(null, button.header.copy(enabled = false), button.header.copy(password = true),
+                button.header.copy(packageName = "foreign"), button.header.copy(windowId = 9))
+            for ((index, replacement) in variants.withIndex()) {
+                val source = Source(active)
+                var headerReads = 0
+                source.readHeader = {
+                    if (it === button && ++headerReads == read) replacement else it.header
+                }
+                unavailable(collect(root, source), if (index < 2) Denial.WINDOW_CHANGED else Denial.UNSAFE_CONTENT, stage)
+            }
+        }
+    }
+
+    @Test fun activeWindowAndChildCountDenialsIdentifyExactStage() {
+        val root = Node(children = mutableListOf(Node(label = "Catalog", clickable = true)))
+        for ((index, stage) in mapOf(2 to FailureStage.ACTIVE_AFTER_STRUCTURE,
+                3 to FailureStage.ACTIVE_BEFORE_GUARD, 4 to FailureStage.ACTIVE_BEFORE_RETURN)) {
+            val source = Source(active)
+            var windowReads = 0
+            source.readWindow = { if (++windowReads == index) active.copy(windowId = 9) else active }
+            unavailable(collect(root, source), Denial.WINDOW_CHANGED, stage)
+        }
+        for ((index, stage) in mapOf(2 to FailureStage.CONTENT_COUNT, 3 to FailureStage.FINAL_COUNT)) {
+            val source = Source(active)
+            var rootReads = 0
+            source.readCount = { if (it === root && ++rootReads == index) 2 else it.children.size }
+            unavailable(collect(root, source), Denial.WINDOW_CHANGED, stage)
+        }
+    }
+
+    @Test fun snapshotDenialsDistinguishInitialDataAndMissingFinalData() {
+        val button = Node(label = "Catalog", clickable = true)
+        val root = Node(children = mutableListOf(button))
+        val wrongId = Source(active)
+        wrongId.transformSnapshot = { node, snapshot -> if (node === button) snapshot.copy(id = 999) else snapshot }
+        unavailable(collect(root, wrongId), Denial.WINDOW_CHANGED, FailureStage.CONTENT_DATA)
+
+        val missing = Source(active)
+        var reads = 0
+        missing.transformSnapshot = { node, snapshot -> if (node === button && ++reads == 2) null else snapshot }
+        unavailable(collect(root, missing), Denial.WINDOW_CHANGED, FailureStage.FINAL_VISIBLE_MISSING)
     }
 
     @Test fun sharedBudgetStopsNextAcquisitionEvenWhenSlowRemoteCallThrows() {
@@ -228,9 +294,9 @@ class StrictGenericPlanningCollectorTest {
         val root = Node(children = mutableListOf(button))
         val changedWindow = Source(active)
         changedWindow.onRead = { changedWindow.window = active.copy(windowId = 9) }
-        unavailable(collect(root, changedWindow), StrictGenericPlanningResult.Denial.WINDOW_CHANGED)
+        unavailable(collect(root, changedWindow), Denial.WINDOW_CHANGED, FailureStage.ACTIVE_BEFORE_GUARD)
         val changedChild = Source(active)
         changedChild.onRead = { if (it === root) root.children[0] = Node(label = "Replacement", clickable = true) }
-        unavailable(collect(root, changedChild), StrictGenericPlanningResult.Denial.WINDOW_CHANGED)
+        unavailable(collect(root, changedChild), Denial.WINDOW_CHANGED, FailureStage.FINAL_CHILD_ID)
     }
 }

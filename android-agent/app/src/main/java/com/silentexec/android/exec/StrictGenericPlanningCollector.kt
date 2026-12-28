@@ -39,7 +39,14 @@ internal interface StrictGenericTreeSource<N : Any> {
 
 internal sealed interface StrictGenericPlanningResult {
     enum class Denial { WINDOW_UNAVAILABLE, TREE_INCOMPLETE, UNSAFE_CONTENT, WINDOW_CHANGED, NO_TARGETS, TIME_BUDGET }
-    data class Unavailable(val reason: Denial) : StrictGenericPlanningResult
+    // Fixed local categories only: no package, node ID, text, geometry or hash.
+    enum class FailureStage {
+        ACTIVE_AFTER_STRUCTURE, CONTENT_HEADER, CONTENT_COUNT, CONTENT_POST_READ_HEADER,
+        CONTENT_DATA, FINAL_HEADER, FINAL_COUNT, FINAL_CHILD_ID,
+        FINAL_VISIBLE_REFRESH, FINAL_VISIBLE_MISSING, FINAL_VISIBLE_DATA,
+        FINAL_POST_READ_HEADER, ACTIVE_BEFORE_GUARD, ACTIVE_BEFORE_RETURN
+    }
+    data class Unavailable(val reason: Denial, val stage: FailureStage? = null) : StrictGenericPlanningResult
     /** Frozen offered map, not a mutable service cache or proof of later state. */
     data class Ready(val planningWindow: IndexedPlanningWindow) : StrictGenericPlanningResult {
         override fun toString(): String = "Ready(strictLocalPlanningSnapshot)"
@@ -104,7 +111,23 @@ internal object StrictGenericPlanningCollector {
         root: N, expected: StrictGenericWindowIdentity, source: StrictGenericTreeSource<N>,
         goal: String, viewportHeight: Int, time: StrictGenericObservationBudget
     ): StrictGenericPlanningResult {
-        fun unavailable(reason: StrictGenericPlanningResult.Denial) = StrictGenericPlanningResult.Unavailable(reason)
+        fun unavailable(reason: StrictGenericPlanningResult.Denial,
+                        stage: StrictGenericPlanningResult.FailureStage? = null) =
+            StrictGenericPlanningResult.Unavailable(reason, stage)
+        fun changed(stage: StrictGenericPlanningResult.FailureStage) =
+            unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED, stage)
+
+        // A newly refreshed protected or foreign node is a terminal safety
+        // denial, not an ordinary transient tree change.
+        fun unsafe(header: StrictGenericNodeHeader) =
+            header.password || header.packageName != expected.packageName || header.windowId != expected.windowId
+        fun headerFailure(current: StrictGenericNodeHeader?, previous: StrictGenericNodeHeader,
+                          stage: StrictGenericPlanningResult.FailureStage): StrictGenericPlanningResult.Unavailable? =
+            when {
+                current != null && unsafe(current) -> unavailable(StrictGenericPlanningResult.Denial.UNSAFE_CONTENT, stage)
+                current != previous -> changed(stage)
+                else -> null
+            }
         if (time.call { source.currentWindow() } != expected || viewportHeight <= 0)
             return unavailable(StrictGenericPlanningResult.Denial.WINDOW_UNAVAILABLE)
         val entries = mutableListOf<Entry<N>>()
@@ -114,8 +137,7 @@ internal object StrictGenericPlanningCollector {
         fun walk(node: N, parentId: Int, parentVisible: Boolean, depth: Int): Boolean {
             if (!budget.visit(depth) || !visited.add(node)) return false
             val header = time.call { source.header(node) } ?: return false
-            if (header.packageName != expected.packageName || header.windowId != expected.windowId ||
-                header.password) {
+            if (unsafe(header)) {
                 denial = StrictGenericPlanningResult.Denial.UNSAFE_CONTENT
                 return false
             }
@@ -138,19 +160,21 @@ internal object StrictGenericPlanningCollector {
         if (entries.size <= 1 || !entries.first().header.visible)
             return unavailable(StrictGenericPlanningResult.Denial.TREE_INCOMPLETE)
         if (time.call { source.currentWindow() } != expected)
-            return unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED)
+            return changed(StrictGenericPlanningResult.FailureStage.ACTIVE_AFTER_STRUCTURE)
         val snapshots = ArrayList<UiNodeSnapshot>()
         var totalChars = 0L
         for (entry in entries) {
-            val current = time.call { source.header(entry.node) }
-            if (current != entry.header || time.call { source.childCount(entry.node) } != entry.childCount)
-                return unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED)
+            headerFailure(time.call { source.header(entry.node) }, entry.header,
+                StrictGenericPlanningResult.FailureStage.CONTENT_HEADER)?.let { return it }
+            if (time.call { source.childCount(entry.node) } != entry.childCount)
+                return changed(StrictGenericPlanningResult.FailureStage.CONTENT_COUNT)
             if (!entry.header.visible) continue
             val node = time.call { source.visibleSnapshot(entry.node, entry.id, entry.parentId) }
                 ?: return unavailable(StrictGenericPlanningResult.Denial.TREE_INCOMPLETE)
-            if (time.call { source.header(entry.node) } != entry.header || node.id != entry.id ||
-                node.parentId != entry.parentId || !node.isVisible)
-                return unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED)
+            headerFailure(time.call { source.header(entry.node) }, entry.header,
+                StrictGenericPlanningResult.FailureStage.CONTENT_POST_READ_HEADER)?.let { return it }
+            if (node.id != entry.id || node.parentId != entry.parentId || !node.isVisible)
+                return changed(StrictGenericPlanningResult.FailureStage.CONTENT_DATA)
             val fields = listOf(node.text, node.contentDescription, node.resourceId, node.className)
             if (fields.any { it.length > MAX_FIELD_CHARS })
                 return unavailable(StrictGenericPlanningResult.Denial.TREE_INCOMPLETE)
@@ -166,28 +190,33 @@ internal object StrictGenericPlanningCollector {
         val children = entries.groupBy { it.parentId }
         val originalSnapshots = snapshots.associateBy { it.id }
         for (entry in entries) {
-            if (time.call { source.header(entry.node) } != entry.header || time.call { source.childCount(entry.node) } != entry.childCount)
-                return unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED)
+            headerFailure(time.call { source.header(entry.node) }, entry.header,
+                StrictGenericPlanningResult.FailureStage.FINAL_HEADER)?.let { return it }
+            if (time.call { source.childCount(entry.node) } != entry.childCount)
+                return changed(StrictGenericPlanningResult.FailureStage.FINAL_COUNT)
             val knownChildren = children[entry.id].orEmpty()
             if (knownChildren.size != entry.childCount) return unavailable(StrictGenericPlanningResult.Denial.TREE_INCOMPLETE)
             for (index in knownChildren.indices) {
                 if (time.call { source.child(entry.node, index) } != knownChildren[index].node)
-                    return unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED)
+                    return changed(StrictGenericPlanningResult.FailureStage.FINAL_CHILD_ID)
             }
             // A refreshed node with identical structural identity can have
             // new text, roles, bounds or resource ID. Compare the final full
             // visible observation, never only the node/header or compressed label.
             if (entry.header.visible) {
-                if (time.call { source.header(entry.node) } != entry.header)
-                    return unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED)
+                headerFailure(time.call { source.header(entry.node) }, entry.header,
+                    StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_REFRESH)?.let { return it }
                 val finalSnapshot = time.call { source.visibleSnapshot(entry.node, entry.id, entry.parentId) }
-                if (finalSnapshot == null || finalSnapshot != originalSnapshots[entry.id] ||
-                    time.call { source.header(entry.node) } != entry.header)
-                    return unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED)
+                headerFailure(time.call { source.header(entry.node) }, entry.header,
+                    StrictGenericPlanningResult.FailureStage.FINAL_POST_READ_HEADER)?.let { return it }
+                if (finalSnapshot == null)
+                    return changed(StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_MISSING)
+                if (finalSnapshot != originalSnapshots[entry.id])
+                    return changed(StrictGenericPlanningResult.FailureStage.FINAL_VISIBLE_DATA)
             }
         }
         if (time.call { source.currentWindow() } != expected)
-            return unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED)
+            return changed(StrictGenericPlanningResult.FailureStage.ACTIVE_BEFORE_GUARD)
         time.check()
         if (SensitiveScreenGuard.hasSensitivePlanningContent(snapshots))
             return unavailable(StrictGenericPlanningResult.Denial.UNSAFE_CONTENT)
@@ -202,7 +231,7 @@ internal object StrictGenericPlanningCollector {
         time.check()
         if (compact.isEmpty()) return unavailable(StrictGenericPlanningResult.Denial.NO_TARGETS)
         if (time.call { source.currentWindow() } != expected)
-            return unavailable(StrictGenericPlanningResult.Denial.WINDOW_CHANGED)
+            return changed(StrictGenericPlanningResult.FailureStage.ACTIVE_BEFORE_RETURN)
         return StrictGenericPlanningResult.Ready(IndexedPlanningWindow(expected.packageName, expected.windowId,
             expected.orientation, Collections.unmodifiableList(ArrayList(compact))))
     }
