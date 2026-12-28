@@ -349,12 +349,17 @@ fun ChatScreen(
     val shortScreen = LocalConfiguration.current.screenHeightDp in 1..400
     val compactAgentStart = agentDestination && shortScreen && !chatState.isStreaming && !agentState.isRunning
     val compactIme = shortScreen && imeVisible
-    // When a running Agent leaves a draft requiring explicit review in a
-    // short Chat window, the IME can leave only enough room for the review
-    // controls and input. Reclaim decorative vertical gutters and measure
-    // the input as a full target, rather than expanding its touch bounds
-    // over the review choices. Keep the warning and all controls intact.
+    // In compact typing, keep the review and composer in a bounded,
+    // scrollable panel. A wide layout puts review choices beside the full
+    // warning; narrower or larger-text layouts keep the vertical arrangement.
+    // Do not compress controls to fit an arbitrarily small keyboard viewport.
     val compactRunningReviewIme = compactIme && !agentDestination && agentState.isRunning && modeReview
+    val parallelRunningReview = compactRunningReviewIme &&
+        LocalConfiguration.current.screenWidthDp >= 420 && density.fontScale <= 1.3f
+    val compactReviewScroll = rememberScrollState()
+    LaunchedEffect(compactRunningReviewIme) {
+        if (!compactRunningReviewIme) compactReviewScroll.scrollTo(0)
+    }
     val scrollLatch = remember { SmartScrollLatch() }
     var autoScrollEngaged by remember { mutableStateOf(true) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
@@ -1126,6 +1131,18 @@ fun ChatScreen(
             }
         }
 
+        // Keep every lower control reachable when the IME leaves less space
+        // than the review and composer need. The same composition remains
+        // mounted when the keyboard closes, preserving input focus and draft.
+        Column(
+            modifier = Modifier.fillMaxWidth().then(
+                if (compactRunningReviewIme) Modifier
+                    .verticalScroll(compactReviewScroll)
+                    .testTag("silentexec_compact_review_composer_scroll")
+                    .semantics { testTagsAsResourceId = true }
+                else Modifier
+            )
+        ) {
         // Attachment Preview Chips + Vision Notice
         if (chatState.pendingAttachments.isNotEmpty()) {
             val hasImage = chatState.pendingAttachments.any { it.kind == AttachmentKind.IMAGE }
@@ -1234,28 +1251,75 @@ fun ChatScreen(
             )
         }
         if (modeReview) {
-            Column(modifier = Modifier.fillMaxWidth().padding(
-                horizontal = 16.dp, vertical = if (compactRunningReviewIme) 0.dp else 2.dp
-            )) {
+            @Composable
+            fun ReviewWarning(modifier: Modifier = Modifier) {
                 Text(
                     text = if (ar) "اختر وجهة المسودة قبل الإرسال. لم يتغير نصها."
                         else "Choose a destination for this draft before sending. Its text is unchanged.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite }
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { chooseComposerMode(false) }, modifier = Modifier.weight(1f).heightIn(min = ChatActionSize)
-                        .semantics { contentDescription = if (ar) "اختيار المحادثة للمسودة المستعادة" else "Choose Chat for restored draft" }) {
-                        Text(if (ar) "المحادثة" else "Chat")
+            }
+            @Composable
+            fun ReviewChoice(agent: Boolean, modifier: Modifier) {
+                OutlinedButton(
+                    onClick = { chooseComposerMode(agent) },
+                    modifier = modifier.heightIn(min = ChatActionSize).semantics {
+                        contentDescription = when {
+                            agent && ar -> "اختيار الوكيل للمسودة المستعادة"
+                            agent -> "Choose Agent for restored draft"
+                            ar -> "اختيار المحادثة للمسودة المستعادة"
+                            else -> "Choose Chat for restored draft"
+                        }
+                    },
+                    contentPadding = if (compactRunningReviewIme) PaddingValues(horizontal = DesignTokens.SpacingXs)
+                        else androidx.compose.material3.ButtonDefaults.ContentPadding
+                ) {
+                    Text(when {
+                        agent && ar -> "الوكيل"
+                        agent -> "Agent"
+                        ar -> "المحادثة"
+                        else -> "Chat"
+                    })
+                }
+            }
+            @Composable
+            fun ReviewChoices(modifier: Modifier = Modifier) {
+                if (compactRunningReviewIme &&
+                    (LocalConfiguration.current.screenWidthDp < 300 || density.fontScale >= 1.8f)) {
+                    Column(modifier = modifier.fillMaxWidth()) {
+                        ReviewChoice(false, Modifier.fillMaxWidth())
+                        ReviewChoice(true, Modifier.fillMaxWidth())
                     }
-                    OutlinedButton(onClick = { chooseComposerMode(true) }, modifier = Modifier.weight(1f).heightIn(min = ChatActionSize)
-                        .semantics { contentDescription = if (ar) "اختيار الوكيل للمسودة المستعادة" else "Choose Agent for restored draft" }) {
-                        Text(if (ar) "الوكيل" else "Agent")
+                } else {
+                    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ReviewChoice(false, Modifier.weight(1f))
+                        ReviewChoice(true, Modifier.weight(1f))
                     }
                 }
             }
+            val reviewModifier = Modifier.fillMaxWidth().padding(
+                horizontal = 16.dp, vertical = if (compactRunningReviewIme) 0.dp else 2.dp
+            )
+            if (parallelRunningReview) {
+                Row(
+                    modifier = reviewModifier,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ReviewWarning(Modifier.weight(1.3f))
+                    ReviewChoices(Modifier.weight(1f))
+                }
+            } else {
+                Column(modifier = reviewModifier) {
+                    ReviewWarning()
+                    ReviewChoices()
+                }
+            }
         }
+
+        if (compactRunningReviewIme) Spacer(Modifier.height(2.dp))
 
         // Compact, two-row composer: visual controls are smaller than their touch targets.
         val composerBorderColor = if (composerFocused) {
@@ -1528,6 +1592,7 @@ fun ChatScreen(
                     }
                 }
             }
+        }
         }
     }
     }
