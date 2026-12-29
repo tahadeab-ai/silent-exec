@@ -2855,7 +2855,7 @@ class AgentWorkspaceUiTest {
         val visible = control.getBoundsInRoot()
         val area = viewport.getBoundsInRoot()
         // No clipped target, no guess, and no minimum touch-size relaxation.
-        check(visible == full && visible.width >= 48.dp && visible.height >= 48.dp &&
+        check(visible == full && visible.right - visible.left >= 48.dp && visible.bottom - visible.top >= 48.dp &&
             visible.left >= area.left && visible.right <= area.right &&
             visible.top >= area.top && visible.bottom <= area.bottom) {
             "Compact suggestion is clipped or lacks a full 48dp touch target"
