@@ -1629,9 +1629,9 @@ class ChatPermissionScaledUiTest {
  * running engine is installed solely for the Stop ownership assertion.
  */
 /**
- * Immutable values captured during one complete owned-root traversal.
- * No AccessibilityNodeInfo handle is retained here; movement verification never
- * asks the provider for a child a second time. Live handles in ActiveWindow
+ * Immutable values captured during each complete owned-root traversal.
+ * No AccessibilityNodeInfo handle is retained here; movement verification uses
+ * only descriptors from two matching independent traversals. Live handles in ActiveWindow
  * remain for the existing fresh target/semantic scroll admission only.
  */
 private data class AgentCapturedBounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
@@ -1654,6 +1654,15 @@ private data class AgentCapturedNode(
     val visible: Boolean,
     val area: AgentCapturedBounds
 )
+
+private fun matchingAgentCaptures(
+    first: List<AgentCapturedNode>,
+    second: List<AgentCapturedNode>
+): Boolean = first.isNotEmpty() && first == second
+
+// Strict physical-pixel minimum, shared by every fixture touch gate.
+private fun agentFixtureTouchPx(density: Float): Int =
+    kotlin.math.ceil(48.0 * density).toInt()
 
 private fun immutableAgentScrollSignature(
     captured: List<AgentCapturedNode>,
@@ -1739,6 +1748,29 @@ class AgentScrollDescriptorTest {
         val moved = sample().toMutableList()
         moved[3] = moved[3].copy(area = AgentCapturedBounds(16, 148, 464, 196))
         assertTrue(sig(moved) != before)
+    }
+
+    @Test
+    fun matchingTraversalsRejectTornDescendantState() {
+        val before = sample()
+        assertTrue(matchingAgentCaptures(before, sample()))
+        assertTrue(!matchingAgentCaptures(emptyList(), emptyList()))
+        assertTrue(!matchingAgentCaptures(before, before.dropLast(1)))
+        val moved = before.toMutableList()
+        moved[3] = moved[3].copy(area = AgentCapturedBounds(16, 148, 464, 196))
+        assertTrue(!matchingAgentCaptures(before, moved))
+        moved[3] = before[3].copy(visible = false)
+        assertTrue(!matchingAgentCaptures(before, moved))
+        moved[3] = before[3].copy(text = "changed descendant")
+        assertTrue(!matchingAgentCaptures(before, moved))
+    }
+
+    @Test
+    fun fractionalDensityUsesStrictSharedTouchMinimum() {
+        assertEquals(48, agentFixtureTouchPx(1.0f))
+        assertEquals(53, agentFixtureTouchPx(1.1f))
+        assertEquals(63, agentFixtureTouchPx(1.3f))
+        assertEquals(96, agentFixtureTouchPx(2.0f))
     }
 
     @Test
@@ -2312,6 +2344,23 @@ class AgentWorkspaceUiTest {
      * is evidence only when completed; an overflow is a failure, never absence.
      */
     private fun snapshot(inst: Instrumentation): ActiveWindow? {
+        var previous = captureWindow(inst) ?: return null
+        // Only a pair of complete, equal, independently acquired descriptors
+        // supports a movement/absence claim. A changing but still owned tree
+        // can settle within this bounded, observation-only retry; a missing,
+        // foreign, or different window is never retried here.
+        repeat(3) {
+            val current = captureWindow(inst) ?: return null
+            if (current.id != previous.id || current.area != previous.area ||
+                current.packageName != previous.packageName) return null
+            if (matchingAgentCaptures(previous.captured, current.captured)) return current
+            previous = current
+            SystemClock.sleep(50)
+        }
+        return null
+    }
+
+    private fun captureWindow(inst: Instrumentation): ActiveWindow? {
         if (!ownsActivity(inst)) return null
         val pkg = inst.targetContext.packageName
         val ui = inst.uiAutomation
@@ -2453,7 +2502,7 @@ class AgentWorkspaceUiTest {
     ): Target {
         val deadline = SystemClock.uptimeMillis() + 15_000
         val minTouchPx = if (scroll && actionable) {
-            kotlin.math.ceil(48.0 * inst.targetContext.resources.displayMetrics.density).toInt()
+            minimumTouchPx(inst)
         } else 0
         fun fullTouch(rect: Rect): Boolean = rect.width() >= minTouchPx && rect.height() >= minTouchPx
         fun stable(window: ActiveWindow, node: AccessibilityNodeInfo, viewport: Rect? = null): Target? {
@@ -2581,7 +2630,7 @@ class AgentWorkspaceUiTest {
         val vm = checkNotNull(fixtureVm)
         val match: (AccessibilityNodeInfo) -> Boolean = { exact(it, label) }
         val otherMatch: (AccessibilityNodeInfo) -> Boolean = { exact(it, other) }
-        val minTouch = kotlin.math.ceil(48.0 * inst.targetContext.resources.displayMetrics.density).toInt()
+        val minTouch = minimumTouchPx(inst)
         val deadline = SystemClock.uptimeMillis() + 15_000
         data class MenuPin(val id: Int, val window: Rect, val choice: Rect, val alternate: Rect)
         var previous: MenuPin? = null
@@ -2638,7 +2687,7 @@ class AgentWorkspaceUiTest {
 
 
     private fun minimumTouchPx(inst: Instrumentation): Int =
-        kotlin.math.ceil(48.0 * inst.targetContext.resources.displayMetrics.density).toInt()
+        agentFixtureTouchPx(inst.targetContext.resources.displayMetrics.density)
 
     /**
      * The canonical Start is a pinned composer control, not a scroll target.
@@ -2728,9 +2777,9 @@ class AgentWorkspaceUiTest {
     }
 
     private fun checkTouchTarget(activity: MainActivity, target: Target) {
-        val min = 48 * activity.resources.displayMetrics.density
+        val min = agentFixtureTouchPx(activity.resources.displayMetrics.density)
         val r = target.area
-        assertTrue("Expected a fully visible 48dp target, got $r", r.width() + 2 >= min && r.height() + 2 >= min)
+        assertTrue("Expected a fully visible 48dp target, got $r", r.width() >= min && r.height() >= min)
     }
 
     private fun keyboardTop(inst: Instrumentation, activity: MainActivity): Int? {
