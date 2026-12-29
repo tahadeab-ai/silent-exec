@@ -47,23 +47,37 @@ preflight_bool() {
   else printf 'QWEN_PREFLIGHT %s=0 result=FAIL\n' "$label"; return 1; fi
 }
 adb_value() {
-  adb shell "$@" 2>/dev/null | tr -d '\r' || true
+  local observed
+  # Do not emit partial valid-looking values after a failed ADB command.
+  if ! observed="$(adb shell "$@" 2>/dev/null | tr -d '\r')"; then
+    return 1
+  fi
+  printf '%s\n' "$observed"
+}
+count_records() {
+  local count status=0
+  count="$(grep -Ec "$1" <<<"$2")" || status=$?
+  # grep status 1 means a legitimate zero matches; other errors must fail.
+  (( status <= 1 )) || return 1
+  printf '%s\n' "$count"
 }
 verify_offline_shell() {
-  local conn wifi enabled airplane mobile accessibility failed=0
-  conn="$(adb_value dumpsys connectivity)"
-  wifi="$(adb_value cmd wifi status)"
+  local conn wifi enabled airplane mobile accessibility counts_none counts_total failed=0
+  conn="$(adb_value dumpsys connectivity)" || conn=
+  wifi="$(adb_value cmd wifi status)" || wifi=
   enabled="$(adb shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r')" || enabled=unavailable
-  airplane="$(adb_value settings get global airplane_mode_on)"
-  mobile="$(adb_value settings get global mobile_data)"
-  accessibility="$(adb_value settings get secure accessibility_enabled)"
+  airplane="$(adb_value settings get global airplane_mode_on)" || airplane=
+  mobile="$(adb_value settings get global mobile_data)" || mobile=
+  accessibility="$(adb_value settings get secure accessibility_enabled)" || accessibility=
   preflight_value airplane_mode "$airplane" 1 eq || failed=1
   if grep -Fxq 'Wifi is disabled' <<<"$wifi"; then
     preflight_value wifi_disabled 1 1 eq || failed=1
   else preflight_value wifi_disabled 0 1 eq || failed=1; fi
   preflight_value mobile_data "$mobile" 0 eq || failed=1
-  preflight_value default_network_absent_count "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<<"$conn" || true)" 1 eq || failed=1
-  preflight_value default_network_record_count "$(grep -Ec '^[[:space:]]*Active default network:' <<<"$conn" || true)" 1 eq || failed=1
+  counts_none="$(count_records '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' "$conn")" || counts_none=
+  counts_total="$(count_records '^[[:space:]]*Active default network:' "$conn")" || counts_total=
+  preflight_value default_network_absent_count "$counts_none" 1 eq || failed=1
+  preflight_value default_network_record_count "$counts_total" 1 eq || failed=1
   preflight_value accessibility_enabled "$accessibility" 0 eq || failed=1
   if [[ -z "$enabled" || "$enabled" == null ]]; then
     preflight_value accessibility_services_empty 1 1 eq || failed=1
@@ -71,21 +85,29 @@ verify_offline_shell() {
   (( failed == 0 ))
 }
 failed=0
-preflight_value emulator_qemu "$(adb_value getprop ro.kernel.qemu)" 1 eq || failed=1
-preflight_value sdk "$(adb_value getprop ro.build.version.sdk)" 34 eq || failed=1
-preflight_bool expected_debug_instrumentation grep -Fx "instrumentation:$runner (target=$app)" < <(adb_value pm list instrumentation) || failed=1
+preflight_value emulator_qemu "$(adb_value getprop ro.kernel.qemu || true)" 1 eq || failed=1
+preflight_value sdk "$(adb_value getprop ro.build.version.sdk || true)" 34 eq || failed=1
+if instrumentation_listing="$(adb_value pm list instrumentation)"; then
+  preflight_bool expected_debug_instrumentation grep -Fx "instrumentation:$runner (target=$app)" <<<"$instrumentation_listing" || failed=1
+else
+  printf 'QWEN_PREFLIGHT expected_debug_instrumentation=unknown result=FAIL\n'
+  failed=1
+fi
 verify_offline_shell || failed=1
 safe_scope=$(( 1 - failed ))
 # Keep all original numerical thresholds. Collect all measurements before
 # returning failure, even when an earlier preflight failed.
-host_mem="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
-host_disk="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')"
-guest_mem="$(adb_value cat /proc/meminfo)"
-guest_disk="$(adb_value df -k /storage/emulated/0 | awk 'NF>=6 && $4 ~ /^[0-9]+$/ {v=$4} END{print v}')"
+host_mem="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" || host_mem=
+host_disk="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')" || host_disk=
+guest_mem="$(adb_value cat /proc/meminfo)" || guest_mem=
+guest_disk_raw="$(adb_value df -k /storage/emulated/0)" || guest_disk_raw=
+guest_disk="$(awk 'NF>=6 && $4 ~ /^[0-9]+$/ {v=$4} END{print v}' <<<"$guest_disk_raw")" || guest_disk=
 preflight_value host_mem_available_kib "$host_mem" 2097152 ge || failed=1
 preflight_value host_disk_available_kib "$host_disk" 2097152 ge || failed=1
-preflight_value guest_mem_total_kib "$(awk '/^MemTotal:/ {print $2}' <<<"$guest_mem")" 3500000 ge || failed=1
-preflight_value guest_mem_available_kib "$(awk '/^MemAvailable:/ {print $2}' <<<"$guest_mem")" 2500000 ge || failed=1
+guest_total="$(awk '/^MemTotal:/ {print $2}' <<<"$guest_mem")" || guest_total=
+guest_available="$(awk '/^MemAvailable:/ {print $2}' <<<"$guest_mem")" || guest_available=
+preflight_value guest_mem_total_kib "$guest_total" 3500000 ge || failed=1
+preflight_value guest_mem_available_kib "$guest_available" 2500000 ge || failed=1
 preflight_value guest_disk_available_kib "$guest_disk" 2097152 ge || failed=1
 # Only inspect/create the private staging directory if the exact emulator and
 # offline gate have passed. Never inspect user storage outside this fixed path.
@@ -126,12 +148,14 @@ trap cleanup_fixture EXIT
 printf 'QWEN_STAGE host_download_started\n'
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
   --max-filesize "$size" --max-time 480 --output "$host_file" "$url"
-test "$(stat -c %s "$host_file")" = "$size"
+host_size="$(stat -c %s "$host_file")"
+test "$host_size" = "$size"
 printf '%s  %s\n' "$sha" "$host_file" | sha256sum -c -
 printf 'QWEN_STAGE host_download_identity_verified\n'
 timeout 300 "$adb_bin" -s emulator-5554 shell -T \
   "run-as $app sh -c 'set -C; cat > $target'" < "$host_file"
-test "$(adb shell run-as "$app" sha256sum "$target" | tr -d '\r' | awk '{print $1}')" = "$sha"
+guest_sha="$(adb shell run-as "$app" sha256sum "$target" | tr -d '\r' | awk '{print $1}')"
+test "$guest_sha" = "$sha"
 printf 'QWEN_STAGE guest_identity_verified\n'
 verify_offline_shell
 # Three answers, two actual model loads (fresh Activity/VM), bounded 300 s

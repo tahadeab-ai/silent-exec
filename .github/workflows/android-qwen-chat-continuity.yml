@@ -29,6 +29,7 @@ jobs:
           reviewed=e0b10fd9bb63515b6d957301a5f38a3ae331b72a
           candidate=4861e237ec7fbc79fe3d2bf3add76ee92bf85dc2
           previous=addcd0309cd7d8a0650aa91a9bea44f1c68244fc
+          diagnostic=a7f8b7811003720339746958c87b9aa7ac030bb4
           fixture=android-agent/app/src/androidTest/java/com/silentexec/android/RealQwenChatContinuityFixtureTest.kt
           script=.github/scripts/exact-qwen-chat-continuity.sh
           workflow=.github/workflows/android-qwen-chat-continuity.yml
@@ -38,17 +39,21 @@ jobs:
           test "$(git rev-parse "$candidate^")" = "$reviewed"
           test "$(git rev-parse "$previous^{tree}")" = a166523381ebf171811bb9c153e22f2dc4dd4619
           test "$(git rev-parse "$previous^")" = "$candidate"
-          test "$(git rev-parse HEAD^)" = "$previous"
+          test "$(git rev-parse "$diagnostic^{tree}")" = dd46455c30e0dfe19d784819d99576776fdca5f0
+          test "$(git rev-parse "$diagnostic^")" = "$previous"
+          test "$(git rev-parse HEAD^)" = "$diagnostic"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git diff --name-only "$production" "$reviewed" | wc -l)" = 2
           test -z "$(git diff --name-only "$production" "$reviewed" | grep -vE '^android-agent/app/(build.gradle.kts|src/androidTest/java/com/silentexec/android/ChatThinkingComposerFixtureTest.kt)$' || true)"
           test "$(git diff --name-only "$reviewed" "$candidate")" = "$fixture"
           test "$(git diff --name-only "$candidate" "$previous" | wc -l)" = 2
           test -z "$(git diff --name-only "$candidate" "$previous" | grep -vFx -e "$script" -e "$workflow" || true)"
-          test "$(git diff --name-only "$previous" HEAD | wc -l)" = 2
-          test -z "$(git diff --name-only "$previous" HEAD | grep -vFx -e "$script" -e "$workflow" || true)"
+          test "$(git diff --name-only "$previous" "$diagnostic" | wc -l)" = 2
+          test -z "$(git diff --name-only "$previous" "$diagnostic" | grep -vFx -e "$script" -e "$workflow" || true)"
+          test "$(git diff --name-only "$diagnostic" HEAD | wc -l)" = 2
+          test -z "$(git diff --name-only "$diagnostic" HEAD | grep -vFx -e "$script" -e "$workflow" || true)"
           printf '%s  %s\n' 581c85808d6e1034e2e79adb5c40ddeef7629d07fe096761523056ff1b1e0d12 "$fixture" | sha256sum -c -
-          test "$(git hash-object "$script")" = 5e805e8d4293293bf75289b39052df91f2557823
+          test "$(git hash-object "$script")" = 7a7cf8654a88c17b103cc6e1d161902d02342efd
           bash -n "$script"
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
@@ -184,12 +189,15 @@ jobs:
           trap stop_emulator EXIT
           for attempt in $(seq 1 90); do
             kill -0 "$pid"
-            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
+            if boot_done="$(timeout 5 "$adb_bin" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" && [[ "$boot_done" == 1 ]]; then break; fi
             sleep 2
           done
-          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
-          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
-          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          boot_done="$(adb shell getprop sys.boot_completed | tr -d '\r')"
+          guest_sdk="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+          guest_qemu="$(adb shell getprop ro.kernel.qemu | tr -d '\r')"
+          test "$boot_done" = 1
+          test "$guest_sdk" = 34
+          test "$guest_qemu" = 1
           for attempt in $(seq 1 12); do
             if timeout 5 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable &&
                timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable &&
@@ -212,15 +220,18 @@ jobs:
           adb shell pm clear "$app" | grep -Fx Success
           verify_offline_shell() {
             local mode="${1:-quiet}" conn enabled wifi airplane mobile accessibility
-            local counts_none counts_total wifi_ok=0 services_ok=0 failed=0
+            local counts_none counts_total count_status=0 wifi_ok=0 services_ok=0 failed=0
             conn="$(adb shell dumpsys connectivity 2>/dev/null | tr -d '\r')" || conn=
             wifi="$(adb shell cmd wifi status 2>/dev/null | tr -d '\r')" || wifi=
             enabled="$(adb shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r')" || enabled=unavailable
             airplane="$(adb shell settings get global airplane_mode_on 2>/dev/null | tr -d '\r')" || airplane=unknown
             mobile="$(adb shell settings get global mobile_data 2>/dev/null | tr -d '\r')" || mobile=unknown
             accessibility="$(adb shell settings get secure accessibility_enabled 2>/dev/null | tr -d '\r')" || accessibility=unknown
-            counts_none="$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<<"$conn" || true)"
-            counts_total="$(grep -Ec '^[[:space:]]*Active default network:' <<<"$conn" || true)"
+            counts_none="$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<<"$conn")" || count_status=$?
+            if (( count_status > 1 )); then counts_none=unknown; fi
+            count_status=0
+            counts_total="$(grep -Ec '^[[:space:]]*Active default network:' <<<"$conn")" || count_status=$?
+            if (( count_status > 1 )); then counts_total=unknown; fi
             if grep -Fxq 'Wifi is disabled' <<<"$wifi"; then wifi_ok=1; fi
             if [[ -z "$enabled" || "$enabled" == null ]]; then services_ok=1; fi
             [[ "$airplane" == 1 && "$mobile" == 0 && "$accessibility" == 0 &&
