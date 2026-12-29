@@ -863,6 +863,39 @@ jobs:
           PY
           verify_offline_once
 
+          # All previous core/keyboard/picker evidence is already on the host.
+          # Start a fresh disposable debug-app history for the actual Latin OCR
+          # regression; never read or remove a real installation or user data.
+          assert_screen_control_off
+          adb shell am force-stop com.silentexec.android.debug
+          adb shell pm clear com.silentexec.android.debug | tr -d '\r' | grep -Fx Success
+          establish_offline
+          image_report="$RUNNER_TEMP/silentexec-image-ocr-evidence.txt"
+          timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+            -e imageOcrFixture true -e class com.silentexec.android.ChatImageOcrEvidenceFixtureTest "$instrumentation" \
+            | tr -d '\r' | tee "$image_report"
+          grep -Fx 'OK (1 test)' "$image_report"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$image_report"
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$image_report"; then exit 1; fi
+          python3 - "$image_report" <<'PY'
+          import sys
+          prefix = "INSTRUMENTATION_STATUS: image_ocr_evidence="
+          lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          actual = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+          expected = [
+              "actual_clean_latin_image_three_fields",
+              "actual_image_evidence_after_disk_reload_and_removal",
+              "image_evidence_isolated_from_other_chat_and_remote_history",
+              "blank_image_truthful_no_text_and_no_vision_claim",
+              "fresh_emulator_history_restored_offline",
+          ]
+          assert actual == expected, actual
+          for marker in actual:
+              print("IMAGE_OCR_EVIDENCE " + marker)
+          PY
+          assert_screen_control_off
+          verify_offline_once
+
       - name: Attach synthetic Android UI screenshots
         if: ${{ inputs.warm_gguf != true }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
