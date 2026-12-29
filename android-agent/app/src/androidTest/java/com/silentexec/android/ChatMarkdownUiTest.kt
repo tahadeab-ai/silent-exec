@@ -2550,7 +2550,8 @@ class AgentWorkspaceUiTest {
             val r = bounds(node)
             if (!fullTouch(r) || (viewport != null && !viewport.contains(r))) return null
             SystemClock.sleep(120)
-            val latest = snapshot(inst) ?: return null
+            val movementPin = viewport?.let { AgentViewportPin(window.id, Rect(window.area), Rect(it)) }
+            val latest = snapshot(inst, movementPin = movementPin) ?: return null
             if (latest.id != window.id) return null
             val next = select(latest, match, actionable) ?: return null
             if (viewport != null) {
@@ -2581,25 +2582,9 @@ class AgentWorkspaceUiTest {
             for (attempt in 0 until 8) {
                 check(SystemClock.uptimeMillis() < deadline) { "Bounded Agent semantic scroll deadline" }
                 check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent workspace owner or destination changed after pin" }
-                val window = checkNotNull(snapshot(inst)) { "Lost owned active window while scrolling" }
-                check(window.id == expectedWindow && window.area == pin.windowArea) { "Agent scroll window changed" }
-                val viewport = select(window, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
-                    ?: error("Missing unique Agent workspace scroll anchor")
-                val vp = bounds(viewport)
-                check(vp == pin.viewport) { "Agent scroll viewport moved after pin" }
-                val matched = select(window, match, actionable)
-                // Android may report a viewport-clipped rectangle as contained.
-                // Continue bounded owned scrolling until both dimensions are a full touch target.
-                if (matched != null && vp.contains(bounds(matched)) && fullTouch(bounds(matched))) {
-                    // A fully visible target already exists. If it moves while
-                    // confirming stability, never scroll using the earlier node.
-                    return checkNotNull(stable(window, matched, vp)) {
-                        "Agent target changed while confirming pinned viewport"
-                    }
-                }
-                // Reacquire the exact pinned surface immediately before each
-                // semantic operation, rather than use a previously sampled node.
-                check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent owner or destination changed before semantic scroll" }
+                // The target and the scroll action must be evaluated from the
+                // same fresh coherent pinned capture. A cached target result
+                // can miss a just-revealed suggestion and scroll past it.
                 val actionWindow = checkNotNull(snapshot(inst, movementPin = pin)) {
                     "No coherent pinned window before semantic scroll"
                 }
@@ -2608,6 +2593,15 @@ class AgentWorkspaceUiTest {
                     ?: error("Missing unique pinned viewport before semantic scroll")
                 check(bounds(actionViewport) == pin.viewport && actionViewport.isScrollable) {
                     "Pinned Agent scroll control changed before semantic scroll"
+                }
+                val vp = bounds(actionViewport)
+                val matched = select(actionWindow, match, actionable)
+                if (matched != null && vp.contains(bounds(matched)) && fullTouch(bounds(matched))) {
+                    // No further dispatch when the real target is already in
+                    // the full touch area. Require the independent fresh read.
+                    return checkNotNull(stable(actionWindow, matched, vp)) {
+                        "Agent target changed while confirming pinned viewport"
+                    }
                 }
                 // A fresh complete provider read, not a cached advertised
                 // action, determines whether this direction is available.
