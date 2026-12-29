@@ -2964,6 +2964,7 @@ class MainActivity : AppCompatActivity() {
         stopChatStreaming()
         persistCurrentChatSession()
         val newId = UUID.randomUUID().toString()
+        notifyUnsentAttachmentsWillBeCleared()
         chatState.activeSessionId = newId
         chatState.messages.clear()
         uiState.switchSession(newId)
@@ -2975,10 +2976,19 @@ class MainActivity : AppCompatActivity() {
         stopChatStreaming()
         persistCurrentChatSession()
         val target = chatState.sessions.firstOrNull { it.id == sessionId } ?: return
+        if (chatState.activeSessionId != target.id) notifyUnsentAttachmentsWillBeCleared()
         chatState.activeSessionId = target.id
         chatState.messages.clear()
         chatState.messages.addAll(target.messages)
         uiState.switchSession(target.id)
+    }
+
+    private fun notifyUnsentAttachmentsWillBeCleared() {
+        if (chatState.pendingAttachments.isEmpty()) return
+        Toast.makeText(this,
+            if (uiState.isArabic) "المرفقات غير المرسلة لا تنتقل بين المحادثات. أعد إرفاق الملفات عند الحاجة."
+            else "Unsent attachments do not carry over between chats. Reattach the files if needed.",
+            Toast.LENGTH_LONG).show()
     }
 
     private fun deleteChatSession(sessionId: String) {
@@ -3131,12 +3141,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun attachDocumentUri(uri: Uri) {
+        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
         beforeLocalLaunchScopeMutation()
         val sourceSessionId = chatState.activeSessionId
+        val sourceAttachmentScope = chatState.attachmentDraftScopeId
         lifecycleScope.launch(Dispatchers.IO) {
             val res = AttachmentExtractor.extractDocument(this@MainActivity, uri)
             postOwned {
-                if (chatState.activeSessionId != sourceSessionId) return@postOwned
+                if (chatState.activeSessionId != sourceSessionId ||
+                    !chatState.ownsAttachmentDraftScope(sourceAttachmentScope)) {
+                    if (activeInstance === this && !isDestroyed) {
+                        Toast.makeText(this,
+                            if (uiState.isArabic) "تغيّرت المحادثة أثناء قراءة الملف. أعد إرفاقه في المحادثة المطلوبة."
+                            else "The chat changed while reading the file. Reattach it in the intended conversation.",
+                            Toast.LENGTH_LONG).show()
+                    }
+                    return@postOwned
+                }
                 res.fold(
                     onSuccess = {
                         beforeLocalLaunchScopeMutation()
@@ -3151,12 +3172,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun attachImageUri(uri: Uri) {
+        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
         beforeLocalLaunchScopeMutation()
         val sourceSessionId = chatState.activeSessionId
+        val sourceAttachmentScope = chatState.attachmentDraftScopeId
         lifecycleScope.launch(Dispatchers.IO) {
             val res = AttachmentExtractor.extractImage(this@MainActivity, uri)
             postOwned {
-                if (chatState.activeSessionId != sourceSessionId) return@postOwned
+                if (chatState.activeSessionId != sourceSessionId ||
+                    !chatState.ownsAttachmentDraftScope(sourceAttachmentScope)) {
+                    if (activeInstance === this && !isDestroyed) {
+                        Toast.makeText(this,
+                            if (uiState.isArabic) "تغيّرت المحادثة أثناء قراءة الملف. أعد إرفاقه في المحادثة المطلوبة."
+                            else "The chat changed while reading the file. Reattach it in the intended conversation.",
+                            Toast.LENGTH_LONG).show()
+                    }
+                    return@postOwned
+                }
                 res.fold(
                     onSuccess = {
                         beforeLocalLaunchScopeMutation()
@@ -3323,7 +3355,18 @@ class MainActivity : AppCompatActivity() {
                     SkillRegistry.LocalChatResult("memory_notes",
                         if (uiState.isArabic) "الملاحظات الخاصة متاحة في الوضع المحلي فقط."
                         else "Private notes are available only in offline mode.", false)
-                } else SkillRegistry.resolveExplicitLocalNote(applicationContext, userText, uiState.isArabic)
+                } else {
+                    if (!sessionVm.submitExplicitLocalNote(applicationContext, userText, uiState.isArabic)) {
+                        if (chatState.composerText.isBlank()) chatState.composerText = userText
+                        Toast.makeText(this,
+                            if (uiState.isArabic) "لم يُقبل طلب الملاحظة؛ أعد المحاولة بعد اكتمال العمل."
+                            else "Note request was not admitted; retry after current work finishes.",
+                            Toast.LENGTH_SHORT).show()
+                    }
+                    // Retained note work owns its local-only receipt. Never
+                    // fall through to model dispatch or perform disk IO here.
+                    return
+                }
             } else SkillRegistry.resolveLocalChatTool(userText, uiState.isArabic)
             if (localResult != null) {
                 // This is a completed app-side result, not model output.
@@ -3350,6 +3393,7 @@ class MainActivity : AppCompatActivity() {
             val baseUrl = settings.openAiApiBase
             val model = settings.openAiApiModel
             val approvedSessionId = chatState.activeSessionId
+            val approvedAttachmentScope = chatState.attachmentDraftScopeId
             val host = android.net.Uri.parse(baseUrl).host.orEmpty()
             val ar = uiState.isArabic
             val provider = host.ifBlank { if (ar) "المزود المحدد" else "the selected provider" }
@@ -3364,6 +3408,7 @@ class MainActivity : AppCompatActivity() {
                     val destinationUnchanged = settings.inferenceSource == InferenceSource.OPENAI_COMPAT &&
                         settings.openAiApiBase == baseUrl && settings.openAiApiModel == model
                     val draftUnchanged = chatState.activeSessionId == approvedSessionId &&
+                        chatState.ownsAttachmentDraftScope(approvedAttachmentScope) &&
                         chatState.composerText.trim() == clean &&
                         chatState.pendingAttachments.toList() == attachmentsSnapshot
                     if (destinationUnchanged && draftUnchanged &&

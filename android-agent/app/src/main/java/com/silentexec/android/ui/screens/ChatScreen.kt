@@ -246,16 +246,38 @@ fun ChatScreen(
     // MainActivity owns the composer saved state, restoring it before incoming intents.
     var composerFocused by remember { mutableStateOf(false) }
 
+    // ActivityResult can outlive recomposition or be restored after Activity
+    // recreation; carry the launch identity, not the chat active when the
+    // provider finally returns. A fresh VM deliberately rejects stale picks.
+    val attachmentContext = androidx.compose.ui.platform.LocalContext.current
+    var documentPickerScope by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var imagePickerScope by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    fun notifyExpiredAttachmentPick() {
+        android.widget.Toast.makeText(attachmentContext,
+            if (ar) "تغيّرت المحادثة أثناء اختيار الملف. أعد إرفاقه في المحادثة المطلوبة."
+            else "The chat changed while choosing the file. Reattach it in the intended conversation.",
+            android.widget.Toast.LENGTH_LONG).show()
+    }
     val docPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) onAttachDocument(uri)
+        val launchedScope = documentPickerScope
+        documentPickerScope = null
+        if (uri != null) {
+            if (chatState.ownsAttachmentDraftScope(launchedScope)) onAttachDocument(uri)
+            else notifyExpiredAttachmentPick()
+        }
     }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) onAttachImage(uri)
+        val launchedScope = imagePickerScope
+        imagePickerScope = null
+        if (uri != null) {
+            if (chatState.ownsAttachmentDraftScope(launchedScope)) onAttachImage(uri)
+            else notifyExpiredAttachmentPick()
+        }
     }
 
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -1116,6 +1138,7 @@ fun ChatScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
+                                val renderedAttachmentScope = chatState.attachmentDraftScopeId
                                 DropdownMenu(
                                     expanded = showAttachMenu,
                                     onDismissRequest = { showAttachMenu = false }
@@ -1126,7 +1149,16 @@ fun ChatScreen(
                                         onClick = {
                                             onBeforeScopeMutation()
                                             showAttachMenu = false
-                                            docPickerLauncher.launch(arrayOf("application/pdf", "text/*"))
+                                            if (documentPickerScope == null &&
+                                                chatState.ownsAttachmentDraftScope(renderedAttachmentScope)) {
+                                                documentPickerScope = renderedAttachmentScope
+                                                try {
+                                                    docPickerLauncher.launch(arrayOf("application/pdf", "text/*"))
+                                                } catch (failure: RuntimeException) {
+                                                    documentPickerScope = null
+                                                    throw failure
+                                                }
+                                            }
                                         }
                                     )
                                     DropdownMenuItem(
@@ -1135,9 +1167,18 @@ fun ChatScreen(
                                         onClick = {
                                             onBeforeScopeMutation()
                                             showAttachMenu = false
-                                            imagePickerLauncher.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                            )
+                                            if (imagePickerScope == null &&
+                                                chatState.ownsAttachmentDraftScope(renderedAttachmentScope)) {
+                                                imagePickerScope = renderedAttachmentScope
+                                                try {
+                                                    imagePickerLauncher.launch(
+                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                    )
+                                                } catch (failure: RuntimeException) {
+                                                    imagePickerScope = null
+                                                    throw failure
+                                                }
+                                            }
                                         }
                                     )
                                 }

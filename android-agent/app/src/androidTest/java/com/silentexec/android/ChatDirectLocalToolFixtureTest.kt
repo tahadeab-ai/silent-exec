@@ -70,7 +70,8 @@ class ChatDirectLocalToolFixtureTest {
                         }
                         clickSend(inst, activity, vm, ar, session, query)
                         waitState(inst, "Direct local command did not complete: $phase") {
-                            vm.chatState.messages.size == before + 2 && !vm.chatState.isStreaming
+                            vm.chatState.messages.size == before + 2 && !vm.chatState.isStreaming &&
+                                !vm.chatModelWork.hasOutstandingWork()
                         }
                         inst.runOnMainSync {
                             val turns = vm.chatState.messages.drop(before)
@@ -123,6 +124,43 @@ class ChatDirectLocalToolFixtureTest {
                     assertTrue(stored.messages.any { it.role == ChatRole.SYSTEM_ERROR && it.content ==
                         (if (ar) "المهارة معطلة." else "This skill is disabled.") })
                     inst.sendStatus(2, Bundle().apply { putString("local_chat_tools", "$lang:durable") })
+                    // Exercise actual retained note admission with an immediate duplicate
+                    // and navigation, before the main-thread completion can run.
+                    val movedNote = "FIXTURE-ORIGIN-" + java.util.UUID.randomUUID().toString()
+                    var other = ""
+                    inst.runOnMainSync {
+                        assertTrue(vm.submitExplicitLocalNote(ctx, "/skill save_note $movedNote", ar))
+                        assertTrue(vm.chatModelWork.hasOutstandingWork())
+                        assertFalse(vm.submitExplicitLocalNote(ctx, "/skill save_note $movedNote", ar))
+                        MainActivity::class.java.getDeclaredMethod("newChatSession")
+                            .apply { isAccessible = true }.invoke(activity)
+                        other = vm.chatState.activeSessionId
+                        assertNotEquals(session, other)
+                        assertTrue(vm.chatState.messages.isEmpty())
+                    }
+                    waitState(inst, "Retained note did not finish") {
+                        !vm.chatModelWork.hasOutstandingWork()
+                    }
+                    inst.runOnMainSync {
+                        assertEquals(other, vm.chatState.activeSessionId)
+                        assertTrue(vm.chatState.messages.isEmpty())
+                        val origin = vm.chatState.sessions.single { it.id == session }.messages
+                        assertEquals(1, origin.count { it.role == ChatRole.USER && it.content == "/skill save_note $movedNote" })
+                        val response = origin.last()
+                        assertEquals(ChatRole.ASSISTANT, response.role)
+                        assertTrue(response.localOnlyEvidence)
+                        assertEquals(listOf("memory_notes"), response.usedSkills)
+                        assertEquals(if (ar) "حُفظت الملاحظة محليًا وتم التحقق من قراءتها."
+                            else "Note saved locally and read back successfully.", response.content)
+                    }
+                    val durableOrigin = ChatHistoryStore.loadSessions(ctx).single { it.id == session }.messages
+                    assertTrue(durableOrigin.last().localOnlyEvidence)
+                    assertEquals(listOf("memory_notes"), durableOrigin.last().usedSkills)
+                    val search = SkillRegistry.resolveExplicitLocalNote(ctx, "/skill search_notes $movedNote", ar)
+                    assertTrue(search?.succeeded == true)
+                    assertEquals("- $movedNote", search?.text)
+                    assertOffline(inst)
+                    inst.sendStatus(2, Bundle().apply { putString("local_chat_tools", "$lang:note-origin") })
                 } finally {
                     inst.runOnMainSync { activity.finish() }
                     inst.waitForIdleSync()

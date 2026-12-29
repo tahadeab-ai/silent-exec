@@ -20,8 +20,50 @@ class ChatThinkingPolicyTest {
         val final = policy.finish(raw)
         assertEquals(ChatReplyCompletionKind.ANSWER, final.kind)
         assertEquals(stream, final.state)
-        assertEquals("مرحباً!", final.state.answerContent.trim())
+        assertEquals("The user asks what to do. مرحباً!", final.state.answerContent)
         assertEquals("", final.state.reasoningContent)
+    }
+
+    @Test fun legitimateUntaggedPrefixesRemainIntactInNormalMode() {
+        val policy = ChatThinkingPolicy(requestedThinking = false, araReasonProtocol = false)
+        val answers = listOf(
+            "I need to restart my phone.",
+            "I should restart my phone. Then try again.",
+            "Let me answer that question.",
+            "The user asks for a refund.",
+            "I need to restart my phone.\nThen check Wi-Fi.",
+            "أحتاج إلى إعادة تشغيل هاتفي."
+        )
+        for (answer in answers) {
+            val parser = policy.newParser()
+            var prefix = ""
+            for (character in answer) {
+                prefix += character
+                val visible = policy.visibleState(parser.feed(character.toString()))
+                assertEquals(prefix, visible.answerContent)
+                assertTrue(visible.reasoningContent.isEmpty())
+            }
+            val final = policy.finish(answer)
+            assertEquals(ChatReplyCompletionKind.ANSWER, final.kind)
+            assertEquals(answer, final.state.answerContent)
+            assertEquals(policy.visibleState(parser.currentState()), final.state)
+        }
+    }
+
+    @Test fun taggedThoughtRemainsHiddenAcrossSplitTags() {
+        val policy = ChatThinkingPolicy(requestedThinking = false, araReasonProtocol = false)
+        val parser = policy.newParser()
+        for (chunk in listOf("<thi", "nk>secret", " reasoning</thi", "nk>")) {
+            val visible = policy.visibleState(parser.feed(chunk))
+            assertEquals("", visible.answerContent)
+            assertEquals("", visible.reasoningContent)
+        }
+        val answer = "I need to restart my phone."
+        val visible = policy.visibleState(parser.feed(answer))
+        assertEquals(answer, visible.answerContent)
+        val final = policy.finish("<think>secret reasoning</think>" + answer)
+        assertEquals(ChatReplyCompletionKind.ANSWER, final.kind)
+        assertEquals(visible, final.state)
     }
 
     @Test fun thinkingOnRetainsExplicitReasoningAndFinalAnswer() {
@@ -57,7 +99,7 @@ class ChatThinkingPolicyTest {
 
     @Test fun blankAndReasoningOnlyAreExplicitNoFinalAnswerWithoutRawFallback() {
         val off = ChatThinkingPolicy(requestedThinking = false, araReasonProtocol = false)
-        for (raw in listOf("", " ", "<think>reasoning only</think>", "Let me craft an answer.")) {
+        for (raw in listOf("", " ", "<think>reasoning only</think>")) {
             val result = off.finish(raw)
             assertEquals(ChatReplyCompletionKind.NO_FINAL_ANSWER, result.kind)
             assertTrue(result.state.answerContent.isBlank())

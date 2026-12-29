@@ -21,10 +21,11 @@ internal class ChatThinkingPolicy(
     private val araReasonProtocol: Boolean
 ) {
     val enableThinking: Boolean = requestedThinking || araReasonProtocol
-    private val stripUntaggedMonologue = !enableThinking
+    // Plain prose is always answer text: only explicit reasoning tags identify
+    // a separate reasoning channel. Sentence-prefix heuristics corrupt answers.
 
     fun newParser(): ThinkStreamParser = ThinkStreamParser(
-        stripUntaggedMonologue = stripUntaggedMonologue,
+        stripUntaggedMonologue = false,
         unwrapAnswerTag = araReasonProtocol
     )
 
@@ -37,7 +38,7 @@ internal class ChatThinkingPolicy(
         // text. Incomplete reasoning or a blank answer is not a success.
         val parsed = ThinkStreamParser.parse(
             raw,
-            stripUntaggedMonologue = stripUntaggedMonologue,
+            stripUntaggedMonologue = false,
             unwrapAnswerTag = araReasonProtocol
         )
         val kind = when {
