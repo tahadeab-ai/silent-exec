@@ -2424,8 +2424,11 @@ class AgentWorkspaceUiTest {
     private fun captureWindow(
         inst: Instrumentation,
         movementPin: AgentViewportPin? = null,
-        refreshOwnedNodes: Boolean = movementPin != null
+        refreshOwnedNodes: Boolean = true
     ): ActiveWindow? {
+        // Cached trees exist only for explicit diagnostics, never for an
+        // acceptance snapshot, pinned observation or a pre-dispatch check.
+        check(refreshOwnedNodes || movementPin == null) { "Pinned Agent observation cannot use cached nodes" }
         // During the bounded post-scroll observation, identity failures must
         // throw, whereas a transient incomplete/changing descendant tree can
         // return no evidence. Never dispatch or repin while waiting.
@@ -2452,16 +2455,25 @@ class AgentWorkspaceUiTest {
         if (!identity(root != null)) return null
         val ownedRoot = checkNotNull(root)
         val id = ownedRoot.windowId
+        if (!identity(ownedRoot.packageName?.toString() == pkg)) return null
+        // Anchor outer geometry from the refreshed root itself; the cached
+        // root may report a pre-IME or pre-layout rectangle. Window identity
+        // must remain exact, and a pre-existing pin may never be moved here.
+        if (refreshOwnedNodes && !identity(ownedRoot.refresh() && ownedRoot.windowId == id &&
+                ownedRoot.packageName?.toString() == pkg)) return null
         val area = bounds(ownedRoot)
-        fun currentIdentity(candidate: AccessibilityNodeInfo?): Boolean =
-            candidate != null && candidate.windowId == id && candidate.packageName?.toString() == pkg &&
+        fun currentIdentity(candidate: AccessibilityNodeInfo?, refreshCandidate: Boolean = refreshOwnedNodes): Boolean {
+            if (candidate == null || candidate.windowId != id || candidate.packageName?.toString() != pkg) return false
+            if (refreshCandidate && !candidate.refresh()) return false
+            return candidate.windowId == id && candidate.packageName?.toString() == pkg &&
                 bounds(candidate) == area && !area.isEmpty &&
                 (movementPin == null || (id == movementPin.windowId && area == movementPin.windowArea)) &&
                 ui.windows.singleOrNull {
                     it.id == id && it.isActive &&
                         it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
                 }?.root?.packageName?.toString() == pkg && ownsActivity(inst)
-        if (!identity(currentIdentity(ownedRoot))) return null
+        }
+        if (!identity(currentIdentity(ownedRoot, refreshCandidate = false))) return null
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         val nodes = mutableListOf<AccessibilityNodeInfo>()
         val captured = mutableListOf<AgentCapturedNode>()
@@ -2470,12 +2482,13 @@ class AgentWorkspaceUiTest {
             if (nodes.size >= 512) error("Active application tree exceeded complete 512-node fixture budget")
             val (node, parentIndex) = queue.removeFirst()
             if (!identity(node.windowId == id && node.packageName?.toString() == pkg)) return null
-            if (refreshOwnedNodes) {
-                // Positive post-navigation content can be absent from a stale
-                // provider cache even though the owning Compose view updated.
-                // Refresh each owned live node before capturing descriptors.
-                // Pinned movement still requires the same double-capture and
-                // exact pin fences; all scans retain the complete-tree gate.
+            if (refreshOwnedNodes && parentIndex >= 0) {
+                // The root was refreshed before anchoring outer geometry.
+                // A complete cached tree can report obsolete bounds, labels,
+                // enabled state or action availability after real Compose
+                // changes. Refresh each owned live node before capturing its
+                // descriptor. Pinned movement still requires the unchanged
+                // double-capture proof and exact pin; no partial trees.
                 val before = bounds(node)
                 val beforeChildren = node.childCount
                 if (!node.refresh()) {
@@ -2523,12 +2536,29 @@ class AgentWorkspaceUiTest {
     }
 
     private fun select(window: ActiveWindow, match: (AccessibilityNodeInfo) -> Boolean, actionable: Boolean): AccessibilityNodeInfo? {
-        val candidates = window.nodes.filter { fullyVisible(window, it) && match(it) }.mapNotNull { node ->
-            if (!actionable) node else generateSequence(node) { it.parent }
-                .take(32).firstOrNull {
-                    it.windowId == window.id && fullyVisible(window, it) && it.isClickable && it.isEnabled &&
-                        it.actionList.any { a -> a.id == AccessibilityNodeInfo.ACTION_CLICK }
-                }
+        check(window.nodes.size == window.captured.size)
+        // Resolve the action-bearing ancestor using the complete capture's
+        // immutable membership, never a fresh getParent() call into the
+        // Accessibility cache (which can return an older handle). Keep the
+        // existing 32-member cap and exact live action/visibility checks.
+        fun actionableAncestor(index: Int): AccessibilityNodeInfo? {
+            var current = index
+            repeat(32) {
+                val node = window.nodes[current]
+                if (node.windowId == window.id && fullyVisible(window, node) && node.isClickable &&
+                    node.isEnabled && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) return node
+                val parent = window.captured[current].parentIndex
+                if (parent == -1) return null
+                check(parent in 0 until current) { "Invalid captured Agent ancestor membership" }
+                current = parent
+            }
+            return null
+        }
+        val candidates = window.nodes.indices.filter {
+            val node = window.nodes[it]
+            fullyVisible(window, node) && match(node)
+        }.mapNotNull { index ->
+            if (!actionable) window.nodes[index] else actionableAncestor(index)
         }.distinctBy { listOf(it.windowId, bounds(it), it.viewIdResourceName, it.className?.toString()) }
         check(candidates.size <= 1) { "Ambiguous exact control in active application window: ${candidates.size}" }
         return candidates.singleOrNull()
@@ -2542,6 +2572,7 @@ class AgentWorkspaceUiTest {
     ) {
         val deadline = SystemClock.uptimeMillis() + 12_000
         var cachedComplete = 0
+        var cachedVisible = 0
         var freshComplete = 0
         var freshMatch = 0
         var attempts = 0
@@ -2549,23 +2580,22 @@ class AgentWorkspaceUiTest {
             inst.sendStatus(2, Bundle().apply {
                 putString("agent_presence_observation",
                     "$phase,$result,attempts=$attempts,cached_complete=$cachedComplete," +
-                        "fresh_complete=$freshComplete,fresh_match=$freshMatch")
+                        "cached_visible=$cachedVisible,fresh_complete=$freshComplete,fresh_match=$freshMatch")
             })
         }
         while (SystemClock.uptimeMillis() < deadline) {
             attempts++
-            val cached = snapshot(inst)
-            if (cached != null) {
-                cachedComplete++
-                if (cached.nodes.any { fullyVisible(cached, it) && match(it) }) {
-                    report("cached-visible")
-                    return
+            // Observe the cache once for diagnosis only. A cached positive
+            // never satisfies a real external presence assertion.
+            if (attempts == 1) {
+                val cached = captureWindow(inst, refreshOwnedNodes = false)
+                if (cached != null) {
+                    cachedComplete++
+                    if (cached.nodes.any { fullyVisible(cached, it) && match(it) }) cachedVisible++
                 }
             }
             if (SystemClock.uptimeMillis() >= deadline) break
-            // No input here. Ask the same external provider for a fresh
-            // complete owned window before concluding that content is absent.
-            val fresh = captureWindow(inst, refreshOwnedNodes = true)
+            val fresh = snapshot(inst)
             if (fresh != null) {
                 freshComplete++
                 freshMatch += fresh.nodes.count(match)
@@ -2850,6 +2880,7 @@ class AgentWorkspaceUiTest {
         val node = select(current, target.match, target.actionable) ?: error("Exact target disappeared before tap")
         target.requiredCompactLabel?.let { label ->
             check(ownsAgentViewport(inst, checkNotNull(fixtureActivity), checkNotNull(fixtureVm)) &&
+                current.area == target.pinnedWindowArea &&
                 compactStartNode(current, label, true, target.minTouchPx) === node) {
                 "Canonical compact Start changed before tap"
             }
@@ -3087,22 +3118,80 @@ class AgentWorkspaceUiTest {
         val vm = checkNotNull(fixtureVm)
         val min = minimumTouchPx(inst)
         val deadline = SystemClock.uptimeMillis() + 12_000
-        var previous: Pair<Int, Rect>? = null
+        val tag = "silentexec_agent_compact_start"
+        data class StartProbe(val geometry: Triple<Int, Rect, Rect>?, val detail: String)
+        fun observe(window: ActiveWindow?): StartProbe {
+            if (window == null) return StartProbe(null, "complete=false")
+            if (!ownsAgentViewport(inst, activity, vm)) return StartProbe(null, "owner=false")
+            val tagged = window.captured.indices.filter { window.captured[it].viewId == tag }
+            val labelCount = window.captured.count { n ->
+                n.visible && !n.area.empty && (n.text == label || n.description == label)
+            }
+            val viewports = window.captured.filter {
+                it.viewId == "silentexec_agent_workspace_scroll" && it.visible
+            }.map { it.area }
+            val detail = "window=${window.id},root=${window.area},minPx=$min,tagCount=${tagged.size}," +
+                "labelCount=$labelCount,viewports=$viewports," + tagged.joinToString(";") { i ->
+                    val entry = window.captured[i]
+                    val target = window.nodes[i]
+                    val rect = bounds(target)
+                    "captured=${entry.area},live=$rect,visible=${entry.visible},enabled=${target.isEnabled}," +
+                        "clickable=${target.isClickable},clickAction=${target.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }}"
+                }
+            val node = compactStartNode(window, label, enabled, min)
+            return StartProbe(node?.let { Triple(window.id, Rect(window.area), bounds(it)) }, detail)
+        }
+        var attempts = 0
+        var lastCached = "not_sampled"
+        var lastFresh = "not_sampled"
+        var previous: Triple<Int, Rect, Rect>? = null
+        fun report(result: String) {
+            inst.sendStatus(2, Bundle().apply {
+                putString("agent_compact_start_observation",
+                    "$result,expectedEnabled=$enabled,attempts=$attempts,cached={$lastCached},fresh={$lastFresh}")
+            })
+        }
         while (SystemClock.uptimeMillis() < deadline) {
-            val window = snapshot(inst)
-            val node = if (window != null && ownsAgentViewport(inst, activity, vm)) {
-                compactStartNode(window, label, enabled, min)
-            } else null
-            val current = if (node != null && window != null) window.id to bounds(node) else null
+            attempts++
+            if (attempts == 1) {
+                // Diagnostic only: the provider cache can retain the enabled
+                // state from the previous nonempty draft.
+                lastCached = observe(captureWindow(inst, refreshOwnedNodes = false)).detail
+            }
+            if (SystemClock.uptimeMillis() >= deadline) break
+            val fresh = observe(snapshot(inst))
+            lastFresh = fresh.detail
+            val current = fresh.geometry
             if (current != null && current == previous) {
-                return Target(current.first, current.second,
-                    { it.viewIdResourceName == "silentexec_agent_compact_start" },
-                    enabled, minTouchPx = min, requiredCompactLabel = label)
+                report("verified_fresh_pinned_geometry")
+                return Target(current.first, current.third,
+                    { it.viewIdResourceName == tag },
+                    enabled, minTouchPx = min, requiredCompactLabel = label, pinnedWindowArea = current.second)
             }
             previous = current
             SystemClock.sleep(120)
         }
-        error("Canonical compact Start not uniquely visible with full touch target and expected enabled state")
+        // Diagnostic only. Direct rendered geometry/state cannot replace
+        // complete owned external Accessibility evidence or authorize a tap.
+        val rendered = runCatching {
+            check(ownsAgentViewport(inst, activity, vm))
+            composeRule.waitForIdle()
+            val found = composeRule.onAllNodesWithTag(tag, useUnmergedTree = true)
+            val count = found.fetchSemanticsNodes().size
+            if (count != 1) "compose_count=$count" else {
+                val node = found[0]
+                val visible = node.getBoundsInRoot()
+                val full = node.getUnclippedBoundsInRoot()
+                val displayed = runCatching { node.assertIsDisplayed() }.isSuccess
+                val enabledAssert = runCatching { node.assertIsEnabled() }.isSuccess
+                val clickAssert = runCatching { node.assertHasClickAction() }.isSuccess
+                "compose_count=1,displayed=$displayed,enabledAssert=$enabledAssert,clickAssert=$clickAssert," +
+                    "visible=$visible,full=$full,unclipped=${visible == full}," +
+                    "min48dp=${visible.right - visible.left >= 48.dp && visible.bottom - visible.top >= 48.dp}"
+            }
+        }.getOrDefault("compose_state_geometry_unproven")
+        report("failed,$rendered")
+        error("Canonical compact Start not uniquely visible with full touch target and expected enabled state ($rendered)")
     }
 
     private fun awaitInitialCompactSelectors(inst: Instrumentation, labels: List<String>) {
@@ -3151,7 +3240,7 @@ class AgentWorkspaceUiTest {
         }
         while (SystemClock.uptimeMillis() < deadline) {
             attempts++
-            val cached = observe(snapshot(inst))
+            val cached = observe(captureWindow(inst, refreshOwnedNodes = false))
             lastCached = cached.detail
             if (cached.geometry != null) cachedPasses++
             if (SystemClock.uptimeMillis() >= deadline) break
@@ -3159,7 +3248,7 @@ class AgentWorkspaceUiTest {
             // scroll operation. Refresh every owned node and require TWO
             // matching complete positive samples from the external provider
             // before asserting that all three controls coexist visibly.
-            val fresh = observe(captureWindow(inst, refreshOwnedNodes = true))
+            val fresh = observe(snapshot(inst))
             lastFresh = fresh.detail
             val current = fresh.geometry
             if (current != null) {
