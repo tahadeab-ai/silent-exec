@@ -291,7 +291,7 @@ class ChatAttachmentPayloadTest {
             val multiSession = restored.copy(messages = listOf(annual, restored.messages.last(), newer))
             val reloaded = kotlinx.serialization.json.Json.decodeFromString(serializer,
                 kotlinx.serialization.json.Json.encodeToString(serializer, multiSession))
-            val namedQuery = "Explain annual-report.pdf."
+            val namedQuery = "Explain annual-report.pdf..."
             val namedEvidence = com.silentexec.android.ui.ChatAttachmentHistory.evidenceForQuery(reloaded.messages, namedQuery)
             val namedPrompt = com.silentexec.android.core.ChatAttachmentContext.render(namedQuery, namedEvidence, 4096)
             assertTrue(namedPrompt.contains(marker))

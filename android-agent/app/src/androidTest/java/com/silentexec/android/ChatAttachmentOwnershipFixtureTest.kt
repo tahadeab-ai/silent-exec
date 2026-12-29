@@ -197,13 +197,16 @@ class ChatAttachmentOwnershipFixtureTest {
             }
         } finally {
             file.delete()
-            assertTrue(SkillRegistry.toggleSkill("math_evaluator", oldSkill))
-            SkillRegistry.init(ctx)
-            assertEquals(oldSkill, SkillRegistry.listSkills().first { it.id == "math_evaluator" }.enabled)
-            settings.inferenceSource = oldSource
-            settings.activeModelFile = oldModel
-            settings.onboardingReadinessShown = oldOnboarding
-            ChatHistoryStore.saveSessions(ctx, oldHistory)
+            try {
+                assertTrue(SkillRegistry.toggleSkill("math_evaluator", oldSkill))
+                SkillRegistry.init(ctx)
+                assertEquals(oldSkill, SkillRegistry.listSkills().first { it.id == "math_evaluator" }.enabled)
+            } finally {
+                settings.inferenceSource = oldSource
+                settings.activeModelFile = oldModel
+                settings.onboardingReadinessShown = oldOnboarding
+                ChatHistoryStore.saveSessions(ctx, oldHistory)
+            }
         }
     }
 }

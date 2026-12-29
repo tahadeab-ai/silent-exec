@@ -60,10 +60,11 @@ internal object ChatAttachmentHistory {
             if (at < 0) return false
             val end = at + name.length
             val leftBoundary = at == 0 || !filenameChar(query[at - 1])
-            // A terminal sentence period is punctuation, but .bak or .txt
-            // extends the filename and must not match a shorter name.
-            val rightBoundary = end == query.length || !filenameChar(query[end]) ||
-                (query[end] == '.' && (end + 1 == query.length || !filenameChar(query[end + 1])))
+            // Terminal dots are punctuation; a dot run followed by a
+            // filename character is still a continuation, e.g. .bak or ..txt.
+            var afterDots = end
+            while (afterDots < query.length && query[afterDots] == '.') afterDots++
+            val rightBoundary = afterDots == query.length || !filenameChar(query[afterDots])
             if (leftBoundary && rightBoundary) return true
             from = at + 1
         }

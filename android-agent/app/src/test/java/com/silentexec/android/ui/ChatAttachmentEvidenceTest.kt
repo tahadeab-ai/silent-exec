@@ -70,6 +70,11 @@ class ChatAttachmentEvidenceTest {
         fun selected(query: String) =
             ChatAttachmentHistory.evidenceForQuery(turns, query)?.items?.single()?.text
         assertEquals("ANNUAL", selected("Explain annual-report.pdf."))
+        assertEquals("ANNUAL", selected("Explain annual-report.pdf..."))
+        assertEquals("ANNUAL", selected("اشرح annual-report.pdf...؟"))
+        assertEquals("ANNUAL", selected("Explain annual-report.pdf…"))
+        assertEquals("SHORT", selected("annual-report.pdf..bak"))
+        assertEquals("SPACE", selected("annual report.pdf and annual-report.pdf..txt"))
         assertEquals("ANNUAL", selected("اشرح (ANNUAL-REPORT.PDF)"))
         assertEquals("SPACE", selected("Explain annual report.pdf"))
         assertEquals("SHORT", selected("Explain report.pdf"))

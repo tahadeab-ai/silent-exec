@@ -114,7 +114,7 @@ class ChatThinkingPolicyTest {
     @Test fun incompleteOpeningCandidatesAreLiteralOnlyAtNormalEndOfInput() {
         for (enabled in listOf(false, true)) {
             val policy = ChatThinkingPolicy(requestedThinking = enabled, araReasonProtocol = false)
-            for (literal in listOf("<", "<t", "<th", "<thi", "<thin", "<think", "<THINK")) {
+            for (literal in listOf("<", "<t", "<th", "<thi", "<thin", "<think", "<THINK", "<thı", "<thİ", "<thınk")) {
                 assertEquals("", policy.newParser().feed(literal).answerContent)
                 assertEquals(ChatReplyCompletionKind.ANSWER, policy.finish(literal).kind)
                 assertEquals(literal, policy.finish(literal).state.answerContent)
