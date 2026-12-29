@@ -1680,6 +1680,22 @@ private fun matchingAgentCaptures(
 private fun agentFixtureTouchPx(density: Float): Int =
     kotlin.math.ceil(48.0 * density).toInt()
 
+private enum class AgentPinnedTargetDecision { CONFIRM_VISIBLE, SCROLL, BLOCKED }
+
+private fun pinnedAgentTargetDecision(
+    viewport: AgentCapturedBounds,
+    target: AgentCapturedBounds?,
+    minTouchPx: Int,
+    scrollable: Boolean
+): AgentPinnedTargetDecision {
+    check(minTouchPx >= 0)
+    if (target != null && viewport.contains(target) &&
+        target.right - target.left >= minTouchPx && target.bottom - target.top >= minTouchPx) {
+        return AgentPinnedTargetDecision.CONFIRM_VISIBLE
+    }
+    return if (scrollable) AgentPinnedTargetDecision.SCROLL else AgentPinnedTargetDecision.BLOCKED
+}
+
 private fun immutableAgentScrollSignature(
     captured: List<AgentCapturedNode>,
     windowId: Int,
@@ -1779,6 +1795,21 @@ class AgentScrollDescriptorTest {
         assertTrue(!matchingAgentCaptures(before, moved))
         moved[3] = before[3].copy(text = "changed descendant")
         assertTrue(!matchingAgentCaptures(before, moved))
+    }
+
+    @Test
+    fun pinnedVisibleTargetDoesNotRequireScrollingButClippedOrMissingTargetDoes() {
+        val full = AgentCapturedBounds(16, 136, 464, 184)
+        val clipped = AgentCapturedBounds(16, 246, 464, 294)
+        val undersized = AgentCapturedBounds(16, 136, 464, 183)
+        for (scrollable in listOf(false, true)) {
+            assertEquals(AgentPinnedTargetDecision.CONFIRM_VISIBLE,
+                pinnedAgentTargetDecision(viewport, full, 48, scrollable))
+            val missingDecision = if (scrollable) AgentPinnedTargetDecision.SCROLL else AgentPinnedTargetDecision.BLOCKED
+            for (target in listOf(null, clipped, undersized, AgentCapturedBounds(16, 136, 16, 184))) {
+                assertEquals(missingDecision, pinnedAgentTargetDecision(viewport, target, 48, scrollable))
+            }
+        }
     }
 
     @Test
@@ -2684,17 +2715,31 @@ class AgentWorkspaceUiTest {
                 check(actionWindow.id == expectedWindow && actionWindow.area == pin.windowArea) { "Agent window changed before semantic scroll" }
                 val actionViewport = select(actionWindow, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
                     ?: error("Missing unique pinned viewport before semantic scroll")
-                check(bounds(actionViewport) == pin.viewport && actionViewport.isScrollable) {
-                    "Pinned Agent scroll control changed before semantic scroll"
-                }
                 val vp = bounds(actionViewport)
+                check(vp == pin.viewport) { "Pinned Agent viewport geometry changed before target selection" }
                 val matched = select(actionWindow, match, actionable)
-                if (matched != null && vp.contains(bounds(matched)) && fullTouch(bounds(matched))) {
-                    // No further dispatch when the real target is already in
-                    // the full touch area. Require the independent fresh read.
-                    return checkNotNull(stable(actionWindow, matched, vp)) {
-                        "Agent target changed while confirming pinned viewport"
+                val scrollable = actionViewport.isScrollable
+                when (pinnedAgentTargetDecision(vp.agentCapturedBounds(),
+                    matched?.let { bounds(it).agentCapturedBounds() }, minTouchPx, scrollable)) {
+                    AgentPinnedTargetDecision.CONFIRM_VISIBLE -> {
+                        // No further dispatch when the real target is already in
+                        // the full touch area. Require the independent fresh read.
+                        val confirmed = checkNotNull(stable(actionWindow, checkNotNull(matched), vp)) {
+                            "Agent target changed while confirming pinned viewport"
+                        }
+                        if (!scrollable) {
+                            // A tall dashboard can fit all children. No scroll is
+                            // needed for a fully visible, freshly confirmed target.
+                            // Do not emit node content or weaken physical tap checks.
+                            inst.sendStatus(2, Bundle().apply {
+                                putString("agent_pinned_target", "visible_without_scrollability")
+                            })
+                        }
+                        return confirmed
                     }
+                    AgentPinnedTargetDecision.SCROLL -> Unit
+                    AgentPinnedTargetDecision.BLOCKED ->
+                        error("No fully visible Agent target in the non-scrollable pinned viewport")
                 }
                 // A fresh complete provider read, not a cached advertised
                 // action, determines whether this direction is available.
