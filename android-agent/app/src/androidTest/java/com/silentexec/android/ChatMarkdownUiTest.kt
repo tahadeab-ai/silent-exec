@@ -1920,9 +1920,10 @@ class AgentWorkspaceUiTest {
                         expectedCompactIme?.let { assertEquals(it, compact) }
                         check(representativeLocale == null || !compact)
                     }
-                    awaitPresent(inst) { it.text?.toString() == chatText }
+                    awaitPresent(inst, "initial-chat-history", chatText) { it.text?.toString() == chatText }
                     tapTab(inst, "agent")
-                    awaitPresent(inst) { exact(it, if (ar) "وكيل SilentExec" else "SilentExec Agent") }
+                    val agentHeader = if (ar) "وكيل SilentExec" else "SilentExec Agent"
+                    awaitPresent(inst, "agent-header", agentHeader) { exact(it, agentHeader) }
                     waitState(inst, "Agent destination must require explicit draft choice") {
                         vm.uiState.activeTab == AgentTab.AGENT && vm.chatState.requiresComposerModeReview &&
                         !vm.chatState.isAgentMode && vm.chatState.composerText == draft
@@ -2117,7 +2118,7 @@ class AgentWorkspaceUiTest {
                         vm.uiState.activeTab == AgentTab.CHAT && vm.activeEngine === engine && vm.uiState.isRunning &&
                         vm.chatState.requiresComposerModeReview && vm.chatState.composerText == draft
                     }
-                    awaitPresent(inst) { it.text?.toString() == chatText }
+                    awaitPresent(inst, "return-chat-history", chatText) { it.text?.toString() == chatText }
                     assertAbsent(inst, "Mission displayed in Chat surface") { it.text?.toString() == fixtureGoal }
                     val stop = if (ar) "إيقاف مهمة الوكيل" else "Stop agent task"
                     val stopTarget = awaitTarget(inst, { exact(it, stop) }, actionable = true, scroll = false)
@@ -2388,7 +2389,11 @@ class AgentWorkspaceUiTest {
         return null
     }
 
-    private fun captureWindow(inst: Instrumentation, movementPin: AgentViewportPin? = null): ActiveWindow? {
+    private fun captureWindow(
+        inst: Instrumentation,
+        movementPin: AgentViewportPin? = null,
+        refreshOwnedNodes: Boolean = movementPin != null
+    ): ActiveWindow? {
         // During the bounded post-scroll observation, identity failures must
         // throw, whereas a transient incomplete/changing descendant tree can
         // return no evidence. Never dispatch or repin while waiting.
@@ -2421,11 +2426,12 @@ class AgentWorkspaceUiTest {
             if (nodes.size >= 512) error("Active application tree exceeded complete 512-node fixture budget")
             val (node, parentIndex) = queue.removeFirst()
             if (!identity(node.windowId == id && node.packageName?.toString() == pkg)) return null
-            if (movementPin != null) {
-                // A complete traversal may still contain cached, stale provider
-                // descriptors. On the pinned movement proof only, refresh each
-                // owned live node before capturing its immutable descriptor.
-                // The same double-capture and exact pin fences remain.
+            if (refreshOwnedNodes) {
+                // Positive post-navigation content can be absent from a stale
+                // provider cache even though the owning Compose view updated.
+                // Refresh each owned live node before capturing descriptors.
+                // Pinned movement still requires the same double-capture and
+                // exact pin fences; all scans retain the complete-tree gate.
                 val before = bounds(node)
                 val beforeChildren = node.childCount
                 if (!node.refresh()) {
@@ -2484,14 +2490,67 @@ class AgentWorkspaceUiTest {
         return candidates.singleOrNull()
     }
 
-    private fun awaitPresent(inst: Instrumentation, match: (AccessibilityNodeInfo) -> Boolean) {
+    private fun awaitPresent(
+        inst: Instrumentation,
+        phase: String,
+        exactText: String,
+        match: (AccessibilityNodeInfo) -> Boolean
+    ) {
         val deadline = SystemClock.uptimeMillis() + 12_000
+        var cachedComplete = 0
+        var freshComplete = 0
+        var freshMatch = 0
+        var attempts = 0
+        fun report(result: String) {
+            inst.sendStatus(2, Bundle().apply {
+                putString("agent_presence_observation",
+                    "$phase,$result,attempts=$attempts,cached_complete=$cachedComplete," +
+                        "fresh_complete=$freshComplete,fresh_match=$freshMatch")
+            })
+        }
         while (SystemClock.uptimeMillis() < deadline) {
-            val window = snapshot(inst)
-            if (window != null && window.nodes.any { fullyVisible(window, it) && match(it) }) return
+            attempts++
+            val cached = snapshot(inst)
+            if (cached != null) {
+                cachedComplete++
+                if (cached.nodes.any { fullyVisible(cached, it) && match(it) }) {
+                    report("cached-visible")
+                    return
+                }
+            }
+            if (SystemClock.uptimeMillis() >= deadline) break
+            // No input here. Ask the same external provider for a fresh
+            // complete owned window before concluding that content is absent.
+            val fresh = captureWindow(inst, refreshOwnedNodes = true)
+            if (fresh != null) {
+                freshComplete++
+                freshMatch += fresh.nodes.count(match)
+                if (fresh.nodes.any { fullyVisible(fresh, it) && match(it) }) {
+                    report("refreshed-visible")
+                    return
+                }
+            }
             SystemClock.sleep(100)
         }
-        error("Expected content not visible in complete owned active window")
+        // Diagnostic only: distinguish a Compose view that actually displays
+        // the expected synthetic text from incomplete/stale external evidence.
+        // This never satisfies the pre-existing external visibility assertion.
+        val rendered = runCatching {
+            check(ownsActivity(inst))
+            val matches = composeRule.onAllNodes(hasText(exactText, substring = false), useUnmergedTree = true)
+            val count = matches.fetchSemanticsNodes().size
+            if (count != 1) "compose_count=$count" else {
+                val node = matches[0]
+                node.assertIsDisplayed()
+                val visible = node.getBoundsInRoot()
+                val full = node.getUnclippedBoundsInRoot()
+                check(ownsActivity(inst))
+                "compose_count=1,displayed=true,unclipped=${visible == full}," +
+                    "positive_geometry=${visible.right > visible.left && visible.bottom > visible.top}"
+            }
+        }.getOrDefault("compose_visibility_unproven")
+        report("failed,$rendered")
+        error("Expected content not visible in complete owned active window ($phase; $rendered)")
     }
 
     private fun assertAbsent(inst: Instrumentation, message: String, match: (AccessibilityNodeInfo) -> Boolean) {
