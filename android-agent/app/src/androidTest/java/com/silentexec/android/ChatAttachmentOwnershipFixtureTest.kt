@@ -36,6 +36,7 @@ class ChatAttachmentOwnershipFixtureTest {
         val oldSource = settings.inferenceSource
         val oldModel = settings.activeModelFile
         val oldOnboarding = settings.onboardingReadinessShown
+        SkillRegistry.init(ctx)
         val oldSkill = SkillRegistry.listSkills().first { it.id == "math_evaluator" }.enabled
         val oldHistory = ChatHistoryStore.loadSessions(ctx)
         val key = UUID.randomUUID().toString()
@@ -75,7 +76,14 @@ class ChatAttachmentOwnershipFixtureTest {
             settings.inferenceSource = InferenceSource.OFFLINE
             settings.activeModelFile = "fixture-no-model-$key.gguf"
             settings.onboardingReadinessShown = true
+            // Verify the persisted disabled state and explicit re-enable across
+            // registry hydration rather than relying on in-memory defaults.
+            assertTrue(SkillRegistry.toggleSkill("math_evaluator", false))
+            SkillRegistry.init(ctx)
+            assertFalse(SkillRegistry.listSkills().first { it.id == "math_evaluator" }.enabled)
             assertTrue(SkillRegistry.toggleSkill("math_evaluator", true))
+            SkillRegistry.init(ctx)
+            assertTrue(SkillRegistry.listSkills().first { it.id == "math_evaluator" }.enabled)
             ChatHistoryStore.saveSessions(ctx, listOf(a, b))
             withFixtureLocale(inst, "en") {
                 val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
@@ -189,7 +197,9 @@ class ChatAttachmentOwnershipFixtureTest {
             }
         } finally {
             file.delete()
-            SkillRegistry.toggleSkill("math_evaluator", oldSkill)
+            assertTrue(SkillRegistry.toggleSkill("math_evaluator", oldSkill))
+            SkillRegistry.init(ctx)
+            assertEquals(oldSkill, SkillRegistry.listSkills().first { it.id == "math_evaluator" }.enabled)
             settings.inferenceSource = oldSource
             settings.activeModelFile = oldModel
             settings.onboardingReadinessShown = oldOnboarding

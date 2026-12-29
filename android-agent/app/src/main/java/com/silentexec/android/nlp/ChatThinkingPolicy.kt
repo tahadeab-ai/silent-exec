@@ -39,7 +39,8 @@ internal class ChatThinkingPolicy(
         val parsed = ThinkStreamParser.parse(
             raw,
             stripUntaggedMonologue = false,
-            unwrapAnswerTag = araReasonProtocol
+            unwrapAnswerTag = araReasonProtocol,
+            finalizeIncompleteOpeningTag = !araReasonProtocol
         )
         val kind = when {
             parsed.isThinking -> ChatReplyCompletionKind.UNFINISHED_REASONING

@@ -62,14 +62,40 @@ class ChatAttachmentEvidenceTest {
         assertNull(ChatAttachmentHistory.latestForQuery(emptyList(), "shared.pdf"))
     }
 
+    @Test fun completeFilenameSelectionPrefersSpecificNameAndNewestDuplicate() {
+        val annual = turn("annual-report.pdf", "ANNUAL")
+        val latest = turn("report.pdf", "SHORT")
+        val withSpaces = turn("annual report.pdf", "SPACE")
+        val turns = listOf(annual, withSpaces, latest)
+        fun selected(query: String) =
+            ChatAttachmentHistory.evidenceForQuery(turns, query)?.items?.single()?.text
+        assertEquals("ANNUAL", selected("Explain annual-report.pdf."))
+        assertEquals("ANNUAL", selected("اشرح (ANNUAL-REPORT.PDF)"))
+        assertEquals("SPACE", selected("Explain annual report.pdf"))
+        assertEquals("SHORT", selected("Explain report.pdf"))
+        assertEquals("ANNUAL", selected("annual-report.pdf and xreport.pdf"))
+        assertEquals("ANNUAL", selected("annual-report.pdf and report.pdf.bak"))
+        val duplicate = turn("annual-report.pdf", "ANNUAL-NEW")
+        assertEquals("ANNUAL-NEW", ChatAttachmentHistory.evidenceForQuery(
+            turns + duplicate, "annual-report.pdf")?.items?.single()?.text)
+        val evicted = annual.copy(attachmentEvidence = null)
+        assertEquals(evicted.id, ChatAttachmentHistory.latestForQuery(
+            listOf(evicted, latest), "annual-report.pdf")?.id)
+        assertNull(ChatAttachmentHistory.evidenceForQuery(
+            listOf(evicted, latest), "annual-report.pdf"))
+    }
+
     @Test fun boundedActualContextKeepsLiteralMiddleMatchAndReportsExcerpt() {
         val marker = "QUANT-7B-CODE"
         val longText = "مقدمة ".repeat(3500) + marker + " خاتمة ".repeat(3500)
         val evidence = ChatAttachmentContext.capture(listOf(document("big.pdf", longText)))
         val query = "ما المقصود بـ QUANT-7B-CODE؟"
         val payload = ChatAttachmentContext.render(query, evidence, 2048, 512, 128)
-        assertTrue(payload.contains(marker))
-        assertTrue(payload.contains("remaining source omitted"))
+        assertTrue(payload.contains("<attached_document") && payload.contains("</attached_document>"))
+        val frame = payload.substringAfter("<attached_document").substringAfter(">")
+            .substringBefore("</attached_document>")
+        assertTrue("The excerpt itself, not the appended query, must retain the marker", frame.contains(marker))
+        assertTrue(frame.contains("remaining source omitted"))
         assertTrue(payload.endsWith(query))
         assertTrue(payload.toByteArray(Charsets.UTF_8).size <= (2048 * 55 / 100) + query.toByteArray(Charsets.UTF_8).size + 2)
         assertFalse(payload.contains(longText))

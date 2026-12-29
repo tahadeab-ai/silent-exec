@@ -111,6 +111,39 @@ class ChatThinkingPolicyTest {
         assertEquals("reasoning only", result.state.reasoningContent)
     }
 
+    @Test fun incompleteOpeningCandidatesAreLiteralOnlyAtNormalEndOfInput() {
+        for (enabled in listOf(false, true)) {
+            val policy = ChatThinkingPolicy(requestedThinking = enabled, araReasonProtocol = false)
+            for (literal in listOf("<", "<t", "<th", "<thi", "<thin", "<think", "<THINK")) {
+                assertEquals("", policy.newParser().feed(literal).answerContent)
+                assertEquals(ChatReplyCompletionKind.ANSWER, policy.finish(literal).kind)
+                assertEquals(literal, policy.finish(literal).state.answerContent)
+                assertEquals("value $literal", policy.finish("value $literal").state.answerContent)
+                val completed = policy.finish("<think>secret</think>$literal")
+                assertEquals(literal, completed.state.answerContent)
+                assertEquals(if (enabled) "secret" else "", completed.state.reasoningContent)
+            }
+            val unclosed = policy.finish("<think>private</thi")
+            assertEquals(ChatReplyCompletionKind.UNFINISHED_REASONING, unclosed.kind)
+            assertTrue(unclosed.state.answerContent.isEmpty())
+            assertEquals(if (enabled) "private" else "", unclosed.state.reasoningContent)
+        }
+        val ara = ChatThinkingPolicy(requestedThinking = false, araReasonProtocol = true)
+        assertEquals(ChatReplyCompletionKind.NO_FINAL_ANSWER, ara.finish("<t").kind)
+    }
+
+    @Test fun unicodeCaseExpansionDoesNotShiftActualReasoningTagBoundaries() {
+        val policy = ChatThinkingPolicy(requestedThinking = false, araReasonProtocol = false)
+        val raw = "İstanbul <THINK>private İ trace</THINK>جواب"
+        val final = policy.finish(raw)
+        assertEquals(ChatReplyCompletionKind.ANSWER, final.kind)
+        assertEquals("İstanbul جواب", final.state.answerContent)
+        assertTrue(final.state.reasoningContent.isEmpty())
+        val parser = policy.newParser()
+        for (character in raw) parser.feed(character.toString())
+        assertEquals(final.state, policy.visibleState(parser.currentState()))
+    }
+
     @Test fun existingPolicyIsImmutableAcrossNewRequests() {
         var setting = false
         val first = ChatThinkingPolicy(setting, araReasonProtocol = false)

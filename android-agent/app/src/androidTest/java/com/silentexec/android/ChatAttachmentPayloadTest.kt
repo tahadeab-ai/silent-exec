@@ -277,6 +277,28 @@ class ChatAttachmentPayloadTest {
             assertTrue(prompt.contains(marker))
             assertTrue(prompt.endsWith(query))
             assertTrue(com.silentexec.android.ui.ChatAttachmentHistory.remoteHistoryPrefix(restored.messages).isEmpty())
+            // A newer shorter filename must not displace the older real PDF
+            // when the complete longer name is explicitly requested after reload.
+            val annual = restored.messages.first().copy(
+                attachmentNames = listOf("annual-report.pdf"),
+                attachmentEvidence = com.silentexec.android.core.ChatAttachmentContext.capture(
+                    listOf(attachment.copy(displayName = "annual-report.pdf"))))
+            val newer = com.silentexec.android.ui.ChatMessage(
+                role = com.silentexec.android.ui.ChatRole.USER, content = "Read newer",
+                attachmentNames = listOf("report.pdf"),
+                attachmentEvidence = com.silentexec.android.core.ChatAttachmentContext.capture(
+                    listOf(attachment.copy(displayName = "report.pdf", extractedText = "WRONG-NEWER-FIXTURE"))))
+            val multiSession = restored.copy(messages = listOf(annual, restored.messages.last(), newer))
+            val reloaded = kotlinx.serialization.json.Json.decodeFromString(serializer,
+                kotlinx.serialization.json.Json.encodeToString(serializer, multiSession))
+            val namedQuery = "Explain annual-report.pdf."
+            val namedEvidence = com.silentexec.android.ui.ChatAttachmentHistory.evidenceForQuery(reloaded.messages, namedQuery)
+            val namedPrompt = com.silentexec.android.core.ChatAttachmentContext.render(namedQuery, namedEvidence, 4096)
+            assertTrue(namedPrompt.contains(marker))
+            assertFalse(namedPrompt.contains("WRONG-NEWER-FIXTURE"))
+            assertEquals("WRONG-NEWER-FIXTURE",
+                com.silentexec.android.ui.ChatAttachmentHistory.evidenceForQuery(
+                    reloaded.messages, "Explain report.pdf")?.items?.single()?.text)
         } finally {
             file.delete()
         }

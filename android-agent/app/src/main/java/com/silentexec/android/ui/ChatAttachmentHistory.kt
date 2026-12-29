@@ -32,9 +32,42 @@ internal object ChatAttachmentHistory {
         // Exact names can select an earlier turn; duplicate names select newest.
         // If the latest relevant turn has no stored evidence (legacy history),
         // never silently substitute older document content.
-        return attachmentTurns.firstOrNull { message ->
-            message.attachmentNames.any { it.isNotBlank() && query.contains(it, ignoreCase = true) }
-        } ?: attachmentTurns.firstOrNull()
+        var best: ChatMessage? = null
+        var bestLength = 0
+        // A more specific complete name wins over a suffix, including names
+        // containing spaces. Equal specificity retains the newest matching turn.
+        for (message in attachmentTurns) {
+            val longest = message.attachmentNames.asSequence()
+                .filter { it.isNotBlank() && containsCompleteFilename(query, it) }
+                .maxOfOrNull { it.length } ?: 0
+            if (longest > bestLength) {
+                best = message
+                bestLength = longest
+            }
+        }
+        return best ?: attachmentTurns.firstOrNull()
+    }
+
+    private fun filenameChar(ch: Char): Boolean =
+        ch.isLetterOrDigit() || ch == '_' || ch == '-' || ch == '.' ||
+            ch.category in setOf(CharCategory.NON_SPACING_MARK,
+                CharCategory.COMBINING_SPACING_MARK, CharCategory.ENCLOSING_MARK)
+
+    private fun containsCompleteFilename(query: String, name: String): Boolean {
+        var from = 0
+        while (from <= query.length - name.length) {
+            val at = query.indexOf(name, startIndex = from, ignoreCase = true)
+            if (at < 0) return false
+            val end = at + name.length
+            val leftBoundary = at == 0 || !filenameChar(query[at - 1])
+            // A terminal sentence period is punctuation, but .bak or .txt
+            // extends the filename and must not match a shorter name.
+            val rightBoundary = end == query.length || !filenameChar(query[end]) ||
+                (query[end] == '.' && (end + 1 == query.length || !filenameChar(query[end + 1])))
+            if (leftBoundary && rightBoundary) return true
+            from = at + 1
+        }
+        return false
     }
 
     fun evidenceForQuery(messages: List<ChatMessage>, query: String): ChatAttachmentEvidenceBatch? =
