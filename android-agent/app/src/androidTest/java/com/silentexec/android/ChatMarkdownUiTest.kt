@@ -2400,6 +2400,23 @@ class AgentWorkspaceUiTest {
             if (nodes.size >= 512) error("Active application tree exceeded complete 512-node fixture budget")
             val (node, parentIndex) = queue.removeFirst()
             if (!identity(node.windowId == id && node.packageName?.toString() == pkg)) return null
+            if (movementPin != null) {
+                // A complete traversal may still contain cached, stale provider
+                // descriptors. On the pinned movement proof only, refresh each
+                // owned live node before capturing its immutable descriptor.
+                // The same double-capture and exact pin fences remain.
+                val before = bounds(node)
+                val beforeChildren = node.childCount
+                if (!node.refresh()) {
+                    identity(currentIdentity(ui.rootInActiveWindow))
+                    return null
+                }
+                if (!identity(node.windowId == id && node.packageName?.toString() == pkg)) return null
+                if (before != bounds(node) || beforeChildren != node.childCount) {
+                    // Synthetic fixture geometry metadata only; no node text.
+                    android.util.Log.i("AgentScrollQA", "fresh_descriptor_changed")
+                }
+            }
             val index = nodes.size
             val childCount = node.childCount
             nodes.add(node)
@@ -2580,7 +2597,6 @@ class AgentWorkspaceUiTest {
                         "Agent target changed while confirming pinned viewport"
                     }
                 }
-                if (viewport.actionList.none { it.id == action }) break
                 // Reacquire the exact pinned surface immediately before each
                 // semantic operation, rather than use a previously sampled node.
                 check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent owner or destination changed before semantic scroll" }
@@ -2590,8 +2606,12 @@ class AgentWorkspaceUiTest {
                 check(actionWindow.id == expectedWindow && actionWindow.area == pin.windowArea) { "Agent window changed before semantic scroll" }
                 val actionViewport = select(actionWindow, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
                     ?: error("Missing unique pinned viewport before semantic scroll")
-                check(bounds(actionViewport) == pin.viewport && actionViewport.isScrollable &&
-                    actionViewport.actionList.any { it.id == action }) { "Pinned Agent scroll control changed before semantic scroll" }
+                check(bounds(actionViewport) == pin.viewport && actionViewport.isScrollable) {
+                    "Pinned Agent scroll control changed before semantic scroll"
+                }
+                // A fresh complete provider read, not a cached advertised
+                // action, determines whether this direction is available.
+                if (actionViewport.actionList.none { it.id == action }) break
                 val before = signature(actionWindow, actionViewport, pin.viewport)
                 check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent owner changed immediately before semantic scroll" }
                 val activeNow = checkNotNull(inst.uiAutomation.rootInActiveWindow) { "Active window lost immediately before semantic scroll" }
