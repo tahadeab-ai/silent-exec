@@ -91,6 +91,22 @@ class ChatThinkingComposerFixtureTest {
                     toggle(on, false)
                     awaitControl(inst, activity, off, true)
                     inst.sendStatus(2, Bundle().apply { putString("chat_thinking", "$lang:toggle-setting-only") })
+                    // Real IME must not hide or clip the new thinking control.
+                    focusDraft(inst, draft)
+                    waitState(inst, "Keyboard did not become visible") { imeVisible(activity) }
+                    awaitControl(inst, activity, off, true)
+                    val keyTime = SystemClock.uptimeMillis()
+                    for (action in listOf(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP)) {
+                        assertTrue(automation.injectInputEvent(android.view.KeyEvent(keyTime,
+                            SystemClock.uptimeMillis(), action, android.view.KeyEvent.KEYCODE_BACK, 0), true))
+                    }
+                    waitState(inst, "Keyboard did not dismiss") { !imeVisible(activity) }
+                    inst.runOnMainSync {
+                        assertEquals(draft, vm.chatState.composerText)
+                        assertEquals(count, vm.chatState.messages.size)
+                        assertFalse(vm.uiState.thinkingModeEnabled)
+                    }
+                    inst.sendStatus(2, Bundle().apply { putString("chat_thinking", "$lang:ime-visible") })
                     // Synthetic route/model change: no load or inference, test capability UI.
                     inst.runOnMainSync { vm.uiState.activeModelFile = "unknown.gguf" }
                     awaitControl(inst, activity, if (ar) "غير متحقق لهذا النموذج" else "Not verified for this model", false)
@@ -118,6 +134,48 @@ class ChatThinkingComposerFixtureTest {
             settings.thinkingModeEnabled = oldThinking
             settings.onboardingReadinessShown = oldOnboarding
         }
+    }
+
+    private fun imeVisible(activity: MainActivity): Boolean =
+        androidx.core.view.ViewCompat.getRootWindowInsets(activity.window.decorView)
+            ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+
+    private fun focusDraft(inst: Instrumentation, draft: String) {
+        val pkg = inst.targetContext.packageName
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val root = inst.uiAutomation.rootInActiveWindow
+            if (root != null && root.packageName?.toString() == pkg) {
+                val queue = ArrayDeque<AccessibilityNodeInfo>()
+                val out = mutableListOf<AccessibilityNodeInfo>()
+                val id = root.windowId
+                var complete = true
+                var scanned = 0
+                queue.add(root)
+                while (queue.isNotEmpty()) {
+                    val n = queue.removeFirst()
+                    check(++scanned <= 512)
+                    if (n.windowId != id || n.packageName?.toString() != pkg) { complete = false; break }
+                    if (n.isEditable && n.isVisibleToUser && n.isEnabled && n.text?.toString() == draft &&
+                        n.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) out.add(n)
+                    for (i in 0 until n.childCount) {
+                        val child = n.getChild(i)
+                        if (child == null) complete = false else queue.add(child)
+                    }
+                }
+                if (complete) {
+                    check(out.size <= 1) { "Ambiguous owned draft editor" }
+                    if (out.size == 1) {
+                        val latest = checkNotNull(inst.uiAutomation.rootInActiveWindow)
+                        check(latest.windowId == id && latest.packageName?.toString() == pkg)
+                        check(out.single().performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Editor focus failed" }
+                        return
+                    }
+                }
+            }
+            SystemClock.sleep(100)
+        }
+        error("Exact owned draft editor not available")
     }
 
     private fun waitState(inst: Instrumentation, label: String, predicate: () -> Boolean) {
