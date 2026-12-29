@@ -1,0 +1,180 @@
+package com.silentexec.android
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Instrumentation
+import android.content.Intent
+import android.graphics.Rect
+import android.net.ConnectivityManager
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.exec.SilentExecAccessibilityService
+import com.silentexec.android.ui.AgentTab
+import com.silentexec.android.ui.MainActivity
+import com.silentexec.android.ui.SilentExecSessionViewModel
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Offline app UI, no model execution: verify the real persisted request control. */
+class ChatThinkingComposerFixtureTest {
+    @Test
+    fun thinkingComposerTogglesOnlyTheSelectedChatSetting() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        assertEquals("com.silentexec.android.debug", ctx.packageName)
+        assertNull(checkNotNull(ctx.getSystemService(ConnectivityManager::class.java)).activeNetwork)
+        assertNull(SilentExecAccessibilityService.get())
+        val settings = AppSettings(ctx)
+        val oldSource = settings.inferenceSource
+        val oldModel = settings.activeModelFile
+        val oldThinking = settings.thinkingModeEnabled
+        val oldOnboarding = settings.onboardingReadinessShown
+        val automation = inst.uiAutomation
+        val oldFlags = automation.serviceInfo.flags
+        automation.serviceInfo = automation.serviceInfo.apply {
+            flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        }
+        try {
+            settings.inferenceSource = InferenceSource.OFFLINE
+            settings.activeModelFile = "Qwen3.5-2B-Q4_K_M.gguf"
+            settings.onboardingReadinessShown = true
+            for (lang in listOf("en", "ar")) withFixtureLocale(inst, lang) {
+                settings.thinkingModeEnabled = false
+                val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+                try {
+                    awaitUiFixtureOwner(inst, activity)
+                    lateinit var vm: SilentExecSessionViewModel
+                    inst.runOnMainSync { vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java] }
+                    waitState(inst, "Chat history not ready") { vm.chatState.historyLoaded }
+                    var count = 0
+                    lateinit var session: String
+                    val ar = lang == "ar"
+                    val draft = if (ar) "مسودة اختبار التفكير" else "Thinking fixture draft"
+                    inst.runOnMainSync {
+                        assertEquals(AgentTab.CHAT, vm.uiState.activeTab)
+                        assertEquals(ar, vm.uiState.isArabic)
+                        assertEquals(settings.activeModelFile, vm.uiState.activeModelFile)
+                        assertTrue(vm.chatState.acceptComposerText(draft))
+                        count = vm.chatState.messages.size
+                        session = vm.chatState.activeSessionId
+                    }
+                    val off = if (ar) "طلب التفكير متوقف" else "Thinking request off"
+                    val on = if (ar) "طلب التفكير مفعّل" else "Thinking requested"
+                    fun toggle(expectedBefore: String, expectedAfter: Boolean) {
+                        val node = awaitControl(inst, activity, expectedBefore, true)
+                        val root = checkNotNull(automation.rootInActiveWindow)
+                        check(root.windowId == node.windowId && root.packageName?.toString() == ctx.packageName)
+                        check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Thinking toggle not delivered" }
+                        waitState(inst, "Setting did not persist") {
+                            vm.uiState.thinkingModeEnabled == expectedAfter &&
+                                settings.thinkingModeEnabled == expectedAfter
+                        }
+                        inst.runOnMainSync {
+                            assertEquals(session, vm.chatState.activeSessionId)
+                            assertEquals(draft, vm.chatState.composerText)
+                            assertEquals(count, vm.chatState.messages.size)
+                            assertFalse(vm.chatState.isStreaming)
+                            assertFalse(vm.chatState.isModelLoading)
+                            assertFalse(vm.uiState.isRunning)
+                            assertFalse(vm.chatModelWork.hasOutstandingWork())
+                            assertFalse(vm.agentModelWork.hasOutstandingWork())
+                            assertNull(vm.activeEngine)
+                        }
+                    }
+                    toggle(off, true)
+                    toggle(on, false)
+                    awaitControl(inst, activity, off, true)
+                    inst.sendStatus(2, Bundle().apply { putString("chat_thinking", "$lang:toggle-setting-only") })
+                    // Synthetic route/model change: no load or inference, test capability UI.
+                    inst.runOnMainSync { vm.uiState.activeModelFile = "unknown.gguf" }
+                    awaitControl(inst, activity, if (ar) "غير متحقق لهذا النموذج" else "Not verified for this model", false)
+                    inst.sendStatus(2, Bundle().apply { putString("chat_thinking", "$lang:unknown-disabled") })
+                    inst.runOnMainSync { vm.chatState.isAgentMode = true }
+                    val deadline = SystemClock.uptimeMillis() + 8_000
+                    var absent = false
+                    while (SystemClock.uptimeMillis() < deadline) {
+                        val controls = findControls(inst)
+                        if (controls != null && controls.isEmpty()) { absent = true; break }
+                        SystemClock.sleep(100)
+                    }
+                    assertTrue("Thinking belongs in Chat, not Agent", absent)
+                    assertTrue(!settings.thinkingModeEnabled)
+                    inst.sendStatus(2, Bundle().apply { putString("chat_thinking", "$lang:agent-absent") })
+                } finally {
+                    inst.runOnMainSync { activity.finish() }
+                    inst.waitForIdleSync()
+                }
+            }
+        } finally {
+            automation.serviceInfo = automation.serviceInfo.apply { flags = oldFlags }
+            settings.inferenceSource = oldSource
+            settings.activeModelFile = oldModel
+            settings.thinkingModeEnabled = oldThinking
+            settings.onboardingReadinessShown = oldOnboarding
+        }
+    }
+
+    private fun waitState(inst: Instrumentation, label: String, predicate: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            var ok = false
+            inst.runOnMainSync { ok = predicate() }
+            if (ok) return
+            SystemClock.sleep(100)
+        }
+        error(label)
+    }
+
+    private fun awaitControl(inst: Instrumentation, activity: MainActivity, state: String, enabled: Boolean): AccessibilityNodeInfo {
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        val min = kotlin.math.ceil(48.0 * inst.targetContext.resources.displayMetrics.density).toInt()
+        while (SystemClock.uptimeMillis() < deadline) {
+            var owns = false
+            inst.runOnMainSync { owns = MainActivity.activeInstance === activity && !activity.isFinishing && !activity.isDestroyed }
+            check(owns) { "Thinking fixture lost Chat owner" }
+            val controls = findControls(inst)
+            if (controls != null) {
+                check(controls.size <= 1) { "Ambiguous Thinking controls" }
+                val node = controls.singleOrNull()
+                if (node != null && node.isEnabled == enabled && node.stateDescription?.toString() == state) {
+                    val r = Rect().also(node::getBoundsInScreen)
+                    if (r.width() >= min && r.height() >= min && (!enabled ||
+                        (node.isClickable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }))) return node
+                }
+            }
+            SystemClock.sleep(100)
+        }
+        error("Thinking control did not reach expected state and 48dp geometry")
+    }
+
+    /** A complete owned tree is mandatory for visibility or absence. */
+    private fun findControls(inst: Instrumentation): List<AccessibilityNodeInfo>? {
+        val pkg = inst.targetContext.packageName
+        val root = inst.uiAutomation.rootInActiveWindow ?: return null
+        if (root.packageName?.toString() != pkg) return null
+        val id = root.windowId
+        val area = Rect().also(root::getBoundsInScreen)
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val out = mutableListOf<AccessibilityNodeInfo>()
+        queue.add(root)
+        var scanned = 0
+        while (queue.isNotEmpty()) {
+            val n = queue.removeFirst()
+            check(++scanned <= 512)
+            if (n.windowId != id || n.packageName?.toString() != pkg) return null
+            val r = Rect().also(n::getBoundsInScreen)
+            if (n.viewIdResourceName == "silentexec_chat_thinking" && n.isVisibleToUser &&
+                !r.isEmpty && area.contains(r)) out.add(n)
+            for (i in 0 until n.childCount) queue.add(n.getChild(i) ?: return null)
+        }
+        val latest = inst.uiAutomation.rootInActiveWindow ?: return null
+        if (latest.windowId != id || latest.packageName?.toString() != pkg) return null
+        return out
+    }
+}

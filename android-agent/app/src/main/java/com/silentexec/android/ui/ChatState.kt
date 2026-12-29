@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ChatAttachment
+import com.silentexec.android.core.ChatAttachmentEvidenceBatch
 import com.silentexec.android.nlp.PromptFormatter
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -52,7 +53,9 @@ data class ChatMessage(
     val usedSkills: List<String> = emptyList(),
     val timestampMs: Long = System.currentTimeMillis(),
     val telemetry: ChatTelemetry? = null,
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    val attachmentEvidence: ChatAttachmentEvidenceBatch? = null,
+    val localOnlyEvidence: Boolean = false
 )
 
 @Serializable

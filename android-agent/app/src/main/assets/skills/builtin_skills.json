@@ -28,24 +28,24 @@
     "name": "Document Analyst",
     "nameAr": "محلل المستندات",
     "icon": "📄",
-    "description": "Analyze attached PDFs, CSVs, Markdown, and source code files.",
-    "descriptionAr": "تحليل ملفات PDF وCSV وMarkdown والأكواد المرفقة.",
+    "description": "Extract available text from attached PDFs, CSVs, Markdown, and source files for chat analysis.",
+    "descriptionAr": "استخراج النص المتاح من ملفات PDF وCSV وMarkdown والأكواد المرفقة للتحليل في المحادثة.",
     "toolName": "analyze_document",
     "enabled": true,
     "isBuiltIn": true,
-    "instructions": "Read <attached_document> blocks and extract key facts, tables, or code insights."
+    "instructions": "Attachment text is supplied by the app when extraction succeeds, not through a model-issued tool call."
   },
   {
     "id": "vision_ocr",
     "name": "Vision & OCR",
     "nameAr": "الرؤية وقراءة الصور",
     "icon": "🖼️",
-    "description": "Extract text and visual context from attached images & screenshots.",
-    "descriptionAr": "استخراج النصوص والمعلومات من الصور ولقطات الشاشة المرفقة.",
+    "description": "Extract supported OCR text from attached images; native visual analysis requires a compatible model.",
+    "descriptionAr": "استخراج نص OCR المدعوم من الصور؛ التحليل المرئي يحتاج نموذجًا متوافقًا.",
     "toolName": "vision_ocr",
     "enabled": true,
     "isBuiltIn": true,
-    "instructions": "Use native vision when supported or <attached_image> ML Kit OCR text."
+    "instructions": "Use OCR text if actually extracted, or native vision only when the model supports it."
   },
   {
     "id": "device_control",
@@ -64,12 +64,12 @@
     "name": "Math Evaluator",
     "nameAr": "حاسبة دقيقة",
     "icon": "🧮",
-    "description": "Exact Kotlin expression evaluator (eval_math) for zero-error arithmetic.",
-    "descriptionAr": "مقيم تعبيرات رياضية دقيق يمنع أخطاء الحساب للنماذج الصغيرة.",
+    "description": "Local numeric expression evaluator (/skill eval_math 6 * 7).",
+    "descriptionAr": "مقيم تعبيرات رياضية محلي.",
     "toolName": "eval_math",
     "enabled": true,
     "isBuiltIn": true,
-    "instructions": "Evaluate arithmetic, powers, roots, and trig expressions deterministically."
+    "instructions": "Evaluate bounded arithmetic locally; floating-point results may be approximate."
   },
   {
     "id": "memory_notes",
@@ -94,5 +94,41 @@
     "enabled": true,
     "isBuiltIn": true,
     "instructions": "Break complex multi-app goals into sequential verifiable checkpoints."
+  },
+  {
+    "id": "text_stats",
+    "name": "Text Statistics",
+    "nameAr": "إحصاءات النص",
+    "icon": "📝",
+    "description": "Count explicit pasted text locally: /skill text_stats <text>.",
+    "descriptionAr": "عدّ محارف وكلمات وأسطر النص الملصق محليًا: /skill text_stats",
+    "toolName": "text_stats",
+    "enabled": true,
+    "isBuiltIn": true,
+    "instructions": "Count Unicode code points, words and lines of pasted text; no file access."
+  },
+  {
+    "id": "csv_shape",
+    "name": "CSV Inspector",
+    "nameAr": "فاحص CSV",
+    "icon": "📊",
+    "description": "Check pasted CSV record/column counts: /skill csv_shape <csv>.",
+    "descriptionAr": "فحص عدد سجلات وأعمدة CSV الملصق محليًا: /skill csv_shape",
+    "toolName": "csv_shape",
+    "enabled": true,
+    "isBuiltIn": true,
+    "instructions": "Count CSV records and columns including quoted fields and escaped quotes. Do not evaluate formulas."
+  },
+  {
+    "id": "unit_convert",
+    "name": "Unit Converter",
+    "nameAr": "محول الوحدات",
+    "icon": "📏",
+    "description": "Convert length, mass and time: /skill unit_convert 5 km to m.",
+    "descriptionAr": "تحويل وحدات الطول والكتلة والزمن محليًا: /skill unit_convert 5 km to m",
+    "toolName": "unit_convert",
+    "enabled": true,
+    "isBuiltIn": true,
+    "instructions": "Convert supported metric length/mass and time units locally."
   }
 ]
