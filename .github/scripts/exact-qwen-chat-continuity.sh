@@ -24,35 +24,95 @@ target_dir="/storage/emulated/0/Android/data/$app/files/models"
 target="$target_dir/$filename"
 host_file="$RUNNER_TEMP/exact-qwen35-2b-chat-fixture.gguf"
 report="$RUNNER_TEMP/exact-qwen35-2b-chat-fixture.txt"
-test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
-test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
-adb shell pm list instrumentation | tr -d '\r' | grep -Fx "instrumentation:$runner (target=$app)"
-verify_offline_shell() {
-  local conn
-  conn="$(adb shell dumpsys connectivity | tr -d '\r')"
-  test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
-  adb shell cmd wifi status | tr -d '\r' | grep -Fxq 'Wifi is disabled'
-  test "$(adb shell settings get global mobile_data | tr -d '\r')" = 0
-  test "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<<"$conn" || true)" = 1
-  test "$(grep -Ec '^[[:space:]]*Active default network:' <<<"$conn" || true)" = 1
-  test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0
-  local enabled_services
-  enabled_services="$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')"
-  [[ -z "$enabled_services" || "$enabled_services" == null ]]
+
+# Print only numeric and Boolean summaries, not raw connectivity, settings,
+# directory listings, shell errors, model output, or signed response URLs.
+preflight_value() {
+  local label="$1" observed="$2" expected="$3" comparison="$4"
+  if [[ ! "$observed" =~ ^[0-9]+$ ]]; then
+    printf 'QWEN_PREFLIGHT %s=unknown comparison=%s expected=%s result=FAIL\n' "$label" "$comparison" "$expected"
+    return 1
+  fi
+  local good=0
+  if [[ "$comparison" == eq ]]; then [[ "$observed" == "$expected" ]] && good=1
+  else (( 10#$observed >= 10#$expected )) && good=1; fi
+  printf 'QWEN_PREFLIGHT %s=%s comparison=%s expected=%s result=%s\n' \
+    "$label" "$observed" "$comparison" "$expected" "$(if (( good )); then echo PASS; else echo FAIL; fi)"
+  (( good ))
 }
-verify_offline_shell
-# Hard preflight before contacting the model endpoint. Emulation of the exact
-# quant may need additional heap/native scratch/cache; these are conservative
-# minimum resource thresholds, not proof a 2B model will fit.
-test "$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)" -ge 2097152
-test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')" -ge 2097152
-test "$(adb shell cat /proc/meminfo | tr -d '\r' | awk '/MemTotal:/ {print $2}')" -ge 3500000
-test "$(adb shell cat /proc/meminfo | tr -d '\r' | awk '/MemAvailable:/ {print $2}')" -ge 2500000
-test "$(adb shell df -k /storage/emulated/0 | tr -d '\r' | awk 'NR==2{print $4}')" -ge 2097152
-# Parent workflow must have cleared the fresh emulator debug app *before this
-# step*. Stage into the exact canonical directory, and do not overwrite.
-test ! -e "$host_file"
-adb shell run-as "$app" sh -c "'mkdir -p $target_dir && test ! -e $target'"
+preflight_bool() {
+  local label="$1"
+  shift
+  if "$@" >/dev/null 2>&1; then printf 'QWEN_PREFLIGHT %s=1 result=PASS\n' "$label"
+  else printf 'QWEN_PREFLIGHT %s=0 result=FAIL\n' "$label"; return 1; fi
+}
+adb_value() {
+  adb shell "$@" 2>/dev/null | tr -d '\r' || true
+}
+verify_offline_shell() {
+  local conn wifi enabled airplane mobile accessibility failed=0
+  conn="$(adb_value dumpsys connectivity)"
+  wifi="$(adb_value cmd wifi status)"
+  enabled="$(adb shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r')" || enabled=unavailable
+  airplane="$(adb_value settings get global airplane_mode_on)"
+  mobile="$(adb_value settings get global mobile_data)"
+  accessibility="$(adb_value settings get secure accessibility_enabled)"
+  preflight_value airplane_mode "$airplane" 1 eq || failed=1
+  if grep -Fxq 'Wifi is disabled' <<<"$wifi"; then
+    preflight_value wifi_disabled 1 1 eq || failed=1
+  else preflight_value wifi_disabled 0 1 eq || failed=1; fi
+  preflight_value mobile_data "$mobile" 0 eq || failed=1
+  preflight_value default_network_absent_count "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<<"$conn" || true)" 1 eq || failed=1
+  preflight_value default_network_record_count "$(grep -Ec '^[[:space:]]*Active default network:' <<<"$conn" || true)" 1 eq || failed=1
+  preflight_value accessibility_enabled "$accessibility" 0 eq || failed=1
+  if [[ -z "$enabled" || "$enabled" == null ]]; then
+    preflight_value accessibility_services_empty 1 1 eq || failed=1
+  else preflight_value accessibility_services_empty 0 1 eq || failed=1; fi
+  (( failed == 0 ))
+}
+failed=0
+preflight_value emulator_qemu "$(adb_value getprop ro.kernel.qemu)" 1 eq || failed=1
+preflight_value sdk "$(adb_value getprop ro.build.version.sdk)" 34 eq || failed=1
+preflight_bool expected_debug_instrumentation grep -Fx "instrumentation:$runner (target=$app)" < <(adb_value pm list instrumentation) || failed=1
+verify_offline_shell || failed=1
+safe_scope=$(( 1 - failed ))
+# Keep all original numerical thresholds. Collect all measurements before
+# returning failure, even when an earlier preflight failed.
+host_mem="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+host_disk="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')"
+guest_mem="$(adb_value cat /proc/meminfo)"
+guest_disk="$(adb_value df -k /storage/emulated/0 | awk 'NF>=6 && $4 ~ /^[0-9]+$/ {v=$4} END{print v}')"
+preflight_value host_mem_available_kib "$host_mem" 2097152 ge || failed=1
+preflight_value host_disk_available_kib "$host_disk" 2097152 ge || failed=1
+preflight_value guest_mem_total_kib "$(awk '/^MemTotal:/ {print $2}' <<<"$guest_mem")" 3500000 ge || failed=1
+preflight_value guest_mem_available_kib "$(awk '/^MemAvailable:/ {print $2}' <<<"$guest_mem")" 2500000 ge || failed=1
+preflight_value guest_disk_available_kib "$guest_disk" 2097152 ge || failed=1
+# Only inspect/create the private staging directory if the exact emulator and
+# offline gate have passed. Never inspect user storage outside this fixed path.
+preflight_bool host_fixture_absent test ! -e "$host_file" || failed=1
+if (( ! safe_scope )); then
+  printf 'QWEN_PREFLIGHT emulator_or_offline_gate=FAIL; private path probe and download skipped\n'
+  exit 1
+fi
+if adb shell run-as "$app" sh -c "'test -d $target_dir'" >/dev/null 2>&1; then
+  printf 'QWEN_PREFLIGHT canonical_directory_preexisting=1 observation_only\n'
+else
+  printf 'QWEN_PREFLIGHT canonical_directory_preexisting=0_or_unavailable observation_only\n'
+fi
+preflight_bool canonical_fixture_absent_before_create adb shell run-as "$app" sh -c "'test ! -e $target'" || failed=1
+if (( failed != 0 )); then
+  printf 'QWEN_PREFLIGHT resources_or_staging_path=FAIL; download skipped\n'
+  exit 1
+fi
+preflight_bool canonical_directory_create adb shell run-as "$app" sh -c "'mkdir -p $target_dir'" || failed=1
+preflight_bool canonical_directory_verified adb shell run-as "$app" sh -c "'test -d $target_dir'" || failed=1
+preflight_bool canonical_directory_writable adb shell run-as "$app" sh -c "'test -w $target_dir'" || failed=1
+preflight_bool canonical_fixture_absent adb shell run-as "$app" sh -c "'test ! -e $target'" || failed=1
+if (( failed )); then
+  printf 'QWEN_PREFLIGHT staging_path=FAIL; download skipped\n'
+  exit 1
+fi
+printf 'QWEN_PREFLIGHT complete=PASS\n'
 cleanup_fixture() {
   local status=$?
   set +e
@@ -63,13 +123,16 @@ cleanup_fixture() {
   exit "$status"
 }
 trap cleanup_fixture EXIT
+printf 'QWEN_STAGE host_download_started\n'
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
   --max-filesize "$size" --max-time 480 --output "$host_file" "$url"
 test "$(stat -c %s "$host_file")" = "$size"
 printf '%s  %s\n' "$sha" "$host_file" | sha256sum -c -
+printf 'QWEN_STAGE host_download_identity_verified\n'
 timeout 300 "$adb_bin" -s emulator-5554 shell -T \
   "run-as $app sh -c 'set -C; cat > $target'" < "$host_file"
 test "$(adb shell run-as "$app" sha256sum "$target" | tr -d '\r' | awk '{print $1}')" = "$sha"
+printf 'QWEN_STAGE guest_identity_verified\n'
 verify_offline_shell
 # Three answers, two actual model loads (fresh Activity/VM), bounded 300 s
 # each. No blind resubmission. Test prints separate structure/semantic gates.

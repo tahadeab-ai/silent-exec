@@ -1,8 +1,8 @@
-name: Exact Qwen 3.5 2B chat continuity diagnostic
+name: Exact Qwen 3.5 2B preflight diagnostics
 
 on:
   push:
-    branches: [test/android-qwen-chat-continuity-20261229]
+    branches: [test/android-qwen-chat-continuity-diagnostics-20261229]
 
 permissions:
   contents: read
@@ -28,6 +28,7 @@ jobs:
           production=38f10a4b69a97dc9f1d7889775a4da69c1c91b27
           reviewed=e0b10fd9bb63515b6d957301a5f38a3ae331b72a
           candidate=4861e237ec7fbc79fe3d2bf3add76ee92bf85dc2
+          previous=addcd0309cd7d8a0650aa91a9bea44f1c68244fc
           fixture=android-agent/app/src/androidTest/java/com/silentexec/android/RealQwenChatContinuityFixtureTest.kt
           script=.github/scripts/exact-qwen-chat-continuity.sh
           workflow=.github/workflows/android-qwen-chat-continuity.yml
@@ -35,15 +36,19 @@ jobs:
           test "$(git rev-parse "$reviewed^{tree}")" = 430fd6483f9596e8e385c9443a26a474c3a7009b
           test "$(git rev-parse "$candidate^{tree}")" = df1191fd8eb6351c132e132fe3ee0ceaa27e623d
           test "$(git rev-parse "$candidate^")" = "$reviewed"
-          test "$(git rev-parse HEAD^)" = "$candidate"
+          test "$(git rev-parse "$previous^{tree}")" = a166523381ebf171811bb9c153e22f2dc4dd4619
+          test "$(git rev-parse "$previous^")" = "$candidate"
+          test "$(git rev-parse HEAD^)" = "$previous"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git diff --name-only "$production" "$reviewed" | wc -l)" = 2
           test -z "$(git diff --name-only "$production" "$reviewed" | grep -vE '^android-agent/app/(build.gradle.kts|src/androidTest/java/com/silentexec/android/ChatThinkingComposerFixtureTest.kt)$' || true)"
           test "$(git diff --name-only "$reviewed" "$candidate")" = "$fixture"
-          test "$(git diff --name-only "$candidate" HEAD | wc -l)" = 2
-          test -z "$(git diff --name-only "$candidate" HEAD | grep -vFx -e "$script" -e "$workflow" || true)"
+          test "$(git diff --name-only "$candidate" "$previous" | wc -l)" = 2
+          test -z "$(git diff --name-only "$candidate" "$previous" | grep -vFx -e "$script" -e "$workflow" || true)"
+          test "$(git diff --name-only "$previous" HEAD | wc -l)" = 2
+          test -z "$(git diff --name-only "$previous" HEAD | grep -vFx -e "$script" -e "$workflow" || true)"
           printf '%s  %s\n' 581c85808d6e1034e2e79adb5c40ddeef7629d07fe096761523056ff1b1e0d12 "$fixture" | sha256sum -c -
-          printf '%s  %s\n' 809510699320a17cebc34b4216d3b26f8f1639345a3b0d44078a9cc2cfc47efe "$script" | sha256sum -c -
+          test "$(git hash-object "$script")" = 5e805e8d4293293bf75289b39052df91f2557823
           bash -n "$script"
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
@@ -150,18 +155,29 @@ jobs:
           adb() { "$adb_bin" -s emulator-5554 "$@"; }
           # Do not start the large-model diagnostic on an undersized host,
           # and check actual guest resources again before model download.
-          test "$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)" -ge 7340032
-          test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')" -ge 8388608
+          host_available="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+          host_disk="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')"
+          [[ "$host_available" =~ ^[0-9]+$ && "$host_disk" =~ ^[0-9]+$ ]]
+          printf 'QWEN_BOOT_PREFLIGHT host_mem_available_kib=%s minimum_kib=7340032\n' "$host_available"
+          printf 'QWEN_BOOT_PREFLIGHT host_disk_available_kib=%s minimum_kib=8388608\n' "$host_disk"
+          test "$host_available" -ge 7340032
+          test "$host_disk" -ge 8388608
+          # Allocate up to 6 GiB only with at least 9 GiB available on the
+          # host; always reserve at least the original 3 GiB host headroom.
+          # Otherwise use the prior 4 GiB and do not weaken guest thresholds.
+          guest_memory_mb=4096
+          if (( host_available >= 9437184 )); then guest_memory_mb=6144; fi
+          printf 'QWEN_BOOT_PREFLIGHT guest_requested_memory_mb=%s partition_mb=8192\n' "$guest_memory_mb"
           "$adb_bin" start-server
           "$emulator" -accel-check
-          "$emulator" -avd silentexec_smoke -port 5554 -memory 4096 -partition-size 8192 \
+          "$emulator" -avd silentexec_smoke -port 5554 -memory "$guest_memory_mb" -partition-size 8192 \
             -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on \
             > "$RUNNER_TEMP/exact-qwen-emulator.log" 2>&1 &
           pid=$!
           stop_emulator() {
             local status=$?
             set +e
-            if (( status != 0 )); then tail -n 60 "$RUNNER_TEMP/exact-qwen-emulator.log"; fi
+            if (( status != 0 )); then printf 'QWEN_EMULATOR_SUMMARY exit=%s boot_completed_events=%s error_events=%s\n' "$status" "$(grep -c '^.*Boot completed in' "$RUNNER_TEMP/exact-qwen-emulator.log" || true)" "$(grep -Ec '^[[:space:]]*(ERROR|FATAL)[[:space:]]' "$RUNNER_TEMP/exact-qwen-emulator.log" || true)"; fi
             kill "$pid" 2>/dev/null || true
             exit "$status"
           }
@@ -195,28 +211,41 @@ jobs:
           adb shell am force-stop "$app"
           adb shell pm clear "$app" | grep -Fx Success
           verify_offline_shell() {
-            local conn enabled
-            conn="$(adb shell dumpsys connectivity | tr -d '\r')" || return 1
-            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1 || return 1
-            adb shell cmd wifi status | tr -d '\r' | grep -Fxq 'Wifi is disabled' || return 1
-            test "$(adb shell settings get global mobile_data | tr -d '\r')" = 0 || return 1
-            test "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<<"$conn" || true)" = 1 || return 1
-            test "$(grep -Ec '^[[:space:]]*Active default network:' <<<"$conn" || true)" = 1 || return 1
-            test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0 || return 1
-            enabled="$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')" || return 1
-            [[ -z "$enabled" || "$enabled" == null ]]
+            local mode="${1:-quiet}" conn enabled wifi airplane mobile accessibility
+            local counts_none counts_total wifi_ok=0 services_ok=0 failed=0
+            conn="$(adb shell dumpsys connectivity 2>/dev/null | tr -d '\r')" || conn=
+            wifi="$(adb shell cmd wifi status 2>/dev/null | tr -d '\r')" || wifi=
+            enabled="$(adb shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r')" || enabled=unavailable
+            airplane="$(adb shell settings get global airplane_mode_on 2>/dev/null | tr -d '\r')" || airplane=unknown
+            mobile="$(adb shell settings get global mobile_data 2>/dev/null | tr -d '\r')" || mobile=unknown
+            accessibility="$(adb shell settings get secure accessibility_enabled 2>/dev/null | tr -d '\r')" || accessibility=unknown
+            counts_none="$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<<"$conn" || true)"
+            counts_total="$(grep -Ec '^[[:space:]]*Active default network:' <<<"$conn" || true)"
+            if grep -Fxq 'Wifi is disabled' <<<"$wifi"; then wifi_ok=1; fi
+            if [[ -z "$enabled" || "$enabled" == null ]]; then services_ok=1; fi
+            [[ "$airplane" == 1 && "$mobile" == 0 && "$accessibility" == 0 &&
+               "$counts_none" == 1 && "$counts_total" == 1 && "$wifi_ok" == 1 && "$services_ok" == 1 ]] || failed=1
+            if [[ "$mode" == report ]]; then
+              # Print only exact gate booleans and bounded record counts.
+              printf 'QWEN_BOOT_OFFLINE airplane_ok=%s mobile_off=%s wifi_disabled=%s accessibility_off=%s services_empty=%s default_absent_count=%s default_record_count=%s result=%s\n' \
+                "$(if [[ "$airplane" == 1 ]]; then echo 1; else echo 0; fi)" \
+                "$(if [[ "$mobile" == 0 ]]; then echo 1; else echo 0; fi)" "$wifi_ok" \
+                "$(if [[ "$accessibility" == 0 ]]; then echo 1; else echo 0; fi)" "$services_ok" \
+                "$counts_none" "$counts_total" "$(if (( failed )); then echo FAIL; else echo PASS; fi)"
+            fi
+            (( failed == 0 ))
           }
           for attempt in $(seq 1 8); do
-            if verify_offline_shell; then ready=1; break; fi
+            if verify_offline_shell; then break; fi
             sleep 2
           done
-          test "${ready:-0}" = 1
+          verify_offline_shell report
           # Initialize the app-specific external directory offline, without a
           # user query/model. Stop the process before staging. No prior history
           # can exist; the instrumented test independently asserts empty history.
           timeout 30 "$adb_bin" -s emulator-5554 shell am start -W -n "$app/com.silentexec.android.ui.MainActivity" | tr -d '\r' | grep -Fx 'Status: ok'
           adb shell am force-stop "$app"
-          verify_offline_shell
+          verify_offline_shell report
           # Model source: unsloth/Qwen3.5-2B-GGUF, pinned revision, LFS SHA256.
           # Quant card Apache-2.0 points to Qwen/Qwen3.5-2B LICENSE:
           # https://huggingface.co/Qwen/Qwen3.5-2B/blob/15852e8c16360a2fea060d615a32b45270f8a8fc/LICENSE
