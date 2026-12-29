@@ -49,6 +49,9 @@ class ChatThinkingComposerFixtureTest {
         val oldModel = settings.activeModelFile
         val oldThinking = settings.thinkingModeEnabled
         val oldOnboarding = settings.onboardingReadinessShown
+        val gallery = InstrumentationRegistry.getArguments().getString("finalWorkspaceGallery") == "true"
+        val dark = InstrumentationRegistry.getArguments().getString("galleryTheme") == "dark"
+        val oldTheme = settings.themeMode
         val automation = inst.uiAutomation
         val oldFlags = automation.serviceInfo.flags
         automation.serviceInfo = automation.serviceInfo.apply {
@@ -59,6 +62,7 @@ class ChatThinkingComposerFixtureTest {
             settings.inferenceSource = InferenceSource.OFFLINE
             settings.activeModelFile = "Qwen3.5-2B-Q4_K_M.gguf"
             settings.onboardingReadinessShown = true
+            if (gallery) settings.themeMode = if (dark) com.silentexec.android.core.ThemeMode.DARK else com.silentexec.android.core.ThemeMode.LIGHT
             for (lang in listOf("en", "ar")) withFixtureLocale(inst, lang) {
                 settings.thinkingModeEnabled = false
                 val activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
@@ -104,13 +108,22 @@ class ChatThinkingComposerFixtureTest {
                         }
                     }
                     toggle(off, true)
+                    if (gallery) {
+                        awaitControl(inst, activity, on, true)
+                        captureFinalWorkspaceGallery(inst, activity, lang, dark, "chat-thinking-on")
+                    }
                     toggle(on, false)
                     awaitControl(inst, activity, off, true)
+                    if (gallery) captureFinalWorkspaceGallery(inst, activity, lang, dark, "chat-thinking-off")
                     inst.sendStatus(2, Bundle().apply { putString("chat_thinking", "$lang:toggle-setting-only") })
                     // Real IME must not hide or clip the new thinking control.
                     focusDraft(inst, draft)
                     waitState(inst, "Keyboard did not become visible") { imeVisible(activity) }
                     awaitControl(inst, activity, off, true)
+                    if (gallery) {
+                        assertTrue(imeVisible(activity))
+                        captureFinalWorkspaceGallery(inst, activity, lang, dark, "chat-thinking-ime")
+                    }
                     val keyTime = SystemClock.uptimeMillis()
                     for (action in listOf(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP)) {
                         assertTrue(automation.injectInputEvent(android.view.KeyEvent(keyTime,
@@ -212,6 +225,7 @@ class ChatThinkingComposerFixtureTest {
             settings.activeModelFile = oldModel
             settings.thinkingModeEnabled = oldThinking
             settings.onboardingReadinessShown = oldOnboarding
+            if (gallery) settings.themeMode = oldTheme
         }
     }
 

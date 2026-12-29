@@ -1965,6 +1965,9 @@ class AgentWorkspaceUiTest {
                     val start = if (ar) "بدء المهمة" else "Start task"
                     if (compact) awaitPinnedCompactStart(inst, start, enabled = false)
                     marker(inst, language, dark, "review-preserves-draft")
+                    if (InstrumentationRegistry.getArguments().getString("finalWorkspaceGallery") == "true") {
+                        captureFinalWorkspaceGallery(inst, activity, language, dark, "agent-draft-review")
+                    }
 
                     val choose = if (ar) "اختيار الوكيل للمسودة المستعادة" else "Choose Agent for restored draft"
                     clickLabel(inst, choose, scroll = false)
@@ -2048,11 +2051,23 @@ class AgentWorkspaceUiTest {
                     marker(inst, language, dark, "real-model-and-mode-controls")
                     inst.runOnMainSync { vm.chatState.acceptComposerText("") }
                     val suggestion = if (ar) "افتح YouTube" else "Open YouTube"
+                    if (InstrumentationRegistry.getArguments().getString("finalWorkspaceGallery") == "true") {
+                        check(!compact)
+                        assertIdle(inst, vm, "")
+                        val status = if (ar) "فعّل صلاحية التحكم" else "Screen permission needed"
+                        awaitPresent(inst, "gallery-agent-idle", status) { exact(it, status) }
+                        awaitPresent(inst, "gallery-agent-suggestion", suggestion) { exact(it, suggestion) }
+                        captureFinalWorkspaceGallery(inst, activity, language, dark, "agent-idle")
+                    }
                     if (compact) tapCompactSuggestionByKey(inst, activity, vm, suggestion)
                     else clickLabel(inst, suggestion, scroll = true)
                     waitState(inst, "Suggestion must fill, not send") { vm.chatState.composerText == suggestion }
                     assertIdle(inst, vm, suggestion)
                     marker(inst, language, dark, "suggestion-prefill-only")
+                    if (InstrumentationRegistry.getArguments().getString("finalWorkspaceGallery") == "true") {
+                        awaitPresent(inst, "gallery-agent-prefill", suggestion) { it.isEditable && it.text?.toString() == suggestion }
+                        captureFinalWorkspaceGallery(inst, activity, language, dark, "agent-prefill")
+                    }
 
                     // Generic command, missing model and absent real screen permission.
                     // Start must reach existing admission, then preserve exact draft.
