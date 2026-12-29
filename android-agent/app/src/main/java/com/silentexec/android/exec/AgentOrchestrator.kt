@@ -2199,16 +2199,20 @@ class AgentOrchestrator(
             if (svc == null) {
                 report(ScreenObservation(packageName = "", elements = emptyList(), indexedTargets = emptySet()), noService = true)
             } else {
-                var planningWindow = svc.extractCompressedPlanningWindow()
+                var planningWindow = svc.extractCompressedPlanningWindowForAdmission(
+                    AgentAdmissionDiagnostics.GenericPlanningPhase.INITIAL
+                )
                 var pkg = planningWindow?.packageName.orEmpty()
                 var compressed = planningWindow?.elements.orEmpty()
                 if (pkg.isBlank() || compressed.isEmpty()) {
-                    val polled = svc.awaitNonSelfWindowWithNodes(
+                    val polled = svc.awaitNonSelfWindowWithNodesForAdmission(
                         selfPkg = svc.applicationContext.packageName,
                         timeoutMs = 2000L,
                         intervalMs = 200L
                     )
-                    planningWindow = svc.extractCompressedPlanningWindow()
+                    planningWindow = svc.extractCompressedPlanningWindowForAdmission(
+                        AgentAdmissionDiagnostics.GenericPlanningPhase.AFTER_POLL
+                    )
                     pkg = planningWindow?.packageName ?: polled.first
                     compressed = planningWindow?.elements.orEmpty()
                     if (compressed.isEmpty() && polled.first == pkg && polled.second.isNotEmpty()) {

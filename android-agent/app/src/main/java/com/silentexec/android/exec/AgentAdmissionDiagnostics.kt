@@ -32,6 +32,24 @@ internal object AgentAdmissionDiagnostics {
         SEARCH_TARGET_AMBIGUOUS, NO_ELIGIBLE_OBSERVATION
     }
 
+    /** Generic resolver provenance, not proof of a safe/active execution target. */
+    enum class GenericRootSelection {
+        NOT_REACHED, ACTIVE_APPLICATION, APPLICATION_WINDOW_FALLBACK,
+        ACTIVE_ROOT_FALLBACK, ACTIVE_ROOT_UNAVAILABLE, SELF_ROOT_REJECTED
+    }
+
+    enum class GenericPlanningPhase { INITIAL, AFTER_POLL }
+
+    enum class GenericPlanningResult {
+        INITIAL_ROOT_UNAVAILABLE, PACKAGE_IDENTITY_UNAVAILABLE, INVALID_WINDOW_ID,
+        SELF_PACKAGE, TREE_LIMIT, REVALIDATION_ROOT_UNAVAILABLE, WINDOW_ID_CHANGED,
+        PACKAGE_CHANGED, ORIENTATION_CHANGED,
+        EMPTY_TREE, OBSERVATION_ERROR, READY
+    }
+
+    /** The poll outcome and the returned data are deliberately separate. */
+    enum class GenericPollResult { READY, WAIT_LIMIT_REACHED, CANCELLED, INTERRUPTED }
+
     data class Configuration(
         val source: InferenceSource,
         val mode: ExecutionMode,
@@ -72,6 +90,37 @@ internal object AgentAdmissionDiagnostics {
         !hasElements -> Observation.EMPTY_TREE
         indexed -> Observation.INDEXED_READY
         else -> Observation.FALLBACK_UNINDEXED
+    }
+
+    /** One bounded, closed-token detail at the existing failed planning result, never a new observation. */
+    fun genericPlanning(
+        phase: GenericPlanningPhase,
+        rootSelection: GenericRootSelection,
+        revalidationSelection: GenericRootSelection,
+        result: GenericPlanningResult
+    ): String = "observer=GENERIC phase=${phase.name} root=${rootSelection.name}" +
+        " revalidation=${revalidationSelection.name} planning=${result.name}"
+
+    fun genericPoll(result: GenericPollResult, returnedIdentity: Boolean, returnedElements: Boolean): String =
+        "observer=GENERIC phase=POLL poll=${result.name} returned_identity=$returnedIdentity returned_elements=$returnedElements"
+
+    fun recordGenericPlanning(
+        phase: GenericPlanningPhase,
+        rootSelection: GenericRootSelection,
+        revalidationSelection: GenericRootSelection,
+        result: GenericPlanningResult,
+        sink: (String) -> Unit
+    ) {
+        runCatching { sink(genericPlanning(phase, rootSelection, revalidationSelection, result)) }
+    }
+
+    fun recordGenericPoll(
+        result: GenericPollResult,
+        returnedIdentity: Boolean,
+        returnedElements: Boolean,
+        sink: (String) -> Unit
+    ) {
+        runCatching { sink(genericPoll(result, returnedIdentity, returnedElements)) }
     }
 
     /** Diagnostic delivery is best-effort and must never change observer authority or result. */
