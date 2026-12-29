@@ -17,6 +17,9 @@ import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
+/** The native Chat path could not preserve the serialized prompt and decoding reserve. */
+internal class ChatContextOverflowException : IllegalStateException("CHAT_CONTEXT_OVERFLOW")
+
 enum class KvCacheQuant(val modeId: Int, val label: String, val bytesPerElem: Double) {
     FP16(0, "FP16", 2.0),
     Q8_0(1, "Q8_0", 1.0),
@@ -1194,6 +1197,9 @@ class OnDeviceLlamaEngine(
             CrashDiagnosticStore.recordEvent("LLAMA_CHAT", "Stream finished in ${elapsedMs}ms (${raw.length} chars)")
             if (raw.contains("\"Generation cancelled\"")) {
                 throw IllegalStateException("تم إيقاف التوليد المحلي")
+            }
+            if (raw == "{\"error\":\"CHAT_CONTEXT_OVERFLOW\"}") {
+                throw ChatContextOverflowException()
             }
             if (raw.startsWith("{\"error\":")) {
                 throw IllegalStateException(raw)

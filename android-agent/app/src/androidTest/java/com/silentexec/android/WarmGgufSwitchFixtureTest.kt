@@ -11,6 +11,7 @@ import com.silentexec.android.exec.AgentTraceEvent
 import com.silentexec.android.exec.ScreenObservation
 import com.silentexec.android.exec.ScreenObserver
 import com.silentexec.android.nlp.LlamaCppRuntime
+import com.silentexec.android.nlp.ChatContextOverflowException
 import com.silentexec.android.nlp.KvCacheQuant
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
 import com.silentexec.android.ui.LocalModelPreparation
@@ -70,6 +71,7 @@ class WarmGgufSwitchFixtureTest {
             verifyGrammarSampler(runtime, ::evidence)
             val firstGeneration = runtime.nativeGetLoadedModelGeneration(a.absolutePath)
             assertTrue(firstGeneration > 0L)
+            verifyChatPromptOverflow(runtime, a, firstGeneration, ::evidence)
             fun rejects(path: File, generation: Long) {
                 var tokens = 0
                 val output = String(runtime.nativeGenerateStreamWithTemp(
@@ -173,6 +175,35 @@ class WarmGgufSwitchFixtureTest {
         }
         assertFalse(runtime.isLoadedFor(b))
         assertNull(runtime.loadedKvRequest)
+    }
+
+    /** Actual tokenizer and generation admission, not a character estimate. */
+    private fun verifyChatPromptOverflow(
+        runtime: OnDeviceLlamaEngine, model: File, generation: Long, evidence: (String) -> Unit
+    ) {
+        assertEquals(2048, runtime.nativeGetActiveCtx())
+        val longPrompt = "BEGIN FIXTURE " + "apple orange banana cherry ".repeat(4096) +
+            " MIDDLE FIXTURE " + "grape lemon peach pear ".repeat(4096) + " END FIXTURE"
+        var callbacks = 0
+        val rejected = runtime.generateChatStreamCancellable(
+            prompt = longPrompt, maxTokens = 64, temperature = 0f,
+            expectAraReason = false, expectedModelPath = model.absolutePath,
+            expectedModelGeneration = generation, onToken = { callbacks++ }, isCancelled = { false }
+        )
+        assertTrue(rejected.exceptionOrNull() is ChatContextOverflowException)
+        assertEquals("Oversized Chat must not stream partial prompt output", 0, callbacks)
+        assertEquals(generation, runtime.nativeGetLoadedModelGeneration(model.absolutePath))
+        evidence("chat_native_overflow_rejected_zero_callbacks")
+        // Verify the same native generation remains usable without a model reload.
+        val expected = "OK"
+        val output = String(runtime.nativeGenerateStreamWithTemp(
+            "Synthetic short chat: reply OK.", "root ::= \"OK\"", 64, 0f, 0,
+            model.absolutePath, generation, OnDeviceLlamaEngine.TokenCallback { callbacks++ }
+        ), Charsets.UTF_8)
+        assertEquals(expected, output)
+        assertTrue(callbacks > 0)
+        assertEquals(generation, runtime.nativeGetLoadedModelGeneration(model.absolutePath))
+        evidence("chat_native_short_after_overflow_verified")
     }
 
     /** Actual JNI constrained generation. A token may only be accepted once. */
