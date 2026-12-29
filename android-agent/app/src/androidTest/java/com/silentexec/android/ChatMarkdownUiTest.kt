@@ -2020,8 +2020,9 @@ class AgentWorkspaceUiTest {
                     checkTouchTarget(activity, hub)
                     click(inst, hub)
                     waitState(inst, "Agent permission hub did not open") { vm.uiState.showPermissionsHub }
-                    clickLabel(inst, if (ar) "ليس الآن" else "Not now", scroll = false)
+                    clickSettledPermissionSkip(inst, activity, vm, hub.window, ar)
                     waitState(inst, "Permission hub did not close") { !vm.uiState.showPermissionsHub }
+                    assertIdle(inst, vm, draft)
                     assertOffline(inst)
                     marker(inst, language, dark, "permissions-hub-skip")
 
@@ -2593,7 +2594,9 @@ class AgentWorkspaceUiTest {
                     "Agent active window changed immediately before semantic scroll"
                 }
                 check(actionViewport.performAction(action)) { "Advertised Agent semantic scroll did not execute" }
-                val movementDeadline = minOf(deadline, SystemClock.uptimeMillis() + 2_000)
+                // Measured compact RTL scroll needed 12 coherent observations;
+                // allow a bounded settling margin without another dispatch.
+                val movementDeadline = minOf(deadline, SystemClock.uptimeMillis() + 3_000)
                 var changed = false
                 while (SystemClock.uptimeMillis() < movementDeadline) {
                     check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent workspace owner or destination changed during scroll" }
@@ -2699,6 +2702,63 @@ class AgentWorkspaceUiTest {
             SystemClock.sleep(150)
         }
         error("Exact mode popup did not settle before bounded tap")
+    }
+
+    /**
+     * The permission hub is a Material ModalBottomSheet. Its visible skip
+     * button can precede settled hit geometry. Require a stable, distinct
+     * owned hub with its exact title and button before one physical tap.
+     */
+    private fun clickSettledPermissionSkip(
+        inst: Instrumentation, activity: MainActivity, vm: SilentExecSessionViewModel,
+        originWindow: Int, ar: Boolean
+    ) {
+        val title = if (ar) "مركز الصلاحيات والجاهزية" else "Permissions & System Readiness"
+        val label = if (ar) "ليس الآن" else "Not now"
+        val match: (AccessibilityNodeInfo) -> Boolean = { exact(it, label) }
+        val min = minimumTouchPx(inst)
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        data class HubPin(val id: Int, val area: Rect, val titleArea: Rect, val skipArea: Rect)
+        fun ownedHub(): Boolean {
+            if (fixtureActivity !== activity || fixtureVm !== vm || !ownsActivity(inst)) return false
+            var visible = false
+            inst.runOnMainSync {
+                visible = vm.uiState.activeTab == AgentTab.AGENT && vm.uiState.showPermissionsHub &&
+                    !vm.uiState.showEngineSwitcherSheet && !vm.uiState.accessibilityEnabled
+            }
+            return visible
+        }
+        fun sample(): HubPin? {
+            if (!ownedHub()) return null
+            val window = snapshot(inst) ?: return null
+            if (window.id == originWindow ||
+                window.nodes.any { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }) return null
+            val header = select(window, { exact(it, title) }, false) ?: return null
+            val skip = select(window, match, true) ?: return null
+            val a = bounds(header)
+            val b = bounds(skip)
+            if (b.width() < min || b.height() < min || Rect.intersects(a, b)) return null
+            return HubPin(window.id, Rect(window.area), a, b)
+        }
+        var previous: HubPin? = null
+        var since = 0L
+        var consecutive = 0
+        while (SystemClock.uptimeMillis() < deadline) {
+            val current = sample()
+            val now = SystemClock.uptimeMillis()
+            if (current == null || current != previous) {
+                since = now
+                consecutive = if (current == null) 0 else 1
+            } else consecutive++
+            previous = current
+            if (current != null && consecutive >= 4 && now - since >= 450) {
+                check(sample() == current && ownedHub()) { "Permission hub changed before skip tap" }
+                click(inst, Target(current.id, current.skipArea, match, true, minTouchPx = min))
+                return
+            }
+            SystemClock.sleep(150)
+        }
+        error("Permission hub skip did not settle before bounded tap")
     }
 
     private fun clickLabel(inst: Instrumentation, label: String, scroll: Boolean) {
