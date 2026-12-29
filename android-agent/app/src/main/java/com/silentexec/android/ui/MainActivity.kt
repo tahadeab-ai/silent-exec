@@ -3150,8 +3150,8 @@ class MainActivity : AppCompatActivity() {
             postOwned {
                 if (chatState.activeSessionId != sourceSessionId ||
                     !chatState.ownsAttachmentDraftScope(sourceAttachmentScope)) {
-                    if (activeInstance === this && !isDestroyed) {
-                        Toast.makeText(this,
+                    if (activeInstance === this@MainActivity && !isDestroyed) {
+                        Toast.makeText(this@MainActivity,
                             if (uiState.isArabic) "تغيّرت المحادثة أثناء قراءة الملف. أعد إرفاقه في المحادثة المطلوبة."
                             else "The chat changed while reading the file. Reattach it in the intended conversation.",
                             Toast.LENGTH_LONG).show()
@@ -3181,8 +3181,8 @@ class MainActivity : AppCompatActivity() {
             postOwned {
                 if (chatState.activeSessionId != sourceSessionId ||
                     !chatState.ownsAttachmentDraftScope(sourceAttachmentScope)) {
-                    if (activeInstance === this && !isDestroyed) {
-                        Toast.makeText(this,
+                    if (activeInstance === this@MainActivity && !isDestroyed) {
+                        Toast.makeText(this@MainActivity,
                             if (uiState.isArabic) "تغيّرت المحادثة أثناء قراءة الملف. أعد إرفاقه في المحادثة المطلوبة."
                             else "The chat changed while reading the file. Reattach it in the intended conversation.",
                             Toast.LENGTH_LONG).show()
