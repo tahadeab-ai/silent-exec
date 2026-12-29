@@ -23,6 +23,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModelProvider
@@ -50,6 +65,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 
 class VoiceOverlayUiTest {
@@ -1797,6 +1813,9 @@ class AgentScrollDescriptorTest {
 }
 
 class AgentWorkspaceUiTest {
+    // Real activity is launched by the existing process/locale fixture.
+    @get:Rule
+    val composeRule = createEmptyComposeRule()
     private var fixtureActivity: MainActivity? = null
     private var fixtureVm: SilentExecSessionViewModel? = null
     private data class ActiveWindow(
@@ -1996,7 +2015,8 @@ class AgentWorkspaceUiTest {
                     marker(inst, language, dark, "real-model-and-mode-controls")
                     inst.runOnMainSync { vm.chatState.acceptComposerText("") }
                     val suggestion = if (ar) "افتح YouTube" else "Open YouTube"
-                    clickLabel(inst, suggestion, scroll = true)
+                    if (compact) tapCompactSuggestionByKey(inst, activity, vm, suggestion)
+                    else clickLabel(inst, suggestion, scroll = true)
                     waitState(inst, "Suggestion must fill, not send") { vm.chatState.composerText == suggestion }
                     assertIdle(inst, vm, suggestion)
                     marker(inst, language, dark, "suggestion-prefill-only")
@@ -2805,6 +2825,43 @@ class AgentWorkspaceUiTest {
             SystemClock.sleep(150)
         }
         error("Permission hub skip did not settle before bounded tap")
+    }
+
+    // Distinct actual UI path: the production LazyColumn already exposes a
+    // stable item key. Scroll exactly once to that key using Compose's own
+    // synchronized semantics and physically touch the unique enabled, fully
+    // visible 48dp target. This proves the rendered workflow, not accessibility
+    // provider discoverability. The external accessibility fixture is separate.
+    private fun tapCompactSuggestionByKey(
+        inst: Instrumentation,
+        activity: MainActivity,
+        vm: SilentExecSessionViewModel,
+        suggestion: String
+    ) {
+        check(ownsAgentViewport(inst, activity, vm))
+        assertIdle(inst, vm, "")
+        val tag = "silentexec_agent_workspace_scroll"
+        val viewport = composeRule.onNodeWithTag(tag)
+        check(composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1)
+        viewport.assertIsDisplayed().performScrollToKey("compact_agent_suggestions")
+        composeRule.waitForIdle()
+        check(ownsAgentViewport(inst, activity, vm))
+        val match = hasText(suggestion, substring = false, ignoreCase = false) and
+            hasClickAction() and hasAnyAncestor(hasTestTag(tag))
+        check(composeRule.onAllNodes(match).fetchSemanticsNodes().size == 1)
+        val control = composeRule.onNode(match)
+        control.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        val full = control.getUnclippedBoundsInRoot()
+        val visible = control.getBoundsInRoot()
+        val area = viewport.getBoundsInRoot()
+        // No clipped target, no guess, and no minimum touch-size relaxation.
+        check(visible == full && visible.width >= 48.dp && visible.height >= 48.dp &&
+            visible.left >= area.left && visible.right <= area.right &&
+            visible.top >= area.top && visible.bottom <= area.bottom) {
+            "Compact suggestion is clipped or lacks a full 48dp touch target"
+        }
+        check(ownsAgentViewport(inst, activity, vm))
+        control.performTouchInput { click() }
     }
 
     private fun clickLabel(inst: Instrumentation, label: String, scroll: Boolean) {
