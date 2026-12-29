@@ -1316,13 +1316,36 @@ fun ChatScreen(
         if (modeReview) {
             @Composable
             fun ReviewWarning(modifier: Modifier = Modifier) {
-                Text(
-                    text = if (ar) "اختر وجهة المسودة قبل الإرسال. لم يتغير نصها."
-                        else "Choose a destination for this draft before sending. Its text is unchanged.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.tertiary,
-                    modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite }
-                )
+                if (compactReviewLayout && !parallelReview) {
+                    // Keep every part of the warning separately reachable in
+                    // the measured scroll panel. A single long RTL text can
+                    // expose only its trailing glyphs in a short window.
+                    // The original words and typography remain unchanged.
+                    val sections = if (ar) listOf(
+                        "اختر وجهة المسودة", "قبل الإرسال.", "لم يتغير نصها."
+                    ) else listOf(
+                        "Choose a destination for this draft", "before sending.", "Its text is unchanged."
+                    )
+                    Column(modifier = modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
+                        sections.forEach { section ->
+                            Text(
+                                text = section,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Start
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = if (ar) "اختر وجهة المسودة قبل الإرسال. لم يتغير نصها."
+                            else "Choose a destination for this draft before sending. Its text is unchanged.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                }
             }
             @Composable
             fun ReviewChoice(agent: Boolean, modifier: Modifier) {
