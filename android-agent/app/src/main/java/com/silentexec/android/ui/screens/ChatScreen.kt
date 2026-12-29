@@ -352,16 +352,22 @@ fun ChatScreen(
     val shortScreen = LocalConfiguration.current.screenHeightDp in 1..400
     val compactAgentStart = agentDestination && shortScreen && !chatState.isStreaming && !agentState.isRunning
     val compactIme = shortScreen && imeVisible
-    // In compact typing, keep the review and composer in a bounded,
-    // scrollable panel. A wide layout puts review choices beside the full
-    // warning; narrower or larger-text layouts keep the vertical arrangement.
-    // Do not compress controls to fit an arbitrarily small keyboard viewport.
-    val compactRunningReviewIme = compactIme && !agentDestination && agentState.isRunning && modeReview
-    val parallelRunningReview = compactRunningReviewIme &&
+    // A pending draft review can exceed the actual remaining height even
+    // without the keyboard, in either destination. Measure the entire lower
+    // panel at its natural height, let it scroll only when it overflows,
+    // and leave the weighted history/workspace its remaining height. Keep
+    // controls at their full touch size instead of clipping the action row.
+    val compactReviewLayout = modeReview && (shortScreen || imeVisible)
+    val parallelReview = compactReviewLayout &&
         LocalConfiguration.current.screenWidthDp >= 420 && density.fontScale <= 1.3f
-    val compactReviewScroll = rememberScrollState()
-    LaunchedEffect(compactRunningReviewIme) {
-        if (!compactRunningReviewIme) compactReviewScroll.scrollTo(0)
+    val reviewComposerScroll = rememberScrollState()
+    LaunchedEffect(modeReview, imeVisible) {
+        if (!modeReview || !imeVisible) reviewComposerScroll.scrollTo(0)
+    }
+    LaunchedEffect(renderedDestination, renderedSessionId) {
+        // A newly rendered route/draft must not inherit the previous
+        // review panel's scrolled-away warning.
+        reviewComposerScroll.scrollTo(0)
     }
     val scrollLatch = remember { SmartScrollLatch() }
     var autoScrollEngaged by remember { mutableStateOf(true) }
@@ -927,6 +933,15 @@ fun ChatScreen(
             }
         }
 
+        // Measure the actual space remaining below fixed notices. Reserve a
+        // usable body viewport when it can coexist with a meaningful review
+        // viewport, rather than using display height to guess the budget.
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val bodyReserve = ChatActionSize + DesignTokens.SpacingSm * 2
+            val reviewViewportFloor = ChatActionSize * (if (density.fontScale >= 1.8f) 3 else 2)
+            val reviewMaxHeight = if (modeReview && maxHeight >= bodyReserve + reviewViewportFloor)
+                maxHeight - bodyReserve else maxHeight
+            Column(Modifier.fillMaxSize()) {
         // Message stream or compact empty-state suggestions
         Box(modifier = Modifier.weight(1f)) {
             val isRunningForThisSession = agentState.isRunning &&
@@ -1134,13 +1149,14 @@ fun ChatScreen(
             }
         }
 
-        // Keep every lower control reachable when the IME leaves less space
-        // than the review and composer need. The same composition remains
-        // mounted when the keyboard closes, preserving input focus and draft.
+        // Keep the complete draft-review and composer group reachable in the
+        // parent's actual available height. A non-overflowing review has a
+        // zero scroll range. Keep the same composition and draft mounted.
         Column(
             modifier = Modifier.fillMaxWidth().then(
-                if (compactRunningReviewIme) Modifier
-                    .verticalScroll(compactReviewScroll)
+                if (modeReview) Modifier
+                    .heightIn(max = reviewMaxHeight)
+                    .verticalScroll(reviewComposerScroll)
                     .testTag("silentexec_compact_review_composer_scroll")
                     .semantics { testTagsAsResourceId = true }
                 else Modifier
@@ -1276,7 +1292,7 @@ fun ChatScreen(
                             else -> "Choose Chat for restored draft"
                         }
                     },
-                    contentPadding = if (compactRunningReviewIme) PaddingValues(horizontal = DesignTokens.SpacingXs)
+                    contentPadding = if (compactReviewLayout) PaddingValues(horizontal = DesignTokens.SpacingXs)
                         else androidx.compose.material3.ButtonDefaults.ContentPadding
                 ) {
                     Text(when {
@@ -1289,7 +1305,7 @@ fun ChatScreen(
             }
             @Composable
             fun ReviewChoices(modifier: Modifier = Modifier) {
-                if (compactRunningReviewIme &&
+                if (compactReviewLayout &&
                     (LocalConfiguration.current.screenWidthDp < 300 || density.fontScale >= 1.8f)) {
                     Column(modifier = modifier.fillMaxWidth()) {
                         ReviewChoice(false, Modifier.fillMaxWidth())
@@ -1303,9 +1319,9 @@ fun ChatScreen(
                 }
             }
             val reviewModifier = Modifier.fillMaxWidth().padding(
-                horizontal = 16.dp, vertical = if (compactRunningReviewIme) 0.dp else 2.dp
+                horizontal = 16.dp, vertical = if (compactReviewLayout) 0.dp else 2.dp
             )
-            if (parallelRunningReview) {
+            if (parallelReview) {
                 Row(
                     modifier = reviewModifier,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1322,7 +1338,7 @@ fun ChatScreen(
             }
         }
 
-        if (compactRunningReviewIme) Spacer(Modifier.height(2.dp))
+        if (compactReviewLayout) Spacer(Modifier.height(2.dp))
 
         // Compact, two-row composer: visual controls are smaller than their touch targets.
         val composerBorderColor = if (composerFocused) {
@@ -1334,7 +1350,7 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = DesignTokens.SpacingSm,
-                    vertical = if (compactRunningReviewIme) 0.dp else DesignTokens.SpacingXs)
+                    vertical = if (compactReviewLayout) 0.dp else DesignTokens.SpacingXs)
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -1344,13 +1360,13 @@ fun ChatScreen(
             ) {
                 Column(modifier = Modifier.padding(
                     horizontal = DesignTokens.SpacingXs,
-                    vertical = if (compactRunningReviewIme) 0.dp else 2.dp
+                    vertical = if (compactReviewLayout) 0.dp else 2.dp
                 )) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = DesignTokens.SpacingSm,
-                                vertical = if (compactRunningReviewIme) 0.dp else DesignTokens.SpacingXs),
+                                vertical = if (compactReviewLayout) 0.dp else DesignTokens.SpacingXs),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         BasicTextField(
@@ -1390,18 +1406,20 @@ fun ChatScreen(
                             },
                             modifier = Modifier
                                 .weight(1f)
-                                .then(if (compactRunningReviewIme) Modifier.heightIn(min = ChatActionSize) else Modifier)
+                                .then(if (modeReview) Modifier.heightIn(min = ChatActionSize) else Modifier)
                                 .onFocusChanged { composerFocused = it.isFocused }
                         )
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth()
+                            .then(if (modeReview) Modifier.heightIn(min = ChatActionSize) else Modifier),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Row(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f)
+                                .then(if (modeReview) Modifier.heightIn(min = ChatActionSize) else Modifier),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1604,6 +1622,8 @@ fun ChatScreen(
                 }
             }
         }
+        }
+            }
         }
     }
     }
