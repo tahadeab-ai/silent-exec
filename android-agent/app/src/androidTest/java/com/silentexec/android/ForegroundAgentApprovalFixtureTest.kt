@@ -84,7 +84,12 @@ class ForegroundAgentApprovalFixtureTest {
                             assertNull(vm.activeEngine)
                             assertEquals(vm.chatState.activeSessionId, vm.uiState.activeSessionId)
                             val origin = vm.chatState.activeSessionId
-                            vm.uiState.activeTab = if (kind == "cancel") AgentTab.SETTINGS else AgentTab.CHAT
+                            vm.uiState.activeTab = when (kind) {
+                                "approve" -> AgentTab.AGENT
+                                "cancel" -> AgentTab.SETTINGS
+                                else -> AgentTab.CHAT
+                            }
+                            vm.chatState.chooseComposerMode(vm.uiState.activeTab == AgentTab.AGENT)
                             vm.uiState.showPermissionsHub = false
                             vm.uiState.traceItems.clear()
                             vm.uiState.traceItems.add(TraceItem.UserGoal(text = "Synthetic approval fixture"))

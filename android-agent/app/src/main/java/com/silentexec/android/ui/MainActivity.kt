@@ -31,8 +31,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
@@ -136,6 +139,7 @@ import com.silentexec.android.nlp.ChatReplyCompletionKind
 import com.silentexec.android.nlp.ChatContextOverflowException
 import com.silentexec.android.ui.screens.AgentScreen
 import com.silentexec.android.ui.screens.ChatScreen
+import com.silentexec.android.ui.screens.ConversationDrawerWidth
 import com.silentexec.android.ui.screens.checkpointReviewOnlyNotice
 import com.silentexec.android.ui.screens.strictGenericCheckpointReviewNotice
 import com.silentexec.android.ui.screens.ModelsProvidersScreen
@@ -3412,7 +3416,7 @@ class MainActivity : AppCompatActivity() {
                         chatState.ownsAttachmentDraftScope(approvedAttachmentScope) &&
                         chatState.composerText.trim() == clean &&
                         chatState.pendingAttachments.toList() == attachmentsSnapshot
-                    if (destinationUnchanged && draftUnchanged &&
+                    if (destinationUnchanged && draftUnchanged && uiState.activeTab == AgentTab.CHAT &&
                         !chatState.requiresComposerModeReview && !chatState.isAgentMode && !chatState.isStreaming
                     ) {
                         beforeLocalLaunchScopeMutation()
@@ -3934,11 +3938,36 @@ private fun SilentExecApp(
     var skillsList by remember { mutableStateOf(SkillRegistry.listSkills()) }
     // Navigation is restored once in the session VM from the Activity Bundle.
     androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
-    val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val density = LocalDensity.current
+    val typing = WindowInsets.ime.getBottom(density) > 0
+    val configuration = LocalConfiguration.current
+    val selectedTab = state.activeTab
+    // Preserve the conversation-only lifetime: Chat and Agent share the same
+    // drawer, and leaving both destinations disposes its state as before.
+    val conversationDrawer = if (selectedTab == AgentTab.CHAT || selectedTab == AgentTab.AGENT) {
+        rememberDrawerState(DrawerValue.Closed)
+    } else null
+    // Current/target alone do not exclude a partial drawer drag. Only delegate
+    // Stop when the actual offset is exactly at the known closed sheet anchor.
+    // An uninitialized or constrained/moving sheet retains the global Stop.
+    val blockingModal = foregroundPrompt != null || state.showEngineSwitcherSheet ||
+        state.showPermissionsHub || showSkillsSheet || chatState.showParametersSheet ||
+        voiceController?.state?.isOverlayOpen == true
+    // Share the existing toolbar on short, sufficiently wide Chat windows.
+    // When the drawer, keyboard, or modal could obscure it, keep the original
+    // global Stop outside the drawer, including throughout drawer transitions.
+    val stopInChatToolbar = state.isRunning && selectedTab == AgentTab.CHAT &&
+        !typing && !blockingModal &&
+        configuration.screenHeightDp in 1..400 && configuration.screenWidthDp >= 360 &&
+        conversationDrawer?.let { drawer ->
+            val closedOffsetPx = -with(density) { ConversationDrawerWidth.roundToPx() }.toFloat()
+            drawer.currentValue == DrawerValue.Closed && drawer.targetValue == DrawerValue.Closed &&
+                !drawer.isAnimationRunning && drawer.currentOffset == closedOffsetPx
+        } == true
     Scaffold(
         modifier = Modifier.imePadding(),
         topBar = {
-            if (state.isRunning) CompactAgentStopBar(isArabic = ar, onStop = onStop)
+            if (state.isRunning && !stopInChatToolbar) CompactAgentStopBar(isArabic = ar, onStop = onStop)
         },
         bottomBar = {
             // The composer keeps its space when the IME is visible.
@@ -3946,13 +3975,18 @@ private fun SilentExecApp(
                 activeTab = state.activeTab,
                 isArabic = ar,
                 onSelect = {
-                    if (state.activeTab != it) onBeforeScopeMutation()
-                    state.activeTab = it
+                    if (state.activeTab != it) {
+                        onBeforeScopeMutation()
+                        if (it == AgentTab.CHAT || it == AgentTab.AGENT) {
+                            chatState.enterConversationDestination(it == AgentTab.AGENT)
+                        }
+                        state.activeTab = it
+                    }
                 }
             )
         }
     ) { innerPadding ->
-        when (state.activeTab) {
+        when (selectedTab) {
             AgentTab.CHAT, AgentTab.AGENT -> {
                 ChatScreen(
                     agentState = state,
@@ -3988,10 +4022,22 @@ private fun SilentExecApp(
                         skillsList = SkillRegistry.listSkills()
                         showSkillsSheet = true
                     },
+                    onOpenAgentPermissions = {
+                        onBeforeScopeMutation()
+                        state.showPermissionsHub = true
+                    },
+                    onOpenAgentSettings = {
+                        onBeforeScopeMutation()
+                        state.activeTab = AgentTab.SETTINGS
+                    },
+                    onSetAgentExecutionMode = onSetExecutionMode,
+                    onSetAgentLanguage = onSetLanguage,
                     onSendAgentGoal = onSendGoal,
                     onSendAgentComposerGoal = onSendComposerGoal,
                     onBeforeScopeMutation = onBeforeScopeMutation,
                     onStopAgent = onStop,
+                    showToolbarAgentStop = stopInChatToolbar,
+                    drawerState = checkNotNull(conversationDrawer),
                     onReadAloud = onReadAloud,
                     checkpointCleanupRetryId = checkpointCleanupRetryId,
                     onIsolateUnreadableCheckpoint = onIsolateUnreadableCheckpoint,

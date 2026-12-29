@@ -17,6 +17,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.HorizontalDivider
@@ -55,6 +56,7 @@ fun CompactNavigationBar(
 ) {
     val destinations = listOf(
         Triple(AgentTab.CHAT, Icons.Default.ChatBubbleOutline, if (isArabic) "محادثة" else "Chat"),
+        Triple(AgentTab.AGENT, Icons.Default.AutoAwesome, if (isArabic) "الوكيل" else "Agent"),
         Triple(AgentTab.MODELS, Icons.Default.Hub, if (isArabic) "النماذج" else "Models"),
         Triple(AgentTab.SETTINGS, Icons.Default.Settings, if (isArabic) "الإعدادات" else "Settings")
     )
@@ -69,7 +71,7 @@ fun CompactNavigationBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 destinations.forEach { (tab, icon, label) ->
-                    val selected = activeTab == tab || (tab == AgentTab.CHAT && activeTab == AgentTab.AGENT)
+                    val selected = activeTab == tab
                     CompactNavigationItem(
                         icon = icon,
                         label = label,

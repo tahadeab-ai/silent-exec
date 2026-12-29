@@ -7,6 +7,16 @@ import android.net.ConnectivityManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.core.AppSettings
@@ -19,10 +29,14 @@ import com.silentexec.android.ui.ChatRole
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
 
 /** Disposable offline emulator: production Chat Send dispatch, no GGUF or provider. */
 class ChatDirectLocalToolFixtureTest {
+    @get:Rule
+    val composeRule = createEmptyComposeRule()
+
     @Test
     fun localToolsUseOwnedChatWithoutModelOrDeviceActions() {
         val inst = InstrumentationRegistry.getInstrumentation()
@@ -197,82 +211,191 @@ class ChatDirectLocalToolFixtureTest {
     ) {
         val pkg = inst.targetContext.packageName
         val label = if (ar) "إرسال" else "Send"
-        val deadline = SystemClock.uptimeMillis() + 12_000
         val min = kotlin.math.ceil(48.0 * inst.targetContext.resources.displayMetrics.density).toInt()
-        data class Pin(val id: Int, val area: Rect, val target: Rect)
         fun ownsDraft(): Boolean {
             var owns = false
             inst.runOnMainSync {
                 owns = MainActivity.activeInstance === activity && !activity.isFinishing && !activity.isDestroyed &&
+                    androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                        .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED).contains(activity) &&
                     vm.hasRuntimeAdmission() && vm.uiState.activeTab == AgentTab.CHAT &&
                     vm.chatState.activeSessionId == session && vm.chatState.composerText == query &&
-                    !vm.chatState.isAgentMode && !vm.chatState.isStreaming && !vm.uiState.isRunning
+                    vm.chatState.canSubmitConversationDestination(
+                        AgentTab.CHAT, vm.uiState.activeTab, session, vm.uiState.isRunning, false
+                    ) && !vm.chatModelWork.hasOutstandingWork() && !vm.agentModelWork.hasOutstandingWork()
             }
             return owns
         }
-        fun sample(): Pin? {
-            check(ownsDraft()) { "Chat owner or draft changed before dispatch" }
+
+        data class ProviderPin(val windowId: Int, val area: Rect, val target: Rect)
+        data class ProviderObservation(val pin: ProviderPin?, val details: String)
+        data class LivePin(
+            val semanticId: Int,
+            val visible: androidx.compose.ui.unit.DpRect,
+            val root: androidx.compose.ui.unit.DpRect,
+            val screen: androidx.compose.ui.geometry.Rect
+        )
+
+        // Preserve the external Accessibility gate. Synchronize the actual
+        // Compose tree before every provider sample, then refresh each node
+        // rather than accepting old provider-cache entries across recomposition.
+        fun providerSample(): ProviderObservation {
+            composeRule.waitForIdle()
+            inst.waitForIdleSync()
+            check(ownsDraft()) { "Chat owner or draft changed before provider sample" }
             val root = inst.uiAutomation.rootInActiveWindow
-            if (root != null && root.packageName?.toString() == pkg) {
-                val id = root.windowId
-                val area = Rect().also(root::getBoundsInScreen)
-                val queue = ArrayDeque<AccessibilityNodeInfo>()
-                val matches = mutableListOf<AccessibilityNodeInfo>()
-                queue.add(root)
-                var scanned = 0
-                var complete = true
-                while (queue.isNotEmpty()) {
-                    val node = queue.removeFirst()
-                    check(++scanned <= 512) { "Fixture window exceeded node budget" }
-                    if (node.windowId != id || node.packageName?.toString() != pkg) {
-                        complete = false
-                        break
-                    }
+                ?: return ProviderObservation(null, "root=missing")
+            if (root.packageName?.toString() != pkg) return ProviderObservation(null, "root=foreign")
+            val id = root.windowId
+            if (!root.refresh() || root.windowId != id || root.packageName?.toString() != pkg) {
+                return ProviderObservation(null, "root=stale")
+            }
+            val area = Rect().also(root::getBoundsInScreen)
+            if (area.isEmpty) return ProviderObservation(null, "root=empty")
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            val matches = mutableListOf<Rect>()
+            queue.add(root)
+            var scanned = 0
+            var complete = true
+            var refreshFailures = 0
+            var exact = 0
+            var enabled = 0
+            while (queue.isNotEmpty()) {
+                val node = queue.removeFirst()
+                check(++scanned <= 512) { "Fixture window exceeded node budget" }
+                if (node.windowId != id || node.packageName?.toString() != pkg) {
+                    complete = false
+                    break
+                }
+                if (!node.refresh() || node.windowId != id || node.packageName?.toString() != pkg) {
+                    refreshFailures++
+                    complete = false
+                    continue
+                }
+                if (node.contentDescription?.toString() == label) {
+                    exact++
+                    if (node.isEnabled) enabled++
                     val r = Rect().also(node::getBoundsInScreen)
-                    if (node.contentDescription?.toString() == label && node.isVisibleToUser &&
-                        node.isEnabled && node.isClickable && !r.isEmpty && area.contains(r) &&
-                        r.width() >= min && r.height() >= min &&
-                        node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) matches.add(node)
-                    for (i in 0 until node.childCount) {
-                        val child = node.getChild(i)
-                        if (child == null) complete = false else queue.add(child)
+                    if (node.isVisibleToUser && node.isEnabled && node.isClickable &&
+                        !r.isEmpty && area.contains(r) && r.width() >= min && r.height() >= min &&
+                        node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) {
+                        matches.add(Rect(r))
                     }
                 }
-                if (complete) {
-                    check(matches.size <= 1) { "Ambiguous Send control" }
-                    if (matches.size == 1) {
-                        val latest = inst.uiAutomation.rootInActiveWindow ?: return null
-                        if (latest.windowId != id || latest.packageName?.toString() != pkg ||
-                            Rect().also(latest::getBoundsInScreen) != area) return null
-                        return Pin(id, Rect(area), Rect().also(matches.single()::getBoundsInScreen))
-                    }
+                for (i in 0 until node.childCount) {
+                    val child = node.getChild(i)
+                    if (child == null) complete = false else queue.add(child)
                 }
             }
-            return null
+            val latest = inst.uiAutomation.rootInActiveWindow
+            if (latest == null || latest.windowId != id || latest.packageName?.toString() != pkg ||
+                !latest.refresh() || latest.windowId != id || latest.packageName?.toString() != pkg ||
+                Rect().also(latest::getBoundsInScreen) != area) complete = false
+            val details = "complete=$complete refresh_failures=$refreshFailures exact=$exact enabled=$enabled qualified=${matches.size}"
+            if (!complete || exact != 1 || matches.size != 1) return ProviderObservation(null, details)
+            return ProviderObservation(ProviderPin(id, Rect(area), matches.single()), details)
         }
-        var previous: Pin? = null
+
+        fun diagnostic(snapshot: String, live: String) {
+            inst.sendStatus(2, Bundle().apply {
+                putString("local_chat_send_geometry", "${if (ar) "ar" else "en"} live=$live external=$snapshot")
+            })
+        }
+
+        val control = composeRule.onNodeWithContentDescription(label, useUnmergedTree = true)
+        fun livePin(): LivePin {
+            composeRule.waitForIdle()
+            assertTrue("Exact Chat owner, route, draft, or admission changed before dispatch", ownsDraft())
+            val matches = composeRule.onAllNodesWithContentDescription(label, useUnmergedTree = true)
+                .fetchSemanticsNodes()
+            assertEquals("Send must be unique in the live Compose tree", 1, matches.size)
+            control.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+            val node = control.fetchSemanticsNode()
+            assertEquals(matches.single().id, node.id)
+            val visible = control.getBoundsInRoot()
+            assertEquals("Send is clipped in the live Compose tree", control.getUnclippedBoundsInRoot(), visible)
+            assertTrue("Send must have a full 48dp target",
+                visible.right - visible.left >= 48.dp && visible.bottom - visible.top >= 48.dp)
+            val root = composeRule.onRoot(useUnmergedTree = true)
+            root.assertIsDisplayed()
+            val rootBounds = root.getBoundsInRoot()
+            assertTrue("Send lies outside the owned Compose root",
+                visible.left >= rootBounds.left && visible.right <= rootBounds.right &&
+                    visible.top >= rootBounds.top && visible.bottom <= rootBounds.bottom)
+
+            // Semantics boundsInWindow is in pixels. Convert to screen coordinates
+            // with the actual owning decor view's screen/window translation,
+            // rather than assuming status-bar or root offsets.
+            val locationOnScreen = IntArray(2)
+            val locationInWindow = IntArray(2)
+            lateinit var window: androidx.compose.ui.geometry.Rect
+            inst.runOnMainSync {
+                assertSame(activity, MainActivity.activeInstance)
+                val decor = activity.window.decorView
+                assertTrue(decor.isAttachedToWindow)
+                decor.getLocationOnScreen(locationOnScreen)
+                decor.getLocationInWindow(locationInWindow)
+                window = node.boundsInWindow
+            }
+            val dx = locationOnScreen[0] - locationInWindow[0]
+            val dy = locationOnScreen[1] - locationInWindow[1]
+            val screen = androidx.compose.ui.geometry.Rect(
+                window.left + dx, window.top + dy, window.right + dx, window.bottom + dy)
+            assertTrue("Live window bounds are invalid", screen.left.isFinite() && screen.top.isFinite() &&
+                screen.right.isFinite() && screen.bottom.isFinite() && !screen.isEmpty)
+            return LivePin(node.id, visible, rootBounds, screen)
+        }
+
+        var last = "not_sampled"
+        fun sampleBoth(): Pair<ProviderPin, LivePin>? {
+            val external = providerSample()
+            last = external.details
+            val live = livePin()
+            val provider = external.pin ?: return null
+            val p = provider.target
+            val c = live.screen
+            // Both gates independently require full-size unclipped dimensions.
+            // Only allow a one-pixel coordinate rounding difference, never a
+            // smaller touch target or a different position/window.
+            val agrees = kotlin.math.abs(p.left - c.left) <= 1f && kotlin.math.abs(p.top - c.top) <= 1f &&
+                kotlin.math.abs(p.right - c.right) <= 1f && kotlin.math.abs(p.bottom - c.bottom) <= 1f
+            last = "${external.details} geometry_agrees=$agrees"
+            return if (agrees) provider to live else null
+        }
+
+        // Preserve the original bounded stable-target gate and exact single
+        // pointer dispatch. Fail closed if the refreshed external gate or
+        // independent Compose geometry cannot establish the same target.
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        var previous: Pair<ProviderPin, LivePin>? = null
         var stableSince = 0L
-        while (SystemClock.uptimeMillis() < deadline) {
-            val current = sample()
-            val now = SystemClock.uptimeMillis()
-            if (current == null || current != previous) stableSince = now
-            previous = current
-            if (current != null && now - stableSince >= 240L) {
-                // One physical tap, only after exact live pin and draft re-check.
-                // Never retry a possibly dispatched command (especially Notes).
-                check(sample() == current && ownsDraft()) { "Send geometry or draft changed before tap" }
-                val down = SystemClock.uptimeMillis()
-                for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
-                    val event = android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
-                        current.target.exactCenterX(), current.target.exactCenterY(), 0)
-                    try {
-                        check(inst.uiAutomation.injectInputEvent(event, true)) { "Send touch was not delivered" }
-                    } finally { event.recycle() }
+        try {
+            while (SystemClock.uptimeMillis() < deadline) {
+                val current = sampleBoth()
+                val now = SystemClock.uptimeMillis()
+                if (current == null || current != previous) stableSince = now
+                previous = current
+                if (current != null && now - stableSince >= 240L) {
+                    check(sampleBoth() == current && ownsDraft()) { "Send geometry or draft changed before tap" }
+                    assertOffline(inst)
+                    diagnostic(last, "unique-full-size-enabled-agreed")
+                    val target = current.first.target
+                    val down = SystemClock.uptimeMillis()
+                    for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                        val event = android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                            target.exactCenterX(), target.exactCenterY(), 0)
+                        try {
+                            check(inst.uiAutomation.injectInputEvent(event, true)) { "Send touch was not delivered" }
+                        } finally { event.recycle() }
+                    }
+                    return
                 }
-                return
+                SystemClock.sleep(120)
             }
-            SystemClock.sleep(120)
+            error("No stable unique full-size enabled Send control in both trees: $last")
+        } catch (failure: Throwable) {
+            diagnostic(last, "blocked")
+            throw failure
         }
-        error("No stable unique full-size enabled Send control")
     }
 }

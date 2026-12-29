@@ -149,8 +149,36 @@ class ChatThinkingComposerFixtureTest {
                         assertFalse(vm.chatState.isAgentMode)
                     }
                     mode.performTouchInput { click() }
-                    waitState(inst, "Mode switch did not enter Agent") {
-                        vm.uiState.activeTab == AgentTab.AGENT && vm.chatState.isAgentMode
+                    waitState(inst, "Agent destination must require review for the existing Chat draft") {
+                        vm.uiState.activeTab == AgentTab.AGENT && vm.chatState.requiresComposerModeReview &&
+                            !vm.chatState.isAgentMode && vm.chatState.composerText == draft
+                    }
+                    composeRule.waitForIdle()
+                    assertTrue("Thinking must not appear in Agent before explicit draft review",
+                        composeRule.onAllNodesWithTag(thinkingTag, useUnmergedTree = true)
+                            .fetchSemanticsNodes().isEmpty())
+                    // Confirm the preserved draft belongs to the Agent route;
+                    // this is a real, fully visible touch and never submits it.
+                    val chooseLabel = if (ar) "اختيار الوكيل للمسودة المستعادة" else "Choose Agent for restored draft"
+                    val choose = composeRule.onNodeWithContentDescription(chooseLabel)
+                    choose.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+                    val choiceBounds = choose.getBoundsInRoot()
+                    assertEquals("Agent review choice clipped", choose.getUnclippedBoundsInRoot(), choiceBounds)
+                    assertTrue("Agent review choice must have a full 48dp target",
+                        choiceBounds.right - choiceBounds.left >= 48.dp &&
+                            choiceBounds.bottom - choiceBounds.top >= 48.dp)
+                    inst.runOnMainSync {
+                        assertSame(activity, MainActivity.activeInstance)
+                        assertEquals(session, vm.chatState.activeSessionId)
+                        assertEquals(AgentTab.AGENT, vm.uiState.activeTab)
+                        assertTrue(vm.chatState.requiresComposerModeReview)
+                        assertFalse(vm.chatState.isAgentMode)
+                        assertEquals(draft, vm.chatState.composerText)
+                    }
+                    choose.performTouchInput { click() }
+                    waitState(inst, "Explicit Agent choice did not preserve draft") {
+                        vm.uiState.activeTab == AgentTab.AGENT && vm.chatState.isAgentMode &&
+                            !vm.chatState.requiresComposerModeReview && vm.chatState.composerText == draft
                     }
                     composeRule.waitForIdle()
                     composeRule.onNodeWithContentDescription(chatLabel)
