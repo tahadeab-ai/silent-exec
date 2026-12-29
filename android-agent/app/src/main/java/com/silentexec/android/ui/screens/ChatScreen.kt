@@ -14,6 +14,9 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
@@ -28,6 +31,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.imeAnimationSource
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -109,6 +115,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -159,6 +166,8 @@ import com.silentexec.android.ui.components.ProChatMessageItem
 import com.silentexec.android.ui.theme.DesignTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
@@ -234,7 +243,8 @@ private fun HistorySaveNotice(ar: Boolean, chatState: ChatUiState, onRetry: () -
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class,
+    ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     agentState: AgentUiState,
@@ -330,6 +340,8 @@ fun ChatScreen(
     SideEffect { onUpdateDrawerSessions(drawerSnapshot, drawerSearch) }
     // MainActivity owns the composer saved state, restoring it before incoming intents.
     var composerFocused by remember { mutableStateOf(false) }
+    var composerFocusOwner by remember { mutableStateOf<Pair<AgentTab, String>?>(null) }
+    val reviewFieldRequester = remember { BringIntoViewRequester() }
 
     val docPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -348,7 +360,10 @@ fun ChatScreen(
     // On short windows the keyboard leaves too little room for the toolbar and
     // composer together. Keep the full touch targets and restore the toolbar
     // as soon as the keyboard is dismissed. The activity-level Stop stays available.
-    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val imeInsets = WindowInsets.ime
+    val imeAnimationSource = WindowInsets.imeAnimationSource
+    val imeAnimationTarget = WindowInsets.imeAnimationTarget
+    val imeVisible = imeInsets.getBottom(density) > 0
     val shortScreen = LocalConfiguration.current.screenHeightDp in 1..400
     val compactAgentStart = agentDestination && shortScreen && !chatState.isStreaming && !agentState.isRunning
     val compactIme = shortScreen && imeVisible
@@ -361,6 +376,35 @@ fun ChatScreen(
     val parallelReview = compactReviewLayout &&
         LocalConfiguration.current.screenWidthDp >= 420 && density.fontScale <= 1.3f
     val reviewComposerScroll = rememberScrollState()
+    val relocateReviewField = modeReview && shortScreen && !parallelReview
+    // The text field's built-in relocation follows the caret, which can
+    // leave its expanded 48dp touch region clipped by a short review panel.
+    // Request the whole field once after a genuine keyboard transition.
+    // Never request focus or continuously pin the editor against user scrolling.
+    LaunchedEffect(renderedDestination, renderedSessionId, relocateReviewField, imeVisible,
+        composerFocused, composerFocusOwner) {
+        val owner = renderedDestination to renderedSessionId
+        if (!relocateReviewField || !imeVisible || !composerFocused || composerFocusOwner != owner ||
+            !ownsRenderedDestination()) return@LaunchedEffect
+        fun keyboardSettled(): Boolean {
+            val current = imeInsets.getBottom(density)
+            return current > 0 && current == imeAnimationSource.getBottom(density) &&
+                current == imeAnimationTarget.getBottom(density)
+        }
+        val settled = withTimeoutOrNull(2_000L) {
+            snapshotFlow { keyboardSettled() }.first { it }
+        } ?: false
+        if (!settled) return@LaunchedEffect
+        // Insets affect layout after composition; let the settled layout
+        // complete before asking the existing scroll parent to reveal it.
+        withFrameNanos { }
+        if (ownsRenderedDestination() && composerFocused && composerFocusOwner == owner &&
+            keyboardSettled() && !reviewComposerScroll.isScrollInProgress &&
+            (chatState.requiresComposerModeReview ||
+                chatState.isAgentMode != (agentState.activeTab == AgentTab.AGENT))) {
+            withTimeoutOrNull(1_000L) { reviewFieldRequester.bringIntoView() }
+        }
+    }
     LaunchedEffect(modeReview, imeVisible) {
         if (!modeReview || !imeVisible) reviewComposerScroll.scrollTo(0)
     }
@@ -1407,7 +1451,12 @@ fun ChatScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .then(if (modeReview) Modifier.heightIn(min = ChatActionSize) else Modifier)
-                                .onFocusChanged { composerFocused = it.isFocused }
+                                .then(if (relocateReviewField) Modifier.bringIntoViewRequester(reviewFieldRequester) else Modifier)
+                                .onFocusChanged {
+                                    composerFocused = it.isFocused
+                                    composerFocusOwner = if (it.isFocused && ownsRenderedDestination())
+                                        renderedDestination to renderedSessionId else null
+                                }
                         )
                     }
 
