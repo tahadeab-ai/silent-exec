@@ -1,0 +1,563 @@
+name: Isolated restored draft choice role regression
+
+on:
+  push:
+    branches: [test/android-agent-review-choice-role-20261229]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-review-choice-role-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workspace:
+    if: github.repository == 'tahadeab-ai/silent-exec'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { language: en, profile: normal, width: 480, height: 960, font: "1.0" }
+          - { language: ar, profile: normal, width: 480, height: 960, font: "1.0" }
+          - { language: en, profile: narrow, width: 320, height: 420, font: "1.3" }
+          - { language: ar, profile: narrow, width: 320, height: 420, font: "1.3" }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 14
+      - name: Verify exact shared review panel source, ancestry, one changed source path, fixture and nine blobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate=6af2759024aa509edc4be94c093c3b08bcfdf01d
+          relocation=1cbaf85329e45a88cbd5905a9b8b5e3c8d03c6fe
+          source=b8903b423e02c14334feadac840ee5bef9dddab5
+          test "$(git rev-parse "$candidate^{tree}")" = c5849df817edb9745e5e5a8c4cf07350a7826f49
+          test "$(git rev-parse "$relocation^{tree}")" = e1f29a8b2c44b070aa7b77cf70258c34ef65fcec
+          test "$(git rev-parse HEAD^)" = "$candidate"
+          test "$(git rev-parse "$candidate^")" = "$relocation"
+          test "$(git rev-parse "$relocation^")" = "$source"
+          test "$(git diff --name-only "$relocation" "$candidate")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git diff --name-only "$source" "$relocation")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git rev-parse "$relocation:android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt")" = 9a5926d0d19b47f4deffb8d3c935f70d73cf3fd8
+          test "$(git rev-list --parents -n 1 "$candidate" | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 "$relocation" | wc -w)" = 2
+          mode_source=33eb2cf96e147113fea1fea6e3e636a118009906
+          parallel_source=05dece7fe13692015dd2e9566b6411e03dbf22b7
+          measured_source=abfc402f83404b14e1f4723d28147c99669a589e
+          ime_source=e5d1b5ce29612c908130c943542798de689d1859
+          canonical_source=643201f9661642d5712a80d7b7e7f9945c986706
+          test "$(git rev-parse "$source^{tree}")" = 4dedd6853e9df8d81da809a7e60b2129c5c41d4f
+          test "$(git rev-parse "$mode_source^{tree}")" = 231e859c1ed377fa58bd5ddcca238e1bfa8beb92
+          test "$(git rev-parse "$parallel_source^{tree}")" = dd48e46ac2e715148cf60f3e754572e84e2a6b6c
+          test "$(git rev-parse "$measured_source^{tree}")" = 18a753fa73844dcdba0219a5e77157dc27c727e9
+          test "$(git rev-parse "$ime_source^{tree}")" = 9317d9aecd7804d161d0b8bf947acb648ebb8946
+          compact_source=0461ed7384d5a239339732fece7e65dae0bb50a0
+          original=e280cf7a6c6e9d87e94993a46ce1dde2bde47178
+          prior=6623329f99323a995b42febf9e13098986e3aee7
+          base=bfc83eebbc3c028c36a6b897e81cc803b0c3dd5b
+          test "$(git rev-parse HEAD^^^)" = "$source"
+          test "$(git rev-parse HEAD^^^^)" = "$mode_source"
+          test "$(git rev-list --parents -n 1 HEAD^^^^ | wc -w)" = 2
+          test "$(git rev-parse HEAD^^^^^)" = "$parallel_source"
+          test "$(git rev-parse HEAD^^^^^^)" = "$measured_source"
+          test "$(git rev-parse HEAD^^^^^^^)" = "$ime_source"
+          test "$(git rev-parse HEAD^^^^^^^^)" = "$canonical_source"
+          test "$(git rev-parse HEAD^^^^^^^^^)" = "$compact_source"
+          test "$(git rev-parse HEAD^^^^^^^^^^)" = "$original"
+          test "$(git rev-parse HEAD^^^^^^^^^^^)" = "$prior"
+          test "$(git rev-parse HEAD^^^^^^^^^^^^)" = "$base"
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^ | wc -w)" = 2
+          test "$(git rev-parse "$source^")" = "$mode_source"
+          test "$(git rev-parse "$mode_source^")" = "$parallel_source"
+          test "$(git diff --name-only "$mode_source" "$source")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git diff --name-only "$parallel_source" "$mode_source")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git diff --name-only "$measured_source" "$parallel_source")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git diff --name-only "$ime_source" "$measured_source")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git diff --name-only "$canonical_source" "$ime_source" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt | sort)"
+          test "$(git rev-list --parents -n 1 HEAD^^^^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^ | wc -w)" = 2
+          test "$(git diff --name-only "$compact_source" "$canonical_source" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt | sort)"
+          test "$(git diff --name-only "$original" "$compact_source" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt | sort)"
+          test "$(git diff --name-only "$prior" "$original" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt | sort)"
+          test "$(git rev-list --parents -n 1 HEAD | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^ | wc -w)" = 2
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/android-agent-workspace-fixture.yml android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt | sort)"
+          test "$(git rev-parse "$source:android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt")" = 475e5ec412c67119c23e68ed22b5e38e556539fa
+          test "$(git rev-parse "$source:android-agent/app/src/main/java/com/silentexec/android/ui/theme/SilentExecTheme.kt")" = 81b4d17b0ae86904b768bea5f15ff00d66738904
+          expected="$RUNNER_TEMP/agent-workspace-paths.txt"
+          cat > "$expected" <<'PIN'
+          d0c08ae1d2d7d49341cd5a414395a6f233dad43e android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt
+          1d9f08727030d1fa37011100b4c03c64f605198e android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt
+          dc7bcc173e1fcd5b7404eed69ed5ed1ebe6867e1 android-agent/app/src/main/java/com/silentexec/android/ui/components/CompactNavigationBar.kt
+          2820a63e23c934596ac76fca5774b6d0c8e35f83 android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt
+          5182816b90b450f099955cb49b49445034a2581b android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          a273539f5e3d918c8965ded61f226b99bb530767 android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt
+          13f4029b19dbe4a23fcb123e037eee0f195a4d95 android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt
+          7507428d97df9c519d1545cb587859fd53edea06 android-agent/app/src/androidTest/java/com/silentexec/android/CompactNavigationUiTest.kt
+          dc2f06d005798d6eee8d29b165b8310df2f6a6d9 android-agent/app/src/androidTest/java/com/silentexec/android/ForegroundAgentApprovalFixtureTest.kt
+          PIN
+          test "$(wc -l < "$expected")" = 9
+          test "$(git diff --name-only "$base" "$candidate" | sort)" = "$(cut -d' ' -f2 "$expected" | sort)"
+          while read -r blob path; do
+            test "$(git rev-parse "HEAD:$path")" = "$blob"
+          done < "$expected"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: true
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-34;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          mapfile -t host_apks < <(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk')
+          test "${#host_apks[@]}" = 1
+          apk="${host_apks[0]}"
+          test -s "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          test "$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-apk-files.txt" | sort -u)" = x86_64
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk')
+          test "${#test_apks[@]}" = 1
+          test_apk="${test_apks[0]}"
+          test -s "$test_apk"
+          unzip -Z1 "$test_apk" > "$RUNNER_TEMP/silentexec-test-apk-files.txt"
+          test_abis="$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-test-apk-files.txt" | sort -u)"
+          test -z "$test_abis" || test "$test_abis" = x86_64
+          sha256sum "$apk" "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+      - name: Verify idle mode callback (${{ matrix.language }}, ${{ matrix.profile }})
+        env:
+          STOP_LANGUAGE: ${{ matrix.language }}
+          STOP_PROFILE: ${{ matrix.profile }}
+          STOP_WIDTH: "${{ matrix.width }}"
+          STOP_HEIGHT: "${{ matrix.height }}"
+          STOP_FONT: "${{ matrix.font }}"
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$RUNNER_TEMP/workspace-emulator.log" 2>&1 &
+          pid=$!
+          preflight_stage=EMULATOR_BOOT
+          cleanup() {
+            status=$?
+            set +e
+            timeout 10 "$adb_bin" -s emulator-5554 shell settings put system font_scale 1.0
+            timeout 10 "$adb_bin" -s emulator-5554 shell wm size reset
+            timeout 10 "$adb_bin" -s emulator-5554 shell wm density reset
+            if (( status != 0 )); then
+              printf 'AGENT_STOP_PREFLIGHT_FAILURE stage=%s exit=%s\n' "$preflight_stage" "$status"
+            fi
+            kill "$pid" 2>/dev/null || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+          for attempt in $(seq 1 90); do
+            kill -0 "$pid"
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          preflight_stage=OFFLINE_BOOT
+          for attempt in $(seq 1 12); do
+            if timeout 5 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable && timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable && timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then offline=1; break; fi
+            sleep 2
+          done
+          test "${offline:-0}" = 1
+          preflight_stage=DENSITY_SET
+          adb shell wm density 160
+          adb shell input keyevent 82
+          preflight_stage=APK_INSTALL
+          adb install --no-streaming "$SMOKE_APK"
+          adb install -t --no-streaming "$SMOKE_TEST_APK"
+          app=com.silentexec.android.debug
+          runner="$app.test/androidx.test.runner.AndroidJUnitRunner"
+          preflight_stage=INSTRUMENTATION_IDENTITY
+          adb shell pm list instrumentation | tr -d '\r' | grep -Fx "instrumentation:$runner (target=$app)"
+          adb shell settings put global mobile_data 0
+          verify_offline_shell() {
+            local conn
+            conn="$(adb shell dumpsys connectivity | tr -d '\r')" || return 1
+            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1 || return 1
+            adb shell cmd wifi status | tr -d '\r' | grep -Fxq 'Wifi is disabled' || return 1
+            test "$(adb shell settings get global mobile_data | tr -d '\r')" = 0 || return 1
+            test "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$conn" || true)" = 1 || return 1
+            test "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$conn" || true)" = 1 || return 1
+            test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0 || return 1
+            test "$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')" = null ||
+              test -z "$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')"
+          }
+          # Fixed synthetic profiles only; no external screen or model.
+          preflight_stage=MATRIX_PROFILE
+          case "$STOP_LANGUAGE" in en|ar) ;; *) exit 2 ;; esac
+          case "$STOP_PROFILE:$STOP_WIDTH:$STOP_HEIGHT:$STOP_FONT" in
+            normal:480:960:1.0|narrow:320:420:1.3|minimum:360:420:2.0) ;;
+            *) exit 2 ;;
+          esac
+          # Android 14 printInitialDisplayDensity emits Override density only
+          # when the initial physical and base density differ. Validate the
+          # effective density, not the presence of a redundant override.
+          parse_effective_density() {
+            awk '
+              /^Physical density: [1-9][0-9]*$/ && NR == 1 { physical = $3; nphys++; next }
+              /^Override density: [1-9][0-9]*$/ && NR == 2 && nphys == 1 { override = $3; nover++; next }
+              { bad = 1 }
+              END {
+                exit !( !bad && nphys == 1 &&
+                  ((NR == 1 && physical == 160 && nover == 0) ||
+                   (NR == 2 && nover == 1 && override == 160 && physical != override)))
+              }'
+          }
+          verify_effective_density() {
+            local report
+            report="$(adb shell wm density | tr -d '\r')" || return 1
+            parse_effective_density <<< "$report"
+          }
+          preflight_stage=DENSITY_PARSER_SELFTEST
+          printf '%s\n' 'Physical density: 160' | parse_effective_density
+          printf '%s\n' 'Physical density: 320' 'Override density: 160' | parse_effective_density
+          if printf '%s\n' 'Physical density: 160' 'Override density: 320' | parse_effective_density; then exit 1; fi
+          if printf '%s\n' 'Physical density: 160' 'Override density: 160' | parse_effective_density; then exit 1; fi
+          if printf '%s\n' 'Physical density: 160' 'Physical density: 160' | parse_effective_density; then exit 1; fi
+          if printf '%s\n' 'Override density: 160' | parse_effective_density; then exit 1; fi
+          preflight_stage=DENSITY_VERIFY
+          verify_effective_density
+          printf 'AGENT_STOP_PREFLIGHT_READY DENSITY_EFFECTIVE_160\n'
+          preflight_stage=SIZE_VERIFY
+          adb shell wm size "${STOP_WIDTH}x${STOP_HEIGHT}"
+          adb shell wm size | tr -d '\r' | grep -Fx "Override size: ${STOP_WIDTH}x${STOP_HEIGHT}"
+          preflight_stage=FONT_VERIFY
+          adb shell settings put system font_scale "$STOP_FONT"
+          test "$(adb shell settings get system font_scale | tr -d '\r')" = "$STOP_FONT"
+          printf 'AGENT_STOP_PREFLIGHT_READY DISPLAY_PROFILE\n'
+          preflight_stage=SCENARIO_AGGREGATE
+          # Each wide scenario uses a freshly isolated app/test process.
+          # Running the function as a separate subshell and waiting on its PID
+          # preserves errexit inside it while collecting distinct outcomes.
+          run_case() {
+            set -euo pipefail
+            trap - EXIT
+            case_stage=CASE_PROFILE
+            trap 'rc=$?; if (( rc != 0 )); then printf "AGENT_STOP_CASE_FAILURE stage=%s exit=%s\\n" "$case_stage" "$rc"; fi; exit "$rc"' EXIT
+            scenario="$1"
+            case "$STOP_PROFILE:$scenario" in
+              normal:callback|narrow:callback|minimum:callback) ;;
+              *) exit 2 ;;
+            esac
+            test "$app" = com.silentexec.android.debug
+            test "$runner" = "$app.test/androidx.test.runner.AndroidJUnitRunner"
+            case_stage=CASE_CLEAR_EXACT_PACKAGES
+            adb shell am force-stop "$app"
+            adb shell am force-stop "$app.test"
+            adb shell settings delete secure enabled_accessibility_services
+            adb shell settings put secure accessibility_enabled 0
+            adb shell pm clear "$app" | grep -Fx Success
+            adb shell pm clear "$app.test" | grep -Fx Success
+            adb shell input keyevent 82
+            case_stage=CASE_OFFLINE_READY
+            ready=0
+            for _ in $(seq 1 8); do
+              if verify_offline_shell; then ready=1; break; fi
+              sleep 2
+            done
+            test "$ready" = 1
+            case_stage=CASE_DISPLAY_VERIFY
+            verify_effective_density
+            test "$(adb shell settings get system font_scale | tr -d '\r')" = "$STOP_FONT"
+            adb shell wm size | tr -d '\r' | grep -Fx "Override size: ${STOP_WIDTH}x${STOP_HEIGHT}"
+            printf 'AGENT_STOP_CASE_READY %s,%s,%s\n' "$STOP_LANGUAGE" "$STOP_PROFILE" "$scenario"
+            case_stage=CASE_INSTRUMENTATION
+            report="$RUNNER_TEMP/agent-running-chat-fallbacks-$scenario.log"
+            timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+              -e stop_language "$STOP_LANGUAGE" -e stop_profile "$STOP_PROFILE" -e stop_scenario "$scenario" \
+              -e class com.silentexec.android.AgentWorkspaceUiTest#idleModeButtonPreservesDraftAndExplicitReview \
+              "$runner" | tr -d '\r' | tee "$report"
+            case_stage=CASE_OFFLINE_AFTER
+            verify_offline_shell
+            case_stage=CASE_INSTRUMENTATION_RESULT
+            grep -Fx 'OK (1 test)' "$report"
+            grep -Fx 'INSTRUMENTATION_STATUS_CODE: 0' "$report"
+            grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+            case_stage=CASE_MARKER_PARSE
+            python3 - "$report" "$STOP_LANGUAGE" "$STOP_PROFILE" "$scenario" <<'PYTHON'
+          import re
+          import sys
+          lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          language, profile, scenario = sys.argv[2:]
+          assert language in {"en","ar"} and profile in {"normal","narrow"} and scenario == "callback"
+          prefix = language + "," + profile + ","
+          rows = [line.split("=",1)[1] for line in lines if line.startswith("INSTRUMENTATION_STATUS: mode_callback_gate=")]
+          assert all(row.startswith(prefix) for row in rows)
+          rows = [row[len(prefix):] for row in rows]
+          assert len(rows) == 6
+          expected = ["INITIAL_CHAT_MODE", "CHAT_TO_AGENT_REVIEW_DRAFT_INTACT", "AGENT_MODE",
+              "AGENT_TO_CHAT_REVIEW_DRAFT_INTACT", "FINAL_CHAT_MODE", "NO_TASK_OR_INFERENCE_DRAFT_HISTORY_REVIEW_INTACT"]
+          assert [row.split(",")[0] for row in rows] == expected
+          assert rows[1] == expected[1] and rows[3] == expected[3] and rows[5] == expected[5]
+          def rect(value):
+              assert re.fullmatch(r"-?\d+:-?\d+:-?\d+:\d+", value)
+              r = tuple(map(int,value.split(":")))
+              assert r[0] < r[2] and r[1] < r[3]
+              return r
+          root = None
+          width,height = {"normal":(480,960),"narrow":(320,420),"minimum":(360,420)}[profile]
+          for index in (0,2,4):
+              values = rows[index].split(",")
+              assert len(values) == 11
+              owner,target = map(rect, values[1:3])
+              assert 0 <= owner[0] < owner[2] <= width and 0 <= owner[1] < owner[3] <= height
+              assert owner[2] - owner[0] == width
+              assert root is None or owner == root
+              root = owner
+              assert owner[0] <= target[0] and owner[1] <= target[1] and target[2] <= owner[2] and target[3] <= owner[3]
+              assert int(values[3]) == 48 and min(target[2]-target[0],target[3]-target[1]) >= 48
+              assert values[4:10] == ["1"]*6 and values[10] == ("0" if index == 0 else "1")
+          reveal = [line.split("=",1)[1] for line in lines if line.startswith("INSTRUMENTATION_STATUS: mode_callback_scroll=")]
+          assert all(row.startswith(prefix) for row in reveal)
+          assert not reveal or profile == "narrow"
+          reveals = [row[len(prefix):].split(",") for row in reveal]
+          assert len(reveals) <= 6 and all(len(r) == 11 and r[0] in {"AGENT","CHAT"} for r in reveals)
+          assert [r[0] for r in reveals] == sorted([r[0] for r in reveals])
+          for tab in ("AGENT","CHAT"):
+              steps = [r for r in reveals if r[0] == tab]
+              if not steps: continue
+              assert len(steps) <= 3 and [int(r[1]) for r in steps] == list(range(1,len(steps)+1))
+              panel_ref = None
+              previous_mask = None
+              for index,r in enumerate(steps):
+                  owner,panel = map(rect,r[2:4])
+                  assert owner == root and (panel_ref is None or panel_ref == panel)
+                  panel_ref = panel
+                  assert owner[0] <= panel[0] < panel[2] <= owner[2] and owner[1] <= panel[1] < panel[3] <= owner[3]
+                  before,after,up,opposite = map(int,r[4:8])
+                  assert 0 <= before <= 15 and 0 <= after <= 15
+                  assert previous_mask is None or previous_mask == before
+                  previous_mask = after
+                  assert 0 <= up <= height and 0 <= opposite <= 2 and (up >= 8 or after & ~before & 15)
+                  assert r[9:] == ["48","1"]
+                  assert not before & 8
+                  if index != len(steps)-1:
+                      assert r[8] == "NONE" and not after & 8
+                  else:
+                      target = rect(r[8])
+                      assert after & 8
+                      assert panel[0] <= target[0] < target[2] <= panel[2] and panel[1] <= target[1] < target[3] <= panel[3]
+                      assert min(target[2]-target[0],target[3]-target[1]) >= 48
+                      gate = rows[2 if tab == "AGENT" else 4].split(",")
+                      assert rect(gate[2]) == target
+                  print("MODE_CALLBACK_OWNED_REVIEW_REVEAL",prefix+",".join(r))
+          choice_rows = [line.split("=",1)[1] for line in lines if line.startswith("INSTRUMENTATION_STATUS: mode_choice_probe=")]
+          choice_results = [line.split("=",1)[1] for line in lines if line.startswith("INSTRUMENTATION_STATUS: mode_choice_diagnostic=")]
+          assert all(row.startswith(prefix) for row in choice_rows + choice_results)
+          assert (not choice_rows and not choice_results) if profile == "narrow" else (1 <= len(choice_rows) <= 24 and len(choice_results) == 1)
+          reasons = {"SCOPE_UNPROVEN","LABEL_ABSENT","LABEL_NOT_UNIQUE","LABEL_NOT_VISIBLE","CHAIN_LIVE_UNPROVEN",
+              "LABEL_LIVE_MISMATCH","CHAIN_CONTAINMENT_UNPROVEN","SAME_RECT_MISMATCH","FIRST_ACTION_PARTIAL",
+              "FIRST_ACTION_ROLE","FIRST_ACTION_SIZE","SCOPE_ANCESTRY_UNPROVEN","NEAREST_ACTION_NOT_PROVEN",
+              "ORIGINAL_GATE_NOT_PROVEN","READY"}
+          def raw_rect(value):
+              assert re.fullmatch(r"-?\d+:-?\d+:-?\d+:-?\d+",value)
+              r = tuple(map(int,value.split(":")))
+              assert all(-4096 <= n <= 4096 for n in r)
+              return r
+          choice_parsed = []
+          for sample,row in enumerate(choice_rows,1):
+              parts = row[len(prefix):].split(",")
+              assert len(parts) == 13 and int(parts[0]) == sample
+              pairs = [p.split("=",1) for p in parts[1:]]
+              keys = "root scopeCount scopeRect scopeReady labelCount visibleCount labelRect firstAction terminal chain target reason".split()
+              assert all(len(p) == 2 for p in pairs) and [p[0] for p in pairs] == keys
+              d = dict(pairs)
+              assert rect(d["root"]) == root and d["scopeReady"] in {"0","1"}
+              sc,lc,vc,first = map(int,(d["scopeCount"],d["labelCount"],d["visibleCount"],d["firstAction"]))
+              assert 0 <= sc <= 512 and 0 <= vc <= lc <= 512 and -1 <= first <= 16
+              if d["scopeRect"] != "NONE": rect(d["scopeRect"])
+              if d["labelRect"] != "NONE": raw_rect(d["labelRect"])
+              assert d["terminal"] in {"SCOPE_UNPROVEN","LABEL_NOT_UNIQUE","DEPTH_LIMIT","INDEX_INVALID","SCOPE","PARENT_INVALID"}
+              assert d["reason"] in reasons
+              chain = [] if d["chain"] == "NONE" else d["chain"].split("|")
+              assert len(chain) <= 17
+              prev = None
+              seen_action = -1
+              for depth,entry in enumerate(chain):
+                  p = entry.split(":")
+                  assert len(p) == 8 and int(p[0]) == depth
+                  j,parent = int(p[1]),int(p[2])
+                  assert 0 <= j < 512 and -1 <= parent < 512
+                  if prev is not None: assert prev == j
+                  prev = parent
+                  assert re.fullmatch(r"[01]{13}",p[3])
+                  r = raw_rect(":".join(p[4:]))
+                  if seen_action < 0 and (p[3][5] == "1" or p[3][6] == "1") and p[3][11] == "0":
+                      seen_action = depth
+              assert seen_action == first
+              if d["target"] != "NONE":
+                  t = rect(d["target"])
+                  assert d["reason"] == "READY" and min(t[2]-t[0],t[3]-t[1]) >= 48
+                  assert d["scopeReady"] == "1" and sc == lc == vc == 1 and d["terminal"] == "SCOPE"
+                  assert rect(d["labelRect"]) == t and 0 <= first < len(chain)-1
+                  panel = rect(d["scopeRect"])
+                  assert root[0] <= panel[0] < panel[2] <= root[2] and root[1] <= panel[1] < panel[3] <= root[3]
+                  assert panel[0] <= t[0] < t[2] <= panel[2] and panel[1] <= t[1] < t[3] <= panel[3]
+                  prior = t
+                  for depth,entry in enumerate(chain):
+                      p = entry.split(":")
+                      f = p[3]
+                      r = rect(":".join(p[4:]))
+                      assert root[0] <= r[0] < r[2] <= root[2] and root[1] <= r[1] < r[3] <= root[3]
+                      assert panel[0] <= r[0] < r[2] <= panel[2] and panel[1] <= r[1] < r[3] <= panel[3]
+                      assert r[0] <= prior[0] < prior[2] <= r[2] and r[1] <= prior[1] < prior[3] <= r[3]
+                      prior = r
+                      assert f[:4] == "1111" and f[9:11] == "11"
+                      if depth <= first: assert r == t and f[8] == "1"
+                      if depth == 0: assert f[4] == "1"
+                      if depth < first: assert f[5:7] == "00" and f[8] == "1"
+                      if depth == first:
+                          assert f[5:9] == "1111" and f[12] == "1" and rect(":".join(p[4:])) == t
+                      if depth < len(chain)-1: assert 0 <= int(p[2]) < int(p[1]) and f[11] == "0"
+                      else: assert f[11] == "1" and rect(":".join(p[4:])) == panel
+              else: assert d["reason"] != "READY"
+              choice_parsed.append(d)
+              print("MODE_CHOICE_PROBE",row)
+          choice_result = None
+          if choice_results:
+              choice_result = choice_results[0][len(prefix):]
+              assert choice_result in reasons | {"NO_STABLE_SAMPLE"}
+              if choice_result != "NO_STABLE_SAMPLE":
+                  assert len(choice_parsed) >= 2 and choice_parsed[-1] == choice_parsed[-2] and choice_parsed[-1]["reason"] == choice_result
+              else:
+                  assert all(a != b for a,b in zip(choice_parsed,choice_parsed[1:]))
+              print("MODE_CHOICE_DIAGNOSTIC",prefix+choice_result)
+          post = [line.split("=",1)[1] for line in lines if line.startswith("INSTRUMENTATION_STATUS: mode_callback_post_review=")]
+          assert all(row.startswith(prefix) for row in post)
+          assert len(post) == (1 if choice_result == "READY" else 0)
+          if post:
+              p = post[0][len(prefix):].split(",")
+              assert len(p) == 11 and p[0] == "EXPLICIT_AGENT_CHOICE_RESTORED_WORKSPACE_IDLE" and p[3] == "48" and p[-1] == "1"
+              owner,choice = map(rect,p[1:3])
+              viewport,*controls,field = map(rect,p[4:10])
+              def contains(outer, inner):
+                  return outer[0] <= inner[0] < inner[2] <= outer[2] and outer[1] <= inner[1] < inner[3] <= outer[3]
+              def intersects(a,b):
+                  return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+              assert owner == root and contains(owner,choice) and contains(owner,viewport) and contains(owner,field)
+              assert choice == rect(choice_parsed[-1]["target"])
+              assert viewport[3]-viewport[1] >= 144 and not intersects(viewport,field)
+              assert all(contains(viewport,c) for c in controls) and len(controls) == 4
+              assert all(min(c[2]-c[0],c[3]-c[1]) >= 48 for c in [choice,field,*controls])
+              assert all(not intersects(a,b) for j,a in enumerate(controls) for b in controls[:j])
+              print("MODE_CALLBACK_POST_REVIEW_ACTUAL_PASS",prefix+",".join(p))
+          for row in rows:
+              print("MODE_CALLBACK_GATE", prefix + row)
+          if profile == "normal" and choice_result != "READY":
+              print("MODE_CALLBACK_ROUNDTRIP_ACTUAL_PASS", prefix + "IDLE_REVIEW_DRAFT_HISTORY_PRESERVED")
+              print("MODE_CHOICE_DIAGNOSTIC_ONLY",prefix+choice_result)
+              raise SystemExit(3)
+          print("MODE_CALLBACK_ACTUAL_PASS", prefix + "IDLE_REVIEW_DRAFT_HISTORY_PRESERVED")
+          PYTHON
+          }
+          scenarios=(callback)
+          failed=0
+          for scenario in "${scenarios[@]}"; do
+            kill -0 "$pid"
+            run_case "$scenario" &
+            case_pid=$!
+            if wait "$case_pid"; then
+              printf 'MODE_CALLBACK_SCENARIO_COMPLETE %s,%s,%s\n' "$STOP_LANGUAGE" "$STOP_PROFILE" "$scenario"
+            else
+              rc=$?
+              printf 'MODE_CALLBACK_SCENARIO_FAILED %s,%s,%s,exit=%s\n' "$STOP_LANGUAGE" "$STOP_PROFILE" "$scenario" "$rc"
+              failed=1
+              # No retries and no stale-run input. Force-stop only these two
+              # synthetic packages before the next distinct fresh scenario.
+              adb shell am force-stop "$app"
+              adb shell am force-stop "$app.test"
+              adb shell settings delete secure enabled_accessibility_services
+              adb shell settings put secure accessibility_enabled 0
+              verify_offline_shell
+            fi
+          done
+          test "$failed" = 0
