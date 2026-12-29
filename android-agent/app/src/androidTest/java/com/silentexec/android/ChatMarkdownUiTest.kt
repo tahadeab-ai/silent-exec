@@ -2401,6 +2401,18 @@ class AgentWorkspaceUiTest {
             check(valid || movementPin == null) { "Pinned Agent application window identity lost during capture" }
             return valid
         }
+        // The empty Compose test rule installs a controlled frame clock.
+        // Wall-clock sleeps alone do not advance pending composition. Before
+        // each external observation, let the rule settle pending frames and
+        // Android layout/draw work on its supported, auto-advancing clock.
+        // We are on the same off-main instrumentation path as runOnMainSync;
+        // waiting on main would deadlock. Afterwards re-observe and retain
+        // every ownership, identity, complete-tree and geometry check.
+        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            "Compose fixture synchronization must run off main"
+        }
+        check(composeRule.mainClock.autoAdvance) { "Compose fixture clock must auto-advance" }
+        composeRule.waitForIdle()
         if (!identity(ownsActivity(inst))) return null
         val pkg = inst.targetContext.packageName
         val ui = inst.uiAutomation
