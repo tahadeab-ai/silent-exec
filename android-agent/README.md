@@ -6,7 +6,7 @@ SilentExec is a Kotlin and Jetpack Compose assistant. **Chat** accepts text, voi
 
 1. In **Models**, select a compatible on-device model or configure a supported cloud provider with its final HTTPS address. Local inference can run without internet after the model is installed; cloud inference and model downloads require connectivity.
 2. Try **Chat** first. No screen control is required. Voice input goes into an editable draft before sending. A text-only model can use extracted document or OCR text; that does not mean it can interpret image pixels.
-3. Use **Agent** for a supported screen task. Enable Accessibility Service only if you intend to let the agent interact with the screen. Overlay, notifications, and microphone settings are separate. You can skip setup or revoke access in Android Settings.
+3. In the merged-source workspace, use the separate **Agent** tab for a supported screen task. In the downloadable v6.8.4 RC1, instead use the inline **Switch to Agent mode** control in the Chat composer. Enable Accessibility Service only if you intend to let the agent interact with the screen. Overlay, notifications, and microphone settings are separate. You can skip setup or revoke access in Android Settings.
 4. Review a sensitive step before approving it. Use **Stop** to cancel. A model saying that a task is complete does not independently verify its outcome.
 
 The APK and local model files use separate storage. Leave room for the selected model and temporary download/import data. Requirements vary by model. A debug APK is not an upgrade for a signed release installation.
