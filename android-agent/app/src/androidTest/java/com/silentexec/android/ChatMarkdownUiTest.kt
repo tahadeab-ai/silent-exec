@@ -31,6 +31,7 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -3109,25 +3110,98 @@ class AgentWorkspaceUiTest {
         val vm = checkNotNull(fixtureVm)
         val min = minimumTouchPx(inst)
         val deadline = SystemClock.uptimeMillis() + 12_000
-        var previous: Pair<Int, List<Rect>>? = null
-        while (SystemClock.uptimeMillis() < deadline) {
-            val window = snapshot(inst)
-            val current = if (window != null && ownsAgentViewport(inst, activity, vm)) {
-                val viewport = select(window, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
-                val controls = labels.map { label -> select(window, { exact(it, label) }, true) }
-                if (viewport != null && controls.all { it != null }) {
-                    val rectangles = controls.map { bounds(checkNotNull(it)) }
-                    val vp = bounds(viewport)
-                    if (rectangles.distinct().size == labels.size && rectangles.all {
-                        vp.contains(it) && it.width() >= min && it.height() >= min
-                    }) window.id to (listOf(vp) + rectangles) else null
-                } else null
+        val viewportTag = "silentexec_agent_workspace_scroll"
+        data class SelectorProbe(val geometry: Pair<Int, List<Rect>>?, val detail: String)
+        fun observe(window: ActiveWindow?): SelectorProbe {
+            if (window == null) return SelectorProbe(null, "complete=false")
+            if (!ownsAgentViewport(inst, activity, vm)) return SelectorProbe(null, "owner=false")
+            val viewport = select(window, { it.viewIdResourceName == viewportTag }, false)
+            val controls = labels.map { label -> select(window, { exact(it, label) }, true) }
+            val vp = viewport?.let { bounds(it) }
+            val rectangles = controls.map { node -> node?.let { bounds(it) } }
+            // Numeric geometry and booleans only: never dump labels or tree text.
+            val detail = "window=${window.id},root=${window.area},viewport=$vp,minPx=$min," +
+                labels.indices.joinToString(";") { index ->
+                    val exactCount = window.nodes.count { exact(it, labels[index]) }
+                    val rectangle = rectangles[index]
+                    "selector${index + 1}:exact=$exactCount,target=$rectangle," +
+                        "contained=${rectangle != null && vp?.contains(rectangle) == true}," +
+                        "full=${rectangle != null && rectangle.width() >= min && rectangle.height() >= min}"
+                }
+            val current = if (vp != null && rectangles.all { it != null }) {
+                val full = rectangles.map { checkNotNull(it) }
+                if (full.distinct().size == labels.size && full.all {
+                    vp.contains(it) && it.width() >= min && it.height() >= min
+                }) window.id to (listOf(Rect(window.area), vp) + full) else null
             } else null
-            if (current != null && current == previous) return
+            return SelectorProbe(current, detail)
+        }
+        var previous: Pair<Int, List<Rect>>? = null
+        var attempts = 0
+        var cachedPasses = 0
+        var freshPasses = 0
+        var lastCached = "not_sampled"
+        var lastFresh = "not_sampled"
+        fun report(result: String) {
+            inst.sendStatus(2, Bundle().apply {
+                putString("agent_initial_compact_selectors",
+                    "$result,attempts=$attempts,cached_passes=$cachedPasses,fresh_passes=$freshPasses," +
+                        "cached={$lastCached},fresh={$lastFresh}")
+            })
+        }
+        while (SystemClock.uptimeMillis() < deadline) {
+            attempts++
+            val cached = observe(snapshot(inst))
+            lastCached = cached.detail
+            if (cached.geometry != null) cachedPasses++
+            if (SystemClock.uptimeMillis() >= deadline) break
+            // Initial visibility is an external Accessibility gate, not a
+            // scroll operation. Refresh every owned node and require TWO
+            // matching complete positive samples from the external provider
+            // before asserting that all three controls coexist visibly.
+            val fresh = observe(captureWindow(inst, refreshOwnedNodes = true))
+            lastFresh = fresh.detail
+            val current = fresh.geometry
+            if (current != null) {
+                freshPasses++
+                if (current == previous) {
+                    report("verified_fresh_geometry")
+                    return
+                }
+            }
             previous = current
             SystemClock.sleep(120)
         }
-        error("Compact model, mode and language controls not initially fully visible")
+        // Diagnostic only: independently inspect Compose's actual rendered
+        // semantics and geometry. This cannot satisfy the external gate.
+        val rendered = runCatching {
+            check(ownsAgentViewport(inst, activity, vm))
+            composeRule.waitForIdle()
+            val viewport = composeRule.onNodeWithTag(viewportTag)
+            check(composeRule.onAllNodesWithTag(viewportTag).fetchSemanticsNodes().size == 1)
+            val area = viewport.getBoundsInRoot()
+            labels.indices.joinToString(";") { index ->
+                val match = hasContentDescription(labels[index], substring = false, ignoreCase = false) and
+                    hasAnyAncestor(hasTestTag(viewportTag))
+                val found = composeRule.onAllNodes(match, useUnmergedTree = true)
+                val count = found.fetchSemanticsNodes().size
+                if (count != 1) "selector${index + 1}:compose_count=$count"
+                else {
+                    val node = found[0]
+                    val visible = node.getBoundsInRoot()
+                    val full = node.getUnclippedBoundsInRoot()
+                    val displayed = runCatching { node.assertIsDisplayed() }.isSuccess
+                    val actionable = runCatching { node.assertIsEnabled().assertHasClickAction() }.isSuccess
+                    "selector${index + 1}:compose_count=1,displayed=$displayed,actionable=$actionable," +
+                        "viewport=$area,visible=$visible,full=$full,unclipped=${visible == full}," +
+                        "min48dp=${visible.right - visible.left >= 48.dp && visible.bottom - visible.top >= 48.dp}," +
+                        "contained=${visible.left >= area.left && visible.top >= area.top &&
+                            visible.right <= area.right && visible.bottom <= area.bottom}"
+                }
+            }
+        }.getOrDefault("compose_visibility_unproven")
+        report("failed,$rendered")
+        error("Compact model, mode and language controls not initially fully visible ($rendered)")
     }
 
     private fun checkTouchTarget(activity: MainActivity, target: Target) {
