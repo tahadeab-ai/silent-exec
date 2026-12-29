@@ -51,6 +51,34 @@ class ThinkStreamParserTest {
     }
 
     @Test
+    fun unicodeCaseVariantsNeverFlashPartialOpenOrCloseTags() {
+        for (opening in listOf("<think>", "<THINK>", "<thınk>", "<thİnk>")) {
+            for (closing in listOf("</think>", "</THINK>", "</thınk>", "</thİnk>")) {
+                val parser = ThinkStreamParser()
+                for (ch in opening) {
+                    val state = parser.feed(ch.toString())
+                    assertEquals("", state.answerContent)
+                    assertEquals("", state.reasoningContent)
+                }
+                assertTrue(parser.currentState().isThinking)
+                assertEquals("İ trace", parser.feed("İ trace").reasoningContent)
+                for (ch in closing) {
+                    val state = parser.feed(ch.toString())
+                    assertEquals("", state.answerContent)
+                    assertEquals("İ trace", state.reasoningContent)
+                }
+                assertFalse(parser.currentState().isThinking)
+                assertEquals("جواب", parser.feed("جواب").answerContent)
+            }
+        }
+        val parser = ThinkStreamParser()
+        assertEquals("Hi ", parser.feed("Hi <thı").answerContent)
+        assertTrue(parser.feed("nk>private").isThinking)
+        assertEquals("Hi ", parser.currentState().answerContent)
+        assertEquals("Hi answer", parser.feed("</thınk>answer").answerContent)
+    }
+
+    @Test
     fun testEmptyThinkBlockIsSuppressed() {
         val state = ThinkStreamParser.parse("\n<think>   \n  </think>\nFinal answer here.")
         assertEquals("", state.reasoningContent)

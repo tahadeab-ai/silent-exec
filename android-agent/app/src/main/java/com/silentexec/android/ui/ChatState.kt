@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.ChatAttachment
+import com.silentexec.android.core.ChatAttachmentEvidenceBatch
 import com.silentexec.android.nlp.PromptFormatter
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -52,7 +53,9 @@ data class ChatMessage(
     val usedSkills: List<String> = emptyList(),
     val timestampMs: Long = System.currentTimeMillis(),
     val telemetry: ChatTelemetry? = null,
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    val attachmentEvidence: ChatAttachmentEvidenceBatch? = null,
+    val localOnlyEvidence: Boolean = false
 )
 
 @Serializable
@@ -289,7 +292,23 @@ class DebouncedSessionSaver<T>(
 }
 
 class ChatUiState {
-    var activeSessionId by mutableStateOf(UUID.randomUUID().toString())
+    private var selectedSessionId by mutableStateOf(UUID.randomUUID().toString())
+    // A new identity on each true change fences A -> B -> A callbacks as
+    // well as ordinary selection. Never reuse this across a fresh VM.
+    internal var attachmentDraftScopeId by mutableStateOf(UUID.randomUUID().toString())
+        private set
+    var activeSessionId: String
+        get() = selectedSessionId
+        set(value) {
+            if (value == selectedSessionId) return
+            // Unsent files may hold large decoded images. Do not retain them
+            // in inactive sessions or implicitly move them into a new chat.
+            pendingAttachments.clear()
+            attachmentDraftScopeId = UUID.randomUUID().toString()
+            selectedSessionId = value
+        }
+    internal fun ownsAttachmentDraftScope(scopeId: String?): Boolean =
+        scopeId != null && scopeId == attachmentDraftScopeId && !historyInteractionBlocked
     val sessions = mutableStateListOf<ChatSession>()
     val messages = mutableStateListOf<ChatMessage>()
     // History belongs to the retained VM. A new launcher starts a blank chat;
@@ -378,6 +397,9 @@ class ChatUiState {
         if (!canClearHistory) return false
         // Ignore a delayed ordinary-save result while the ordered clear owns the history.
         ++historySaveGeneration
+        // Pending extraction or provider confirmation cannot cross an
+        // explicit clear attempt, even if the ordered disk clear fails.
+        attachmentDraftScopeId = UUID.randomUUID().toString()
         historySavePending = false
         historyClearPending = true
         historyClearFailed = false

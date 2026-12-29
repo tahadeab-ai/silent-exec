@@ -2640,18 +2640,38 @@ class AgentWorkspaceUiTest {
         inst: Instrumentation,
         deadline: Long,
         expectedActivity: MainActivity,
-        expectedVm: SilentExecSessionViewModel
+        expectedVm: SilentExecSessionViewModel,
+        frozenWindow: AgentViewportPin? = null
     ): AgentViewportPin {
+        // The first positive owned viewport fixes the application window ID
+        // and outer area for this acquisition, even if the inner viewport
+        // settles to different bounds before any semantic scroll.
+        var anchor = frozenWindow
         var previous: AgentViewportPin? = null
         while (SystemClock.uptimeMillis() < deadline) {
-            val window = snapshot(inst)
+            val fixed = anchor
+            if (fixed != null) {
+                check(ownsAgentViewport(inst, expectedActivity, expectedVm)) {
+                    "Agent owner or route changed during pre-dispatch viewport stabilization"
+                }
+            }
+            val window = if (fixed == null) captureWindow(inst, refreshOwnedNodes = true)
+                else snapshot(inst, movementPin = fixed)
             val viewport = if (window != null && ownsAgentViewport(inst, expectedActivity, expectedVm)) {
                 select(window, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
             } else null
             val current = if (window != null && viewport != null) {
                 AgentViewportPin(window.id, Rect(window.area), bounds(viewport))
             } else null
-            if (current != null && current == previous) return current
+            if (current != null) {
+                if (fixed == null) anchor = current
+                else check(current.windowId == fixed.windowId && current.windowArea == fixed.windowArea) {
+                    "Agent window changed during pre-dispatch viewport stabilization"
+                }
+                // Both samples are fresh, complete and owned; the second
+                // additionally uses the coherent duplicate-descriptor proof.
+                if (current == previous) return current
+            }
             previous = current
             SystemClock.sleep(120)
         }
@@ -2700,8 +2720,25 @@ class AgentWorkspaceUiTest {
         // Never physically swipe a broad area containing task controls.
         val expectedActivity = checkNotNull(fixtureActivity) { "Agent owner missing before scroll" }
         val expectedVm = checkNotNull(fixtureVm) { "Agent session missing before scroll" }
-        val pin = awaitAgentViewportPin(inst, deadline, expectedActivity, expectedVm)
+        var pin = awaitAgentViewportPin(inst, deadline, expectedActivity, expectedVm)
         val expectedWindow = pin.windowId
+        val expectedArea = Rect(pin.windowArea)
+        var scrollDispatched = false
+        var preDispatchReacquisitions = 0
+        fun reacquireBeforeDispatch(reason: String) {
+            check(!scrollDispatched) { "Refusing viewport reacquisition after semantic scroll dispatch" }
+            check(preDispatchReacquisitions < 2 && SystemClock.uptimeMillis() < deadline) {
+                "Bounded pre-dispatch Agent viewport reacquisition exhausted"
+            }
+            preDispatchReacquisitions++
+            check(ownsAgentViewport(inst, expectedActivity, expectedVm))
+            pin = awaitAgentViewportPin(inst, deadline, expectedActivity, expectedVm, frozenWindow = pin)
+            check(pin.windowId == expectedWindow && pin.windowArea == expectedArea)
+            inst.sendStatus(2, Bundle().apply {
+                putString("agent_pre_dispatch_viewport",
+                    "$reason,reacquisition=$preDispatchReacquisitions")
+            })
+        }
         for (action in listOf(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
             for (attempt in 0 until 8) {
                 check(SystemClock.uptimeMillis() < deadline) { "Bounded Agent semantic scroll deadline" }
@@ -2716,7 +2753,13 @@ class AgentWorkspaceUiTest {
                 val actionViewport = select(actionWindow, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
                     ?: error("Missing unique pinned viewport before semantic scroll")
                 val vp = bounds(actionViewport)
-                check(vp == pin.viewport) { "Pinned Agent viewport geometry changed before target selection" }
+                if (vp != pin.viewport) {
+                    // No action has been tried yet: stabilize fresh geometry
+                    // in the SAME owned window, with the original deadline.
+                    // Once any scroll is attempted the pin remains immutable.
+                    reacquireBeforeDispatch("viewport_geometry_changed")
+                    continue
+                }
                 val matched = select(actionWindow, match, actionable)
                 val scrollable = actionViewport.isScrollable
                 when (pinnedAgentTargetDecision(vp.agentCapturedBounds(),
@@ -2724,8 +2767,10 @@ class AgentWorkspaceUiTest {
                     AgentPinnedTargetDecision.CONFIRM_VISIBLE -> {
                         // No further dispatch when the real target is already in
                         // the full touch area. Require the independent fresh read.
-                        val confirmed = checkNotNull(stable(actionWindow, checkNotNull(matched), vp)) {
-                            "Agent target changed while confirming pinned viewport"
+                        val confirmed = stable(actionWindow, checkNotNull(matched), vp)
+                        if (confirmed == null) {
+                            reacquireBeforeDispatch("target_geometry_unstable")
+                            continue
                         }
                         if (!scrollable) {
                             // A tall dashboard can fit all children. No scroll is
@@ -2750,6 +2795,10 @@ class AgentWorkspaceUiTest {
                 check(activeNow.windowId == expectedWindow && activeNow.packageName?.toString() == inst.targetContext.packageName) {
                     "Agent active window changed immediately before semantic scroll"
                 }
+                // Record the attempt before dispatch. A false result is
+                // not proof the action had no side effect; never repin/retry
+                // that uncertain action.
+                scrollDispatched = true
                 check(actionViewport.performAction(action)) { "Advertised Agent semantic scroll did not execute" }
                 // Measured compact RTL scroll needed 12 coherent observations;
                 // allow a bounded settling margin without another dispatch.

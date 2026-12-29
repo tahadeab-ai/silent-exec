@@ -153,7 +153,8 @@ class LlamaCppRuntime(
             history = history,
             currentUserQuery = current,
             enableThinking = enableThinking,
-            contextLimitTokens = activeContextLimit()
+            contextLimitTokens = activeContextLimit(),
+            reserveOutputTokens = OnDeviceLlamaEngine.resolveChatMaxTokens(maxTokens)
         )
         return llamaEngine.generateChatStreamCancellable(
             prompt = prompt,

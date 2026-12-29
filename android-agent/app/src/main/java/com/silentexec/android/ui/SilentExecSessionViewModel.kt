@@ -11,6 +11,7 @@ import androidx.compose.runtime.snapshotFlow
 import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.core.ModelSelectionStamp
 import com.silentexec.android.core.CrashDiagnosticStore
+import com.silentexec.android.core.SkillRegistry
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.nlp.LiteRtLmRuntime
 import com.silentexec.android.nlp.GgufFileStamp
@@ -31,6 +32,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.thread
@@ -40,6 +43,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
 
 data class DrawerFilterState(
     val source: List<ChatSession> = emptyList(),
@@ -197,6 +203,140 @@ class SilentExecSessionViewModel : ViewModel() {
     internal val agentModelWork = AgentModelWork(runtimeOwner::reserve)
     internal val chatModelWork = AgentModelWork(runtimeOwner::reserve)
     var activeChatJob: Job? = null
+    // Explicit notes have one retained, bounded IO lane. They are not a
+    // cancellable Activity-owned generation: a disk save may commit while a
+    // cancellation is pending, and must not be silently replayed.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val noteIo = Dispatchers.IO.limitedParallelism(1)
+    private data class NoteHistoryWrite(val generation: Long, val future: Future<Unit>)
+
+    /** Main-thread admission. No file read, serialization, or await here. */
+    internal fun submitExplicitLocalNote(context: Context, raw: String, ar: Boolean): Boolean {
+        if (!hasRuntimeAdmission() || !chatState.historyLoaded || chatState.isAgentMode ||
+            chatState.requiresComposerModeReview || chatState.pendingAttachments.isNotEmpty() ||
+            chatState.isStreaming || chatState.isModelLoading || chatModelWork.hasOutstandingWork() ||
+            agentModelWork.blocksDiagnostic(uiState.isRunning) || !SkillRegistry.isExplicitNoteCommand(raw)) return false
+
+        // The writer stores only its first 30 entries. Do not claim a
+        // durable admission from an existing origin outside that prefix.
+        if (chatState.sessions.indexOfFirst { it.id == chatState.activeSessionId } >= 30) return false
+        val app = context.applicationContext
+        val request = ExplicitNoteChatReceipt.create(chatState.activeSessionId, raw.trim(), ar)
+        var admissionWrite: NoteHistoryWrite? = null
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            // A process death may leave an unconfirmed receipt, never a false
+            // success. Once running, keep ownership until blocking work and
+            // ordered terminal history admission resolve; do not auto-retry.
+            withContext(NonCancellable) {
+                val admitted = awaitNoteHistory(admissionWrite)
+                val live = originNoteMessages(request)
+                val result = if (!admitted || !hasRuntimeAdmission() ||
+                    live == null || !request.owns(request.originSessionId, live)) {
+                    notRunNote(ar)
+                } else {
+                    withContext(noteIo) {
+                        try {
+                            // The reservation drains blocking work; it does
+                            // not grant a retired owner new disk dispatch.
+                            if (!hasRuntimeAdmission()) notRunNote(ar)
+                            else SkillRegistry.resolveExplicitLocalNote(app, raw, ar)
+                                ?: unconfirmedNote(ar)
+                        } catch (_: Exception) {
+                            unconfirmedNote(ar)
+                        }
+                    }
+                }
+                // A retired owner still holds this job's runtime reservation;
+                // the successor cannot acquire before its ordered write is
+                // queued. Never resurrect an origin deleted/cleared meanwhile.
+                val current = originNoteMessages(request)
+                val completed = current?.let {
+                    request.complete(request.originSessionId, it, result.text, result.succeeded)
+                }
+                if (completed != null) {
+                    updateNoteOrigin(request.originSessionId, completed)
+                    awaitNoteHistory(queueNoteHistory(app))
+                }
+            }
+        }
+        if (!chatModelWork.track(job)) {
+            job.cancel()
+            return false
+        }
+        chatState.messages.add(request.user)
+        chatState.messages.add(request.pending)
+        updateNoteOrigin(request.originSessionId, chatState.messages.toList())
+        // Queue submission only. writeNow performs the verified disk write on
+        // ChatHistoryStore's serialized writer, and the future is awaited on IO.
+        // Queue synchronously before navigation or another writer can overtake.
+        admissionWrite = queueNoteHistory(app)
+        job.start()
+        return true
+    }
+
+    private fun notRunNote(ar: Boolean) = SkillRegistry.LocalChatResult(
+        "memory_notes",
+        if (ar) "لم تُنفّذ الملاحظة؛ تعذر تأكيد سجل الطلب أو انتهت ملكية المحادثة."
+        else "Note command was not run: request history or conversation ownership could not be confirmed.",
+        false
+    )
+
+    private fun unconfirmedNote(ar: Boolean) = SkillRegistry.LocalChatResult(
+        "memory_notes",
+        if (ar) "تعذر تأكيد تنفيذ الملاحظة. ابحث قبل إعادة الحفظ."
+        else "Note outcome could not be confirmed. Search before retrying a save.",
+        false
+    )
+
+    private fun originNoteMessages(request: ExplicitNoteChatReceipt): List<ChatMessage>? {
+        if (!chatState.historyLoaded) return null
+        return if (chatState.activeSessionId == request.originSessionId) chatState.messages.toList()
+        else chatState.sessions.firstOrNull { it.id == request.originSessionId }?.messages
+    }
+
+    private fun updateNoteOrigin(sessionId: String, messages: List<ChatMessage>) {
+        if (chatState.activeSessionId == sessionId) {
+            chatState.messages.clear()
+            chatState.messages.addAll(messages)
+        }
+        val index = chatState.sessions.indexOfFirst { it.id == sessionId }
+        val title = chatState.sessions.getOrNull(index)?.title ?: messages
+            .firstOrNull { it.role == ChatRole.USER }?.content?.take(42)?.trim()
+            ?.ifEmpty { "New Chat" } ?: "New Chat"
+        val updated = ChatSession(sessionId, title, System.currentTimeMillis(), messages)
+        // Preserve the established ordering/retention policy and avoid
+        // moving an older existing session into the retained prefix.
+        if (index >= 0) chatState.sessions[index] = updated
+        else chatState.sessions.add(0, updated)
+    }
+
+    private fun queueNoteHistory(app: Context): NoteHistoryWrite? {
+        if (!chatState.historyLoaded) return null
+        val generation = chatState.beginHistorySave()
+        return try {
+            NoteHistoryWrite(generation, ChatHistoryStore.saver(app).writeNow(chatState.sessions.toList()))
+        } catch (_: Exception) {
+            chatState.finishHistorySave(generation, HistorySaveFailure.UNCONFIRMED)
+            null
+        }
+    }
+
+    private suspend fun awaitNoteHistory(write: NoteHistoryWrite?): Boolean {
+        if (write == null) return false
+        val failure = withContext(noteIo) {
+            try {
+                write.future.get(15, TimeUnit.SECONDS)
+                null
+            } catch (error: Exception) {
+                val cause = (error as? ExecutionException)?.cause ?: error
+                if (cause is HistorySnapshotTooLargeException) HistorySaveFailure.TOO_LARGE
+                else HistorySaveFailure.UNCONFIRMED
+            }
+        }
+        chatState.finishHistorySave(write.generation, failure)
+        return failure == null
+    }
+
     // Downloader controls and the actual blocking worker share this retained
     // owner. No network worker or callback retains an Activity or view.
     private var retainedDownloader: ModelDownloader? = null

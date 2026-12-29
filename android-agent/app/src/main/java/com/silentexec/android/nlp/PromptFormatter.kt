@@ -167,9 +167,22 @@ object PromptFormatter {
     }
 
     /**
-     * Fits prior conversation turns into `contextLimitTokens`, always preserving `systemPrompt`,
-     * any attached document context, and `currentUserQuery`, while stripping `<think>...</think>`
-     * from prior assistant turns so reasoning traces do not waste context budget.
+     * Budget estimate, not a tokenizer result. Reserve the requested generation
+     * space up to half the context: an oversized output request must not alone
+     * erase every prior turn. A provider-defined zero uses the existing 512-token
+     * planning default (local GGUF callers pass their resolved cap instead).
+     */
+    private fun chatOutputReserve(contextLimitTokens: Int, requested: Int): Int =
+        (if (requested > 0) requested else 512).coerceAtMost(contextLimitTokens.coerceAtLeast(0) / 2)
+
+    /**
+     * Preserve a chronological suffix of complete user-anchored turns. Never
+     * keep an assistant reply without its preceding user message just because
+     * the answer is smaller. A prior unanswered user message is valid context;
+     * a leading orphan reply imported from legacy history is not.
+     *
+     * This estimate only selects history. The system prompt and current query
+     * (including any selected attachment evidence) remain intact.
      */
     fun trimHistoryToBudget(
         systemPrompt: String,
@@ -178,24 +191,45 @@ object PromptFormatter {
         contextLimitTokens: Int,
         reserveOutputTokens: Int = 512
     ): List<Pair<String, String>> {
-        val effectiveBudget = (contextLimitTokens - reserveOutputTokens).coerceAtLeast(512)
-        val fixedTokens = estimateTokens(systemPrompt) + estimateTokens(currentUserQuery) + 32
-        var remaining = (effectiveBudget - fixedTokens).coerceAtLeast(0)
+        val effectiveBudget = contextLimitTokens.coerceAtLeast(0).toLong() -
+            chatOutputReserve(contextLimitTokens, reserveOutputTokens)
+        val fixedTokens = estimateTokens(systemPrompt).toLong() + estimateTokens(currentUserQuery) + 32L
+        var remaining = (effectiveBudget - fixedTokens).coerceAtLeast(0L)
 
         val keptReversed = mutableListOf<Pair<String, String>>()
+        val pendingReplies = mutableListOf<Pair<String, String>>()
+        var pendingReplyCost = 0L
         for ((role, rawContent) in history.asReversed()) {
-            val cleanContent = if (role.equals("assistant", ignoreCase = true)) {
-                stripThinkBlocks(rawContent).cleanContent
-            } else {
-                rawContent.trim()
-            }
-            if (cleanContent.isBlank()) continue
-            val cost = estimateTokens(cleanContent) + 8
-            if (cost <= remaining) {
-                keptReversed.add(role to cleanContent)
-                remaining -= cost
-            } else {
-                break
+            when {
+                role.equals("assistant", ignoreCase = true) -> {
+                    val clean = stripThinkBlocks(rawContent).cleanContent
+                    if (clean.isNotBlank()) {
+                        pendingReplies.add("assistant" to clean)
+                        pendingReplyCost += estimateTokens(clean).toLong() + 8L
+                    }
+                }
+                role.equals("user", ignoreCase = true) -> {
+                    val clean = rawContent.trim()
+                    if (clean.isNotBlank()) {
+                        val cost = pendingReplyCost + estimateTokens(clean).toLong() + 8L
+                        if (cost > remaining) break
+                        // Replies are encountered newest-first. Commit their
+                        // entire block only once the anchoring user also fits.
+                        keptReversed.addAll(pendingReplies)
+                        keptReversed.add("user" to clean)
+                        remaining -= cost
+                    }
+                    // A blank user cannot anchor replies or attach them to a
+                    // different, older question.
+                    pendingReplies.clear()
+                    pendingReplyCost = 0L
+                }
+                else -> {
+                    // Unknown historical roles are never promoted to user /
+                    // system, nor can they bridge an assistant to an older user.
+                    pendingReplies.clear()
+                    pendingReplyCost = 0L
+                }
             }
         }
         return keptReversed.asReversed()
@@ -211,14 +245,16 @@ object PromptFormatter {
         history: List<Pair<String, String>>,
         currentUserQuery: String,
         enableThinking: Boolean = false,
-        contextLimitTokens: Int = 8192
+        contextLimitTokens: Int = 8192,
+        reserveOutputTokens: Int = 512
     ): String {
         val effectiveSystemPrompt = systemPrompt.ifBlank { AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT }
         val trimmedHistory = trimHistoryToBudget(
             systemPrompt = effectiveSystemPrompt,
             history = history,
             currentUserQuery = currentUserQuery,
-            contextLimitTokens = contextLimitTokens
+            contextLimitTokens = contextLimitTokens,
+            reserveOutputTokens = reserveOutputTokens
         )
         val sb = StringBuilder()
         sb.append("<|im_start|>system\n").append(effectiveSystemPrompt.trim()).append("<|im_end|>\n")
@@ -274,14 +310,16 @@ object PromptFormatter {
         history: List<Pair<String, String>>,
         currentUserQuery: String,
         enableThinking: Boolean = false,
-        contextLimitTokens: Int = 8192
+        contextLimitTokens: Int = 8192,
+        reserveOutputTokens: Int = 512
     ): String {
         val effectiveSystemPrompt = systemPrompt.ifBlank { AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT }
         val trimmedHistory = trimHistoryToBudget(
             systemPrompt = effectiveSystemPrompt,
             history = history,
             currentUserQuery = currentUserQuery,
-            contextLimitTokens = contextLimitTokens
+            contextLimitTokens = contextLimitTokens,
+            reserveOutputTokens = reserveOutputTokens
         )
         return when (family) {
             ModelPromptFamily.CHATML -> buildMultiTurnChatMLPrompt(
@@ -289,7 +327,8 @@ object PromptFormatter {
                 history = trimmedHistory,
                 currentUserQuery = currentUserQuery,
                 enableThinking = enableThinking,
-                contextLimitTokens = contextLimitTokens
+                contextLimitTokens = contextLimitTokens,
+                reserveOutputTokens = reserveOutputTokens
             )
             ModelPromptFamily.LFM -> {
                 val sb = StringBuilder("<|startoftext|>")

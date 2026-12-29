@@ -234,6 +234,48 @@ class ConversationDestinationTest {
         assertEquals(listOf(replacement), state.pendingAttachments.toList())
     }
 
+    @Test fun actualChatSubmissionRetainsExplicitSkillPayloadButTrimsOrdinaryChat() {
+        val state = ChatUiState()
+        state.hydrateHistory(emptyList())
+        val chats = mutableListOf<String>()
+        val agents = mutableListOf<String>()
+        val submit = renderedComposerSubmission(
+            state, AgentTab.CHAT, state.activeSessionId, { AgentTab.CHAT }, { false }, { false }, {},
+            { chats.add(it) }, { agents.add(it); true }, "Analyze the attachment"
+        )
+        val explicit = "  /SkIlL note_save  fixture text  \n"
+        assertTrue(state.acceptComposerText(explicit))
+        submit()
+        assertTrue(state.acceptComposerText("  ordinary chat  \n"))
+        submit()
+        assertEquals(listOf(explicit, "ordinary chat"), chats)
+        assertTrue(agents.isEmpty())
+        assertEquals("", state.composerText)
+    }
+
+    @Test fun staleComposerCannotInheritAnAbaSessionDraft() {
+        val state = ChatUiState()
+        state.hydrateHistory(emptyList())
+        val session = state.activeSessionId
+        val chats = mutableListOf<String>()
+        val agents = mutableListOf<String>()
+        fun submit() = renderedComposerSubmission(
+            state, AgentTab.CHAT, session, { AgentTab.CHAT }, { false }, { false }, {},
+            { chats.add(it) }, { agents.add(it); true }, "Analyze the attachment"
+        )
+        assertTrue(state.acceptComposerText("Old draft"))
+        val stale = submit()
+        state.activeSessionId = "other-session"
+        state.activeSessionId = session
+        assertTrue(state.acceptComposerText("New draft"))
+        stale()
+        assertEquals("New draft", state.composerText)
+        assertTrue(chats.isEmpty() && agents.isEmpty())
+        submit()()
+        assertEquals(listOf("New draft"), chats)
+        assertTrue(agents.isEmpty())
+    }
+
     @Test fun activeAgentDraftIsNotSilentlySentToChat() {
         val state = ChatUiState()
         state.chooseComposerMode(true)

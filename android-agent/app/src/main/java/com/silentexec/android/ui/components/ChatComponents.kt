@@ -116,17 +116,12 @@ fun ContextUsageBar(
     modelMaxContext: Int = 0,
     isOffline: Boolean = false
 ) {
-    val effectiveLimit = if (isOffline) {
-        if (activeEngineContextLimit > 0) activeEngineContextLimit else limitTokens.coerceAtMost(4096)
-    } else {
-        limitTokens
-    }.coerceAtLeast(1)
-    val ratio = (usedTokens.toFloat() / effectiveLimit.toFloat()).coerceIn(0f, 1f)
-    val barColor = when {
-        ratio > 0.88f -> MaterialTheme.colorScheme.error
-        ratio > 0.70f -> MaterialTheme.colorScheme.tertiary
-        else -> MaterialTheme.colorScheme.primary
-    }
+    val estimate = chatContextEstimate(
+        usedTokens, limitTokens, activeEngineContextLimit, modelMaxContext, isOffline
+    )
+    // A large transcript is not a proven context overflow: the formatter may
+    // trim older turns and attachment evidence before inference.
+    val barColor = MaterialTheme.colorScheme.primary
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -138,39 +133,56 @@ fun ContextUsageBar(
             verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
         ) {
             Text(
-                text = if (isArabic) "السياق" else "Context",
+                text = if (isArabic) "تقدير المحادثة" else "Est. chat",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = if (isOffline) {
-                    "Active: ${formatCompactTokens(usedTokens)} / ${formatCompactTokens(effectiveLimit)}"
-                } else {
-                    "Cloud: ${formatCompactTokens(usedTokens)} / ${formatCompactTokens(effectiveLimit)}"
-                },
+                text = "~${formatCompactTokens(estimate.transcriptTokens)}",
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = FontFamily.Monospace,
                 color = barColor
             )
-            if (isOffline && modelMaxContext > effectiveLimit) {
+            estimate.reportedLocalTokens?.let { tokens ->
                 Text(
-                    text = "(Model max ${formatCompactTokens(modelMaxContext)})",
+                    text = if (isArabic) "السعة المحلية المسجلة: ${formatCompactTokens(tokens)}"
+                        else "Local cap (reported): ${formatCompactTokens(tokens)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            estimate.requestedTokens?.takeIf { it != estimate.reportedLocalTokens }?.let { tokens ->
+                Text(
+                    text = if (isArabic) "المطلوب: ${formatCompactTokens(tokens)}"
+                        else "Requested: ${formatCompactTokens(tokens)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            estimate.reportedModelMaxTokens?.let { tokens ->
+                Text(
+                    text = if (isArabic) "حد النموذج المسجل: ${formatCompactTokens(tokens)}"
+                        else "Model max (reported): ${formatCompactTokens(tokens)}",
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
-        Spacer(Modifier.height(3.dp))
-        LinearProgressIndicator(
-            progress = { ratio },
-            color = barColor,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .clip(RoundedCornerShape(2.dp))
-        )
+        estimate.estimateRatio?.let { ratio ->
+            Spacer(Modifier.height(3.dp))
+            LinearProgressIndicator(
+                progress = { ratio },
+                color = barColor,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+            )
+        }
         var dismissedWarning by remember { mutableStateOf<String?>(null) }
         var visibleWarning by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(warning) {
@@ -367,20 +379,31 @@ fun ProChatMessageItem(
         }
 
         ChatRole.SYSTEM_ERROR -> {
-            Surface(
-                shape = DesignTokens.CardShape,
-                color = MaterialTheme.colorScheme.errorContainer,
-                border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = message.content,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        textDirection = TextDirection.Content
-                    ),
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(DesignTokens.SpacingMd)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // An incomplete model response may retain reasoning only when
+                // the request enabled it. Keep it distinct from the error/answer.
+                ThinkingAccordion(
+                    reasoningContent = message.reasoningContent,
+                    isThinking = false,
+                    hasAnswerStarted = message.content.isNotBlank(),
+                    thinkingDurationSec = message.thinkingDurationSec,
+                    isArabic = isArabic
                 )
+                Surface(
+                    shape = DesignTokens.CardShape,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            textDirection = TextDirection.Content
+                        ),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(DesignTokens.SpacingMd)
+                    )
+                }
             }
         }
 
@@ -393,7 +416,7 @@ fun ProChatMessageItem(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(24.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
@@ -402,7 +425,7 @@ fun ProChatMessageItem(
                             imageVector = Icons.Default.AutoAwesome,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(DesignTokens.IconSize)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     Text(
@@ -434,7 +457,7 @@ fun ProChatMessageItem(
                                 border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
                             ) {
                                 Text(
-                                    text = if (isArabic) "تم استخدام المهارة: $skillName ✓" else "Used Skill: $skillName ✓",
+                                    text = chatSkillBadgeText(skillName, isArabic),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.padding(horizontal = DesignTokens.SpacingSm, vertical = DesignTokens.SpacingXs)
@@ -519,20 +542,23 @@ fun ProChatMessageItem(
                                 imageVector = if (copiedMessage) Icons.Default.Check else Icons.Default.ContentCopy,
                                 contentDescription = if (isArabic) "نسخ" else "Copy",
                                 tint = if (copiedMessage) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(DesignTokens.IconSize)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         if (!isStreamingGlobal) {
-                            IconButton(
-                                onClick = onRegenerate,
-                                modifier = Modifier.size(DesignTokens.MinimumTouchTarget)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = if (isArabic) "إعادة توليد" else "Regenerate",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(DesignTokens.IconSize)
-                                )
+                            if (!message.localOnlyEvidence &&
+                                message.usedSkills.none { it in setOf("math_evaluator", "text_stats", "csv_shape", "unit_convert", "memory_notes") }) {
+                                IconButton(
+                                    onClick = onRegenerate,
+                                    modifier = Modifier.size(DesignTokens.MinimumTouchTarget)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = if (isArabic) "إعادة توليد" else "Regenerate",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = { onSpeak(message.content) },
@@ -542,7 +568,7 @@ fun ProChatMessageItem(
                                     imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                                     contentDescription = if (isArabic) "قراءة بصوت عالٍ" else "Read Aloud",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(DesignTokens.IconSize)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
