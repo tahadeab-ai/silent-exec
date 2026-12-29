@@ -18,6 +18,8 @@ import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStreamReader
+import java.nio.charset.CodingErrorAction
 import java.io.Writer
 import java.util.Locale
 import java.util.UUID
@@ -43,10 +45,12 @@ data class ChatAttachment(
     val uriString: String? = null
 ) {
     fun needsVisionModelFallback(supportsNativeVision: Boolean = false): Boolean {
-        if (supportsNativeVision) return false
         val ocrLen = extractedText?.trim()?.length ?: 0
         if (ocrLen >= 20) return false
-        return kind == AttachmentKind.IMAGE || mimeType.equals("application/pdf", ignoreCase = true)
+        // PDF extraction never sends page pixels. Merely switching the
+        // provider does not turn a scanned PDF into a vision attachment.
+        if (kind == AttachmentKind.DOCUMENT && mimeType.equals("application/pdf", ignoreCase = true)) return true
+        return kind == AttachmentKind.IMAGE && !supportsNativeVision
     }
 
     fun formattedSummary(supportsNativeVision: Boolean = false): String {
@@ -54,7 +58,9 @@ data class ChatAttachment(
             return "❌ $displayName · $extractionError"
         }
         if (needsVisionModelFallback(supportsNativeVision)) {
-            return "🖼️ $displayName · Image/scanned content — switch to Cloud Vision or LiteRT-LM Vision"
+            return if (kind == AttachmentKind.DOCUMENT)
+                "📄 $displayName · Limited PDF text — attach page images for visual analysis"
+            else "🖼️ $displayName · Image/scanned content — switch to Cloud Vision or LiteRT-LM Vision"
         }
         return when (kind) {
             AttachmentKind.DOCUMENT -> {
@@ -282,6 +288,7 @@ object AttachmentExtractor {
 
         var pdfPrefixClipped = false
         var pdfPageClipped = false
+        var pdfUsedOcr = false
         var pdfIncompletePages = emptyList<Int>()
         val rawText = if (isPdf) {
             val limitMessage = "PDF exceeds the 16 MiB input limit"
@@ -297,22 +304,36 @@ object AttachmentExtractor {
                     native.indices.filter { native[it].isBlank() }.take(MAX_PDF_OCR_PAGES)
                 }
                 val ocr = if (candidates.isEmpty()) emptyMap() else scanPages(snapshot, candidates)
+                pdfUsedOcr = ocr.values.any { it.isNotBlank() }
                 val merged = mergePdfPages(native, ocr, limit)
                 pdfPrefixClipped = nativeClipped || merged.clipped
                 pdfIncompletePages = if (nativeClipped) emptyList() else merged.incompletePages
                 merged.text
             }
         } else {
-            resolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
-                val buffer = CharArray(minOf(8192, limit + 1))
-                val prefix = StringBuilder(buffer.size)
-                while (prefix.length <= limit) {
-                    val count = reader.read(buffer, 0, minOf(buffer.size, limit + 1 - prefix.length))
-                    if (count <= 0) break
-                    prefix.append(buffer, 0, count)
-                }
-                prefix.toString()
-            } ?: throw IllegalStateException("Unable to open document stream")
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            try {
+                resolver.openInputStream(uri)?.let { input ->
+                    InputStreamReader(input, decoder).buffered().use { reader ->
+                        val buffer = CharArray(minOf(8192, limit + 1))
+                        val prefix = StringBuilder(buffer.size)
+                        while (prefix.length <= limit) {
+                            val count = reader.read(buffer, 0, minOf(buffer.size, limit + 1 - prefix.length))
+                            if (count < 0) break
+                            check(count > 0) { "Document stream made no progress" }
+                            prefix.append(buffer, 0, count)
+                        }
+                        require(prefix.none { Character.isISOControl(it) && it != '\n' && it != '\r' && it != '\t' }) {
+                            "Unsupported binary document; export as PDF or UTF-8 text"
+                        }
+                        prefix.toString()
+                    }
+                } ?: throw IllegalStateException("Unable to open document stream")
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                throw IllegalArgumentException("Unsupported document encoding; export as PDF or UTF-8 text")
+            }
         }
 
         // For streams the sentinel character records overflow even if it is whitespace.
@@ -322,6 +343,7 @@ object AttachmentExtractor {
             append(cleaned)
             if (truncated) append("\n\n[Truncated to ${limit} chars to fit context window]")
             if (pdfPageClipped && cleaned.isNotEmpty()) append("\n\n[Text extraction limited to the first ${MAX_PDF_TEXT_PAGES} PDF pages]")
+            if (pdfUsedOcr && cleaned.isNotEmpty()) append("\n\n[Some pages used Latin-script OCR; Arabic text may be missing or inaccurate.]")
             if (cleaned.isNotEmpty() && pdfIncompletePages.isNotEmpty()) {
                 append("\n\n[Text unavailable or incomplete on PDF pages: ")
                 append(pdfIncompletePages.joinToString())
@@ -407,43 +429,12 @@ object AttachmentExtractor {
         contextLimitTokens: Int,
         supportsNativeVision: Boolean = false
     ): String {
-        val docs = attachments.filter { it.kind == AttachmentKind.DOCUMENT && !it.extractedText.isNullOrBlank() }
-        val imgs = attachments.filter { it.kind == AttachmentKind.IMAGE }
-        if (docs.isEmpty() && (imgs.isEmpty() || supportsNativeVision)) return userText
-
-        val maxDocChars = ((contextLimitTokens * 0.55) * 3.5).toInt().coerceIn(1800, 300_000)
-        val perDocBudget = if (docs.isNotEmpty()) (maxDocChars / docs.size).coerceAtLeast(900) else maxDocChars
-
-        val sb = StringBuilder()
-        for (doc in docs) {
-            val text = doc.extractedText.orEmpty()
-            val snippet = if (text.length > perDocBudget) {
-                val headLen = (perDocBudget * 0.65).toInt()
-                val tailLen = (perDocBudget * 0.30).toInt()
-                text.take(headLen) + "\n...[truncated middle]...\n" + text.takeLast(tailLen)
-            } else {
-                text
-            }
-            sb.append("<attached_document name=\"").append(doc.displayName).append("\">\n")
-            sb.append(snippet).append("\n</attached_document>\n\n")
-        }
-        if (!supportsNativeVision) {
-            for (img in imgs) {
-                val ocr = img.extractedText.orEmpty()
-                val escapedOcr = ocr.replace("\"", "'")
-                sb.append("<attached_image name=\"").append(img.displayName)
-                    .append("\" size=\"").append(img.imageWidth).append("x").append(img.imageHeight)
-                    .append("\" ocr_text=\"").append(escapedOcr.take(1500)).append("\">\n")
-                if (ocr.isBlank()) {
-                    sb.append("[No text detected by on-device OCR. Switch to Cloud Vision or LiteRT-LM Vision for visual analysis.]\n")
-                } else {
-                    sb.append(ocr.take(2500)).append('\n')
-                }
-                sb.append("</attached_image>\n\n")
-            }
-        }
-        sb.append(userText.trim())
-        return sb.toString()
+        return ChatAttachmentContext.render(
+            userText = userText,
+            evidence = ChatAttachmentContext.capture(attachments),
+            contextLimitTokens = contextLimitTokens,
+            supportsFreshVision = supportsNativeVision
+        )
     }
 
     private fun scaleBitmapIfNeeded(bitmap: Bitmap, maxDim: Int): Bitmap {

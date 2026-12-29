@@ -70,18 +70,19 @@ class V670Queue3FixesTest {
     }
 
     @Test
-    fun systemPrompt_includesAttachmentClauseAndNeverDeniesAccess() {
+    fun systemPrompt_includesAttachmentClauseAndRequiresTruthfulEvidence() {
         val sys = AppSettings.DEFAULT_CHAT_SYSTEM_PROMPT
         assertTrue(sys.contains("<attached_document>"))
         assertTrue(sys.contains("<attached_image>"))
-        assertTrue(sys.contains("never claim you cannot access uploaded files"))
+        assertTrue(sys.contains("Use available attachment evidence directly"))
+        assertTrue(sys.contains("unavailable content from successful extraction"))
     }
 
     @Test
     fun docAnalystBadge_showsReadNCharsOnlyWhenNonEmpty() {
         assertNull(SkillRegistry.formatDocAnalystBadge(0))
         assertNull(SkillRegistry.formatDocAnalystBadge(-5))
-        assertEquals("doc_analyst · Read 1234 chars ✓", SkillRegistry.formatDocAnalystBadge(1234))
+        assertEquals("doc_analyst · Extracted 1234 chars ✓", SkillRegistry.formatDocAnalystBadge(1234))
 
         val emptyDocSkill = SkillRegistry.detectAndRunChatSkill(
             userText = "summarize this",
@@ -96,7 +97,7 @@ class V670Queue3FixesTest {
             docExtractedChars = 4200
         )
         assertNotNull(validDocSkill)
-        assertEquals("doc_analyst · Read 4200 chars ✓", validDocSkill!!.first)
+        assertEquals("doc_analyst · Extracted 4200 chars ✓", validDocSkill!!.first)
     }
 
     @Test

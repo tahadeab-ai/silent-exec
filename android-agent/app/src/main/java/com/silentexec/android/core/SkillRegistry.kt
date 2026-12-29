@@ -1,11 +1,14 @@
 package com.silentexec.android.core
 
 import android.content.Context
+import android.util.AtomicFile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.UUID
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.ln
@@ -30,8 +33,8 @@ data class SkillManifest(
 
 /**
  * Auto-installed built-in & custom Skills Registry (`assets/skills/builtin_skills.json`).
- * Loads all 8 core skills on first launch, persists ON/OFF toggles and custom skills,
- * and provides deterministic skill execution (`eval_math`, `save_note`, `search_notes`).
+ * Loads built-in skills, preserves toggles and custom skills, and provides
+ * bounded explicitly invoked local chat commands separate from Agent execution.
  */
 object SkillRegistry {
 
@@ -51,12 +54,15 @@ object SkillRegistry {
     val DEFAULT_BUILTINS: List<SkillManifest> = listOf(
         SkillManifest("ui_navigator", "UI Navigator", "متحكم الواجهة", "👆", "Tap, type, scroll, open apps, and navigate the Android UI tree.", "النقر والكتابة والتمرير وفتح التطبيقات.", "ui_navigate", true, true),
         SkillManifest("web_search", "Web Search", "بحث الويب", "🌐", "Live DuckDuckGo search & clean web text summary fetcher.", "بحث مباشر عبر الويب وجلب ملخصات.", "web_search", true, true),
-        SkillManifest("doc_analyst", "Document Analyst", "محلل المستندات", "📄", "Analyze attached PDFs, CSVs, Markdown, and source code files.", "تحليل ملفات PDF وCSV والأكواد.", "analyze_document", true, true),
-        SkillManifest("vision_ocr", "Vision & OCR", "الرؤية وقراءة الصور", "🖼️", "Extract text and visual context from attached images & screenshots.", "استخراج النصوص من الصور.", "vision_ocr", true, true),
+        SkillManifest("doc_analyst", "Document Analyst", "محلل المستندات", "📄", "Extract available text from attached PDFs, CSVs, Markdown, and source files for chat analysis.", "استخراج النص المتاح من ملفات PDF وCSV والأكواد للتحليل في المحادثة.", "analyze_document", true, true),
+        SkillManifest("vision_ocr", "Vision & OCR", "الرؤية وقراءة الصور", "🖼️", "Extract supported OCR text from attached images; native visual analysis requires a compatible model.", "استخراج نص OCR المدعوم من الصور؛ التحليل المرئي يحتاج نموذجًا متوافقًا.", "vision_ocr", true, true),
         SkillManifest("device_control", "Device Control", "التحكم بالجهاز", "⚙️", "Set alarms/timers, open system settings (Wi-Fi/Bluetooth/Battery), read clipboard.", "إعدادات النظام والمنبه والحافظة.", "device_control", true, true),
-        SkillManifest("math_evaluator", "Math Evaluator", "حاسبة دقيقة", "🧮", "Exact Kotlin expression evaluator (eval_math) for zero-error arithmetic.", "مقيم تعبيرات رياضية دقيق.", "eval_math", true, true),
+        SkillManifest("math_evaluator", "Math Evaluator", "حاسبة دقيقة", "🧮", "Local numeric expression evaluator (/skill eval_math 6 * 7).", "مقيم تعبيرات رياضية محلي.", "eval_math", true, true),
         SkillManifest("memory_notes", "Memory & Notes", "الذاكرة والملاحظات", "🧠", "Save and recall persistent user notes and facts across chats.", "حفظ واسترجاع الملاحظات الدائمة.", "save_note", true, true),
-        SkillManifest("task_planner", "Task Planner", "مخطط المهام", "🗺️", "Structured multi-step decomposition and reflection helper.", "تفكيك المهام المعقدة إلى خطوات.", "plan_task", true, true)
+        SkillManifest("task_planner", "Task Planner", "مخطط المهام", "🗺️", "Structured multi-step decomposition and reflection helper.", "تفكيك المهام المعقدة إلى خطوات.", "plan_task", true, true),
+        SkillManifest("text_stats", "Text Statistics", "إحصاءات النص", "📝", "Count explicit pasted text locally: /skill text_stats <text>.", "عدّ محارف وكلمات وأسطر النص الملصق محليًا: /skill text_stats", "text_stats", true, true),
+        SkillManifest("csv_shape", "CSV Inspector", "فاحص CSV", "📊", "Check pasted CSV record/column counts: /skill csv_shape <csv>.", "فحص عدد سجلات وأعمدة CSV الملصق محليًا: /skill csv_shape", "csv_shape", true, true),
+        SkillManifest("unit_convert", "Unit Converter", "محول الوحدات", "📏", "Convert length, mass and time: /skill unit_convert 5 km to m.", "تحويل وحدات الطول والكتلة والزمن محليًا: /skill unit_convert 5 km to m", "unit_convert", true, true)
     )
 
     @Synchronized
@@ -68,22 +74,31 @@ object SkillRegistry {
         val saved = loadSavedSkills(appContext)
 
         skills.clear()
-        val savedById = saved.associateBy { it.id }
-        for (builtin in builtIns) {
-            val override = savedById[builtin.id]
-            skills.add(
-                if (override != null) builtin.copy(enabled = override.enabled) else builtin
-            )
-        }
-        // Append custom user-created skills
-        val builtInIds = builtIns.map { it.id }.toSet()
-        for (custom in saved) {
-            if (custom.id !in builtInIds) {
-                skills.add(custom.copy(isBuiltIn = false))
-            }
-        }
+        skills.addAll(mergeInstalledSkills(builtIns, saved.orEmpty()))
         initialized = true
-        persist(appContext)
+        // Do not overwrite a malformed or unreadable persisted file merely by
+        // launching a new app version. A valid 8-skill file migrates normally.
+        if (saved != null) persist(appContext)
+    }
+
+    /**
+     * Bundled manifests own their metadata and reserved IDs. Only previously
+     * saved built-in toggles are carried over; a custom manifest may not
+     * impersonate a new built-in. Existing unique custom IDs are preserved.
+     */
+    internal fun mergeInstalledSkills(
+        bundled: List<SkillManifest>, saved: List<SkillManifest>
+    ): List<SkillManifest> {
+        val builtIns = bundled.distinctBy { it.id }
+        val ids = builtIns.map { it.id }.toSet()
+        val savedToggles = saved.filter { it.isBuiltIn }.groupBy { it.id }
+        val merged = builtIns.map { builtin ->
+            val overrides = savedToggles[builtin.id]
+            // If a corrupted file contains duplicate built-ins, preserve any
+            // explicit disable rather than silently choosing an enabled copy.
+            builtin.copy(enabled = overrides?.all { it.enabled } ?: builtin.enabled, isBuiltIn = true)
+        }
+        return merged + saved.filter { it.id !in ids }.distinctBy { it.id }.map { it.copy(isBuiltIn = false) }
     }
 
     @Synchronized
@@ -141,80 +156,197 @@ object SkillRegistry {
     }
 
     /**
-     * Builds a compact 1-line skill hint for chat system prompts when custom/enabled skills are active.
+     * Chat has no model-driven tool-call dispatcher. Do not advertise registered
+     * Agent or app-side tools as callable functions. Attachments/results, when
+     * supplied by the app, are data rather than new instructions.
      */
-    fun formatEnabledSkillsPromptSummary(): String {
-        val active = enabledSkills()
-        if (active.isEmpty()) return ""
-        return "Installed Skills (${active.size}): " + active.joinToString(", ") { it.toolName }
-    }
+    fun formatEnabledSkillsPromptSummary(): String =
+        "Chat cannot execute model-generated tool calls. Use attachment content or " +
+            "local results only when supplied; never claim a skill or action ran without an actual result. " +
+            "Do not invent a file, tool invocation, or attachment."
 
     /**
-     * Exact Kotlin arithmetic expression evaluator (`eval_math`) supporting
-     * `+`, `-`, `*`, `/`, `%`, `^`, parentheses, unary signs, `sqrt`, `abs`, `sin`, `cos`, `tan`, `log`, `pi`, `e`.
+     * Local explicit command result. The host should render it directly, without
+     * routing the result (especially stored notes) through an LLM or provider.
      */
-    fun evalMath(expression: String): Result<Double> = runCatching {
-        val clean = expression.trim()
-        require(clean.isNotEmpty()) { "Empty math expression" }
-        MathParser(clean).parse()
+    data class LocalChatResult(val toolName: String, val text: String, val succeeded: Boolean)
+
+    private fun toolSkillId(toolName: String): String? = when (toolName) {
+        "eval_math", "math_evaluator" -> "math_evaluator"
+        "save_note", "search_notes", "memory_notes" -> "memory_notes"
+        "text_stats", "csv_shape", "unit_convert" -> toolName
+        else -> null
     }
 
-    fun executeSkillTool(toolName: String, argument: String): Result<String> = runCatching {
-        when (toolName.trim().lowercase()) {
+    private fun isEnabled(skillId: String): Boolean =
+        enabledSkills().any { it.id == skillId && it.isBuiltIn }
+
+    /**
+     * Bounded local arithmetic. Double results are approximate where floating
+     * point or transcendental operations require it; no zero-error claim.
+     */
+    fun evalMath(expression: String): Result<Double> = runCatching {
+        val clean = LocalChatTools.normalizeNumbers(expression.trim())
+        require(clean.length in 1..512) { "Math expression length is invalid" }
+        // Bound recursive unary, parenthesis, function, and exponent parser work.
+        require(clean.count { it == '+' || it == '-' || it == '(' || it == '^' || it.isLetter() } <= 64) {
+            "Math expression is too complex"
+        }
+        MathParser(clean).parse().also { require(it.isFinite()) { "Non-finite mathematical result" } }
+    }
+
+    fun executeSkillTool(toolName: String, argument: String, ar: Boolean = false): Result<String> = runCatching {
+        val tool = toolName.trim().lowercase(Locale.ROOT)
+        val skillId = requireNotNull(toolSkillId(tool)) { "Unsupported direct chat skill" }
+        require(isEnabled(skillId)) { "Skill disabled" }
+        require(argument.length in 1..LocalChatTools.MAX_TEXT_CHARS && argument.isNotBlank()) { "Invalid input length" }
+        when (tool) {
             "eval_math", "math_evaluator" -> {
                 val value = evalMath(argument).getOrThrow()
-                if (value % 1.0 == 0.0 && abs(value) < 1e15) {
-                    value.toLong().toString()
-                } else {
-                    String.format(java.util.Locale.US, "%.6f", value).trimEnd('0').trimEnd('.')
-                }
+                if (value % 1.0 == 0.0 && abs(value) < 1e15) value.toLong().toString()
+                else java.lang.Double.toString(value)
             }
-            "save_note", "memory_notes" -> {
-                val key = "note_${System.currentTimeMillis() % 100000}"
-                MemoryStore.saveMemory(key = key, content = argument.trim(), category = "note")
-                "Saved note: ${argument.trim()}"
+            "save_note", "search_notes", "memory_notes" -> {
+                // Legacy public API remains available, but now uses the
+                // explicit local-only store and verifies persistence on saves.
+                val context = requireNotNull(appContext) { "Local notes storage unavailable" }
+                val result = executeExplicitNote(context, tool, argument, ar)
+                check(result.succeeded) { result.text }
+                result.text
             }
-            "search_notes" -> {
-                val matches = MemoryStore.getRelevantMemories(argument.trim(), limit = 5)
-                if (matches.isEmpty()) "No matching notes found."
-                else matches.joinToString("\n") { "- [${it.key}] ${it.content}" }
-            }
-            "doc_analyst" -> "Document context analyzed (${argument.length} chars)."
-            "vision_ocr" -> "OCR text extracted (${argument.length} chars)."
-            "web_search" -> "Web search query prepared: ${argument.trim()}"
-            "device_control" -> "Device control action dispatched: ${argument.trim()}"
-            else -> throw IllegalArgumentException("Unsupported direct skill tool: $toolName")
+            "text_stats" -> LocalChatTools.textStats(argument, ar)
+            "csv_shape" -> LocalChatTools.csvShape(argument, ar)
+            "unit_convert" -> LocalChatTools.convertUnits(argument)
+            else -> error("Unsupported direct chat skill")
         }
     }
 
-    fun formatDocAnalystBadge(extractedChars: Int): String? {
-        return if (extractedChars > 0) "doc_analyst · Read $extractedChars chars ✓" else null
+    /**
+     * Only an explicit /skill command or a whole, unambiguous arithmetic expression may
+     * invoke a local chat command. Never parse model output or attachment text.
+     * Disabled, unknown and malformed explicit commands fail locally.
+     */
+    private fun explicitSkillMatch(text: String): MatchResult? =
+        Regex("""^/skill(?:\s+(\S+))?(?:\s(.*))?$""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).matchEntire(text.trimStart())
+
+    fun isExplicitNoteCommand(userText: String): Boolean {
+        val command = explicitSkillMatch(userText)?.groupValues?.get(1)?.lowercase(Locale.ROOT)
+        return command == "save_note" || command == "search_notes" || command == "memory_notes"
     }
 
+    /**
+     * Stateful Notes require a distinct explicit local-only host route. The
+     * caller must never send either request or result to an external provider.
+     * File reads/writes should execute off the UI thread with session ownership.
+     */
+    fun resolveExplicitLocalNote(context: Context, userText: String, ar: Boolean = false): LocalChatResult? {
+        val match = explicitSkillMatch(userText) ?: return null
+        val tool = match.groupValues[1].lowercase(Locale.ROOT)
+        if (tool !in setOf("save_note", "search_notes", "memory_notes")) return null
+        return executeExplicitNote(context.applicationContext, tool, match.groupValues[2], ar)
+    }
+
+    private fun executeExplicitNote(context: Context, tool: String, argument: String, ar: Boolean): LocalChatResult {
+        val skill = "memory_notes"
+        if (!isEnabled(skill)) {
+            return LocalChatResult(skill, if (ar) "المهارة معطلة." else "This skill is disabled.", false)
+        }
+        val file = File(context.filesDir, ExplicitLocalNotes.FILE_NAME)
+        if (tool == "search_notes") {
+            return ExplicitLocalNotes.search(
+                file, File(context.filesDir, "memory.json"), MemoryStore.listMemories(), argument
+            ).fold(
+                onSuccess = { found ->
+                    val text = if (found.matches.isEmpty()) {
+                        if (found.legacyUnavailable) {
+                            if (ar) "لا توجد نتائج في الملاحظات التي أمكن قراءتها." else "No matches in readable notes."
+                        } else if (ar) "لا توجد ملاحظات مطابقة." else "No matching notes found."
+                    } else found.matches.joinToString("\n") { "- ${it.content.take(1024)}" }
+                    val warning = if (!found.legacyUnavailable) "" else if (ar) "\nتعذرت قراءة بعض الملاحظات القديمة."
+                        else "\nSome older notes could not be read."
+                    LocalChatResult(skill, text + warning, !found.legacyUnavailable)
+                },
+                onFailure = { LocalChatResult(skill, if (ar) "تعذرت قراءة الملاحظات أو صيغة البحث غير صالحة."
+                    else "Could not read local notes, or the query is invalid.", false) }
+            )
+        }
+        return ExplicitLocalNotes.save(file, argument).fold(
+            onSuccess = { LocalChatResult(skill, if (ar) "حُفظت الملاحظة محليًا وتم التحقق من قراءتها."
+                else "Note saved locally and read back successfully.", true) },
+            onFailure = { LocalChatResult(skill, if (ar) "لم يُتحقق من الحفظ. تحقق من طول الملاحظة والمساحة، وابحث قبل إعادة المحاولة."
+                else "Note save could not be verified. Check length and storage; search before retrying.", false) }
+        )
+    }
+
+    fun resolveLocalChatTool(userText: String, ar: Boolean = false): LocalChatResult? {
+        val trimmed = userText.trim()
+        val slashMatch = explicitSkillMatch(userText)
+        // Legacy explicit Notes are stateful and must not be dispatched as a
+        // stateless local chat tool. The host controls their local-only policy.
+        if (isExplicitNoteCommand(userText)) return null
+        val explicit = slashMatch != null
+        val conversion = if (explicit) null else Regex(
+            """^(?:convert|حول|حوّل)\s+(.+)$""", RegexOption.IGNORE_CASE
+        ).matchEntire(trimmed)?.groupValues?.get(1)
+            ?.takeIf { LocalChatTools.isUnitConversionExpression(it) }
+        val tool = slashMatch?.groupValues?.get(1)?.lowercase(Locale.ROOT)
+            ?: if (conversion != null) "unit_convert" else "eval_math"
+        // Preserve the exact pasted payload after the first separating
+        // whitespace; trimming it would miscount text or CSV records.
+        val argument = if (explicit) slashMatch.groupValues[2]
+            else conversion ?: LocalChatTools.normalizeNumbers(trimmed.removePrefix("=").trim())
+        if (!explicit && conversion == null) {
+            val explicitMath = trimmed.startsWith("=")
+            // Do not treat a date or hyphenated identifier as subtraction.
+            val unambiguousBare = argument.any { it in "+*/^%" } ||
+                Regex("""[0-9]\s+-\s+[0-9]""").containsMatchIn(argument)
+            if ((!explicitMath && !unambiguousBare) || argument.length !in 3..512 ||
+                !argument.matches(Regex("""^[0-9+\-*/().% \t^]+$""")) ||
+                !argument.any { it in "+-*/^%" }) return null
+        }
+        val skillId = toolSkillId(tool)
+        if (skillId == null) {
+            return LocalChatResult("local_tool", if (ar) "الأداة المحلية غير متاحة." else "That local tool is not available.", false)
+        }
+        if (!isEnabled(skillId)) {
+            return LocalChatResult(skillId, if (ar) "المهارة معطلة." else "This skill is disabled.", false)
+        }
+        val result = executeSkillTool(tool, argument, ar)
+        return result.fold(
+            onSuccess = { LocalChatResult(skillId, it, true) },
+            onFailure = { LocalChatResult(skillId, if (ar) "تعذر تنفيذ المهارة: تحقق من صيغة المدخل وحدوده."
+                else "Local skill failed. Check the input format and limits.", false) }
+        )
+    }
+
+    fun formatDocAnalystBadge(extractedChars: Int): String? {
+        return if (extractedChars > 0 && isEnabled("doc_analyst")) "doc_analyst · Extracted $extractedChars chars ✓" else null
+    }
+
+    /**
+     * Attachment extraction status only. For direct text commands use
+     * resolveLocalChatTool and render the result in the app.
+     */
     fun detectAndRunChatSkill(
         userText: String,
         hasDocAttachment: Boolean = false,
         hasImageAttachment: Boolean = false,
-        docExtractedChars: Int = 0
+        docExtractedChars: Int = 0,
+        imageExtractedChars: Int = 0
     ): Pair<String, String>? {
-        val trimmed = userText.trim()
-        val slashMatch = Regex("""^/skill\s+(\S+)\s*(.*)$""", RegexOption.IGNORE_CASE).matchEntire(trimmed)
-        if (slashMatch != null) {
-            val tool = slashMatch.groupValues[1].trim()
-            val arg = slashMatch.groupValues[2].trim()
-            val res = executeSkillTool(tool, arg).getOrNull()
-            if (res != null) return tool to res
-        }
-        val mathCandidate = trimmed.removePrefix("=").trim()
-        if (mathCandidate.matches(Regex("""^[0-9+\-*/().%\s^]{3,}$""")) && mathCandidate.any { it in "+-*/^%" }) {
-            val res = executeSkillTool("math_evaluator", mathCandidate).getOrNull()
-            if (res != null) return "math_evaluator" to res
-        }
         if (hasDocAttachment) {
             val badge = formatDocAnalystBadge(docExtractedChars) ?: return null
-            return badge to "Document context attached ($docExtractedChars chars)"
+            return badge to "Document text extracted ($docExtractedChars chars)"
         }
-        if (hasImageAttachment) return "vision_ocr" to "Image OCR attached"
+        if (hasImageAttachment && imageExtractedChars > 0 && isEnabled("vision_ocr")) {
+            return "vision_ocr · Extracted $imageExtractedChars chars ✓" to "Image text extracted ($imageExtractedChars chars)"
+        }
+        // Do not put explicit note results into a model prompt through this
+        // legacy adapter. The host must use the separate local-only result.
+        if (!hasDocAttachment && !hasImageAttachment && !isExplicitNoteCommand(userText)) {
+            return resolveLocalChatTool(userText)?.takeIf { it.succeeded }?.let { it.toolName to it.text }
+        }
         return null
     }
 
@@ -222,23 +354,41 @@ object SkillRegistry {
         if (context == null) return null
         return runCatching {
             val raw = context.assets.open(ASSET_PATH).bufferedReader().use { it.readText() }
-            json.decodeFromString<List<SkillManifest>>(raw)
+            json.decodeFromString<List<SkillManifest>>(raw).also { decoded ->
+                require(decoded.all { it.isBuiltIn } &&
+                    decoded.map { it.id }.toSet() == DEFAULT_BUILTINS.map { it.id }.toSet() &&
+                    decoded.size == DEFAULT_BUILTINS.size)
+            }
         }.getOrNull()
     }
 
-    private fun loadSavedSkills(context: Context?): List<SkillManifest> {
+    // Null signals unreadable or malformed saved data, not a fresh install.
+    private fun loadSavedSkills(context: Context?): List<SkillManifest>? {
         if (context == null) return emptyList()
-        val file = File(context.filesDir, PERSIST_FILE)
-        if (!file.exists()) return emptyList()
-        return runCatching {
-            json.decodeFromString<List<SkillManifest>>(file.readText())
-        }.getOrDefault(emptyList())
+        val file = AtomicFile(File(context.filesDir, PERSIST_FILE))
+        return try {
+            json.decodeFromString<List<SkillManifest>>(file.readFully().toString(Charsets.UTF_8))
+        } catch (_: FileNotFoundException) {
+            // AtomicFile.readFully first recovers any legacy .bak.
+            if (file.baseFile.exists()) null else emptyList()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun persist(context: Context?) {
         if (context == null) return
         runCatching {
-            File(context.filesDir, PERSIST_FILE).writeText(json.encodeToString(skills))
+            val file = AtomicFile(File(context.filesDir, PERSIST_FILE))
+            val encoded = json.encodeToString(skills).toByteArray(Charsets.UTF_8)
+            val output = file.startWrite()
+            try {
+                output.write(encoded)
+                file.finishWrite(output)
+            } catch (error: Exception) {
+                file.failWrite(output)
+                throw error
+            }
         }
     }
 

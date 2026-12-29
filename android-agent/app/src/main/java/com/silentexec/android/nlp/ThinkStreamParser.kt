@@ -58,7 +58,8 @@ class ThinkStreamParser(
         fun parse(
             raw: String,
             stripUntaggedMonologue: Boolean = false,
-            unwrapAnswerTag: Boolean = false
+            unwrapAnswerTag: Boolean = false,
+            finalizeIncompleteOpeningTag: Boolean = false
         ): ThinkStreamState {
             if (raw.isEmpty()) return ThinkStreamState()
 
@@ -67,26 +68,29 @@ class ThinkStreamParser(
             var index = 0
             var inThink = false
             val len = raw.length
-            val lower = raw.lowercase()
 
             // Skip optional leading whitespace before an opening <think> tag
             var firstNonWs = 0
             while (firstNonWs < len && raw[firstNonWs].isWhitespace()) {
                 firstNonWs++
             }
-            if (firstNonWs < len && lower.startsWith(OPEN_TAG, startIndex = firstNonWs)) {
+            if (firstNonWs < len && raw.startsWith(OPEN_TAG, startIndex = firstNonWs, ignoreCase = true)) {
                 index = firstNonWs
-            } else if (firstNonWs < len && isPartialPrefix(lower.substring(firstNonWs), OPEN_TAG)) {
+            } else if (!finalizeIncompleteOpeningTag && firstNonWs < len &&
+                isPartialPrefix(raw.substring(firstNonWs), OPEN_TAG)) {
                 // Leading whitespace followed by a partial "<think" prefix at stream start — hold it
                 return ThinkStreamState(reasoningContent = "", answerContent = "", isThinking = false)
             }
 
             while (index < len) {
                 if (!inThink) {
-                    val nextOpen = lower.indexOf(OPEN_TAG, startIndex = index)
+                    val nextOpen = raw.indexOf(OPEN_TAG, startIndex = index, ignoreCase = true)
                     if (nextOpen == -1) {
                         val remaining = raw.substring(index)
-                        val partialLen = trailingPartialTagLength(remaining.lowercase(), OPEN_TAG)
+                        // An incomplete opening candidate is withheld while
+                        // streaming, but is literal answer text at finite EOF.
+                        val partialLen = if (finalizeIncompleteOpeningTag) 0
+                            else trailingPartialTagLength(remaining, OPEN_TAG)
                         if (partialLen > 0) {
                             answer.append(remaining, 0, remaining.length - partialLen)
                         } else {
@@ -101,10 +105,10 @@ class ThinkStreamParser(
                         index = nextOpen + OPEN_TAG.length
                     }
                 } else {
-                    val nextClose = lower.indexOf(CLOSE_TAG, startIndex = index)
+                    val nextClose = raw.indexOf(CLOSE_TAG, startIndex = index, ignoreCase = true)
                     if (nextClose == -1) {
                         val remaining = raw.substring(index)
-                        val partialLen = trailingPartialTagLength(remaining.lowercase(), CLOSE_TAG)
+                        val partialLen = trailingPartialTagLength(remaining, CLOSE_TAG)
                         if (partialLen > 0) {
                             reasoning.append(remaining, 0, remaining.length - partialLen)
                         } else {
@@ -141,13 +145,12 @@ class ThinkStreamParser(
 
         private fun unwrapAnswer(text: String): String {
             val start = text.trimStart()
-            val lower = start.lowercase()
-            if (isPartialPrefix(lower, ANSWER_OPEN)) return ""
+            if (isPartialPrefix(start, ANSWER_OPEN)) return ""
             if (!start.startsWith(ANSWER_OPEN, ignoreCase = true)) return text
 
             val end = start.indexOf(ANSWER_CLOSE, ANSWER_OPEN.length, ignoreCase = true)
             if (end >= 0) return start.substring(ANSWER_OPEN.length, end).trim()
-            val partial = trailingPartialTagLength(lower, ANSWER_CLOSE)
+            val partial = trailingPartialTagLength(start, ANSWER_CLOSE)
             return start.substring(ANSWER_OPEN.length, start.length - partial).trim()
         }
 
@@ -175,13 +178,14 @@ class ThinkStreamParser(
         }
 
         private fun isPartialPrefix(candidate: String, tag: String): Boolean {
-            return candidate.isNotEmpty() && candidate.length < tag.length && tag.startsWith(candidate)
+            return candidate.isNotEmpty() && candidate.length < tag.length &&
+                tag.regionMatches(0, candidate, 0, candidate.length, ignoreCase = true)
         }
 
         private fun trailingPartialTagLength(text: String, tag: String): Int {
             val maxCheck = minOf(text.length, tag.length - 1)
             for (len in maxCheck downTo 1) {
-                if (text.endsWith(tag.substring(0, len))) {
+                if (text.regionMatches(text.length - len, tag, 0, len, ignoreCase = true)) {
                     return len
                 }
             }

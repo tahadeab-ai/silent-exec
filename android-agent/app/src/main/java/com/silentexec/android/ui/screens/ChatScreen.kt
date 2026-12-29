@@ -64,7 +64,6 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
@@ -247,16 +246,38 @@ fun ChatScreen(
     // MainActivity owns the composer saved state, restoring it before incoming intents.
     var composerFocused by remember { mutableStateOf(false) }
 
+    // ActivityResult can outlive recomposition or be restored after Activity
+    // recreation; carry the launch identity, not the chat active when the
+    // provider finally returns. A fresh VM deliberately rejects stale picks.
+    val attachmentContext = androidx.compose.ui.platform.LocalContext.current
+    var documentPickerScope by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var imagePickerScope by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    fun notifyExpiredAttachmentPick() {
+        android.widget.Toast.makeText(attachmentContext,
+            if (ar) "تغيّرت المحادثة أثناء اختيار الملف. أعد إرفاقه في المحادثة المطلوبة."
+            else "The chat changed while choosing the file. Reattach it in the intended conversation.",
+            android.widget.Toast.LENGTH_LONG).show()
+    }
     val docPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) onAttachDocument(uri)
+        val launchedScope = documentPickerScope
+        documentPickerScope = null
+        if (uri != null) {
+            if (chatState.ownsAttachmentDraftScope(launchedScope)) onAttachDocument(uri)
+            else notifyExpiredAttachmentPick()
+        }
     }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) onAttachImage(uri)
+        val launchedScope = imagePickerScope
+        imagePickerScope = null
+        if (uri != null) {
+            if (chatState.ownsAttachmentDraftScope(launchedScope)) onAttachImage(uri)
+            else notifyExpiredAttachmentPick()
+        }
     }
 
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -603,20 +624,6 @@ fun ChatScreen(
                                     onClick = {
                                         showChatActions = false
                                         chatState.showParametersSheet = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (ar) "وضع التفكير" else "Thinking mode") },
-                                    leadingIcon = { Icon(Icons.Default.Psychology, contentDescription = null) },
-                                    trailingIcon = {
-                                        if (agentState.thinkingModeEnabled) Icon(
-                                            Icons.Default.Check,
-                                            contentDescription = if (ar) "مفعّل" else "On"
-                                        )
-                                    },
-                                    onClick = {
-                                        showChatActions = false
-                                        onSetThinkingMode(!agentState.thinkingModeEnabled)
                                     }
                                 )
                             }
@@ -1061,7 +1068,8 @@ fun ChatScreen(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(
                                 onSend = {
-                                    val text = chatState.composerText.trim()
+                                    val rawText = chatState.composerText
+                                    val text = rawText.trim()
                                     val busy = chatState.isStreaming || agentState.isRunning
                                     if ((text.isNotEmpty() || chatState.pendingAttachments.isNotEmpty()) &&
                                         !busy && !attachmentsBlockAgent && !chatState.requiresComposerModeReview &&
@@ -1072,7 +1080,9 @@ fun ChatScreen(
                                         } else {
                                             onBeforeScopeMutation()
                                             chatState.composerText = ""
-                                            onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
+                                            onSendMessage(if (Regex("""^/skill(?:\s|$)""", RegexOption.IGNORE_CASE)
+                                                .containsMatchIn(rawText.trimStart())) rawText
+                                            else text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
                                         }
                                     }
                                 }
@@ -1125,9 +1135,10 @@ fun ChatScreen(
                                         imageVector = Icons.Default.Add,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(ChatActionIconSize)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
+                                val renderedAttachmentScope = chatState.attachmentDraftScopeId
                                 DropdownMenu(
                                     expanded = showAttachMenu,
                                     onDismissRequest = { showAttachMenu = false }
@@ -1138,7 +1149,16 @@ fun ChatScreen(
                                         onClick = {
                                             onBeforeScopeMutation()
                                             showAttachMenu = false
-                                            docPickerLauncher.launch(arrayOf("application/pdf", "text/*"))
+                                            if (documentPickerScope == null &&
+                                                chatState.ownsAttachmentDraftScope(renderedAttachmentScope)) {
+                                                documentPickerScope = renderedAttachmentScope
+                                                try {
+                                                    docPickerLauncher.launch(arrayOf("application/pdf", "text/*"))
+                                                } catch (failure: RuntimeException) {
+                                                    documentPickerScope = null
+                                                    throw failure
+                                                }
+                                            }
                                         }
                                     )
                                     DropdownMenuItem(
@@ -1147,11 +1167,41 @@ fun ChatScreen(
                                         onClick = {
                                             onBeforeScopeMutation()
                                             showAttachMenu = false
-                                            imagePickerLauncher.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                            )
+                                            if (imagePickerScope == null &&
+                                                chatState.ownsAttachmentDraftScope(renderedAttachmentScope)) {
+                                                imagePickerScope = renderedAttachmentScope
+                                                try {
+                                                    imagePickerLauncher.launch(
+                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                    )
+                                                } catch (failure: RuntimeException) {
+                                                    imagePickerScope = null
+                                                    throw failure
+                                                }
+                                            }
                                         }
                                     )
+                                }
+                            }
+
+                            if (!chatState.isAgentMode) {
+                                val renderedSession = chatState.activeSessionId
+                                val renderedSource = agentState.inferenceSource
+                                val renderedModel = agentState.activeModelFile
+                                val renderedRequested = agentState.thinkingModeEnabled
+                                val state = resolveChatThinkingControlState(renderedSource, renderedModel, renderedRequested)
+                                fun canToggleThinking(): Boolean = agentState.activeTab == AgentTab.CHAT &&
+                                    chatState.activeSessionId == renderedSession &&
+                                    agentState.inferenceSource == renderedSource &&
+                                    agentState.activeModelFile == renderedModel &&
+                                    agentState.thinkingModeEnabled == renderedRequested &&
+                                    !chatState.isAgentMode && !chatState.requiresComposerModeReview &&
+                                    chatState.historyLoaded && !chatState.historyInteractionBlocked &&
+                                    !agentState.isRunning && !chatState.isStreaming && !chatState.isModelLoading &&
+                                    state in setOf(ChatThinkingControlState.REQUEST_OFF, ChatThinkingControlState.REQUEST_ON)
+                                ChatComposerThinkingButton(state, canToggleThinking(), ar) {
+                                    // Revalidate the exact current Chat/model before applying a setting.
+                                    if (canToggleThinking()) onSetThinkingMode(!renderedRequested)
                                 }
                             }
 
@@ -1188,7 +1238,7 @@ fun ChatScreen(
                                         Icon(
                                             imageVector = Icons.Default.AutoAwesome,
                                             contentDescription = null,
-                                            modifier = Modifier.size(ChatActionIconSize)
+                                            modifier = Modifier.size(if (agentActive) ChatActionIconSize else 18.dp)
                                         )
                                         Text(
                                             text = if (agentActive) {
@@ -1197,7 +1247,9 @@ fun ChatScreen(
                                                 if (ar) "محادثة" else "Chat"
                                             },
                                             style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (agentActive) FontWeight.SemiBold else FontWeight.Medium
+                                            fontWeight = if (agentActive) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = if (agentActive) Int.MAX_VALUE else 1,
+                                            overflow = if (agentActive) TextOverflow.Clip else TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -1219,7 +1271,7 @@ fun ChatScreen(
                                     imageVector = Icons.Default.Mic,
                                     contentDescription = null,
                                     tint = if (agentState.isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(ChatActionIconSize)
+                                    modifier = Modifier.size(if (chatState.isAgentMode) ChatActionIconSize else 18.dp)
                                 )
                             }
 
@@ -1243,13 +1295,16 @@ fun ChatScreen(
                                     if (isBusy) {
                                         if (agentState.isRunning) onStopAgent() else onStopStreaming()
                                     } else if (canSend) {
-                                        val text = chatState.composerText.trim()
+                                        val rawText = chatState.composerText
+                                        val text = rawText.trim()
                                         if (chatState.isAgentMode) {
                                             submitAgentComposerDraft(chatState, onSendAgentComposerGoal)
                                         } else {
                                             onBeforeScopeMutation()
                                             chatState.composerText = ""
-                                            onSendMessage(text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
+                                            onSendMessage(if (Regex("""^/skill(?:\s|$)""", RegexOption.IGNORE_CASE)
+                                                .containsMatchIn(rawText.trimStart())) rawText
+                                            else text.ifEmpty { if (ar) "حلّل المرفق" else "Analyze the attachment" })
                                         }
                                     }
                                 },
@@ -1271,7 +1326,7 @@ fun ChatScreen(
                                         imageVector = if (isBusy) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
                                         contentDescription = null,
                                         tint = actionForeground,
-                                        modifier = Modifier.size(ChatActionIconSize)
+                                        modifier = Modifier.size(if (chatState.isAgentMode) ChatActionIconSize else 18.dp)
                                     )
                                 }
                             }

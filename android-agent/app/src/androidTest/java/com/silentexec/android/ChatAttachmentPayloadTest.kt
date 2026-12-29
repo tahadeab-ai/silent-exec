@@ -151,6 +151,7 @@ class ChatAttachmentPayloadTest {
             assertEquals((1..8).toList(), requestedPages)
             assertTrue(text.indexOf("Native introduction") in 0 until text.indexOf("[Page 2 · OCR]"))
             assertTrue(text.contains("Synthetic scanned marker"))
+            assertTrue(text.contains("Some pages used Latin-script OCR; Arabic text may be missing or inaccurate"))
             assertTrue(text.indexOf("Last eligible scan") in 0 until text.indexOf("Native appendix"))
             assertTrue(text.contains("[Text unavailable or incomplete on PDF pages: 3, 4, 5, 6, 7, 8, 10, 12]"))
             assertEquals(null, extracted.extractionError)
@@ -228,6 +229,97 @@ class ChatAttachmentPayloadTest {
             assertFalse(payload.contains(file.absolutePath))
         } finally {
             file.delete()
+        }
+    }
+
+    @Test
+    fun extractedPdfSurvivesOwnedChatHistoryAndFeedsFollowupWithoutUriOrPixels() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("silentexec-followup-", ".pdf", context.cacheDir)
+        val marker = "Private synthetic follow-up marker DOC-9217"
+        PDFBoxResourceLoader.init(context)
+        try {
+            PDDocument().use { pdf ->
+                val page = PDPage()
+                pdf.addPage(page)
+                PDPageContentStream(pdf, page).use { stream ->
+                    stream.beginText()
+                    stream.setFont(PDType1Font.HELVETICA, 12f)
+                    stream.newLineAtOffset(48f, 680f)
+                    stream.showText(marker)
+                    stream.endText()
+                }
+                pdf.save(file)
+            }
+            val attachment = AttachmentExtractor.extractDocument(context, Uri.fromFile(file)).getOrThrow()
+            assertTrue(attachment.extractedText.orEmpty().contains(marker))
+            val session = com.silentexec.android.ui.ChatSession(id = "synthetic-owned", messages = listOf(
+                com.silentexec.android.ui.ChatMessage(
+                    role = com.silentexec.android.ui.ChatRole.USER,
+                    content = "اشرح الملف",
+                    attachmentNames = listOf(attachment.displayName),
+                    attachmentEvidence = com.silentexec.android.core.ChatAttachmentContext.capture(listOf(attachment))
+                ),
+                com.silentexec.android.ui.ChatMessage(
+                    role = com.silentexec.android.ui.ChatRole.ASSISTANT, content = "شرح أولي"
+                )
+            ))
+            val serializer = com.silentexec.android.ui.ChatSession.serializer()
+            val encoded = kotlinx.serialization.json.Json.encodeToString(serializer, session)
+            assertFalse(encoded.contains(file.absolutePath))
+            // Simulate a reload from the app's serialized session DTO; the
+            // original file can be removed without losing the extracted evidence.
+            assertTrue(file.delete())
+            val restored = kotlinx.serialization.json.Json.decodeFromString(serializer, encoded)
+            val query = "هل تلخص لي الملف؟"
+            val evidence = com.silentexec.android.ui.ChatAttachmentHistory.evidenceForQuery(restored.messages, query)
+            val prompt = com.silentexec.android.core.ChatAttachmentContext.render(query, evidence, 4096, 512, 128)
+            assertTrue(prompt.contains(marker))
+            assertTrue(prompt.endsWith(query))
+            assertTrue(com.silentexec.android.ui.ChatAttachmentHistory.remoteHistoryPrefix(restored.messages).isEmpty())
+            // A newer shorter filename must not displace the older real PDF
+            // when the complete longer name is explicitly requested after reload.
+            val annual = restored.messages.first().copy(
+                attachmentNames = listOf("annual-report.pdf"),
+                attachmentEvidence = com.silentexec.android.core.ChatAttachmentContext.capture(
+                    listOf(attachment.copy(displayName = "annual-report.pdf"))))
+            val newer = com.silentexec.android.ui.ChatMessage(
+                role = com.silentexec.android.ui.ChatRole.USER, content = "Read newer",
+                attachmentNames = listOf("report.pdf"),
+                attachmentEvidence = com.silentexec.android.core.ChatAttachmentContext.capture(
+                    listOf(attachment.copy(displayName = "report.pdf", extractedText = "WRONG-NEWER-FIXTURE"))))
+            val multiSession = restored.copy(messages = listOf(annual, restored.messages.last(), newer))
+            val reloaded = kotlinx.serialization.json.Json.decodeFromString(serializer,
+                kotlinx.serialization.json.Json.encodeToString(serializer, multiSession))
+            val namedQuery = "Explain annual-report.pdf..."
+            val namedEvidence = com.silentexec.android.ui.ChatAttachmentHistory.evidenceForQuery(reloaded.messages, namedQuery)
+            val namedPrompt = com.silentexec.android.core.ChatAttachmentContext.render(namedQuery, namedEvidence, 4096)
+            assertTrue(namedPrompt.contains(marker))
+            assertFalse(namedPrompt.contains("WRONG-NEWER-FIXTURE"))
+            assertEquals("WRONG-NEWER-FIXTURE",
+                com.silentexec.android.ui.ChatAttachmentHistory.evidenceForQuery(
+                    reloaded.messages, "Explain report.pdf")?.items?.single()?.text)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun arabicUtf8TextIsReadButBinaryIsNotMisreportedAsExtractedText() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val textFile = File.createTempFile("silentexec-arabic-text-", ".txt", context.cacheDir)
+        val binaryFile = File.createTempFile("silentexec-binary-", ".bin", context.cacheDir)
+        try {
+            val marker = "محتوى عربي تجريبي UTF8-42"
+            textFile.writeText(marker, Charsets.UTF_8)
+            assertEquals(marker, AttachmentExtractor.extractDocument(context, Uri.fromFile(textFile)).getOrThrow().extractedText)
+            binaryFile.writeBytes(byteArrayOf(0, 1, 2, 3))
+            assertTrue(AttachmentExtractor.extractDocument(context, Uri.fromFile(binaryFile)).isFailure)
+            binaryFile.writeBytes(byteArrayOf(0xC3.toByte(), 0x28))
+            assertTrue(AttachmentExtractor.extractDocument(context, Uri.fromFile(binaryFile)).isFailure)
+        } finally {
+            textFile.delete()
+            binaryFile.delete()
         }
     }
 

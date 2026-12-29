@@ -57,6 +57,8 @@ import com.silentexec.android.core.ModelCatalog
 import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.AttachmentExtractor
 import com.silentexec.android.core.AttachmentKind
+import com.silentexec.android.core.ChatAttachmentContext
+import com.silentexec.android.core.ChatAttachmentEvidenceBatch
 import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.AgentPhase
 import com.silentexec.android.core.AgentPhaseJournal
@@ -129,7 +131,8 @@ import com.silentexec.android.nlp.ProviderCatalog
 import com.silentexec.android.nlp.ProviderPreset
 import com.silentexec.android.nlp.RemoteOpenAiRuntime
 import com.silentexec.android.nlp.RuntimeMessage
-import com.silentexec.android.nlp.ThinkStreamParser
+import com.silentexec.android.nlp.ChatThinkingPolicy
+import com.silentexec.android.nlp.ChatReplyCompletionKind
 import com.silentexec.android.ui.screens.AgentScreen
 import com.silentexec.android.ui.screens.ChatScreen
 import com.silentexec.android.ui.screens.checkpointReviewOnlyNotice
@@ -2961,6 +2964,7 @@ class MainActivity : AppCompatActivity() {
         stopChatStreaming()
         persistCurrentChatSession()
         val newId = UUID.randomUUID().toString()
+        notifyUnsentAttachmentsWillBeCleared()
         chatState.activeSessionId = newId
         chatState.messages.clear()
         uiState.switchSession(newId)
@@ -2972,10 +2976,19 @@ class MainActivity : AppCompatActivity() {
         stopChatStreaming()
         persistCurrentChatSession()
         val target = chatState.sessions.firstOrNull { it.id == sessionId } ?: return
+        if (chatState.activeSessionId != target.id) notifyUnsentAttachmentsWillBeCleared()
         chatState.activeSessionId = target.id
         chatState.messages.clear()
         chatState.messages.addAll(target.messages)
         uiState.switchSession(target.id)
+    }
+
+    private fun notifyUnsentAttachmentsWillBeCleared() {
+        if (chatState.pendingAttachments.isEmpty()) return
+        Toast.makeText(this,
+            if (uiState.isArabic) "المرفقات غير المرسلة لا تنتقل بين المحادثات. أعد إرفاق الملفات عند الحاجة."
+            else "Unsent attachments do not carry over between chats. Reattach the files if needed.",
+            Toast.LENGTH_LONG).show()
     }
 
     private fun deleteChatSession(sessionId: String) {
@@ -3128,10 +3141,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun attachDocumentUri(uri: Uri) {
+        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
         beforeLocalLaunchScopeMutation()
+        val sourceSessionId = chatState.activeSessionId
+        val sourceAttachmentScope = chatState.attachmentDraftScopeId
         lifecycleScope.launch(Dispatchers.IO) {
             val res = AttachmentExtractor.extractDocument(this@MainActivity, uri)
             postOwned {
+                if (chatState.activeSessionId != sourceSessionId ||
+                    !chatState.ownsAttachmentDraftScope(sourceAttachmentScope)) {
+                    if (activeInstance === this@MainActivity && !isDestroyed) {
+                        Toast.makeText(this@MainActivity,
+                            if (uiState.isArabic) "تغيّرت المحادثة أثناء قراءة الملف. أعد إرفاقه في المحادثة المطلوبة."
+                            else "The chat changed while reading the file. Reattach it in the intended conversation.",
+                            Toast.LENGTH_LONG).show()
+                    }
+                    return@postOwned
+                }
                 res.fold(
                     onSuccess = {
                         beforeLocalLaunchScopeMutation()
@@ -3146,10 +3172,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun attachImageUri(uri: Uri) {
+        if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed) return
         beforeLocalLaunchScopeMutation()
+        val sourceSessionId = chatState.activeSessionId
+        val sourceAttachmentScope = chatState.attachmentDraftScopeId
         lifecycleScope.launch(Dispatchers.IO) {
             val res = AttachmentExtractor.extractImage(this@MainActivity, uri)
             postOwned {
+                if (chatState.activeSessionId != sourceSessionId ||
+                    !chatState.ownsAttachmentDraftScope(sourceAttachmentScope)) {
+                    if (activeInstance === this@MainActivity && !isDestroyed) {
+                        Toast.makeText(this@MainActivity,
+                            if (uiState.isArabic) "تغيّرت المحادثة أثناء قراءة الملف. أعد إرفاقه في المحادثة المطلوبة."
+                            else "The chat changed while reading the file. Reattach it in the intended conversation.",
+                            Toast.LENGTH_LONG).show()
+                    }
+                    return@postOwned
+                }
                 res.fold(
                     onSuccess = {
                         beforeLocalLaunchScopeMutation()
@@ -3185,7 +3224,19 @@ class MainActivity : AppCompatActivity() {
         val idx = chatState.messages.indexOfFirst { it.id == assistantMsgId }
         if (idx <= 0) return
         val prevUser = chatState.messages.subList(0, idx).lastOrNull { it.role == ChatRole.USER } ?: return
-        // History retains names only. Do not replace an answer with a retry that silently drops files.
+        // A direct local skill result must never fall through to the LLM or
+        // repeat a side-effecting explicit note save through Regenerate.
+        val previousAnswer = chatState.messages[idx]
+        if (prevUser.localOnlyEvidence || SkillRegistry.isExplicitNoteCommand(prevUser.content) ||
+            (prevUser.attachmentNames.isEmpty() &&
+                SkillRegistry.resolveLocalChatTool(prevUser.content, uiState.isArabic) != null) ||
+            previousAnswer.usedSkills.any { it in setOf("math_evaluator", "text_stats", "csv_shape", "unit_convert", "memory_notes") }) {
+            Toast.makeText(this, if (uiState.isArabic) "أرسل أمر المهارة مجددًا إذا أردت تشغيلها."
+                else "Send the local skill command again if you want to run it.", Toast.LENGTH_LONG).show()
+            return
+        }
+        // Legacy or visual attachments require explicit reattachment. This
+        // avoids silently dropping old files or pretending stored OCR is vision.
         if (prevUser.attachmentNames.isNotEmpty()) {
             val message = if (uiState.isArabic) {
                 "أعد إرفاق الملفات وأرسل الرسالة من جديد."
@@ -3198,7 +3249,31 @@ class MainActivity : AppCompatActivity() {
         while (chatState.messages.size > idx) {
             chatState.messages.removeAt(chatState.messages.lastIndex)
         }
-        streamAssistantReply(prevUser.content)
+        val runtime = activeRuntimeEngine()
+        val history = chatState.messages.dropLast(1)
+        val priorAttachment = ChatAttachmentHistory.latestForQuery(history, prevUser.content)
+        val reusable = if (runtime.runtimeType != ModelRuntimeType.REMOTE_OPENAI)
+            priorAttachment?.attachmentEvidence else null
+        streamAssistantReply(
+            userText = attachmentFollowupQuery(prevUser.content, priorAttachment != null, reusable != null,
+                runtime.runtimeType == ModelRuntimeType.REMOTE_OPENAI),
+            activeRuntime = runtime,
+            attachmentEvidence = reusable
+        )
+    }
+
+    private fun attachmentFollowupQuery(
+        query: String, hasPriorAttachment: Boolean, hasLocalEvidence: Boolean, useCloud: Boolean
+    ): String {
+        if (!hasPriorAttachment || hasLocalEvidence) return query
+        val note = if (useCloud) {
+            "[Previous attachment material is not sent automatically to external providers. " +
+                "If the user asks about that file, ask them to reattach it.]"
+        } else {
+            "[Previous attachment contents were not retained in this chat history. " +
+                "If the user asks about that file, ask them to reattach it.]"
+        }
+        return "$note\n$query"
     }
 
     private fun sendChatMessage(userText: String, confirmedCloudAttachments: Boolean = false) {
@@ -3263,6 +3338,51 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val attachmentsSnapshot = chatState.pendingAttachments.toList()
+        val explicitSkill = Regex("""^/skill(?:\s|$)""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(userText.trimStart())
+        if (attachmentsSnapshot.isNotEmpty() && explicitSkill) {
+            if (chatState.composerText.isBlank()) chatState.composerText = userText
+            Toast.makeText(this,
+                if (uiState.isArabic) "اكتب سؤالًا عاديًا لتحليل المرفق، أو أزل المرفق لتشغيل المهارة المحلية."
+                else "Ask a regular question about the attachment, or remove it to run the local skill.",
+                Toast.LENGTH_LONG).show()
+            return
+        }
+        if (attachmentsSnapshot.isEmpty()) {
+            val localOnly = SkillRegistry.isExplicitNoteCommand(userText)
+            val localResult = if (localOnly) {
+                if (settings.inferenceSource != InferenceSource.OFFLINE) {
+                    SkillRegistry.LocalChatResult("memory_notes",
+                        if (uiState.isArabic) "الملاحظات الخاصة متاحة في الوضع المحلي فقط."
+                        else "Private notes are available only in offline mode.", false)
+                } else {
+                    if (!sessionVm.submitExplicitLocalNote(applicationContext, userText, uiState.isArabic)) {
+                        if (chatState.composerText.isBlank()) chatState.composerText = userText
+                        Toast.makeText(this,
+                            if (uiState.isArabic) "لم يُقبل طلب الملاحظة؛ أعد المحاولة بعد اكتمال العمل."
+                            else "Note request was not admitted; retry after current work finishes.",
+                            Toast.LENGTH_SHORT).show()
+                    }
+                    // Retained note work owns its local-only receipt. Never
+                    // fall through to model dispatch or perform disk IO here.
+                    return
+                }
+            } else SkillRegistry.resolveLocalChatTool(userText, uiState.isArabic)
+            if (localResult != null) {
+                // This is a completed app-side result, not model output.
+                // Note history is fenced from future automatic cloud sends.
+                chatState.messages.add(ChatMessage(role = ChatRole.USER, content = clean,
+                    localOnlyEvidence = localOnly))
+                chatState.messages.add(ChatMessage(
+                    role = if (localResult.succeeded) ChatRole.ASSISTANT else ChatRole.SYSTEM_ERROR,
+                    content = localResult.text,
+                    usedSkills = if (localResult.succeeded) listOf(localResult.toolName) else emptyList(),
+                    localOnlyEvidence = localOnly
+                ))
+                persistCurrentChatSession()
+                return
+            }
+        }
         val activeRuntime = activeRuntimeEngine()
         if (attachmentsSnapshot.isNotEmpty() &&
             activeRuntime.runtimeType == ModelRuntimeType.REMOTE_OPENAI && !confirmedCloudAttachments
@@ -3272,6 +3392,8 @@ class MainActivity : AppCompatActivity() {
             if (cloudAttachmentConfirmation?.isShowing == true) return
             val baseUrl = settings.openAiApiBase
             val model = settings.openAiApiModel
+            val approvedSessionId = chatState.activeSessionId
+            val approvedAttachmentScope = chatState.attachmentDraftScopeId
             val host = android.net.Uri.parse(baseUrl).host.orEmpty()
             val ar = uiState.isArabic
             val provider = host.ifBlank { if (ar) "المزود المحدد" else "the selected provider" }
@@ -3285,7 +3407,9 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton(if (ar) "إرسال إلى المزود" else "Send to provider") { _, _ ->
                     val destinationUnchanged = settings.inferenceSource == InferenceSource.OPENAI_COMPAT &&
                         settings.openAiApiBase == baseUrl && settings.openAiApiModel == model
-                    val draftUnchanged = chatState.composerText.trim() == clean &&
+                    val draftUnchanged = chatState.activeSessionId == approvedSessionId &&
+                        chatState.ownsAttachmentDraftScope(approvedAttachmentScope) &&
+                        chatState.composerText.trim() == clean &&
                         chatState.pendingAttachments.toList() == attachmentsSnapshot
                     if (destinationUnchanged && draftUnchanged &&
                         !chatState.requiresComposerModeReview && !chatState.isAgentMode && !chatState.isStreaming
@@ -3305,12 +3429,25 @@ class MainActivity : AppCompatActivity() {
             return
         }
         chatState.pendingAttachments.clear()
-        val effectiveUserText = AttachmentExtractor.buildPromptWithDocuments(
-            userText = clean.ifEmpty { "Analyze the attached file." },
-            attachments = attachmentsSnapshot,
-            contextLimitTokens = chatState.contextWindowSize,
-            supportsNativeVision = activeRuntime.capabilities.supportsVision
-        )
+        val useCloud = activeRuntime.runtimeType == ModelRuntimeType.REMOTE_OPENAI
+        val freshEvidence = attachmentsSnapshot.takeIf { it.isNotEmpty() }?.let(ChatAttachmentContext::capture)
+        val priorAttachment = ChatAttachmentHistory.latestForQuery(chatState.messages.toList(), clean)
+        // Local-only retention. A prior file is never silently injected into a remote request.
+        val promptEvidence = freshEvidence ?: if (!useCloud) priorAttachment?.attachmentEvidence else null
+        if (useCloud && priorAttachment != null) {
+            Toast.makeText(this,
+                if (uiState.isArabic) "محتوى المرفقات السابقة وما يتعلق بها لن يُرسل تلقائيًا إلى المزود الخارجي. أعد إرفاق الملف إذا احتجت إليه."
+                else "Earlier attachment content and related history are not sent automatically to external providers. Reattach the file if needed.",
+                Toast.LENGTH_LONG).show()
+        } else if (!useCloud && freshEvidence == null && priorAttachment != null && promptEvidence == null) {
+            Toast.makeText(this,
+                if (uiState.isArabic) "لم يُحفظ محتوى المرفق السابق في هذه المحادثة. أعد إرفاق الملف إذا احتجت إليه."
+                else "The previous attachment content was not retained in this chat. Reattach the file if needed.",
+                Toast.LENGTH_LONG).show()
+        }
+        val query = clean.ifEmpty { if (uiState.isArabic) "حلل الملف المرفق." else "Analyze the attached file." }
+        val effectiveUserText = attachmentFollowupQuery(query, freshEvidence == null && priorAttachment != null,
+            promptEvidence != null, useCloud)
         val imageUrls = attachmentsSnapshot
             .filter { it.kind == AttachmentKind.IMAGE && !it.base64DataUrl.isNullOrBlank() }
             .mapNotNull { it.base64DataUrl }
@@ -3323,23 +3460,32 @@ class MainActivity : AppCompatActivity() {
         val docChars = attachmentsSnapshot
             .filter { it.kind == AttachmentKind.DOCUMENT }
             .sumOf { it.extractedText?.length ?: 0 }
-        val skillMatch = SkillRegistry.detectAndRunChatSkill(clean, hasDoc, hasImg, docChars)
+        val imgChars = attachmentsSnapshot
+            .filter { it.kind == AttachmentKind.IMAGE }
+            .sumOf { it.extractedText?.length ?: 0 }
+        val skillMatch = if (hasDoc || hasImg) SkillRegistry.detectAndRunChatSkill(
+            clean, hasDoc, hasImg, docChars, imageExtractedChars = imgChars
+        ) else null
+        // Only report a real extraction; never claim a model-issued tool ran.
         val usedSkills = if (skillMatch != null) listOf(skillMatch.first) else emptyList()
-        val skillContextNote = if (skillMatch != null && !hasDoc && !hasImg) {
-            "\n[Skill ${skillMatch.first} output: ${skillMatch.second}]"
-        } else {
-            ""
-        }
 
         chatState.messages.add(
             ChatMessage(
                 role = ChatRole.USER,
                 content = clean.ifEmpty { "Analyze attachment" },
-                attachmentNames = attachmentsSnapshot.map { it.displayName }
+                attachmentNames = attachmentsSnapshot.map { it.displayName },
+                attachmentEvidence = if (useCloud) null else freshEvidence
             )
         )
+        if (!useCloud && freshEvidence != null) {
+            val bounded = ChatAttachmentHistory.enforceRetention(chatState.messages.toList())
+            bounded.forEachIndexed { index, message ->
+                if (chatState.messages[index] !== message) chatState.messages[index] = message
+            }
+        }
         persistCurrentChatSession()
-        streamAssistantReply(effectiveUserText + skillContextNote, imageUrls, imageBytes, usedSkills, activeRuntime)
+        streamAssistantReply(effectiveUserText, imageUrls, imageBytes, usedSkills, activeRuntime,
+            attachmentEvidence = promptEvidence, freshAttachmentImages = freshEvidence != null)
     }
 
     private fun streamAssistantReply(
@@ -3347,7 +3493,9 @@ class MainActivity : AppCompatActivity() {
         imageDataUrls: List<String> = emptyList(),
         imageBytesList: List<ByteArray> = emptyList(),
         usedSkills: List<String> = emptyList(),
-        activeRuntime: ModelRuntimeEngine = activeRuntimeEngine()
+        activeRuntime: ModelRuntimeEngine = activeRuntimeEngine(),
+        attachmentEvidence: ChatAttachmentEvidenceBatch? = null,
+        freshAttachmentImages: Boolean = false
     ) {
         if (!sessionVm.hasRuntimeAdmission() || activeInstance !== this || isDestroyed || !chatState.historyLoaded) return
         val requestCancelled = AtomicBoolean(false)
@@ -3371,11 +3519,15 @@ class MainActivity : AppCompatActivity() {
         } else {
             emptyList()
         }
-        val priorHistoryPairs = priorMessages
+        val admittedHistory = if (activeRuntime.runtimeType == ModelRuntimeType.REMOTE_OPENAI)
+            ChatAttachmentHistory.remoteHistoryPrefix(priorMessages) else priorMessages
+        val priorHistoryPairs = admittedHistory
             .filter { it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT }
             .map { (if (it.role == ChatRole.USER) "user" else "assistant") to it.content }
 
         val araReasonChat = activeRuntime.runtimeType == ModelRuntimeType.LLAMA_CPP && isAraReasonChatSelected()
+        val thinkingPolicy = ChatThinkingPolicy(settings.thinkingModeEnabled, araReasonChat)
+        val responseArabic = uiState.isArabic
         val expectedModelPath = if (activeRuntime.runtimeType != ModelRuntimeType.REMOTE_OPENAI) {
             OnDeviceLlamaEngine.resolveCanonicalModelFile(this, settings.activeModelFile).absolutePath
         } else {
@@ -3444,10 +3596,7 @@ class MainActivity : AppCompatActivity() {
             var thinkDurationSec: Double? = null
             var tokenCount = 0
             val rawBuffer = StringBuilder()
-            val thinkParser = ThinkStreamParser(
-                stripUntaggedMonologue = !araReasonChat && !settings.thinkingModeEnabled,
-                unwrapAnswerTag = araReasonChat
-            )
+            val thinkParser = thinkingPolicy.newParser()
 
             val engineLabel = when (activeRuntime.runtimeType) {
                 ModelRuntimeType.REMOTE_OPENAI -> "Cloud ($providerPreset)"
@@ -3457,6 +3606,7 @@ class MainActivity : AppCompatActivity() {
 
             val tokenBatcher = TokenBatcher(flushIntervalMs = 60L) { batch ->
                 val parsedState = thinkParser.feed(batch)
+                val visibleState = thinkingPolicy.visibleState(parsedState)
                 if (parsedState.isThinking && thinkStartNs == 0L) {
                     thinkStartNs = System.nanoTime()
                 }
@@ -3468,9 +3618,9 @@ class MainActivity : AppCompatActivity() {
                     val idx = chatState.ownedStreamingReplyIndex(assistantMsgId)
                     if (idx >= 0) {
                         chatState.messages[idx] = chatState.messages[idx].copy(
-                            content = parsedState.answerContent,
-                            reasoningContent = parsedState.reasoningContent,
-                            isThinking = parsedState.isThinking,
+                            content = visibleState.answerContent,
+                            reasoningContent = visibleState.reasoningContent,
+                            isThinking = visibleState.isThinking,
                             thinkingDurationSec = thinkDurationSec
                         )
                     }
@@ -3488,6 +3638,19 @@ class MainActivity : AppCompatActivity() {
                 tokenBatcher.append(tok)
             }
 
+            fun queryForContext(activeLimit: Int): String {
+                val limit = minOf(contextLimit, activeLimit.coerceAtLeast(0))
+                val reserve = minOf(if (maxOut > 0) maxOut else 2048, (limit / 2).coerceAtLeast(0))
+                return ChatAttachmentContext.render(
+                    userText = userText,
+                    evidence = attachmentEvidence,
+                    contextLimitTokens = limit,
+                    reservedOutputTokens = reserve,
+                    fixedPromptTokens = PromptFormatter.estimateTokens(systemPrompt),
+                    supportsFreshVision = freshAttachmentImages && activeRuntime.capabilities.supportsVision
+                )
+            }
+
             val result = if (activeRuntime.runtimeType == ModelRuntimeType.LITERT_LM) {
                 postOwned {
                     if (!ownsChatReply(assistantMsgId)) return@postOwned
@@ -3498,7 +3661,7 @@ class MainActivity : AppCompatActivity() {
                     RuntimeMessage(role = it.first, text = it.second)
                 } + RuntimeMessage(
                     role = "user",
-                    text = userText,
+                    text = queryForContext(activeRuntime.activeContextLimit()),
                     imageBytesList = imageBytesList,
                     imageDataUrls = imageDataUrls
                 )
@@ -3509,18 +3672,20 @@ class MainActivity : AppCompatActivity() {
                     systemPrompt = systemPrompt,
                     temperature = temperature,
                     maxTokens = maxOut,
-                    enableThinking = settings.thinkingModeEnabled,
+                    enableThinking = thinkingPolicy.enableThinking,
                     onToken = { tok -> handleStreamToken(tok) },
                     isCancelled = { requestCancelled.get() }
                 )
             } else if (useCloud) {
+                val actualQuery = queryForContext(contextLimit)
                 val trimmedHistory = PromptFormatter.trimHistoryToBudget(
                     systemPrompt = systemPrompt,
                     history = priorHistoryPairs,
-                    currentUserQuery = userText,
-                    contextLimitTokens = contextLimit
+                    currentUserQuery = actualQuery,
+                    contextLimitTokens = contextLimit,
+                    reserveOutputTokens = maxOut
                 )
-                val cloudMessages = trimmedHistory + ("user" to userText)
+                val cloudMessages = trimmedHistory + ("user" to actualQuery)
                 val client = CloudApiClient(
                     baseUrl = cloudBaseUrl,
                     model = cloudModel,
@@ -3557,9 +3722,10 @@ class MainActivity : AppCompatActivity() {
                     family = promptFamily,
                     systemPrompt = systemPrompt,
                     history = priorHistoryPairs,
-                    currentUserQuery = userText,
-                    enableThinking = araReasonChat || settings.thinkingModeEnabled,
-                    contextLimitTokens = minOf(contextLimit, activeCtx)
+                    currentUserQuery = queryForContext(activeCtx),
+                    enableThinking = thinkingPolicy.enableThinking,
+                    contextLimitTokens = minOf(contextLimit, activeCtx),
+                    reserveOutputTokens = OnDeviceLlamaEngine.resolveChatMaxTokens(maxOut)
                 )
                 llamaEngine.generateChatStreamCancellable(
                     prompt = prompt,
@@ -3586,11 +3752,36 @@ class MainActivity : AppCompatActivity() {
                 result.fold(
                     onSuccess = { fullText ->
                         val finalRaw = rawBuffer.toString().ifBlank { fullText }
-                        val finalParsed = ThinkStreamParser.parse(finalRaw, unwrapAnswerTag = araReasonChat)
-                        val finalAnswer = finalParsed.answerContent.ifBlank {
-                            if (!araReasonChat && finalParsed.reasoningContent.isBlank()) finalRaw else ""
+                        val parsedCompletion = thinkingPolicy.finish(finalRaw)
+                        val finalParsed = parsedCompletion.state
+                        val finalAnswer = finalParsed.answerContent
+                        val incompleteMessage = when (parsedCompletion.kind) {
+                            ChatReplyCompletionKind.ANSWER -> null
+                            ChatReplyCompletionKind.UNFINISHED_REASONING -> if (responseArabic) {
+                                "انتهى التوليد قبل اكتمال التفكير. أعد المحاولة بحد إخراج مناسب."
+                            } else {
+                                "Generation ended before reasoning finished. Retry with a suitable output limit."
+                            }
+                            ChatReplyCompletionKind.NO_FINAL_ANSWER -> if (responseArabic) {
+                                "لم يُنتج النموذج إجابة نهائية. أعد المحاولة."
+                            } else {
+                                "The model produced no final answer. Please retry."
+                            }
                         }
-                        if (chatState.finishStreamingReply(assistantMsgId) { message ->
+                        if (incompleteMessage != null) {
+                            val partial = if (finalAnswer.isBlank()) "" else {
+                                val label = if (responseArabic) "إجابة جزئية:" else "Partial answer:"
+                                "\n\n$label\n$finalAnswer"
+                            }
+                            if (chatState.finishStreamingReply(assistantMsgId) { message ->
+                                    message.copy(
+                                        role = ChatRole.SYSTEM_ERROR,
+                                        content = incompleteMessage + partial,
+                                        reasoningContent = finalParsed.reasoningContent,
+                                        thinkingDurationSec = thinkDurationSec
+                                    )
+                                }) persistCurrentChatSession()
+                        } else if (chatState.finishStreamingReply(assistantMsgId) { message ->
                             message.copy(
                                 content = finalAnswer,
                                 reasoningContent = finalParsed.reasoningContent,
