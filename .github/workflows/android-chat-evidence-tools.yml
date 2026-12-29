@@ -1,4 +1,4 @@
-name: Chat Thinking control diagnostic only
+name: Chat Thinking fresh accessibility state
 
 on:
   push:
@@ -31,8 +31,8 @@ jobs:
           test "$(git rev-parse "$candidate^{tree}")" = cda09987e615e1d8622f6f3b05a92dc516dad90b
           test "$(git rev-parse "$candidate^")" = 64a19fcd4aa013f9caf545a57c3eaeeaf000bf84
           test "$(git rev-parse "$candidate^^")" = "$prior"
-          test "$(git rev-parse HEAD^^)" = "$candidate"
-          test "$(git rev-parse HEAD^)" = 540876a25fa31fd7fc8cc33e694137714fb5a5f2
+          test "$(git rev-parse HEAD^^^)" = "$candidate"
+          test "$(git rev-parse HEAD^)" = 555f36069189e50c66fdc2cd7a4562fdac40963f
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git diff --name-only "$prior" "$candidate" | wc -l)" = 11
           test -z "$(git diff --name-only "$prior" "$candidate" | grep -v '^android-agent/app/src/' || true)"

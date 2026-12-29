@@ -197,6 +197,7 @@ class ChatThinkingComposerFixtureTest {
         val min = kotlin.math.ceil(48.0 * inst.targetContext.resources.displayMetrics.density).toInt()
         var previous: Pair<Int, Rect>? = null
         var stableSince = 0L
+        val expectedChecked = state == "Thinking requested" || state == "طلب التفكير مفعّل"
         val observed = linkedSetOf<String>()
         fun record(sample: String) {
             if (observed.size < 24) observed.add(sample)
@@ -211,7 +212,8 @@ class ChatThinkingComposerFixtureTest {
 
                 check(controls.size <= 1) { "Ambiguous Thinking controls" }
                 val node = controls.singleOrNull()
-                if (node != null && node.isEnabled == enabled && node.stateDescription?.toString() == state) {
+                if (node != null && node.isEnabled == enabled && node.isChecked == expectedChecked &&
+                    node.stateDescription?.toString() == state) {
                     val r = Rect().also(node::getBoundsInScreen)
                     if (r.width() >= min && r.height() >= min && (!enabled ||
                         (node.isClickable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }))) {
@@ -271,6 +273,24 @@ class ChatThinkingComposerFixtureTest {
             if (n.windowId != id || n.packageName?.toString() != pkg) return null
             val r = Rect().also(n::getBoundsInScreen)
             if (n.viewIdResourceName == "silentexec_chat_thinking") {
+                // getChild can return an out-of-date framework cache entry even
+                // when the VM already persisted a newer toggle state. Obtain the
+                // actual current node from the app before testing its semantics.
+                // Never accept an obsolete or foreign node or relax geometry.
+                val beforeState = n.stateDescription?.toString()
+                val beforeChecked = n.isChecked
+                if (!n.refresh()) { record("tag obsolete on refresh"); return null }
+                if (n.windowId != id || n.packageName?.toString() != pkg ||
+                    n.viewIdResourceName != "silentexec_chat_thinking") {
+                    record("tag identity changed on refresh"); return null
+                }
+                n.getBoundsInScreen(r)
+                val afterState = n.stateDescription?.toString()
+                if (beforeState != afterState || beforeChecked != n.isChecked) {
+                    val transition = "cached=$beforeState/$beforeChecked fresh=$afterState/${n.isChecked}"
+                    record(transition)
+                    inst.sendStatus(2, Bundle().apply { putString("chat_thinking_refresh", transition) })
+                }
                 record("tag state=${n.stateDescription} enabled=${n.isEnabled} checked=${n.isChecked} " +
                     "clickable=${n.isClickable} clickAction=${n.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }} " +
                     "visible=${n.isVisibleToUser} bounds=$r area=$area contains=${area.contains(r)}")
