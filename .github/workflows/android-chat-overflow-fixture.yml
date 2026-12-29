@@ -1,0 +1,191 @@
+name: Native Chat overflow merged-base acceptance
+
+on:
+  push:
+    branches: [test/android-chat-native-overflow-merged-base-20261229]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chat-native-overflow-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  launch:
+    if: github.repository == 'tahadeab-ai/silent-exec'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 8
+      - name: Verify isolated native Chat candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=745b3c3a318b102463b149ca0c6d9099d5086cbc
+          test "$(git rev-parse "$source^{tree}")" = 96f1101d5f5e35e7d67156707485843d5d8f16c3
+          test "$(git rev-parse "$source^")" = a3807c8f478af1e98f784470d5a862b260486a19
+          test "$(git rev-parse HEAD^)" = "$source"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only "$source" HEAD)" = .github/workflows/android-chat-overflow-fixture.yml
+          test "$(git diff --name-only "$source^" "$source" | wc -l)" = 4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: true
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-34;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/silentexec-apk-files.txt"; then
+            echo 'Unexpected release ABI in isolated emulator fixture'
+            exit 1
+          fi
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+      - name: Verify owned search, launch, local voice and GGUF recovery against one candidate APK
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$RUNNER_TEMP/window-emulator.log" 2>&1 &
+          pid=$!
+          trap 'status=$?; if (( status != 0 )); then tail -n 60 "$RUNNER_TEMP/window-emulator.log"; fi; kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 90); do
+            kill -0 "$pid"
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
+          for attempt in $(seq 1 12); do
+            if timeout 5 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable && timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable && timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then offline=1; break; fi
+            sleep 2
+          done
+          test "${offline:-0}" = 1
+          adb shell wm size 480x800
+          adb shell wm density 160
+          adb shell input keyevent 82
+          adb install --no-streaming "$SMOKE_APK"
+          adb install --no-streaming "$SMOKE_TEST_APK"
+          app=com.silentexec.android.debug
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          adb shell cmd wifi status | tr -d '\r' | grep -Fxq 'Wifi is disabled'
+          adb shell settings put global mobile_data 0
+          test "$(adb shell settings get global mobile_data | tr -d '\r')" = 0
+          adb shell dumpsys connectivity | tr -d '\r' | grep -E '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$'
+          adb shell settings delete secure enabled_accessibility_services
+          adb shell settings put secure accessibility_enabled 0
+          test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0
+          # Actual GGUF fixture assets are pinned independently of app config.
+          # This is cloud-host staging into an isolated offline emulator only.
+          adb shell am force-stop "$app"
+          adb shell pm clear "$app" | grep -Fx Success
+          stage_fixture() {
+            local slot="$1" max_bytes="$2" expected="$3" url="$4"
+            local path="$RUNNER_TEMP/ci-warm-gguf-$slot.gguf" target="files/ci-warm-gguf-$slot.gguf" observed
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --max-filesize "$max_bytes" --max-time 150 --output "$path" "$url"
+            printf '%s  %s\n' "$expected" "$path" | sha256sum -c -
+            timeout 90 "$adb_bin" -s emulator-5554 shell -T \
+              "run-as com.silentexec.android.debug sh -c 'mkdir -p files && cat > $target'" < "$path"
+            observed="$(adb shell run-as com.silentexec.android.debug sha256sum "$target" | tr -d '\r' | cut -d ' ' -f 1)"
+            [[ "$observed" == "$expected" ]]
+          }
+          stage_fixture a 110000000 bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169 \
+            'https://huggingface.co/lmstudio-community/SmolLM2-135M-Instruct-GGUF/resolve/bc0c9750aafd6018c0bf14262d2e6a58017bf500/SmolLM2-135M-Instruct-Q4_K_M.gguf'
+          stage_fixture b 390000000 48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201 \
+            'https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/smollm2-360m-instruct-q8_0.gguf'
+          instrumentation="$app.test/androidx.test.runner.AndroidJUnitRunner"
+          report="$RUNNER_TEMP/silentexec-warm-gguf.txt"
+          timeout 225 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e warmGgufFixture true \
+            -e class com.silentexec.android.WarmGgufSwitchFixtureTest "$instrumentation" | tr -d '\r' | tee "$report"
+          grep -Fx 'OK (1 test)' "$report"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+          for stage in native_abort_epoch_state_contract native_a_loaded grammar_sampler_single_accept chat_native_overflow_rejected_zero_callbacks chat_native_short_after_overflow_verified matching_context_reused_before_budget same_context_kv_request_reloaded same_path_stale_generation_rejected agent_runtime_context_preserves_chat_request missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded replaced_model_generation_rejected chat_pre_jni_stop_no_tokens agent_pre_jni_stop_no_repair fresh_generation_after_cancel_succeeded native_prefill_abort_callback_entered native_prefill_abort_callback_verified fresh_generation_after_native_prefill_abort_succeeded; do
+            test "$(grep -Fxc "INSTRUMENTATION_STATUS: warm_gguf=$stage" "$report")" = 1
+            echo "NATIVE_CHAT_OVERFLOW_GATE $stage"
+          done
+          test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
+          test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0
+          adb shell dumpsys connectivity | tr -d '\r' | grep -E '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$'
