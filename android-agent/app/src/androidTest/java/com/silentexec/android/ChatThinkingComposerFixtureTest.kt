@@ -8,6 +8,18 @@ import android.net.ConnectivityManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.core.AppSettings
@@ -17,10 +29,14 @@ import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
 
 /** Offline app UI, no model execution: verify the real persisted request control. */
 class ChatThinkingComposerFixtureTest {
+    @get:Rule
+    val composeRule = createEmptyComposeRule()
+
     @Test
     fun thinkingComposerTogglesOnlyTheSelectedChatSetting() {
         val inst = InstrumentationRegistry.getInstrumentation()
@@ -111,16 +127,51 @@ class ChatThinkingComposerFixtureTest {
                     inst.runOnMainSync { vm.uiState.activeModelFile = "unknown.gguf" }
                     awaitControl(inst, activity, if (ar) "غير متحقق لهذا النموذج" else "Not verified for this model", false)
                     inst.sendStatus(2, Bundle().apply { putString("chat_thinking", "$lang:unknown-disabled") })
-                    inst.runOnMainSync { vm.chatState.isAgentMode = true }
-                    val deadline = SystemClock.uptimeMillis() + 8_000
-                    var absent = false
-                    while (SystemClock.uptimeMillis() < deadline) {
-                        val controls = findControls(inst)
-                        if (controls != null && controls.isEmpty()) { absent = true; break }
-                        SystemClock.sleep(100)
+                    // The provider can retain an obsolete child after the mode changes.
+                    // Test the live Compose tree instead, with positive route evidence,
+                    // and switch using a real, fully visible physical touch target.
+                    val thinkingTag = "silentexec_chat_thinking"
+                    val agentLabel = if (ar) "التبديل إلى وضع الوكيل" else "Switch to Agent mode"
+                    val chatLabel = if (ar) "التبديل إلى وضع المحادثة" else "Switch to Chat mode"
+                    composeRule.waitForIdle()
+                    assertEquals(1, composeRule.onAllNodesWithTag(thinkingTag, useUnmergedTree = true)
+                        .fetchSemanticsNodes().size)
+                    composeRule.onNodeWithTag(thinkingTag).assertIsDisplayed()
+                    val mode = composeRule.onNodeWithContentDescription(agentLabel)
+                    mode.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+                    val visible = mode.getBoundsInRoot()
+                    assertEquals("Mode switch clipped", mode.getUnclippedBoundsInRoot(), visible)
+                    assertTrue("Mode switch must have a full 48dp target",
+                        visible.right - visible.left >= 48.dp && visible.bottom - visible.top >= 48.dp)
+                    inst.runOnMainSync {
+                        assertSame(activity, MainActivity.activeInstance)
+                        assertEquals(AgentTab.CHAT, vm.uiState.activeTab)
+                        assertFalse(vm.chatState.isAgentMode)
                     }
-                    assertTrue("Thinking belongs in Chat, not Agent", absent)
-                    assertTrue(!settings.thinkingModeEnabled)
+                    mode.performTouchInput { click() }
+                    waitState(inst, "Mode switch did not enter Agent") {
+                        vm.uiState.activeTab == AgentTab.AGENT && vm.chatState.isAgentMode
+                    }
+                    composeRule.waitForIdle()
+                    composeRule.onNodeWithContentDescription(chatLabel)
+                        .assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+                    assertTrue("Thinking belongs in Chat, not Agent",
+                        composeRule.onAllNodesWithTag(thinkingTag, useUnmergedTree = true)
+                            .fetchSemanticsNodes().isEmpty())
+                    inst.runOnMainSync {
+                        assertSame(activity, MainActivity.activeInstance)
+                        assertEquals(session, vm.chatState.activeSessionId)
+                        assertEquals(draft, vm.chatState.composerText)
+                        assertEquals(count, vm.chatState.messages.size)
+                        assertFalse(vm.uiState.thinkingModeEnabled)
+                        assertFalse(settings.thinkingModeEnabled)
+                        assertFalse(vm.chatState.isStreaming)
+                        assertFalse(vm.chatState.isModelLoading)
+                        assertFalse(vm.uiState.isRunning)
+                        assertFalse(vm.chatModelWork.hasOutstandingWork())
+                        assertFalse(vm.agentModelWork.hasOutstandingWork())
+                        assertNull(vm.activeEngine)
+                    }
                     inst.sendStatus(2, Bundle().apply { putString("chat_thinking", "$lang:agent-absent") })
                 } finally {
                     inst.runOnMainSync { activity.finish() }
