@@ -1326,25 +1326,49 @@ fun ChatScreen(
             }
             @Composable
             fun ReviewChoice(agent: Boolean, modifier: Modifier) {
-                OutlinedButton(
-                    onClick = { chooseComposerMode(agent) },
-                    modifier = modifier.heightIn(min = ChatActionSize).semantics {
-                        contentDescription = when {
-                            agent && ar -> "اختيار الوكيل للمسودة المستعادة"
-                            agent -> "Choose Agent for restored draft"
-                            ar -> "اختيار المحادثة للمسودة المستعادة"
-                            else -> "Choose Chat for restored draft"
-                        }
-                    },
-                    contentPadding = if (compactReviewLayout) PaddingValues(horizontal = DesignTokens.SpacingXs)
-                        else androidx.compose.material3.ButtonDefaults.ContentPadding
+                val label = when {
+                    agent && ar -> "اختيار الوكيل للمسودة المستعادة"
+                    agent -> "Choose Agent for restored draft"
+                    ar -> "اختيار المحادثة للمسودة المستعادة"
+                    else -> "Choose Chat for restored draft"
+                }
+                val padding = if (compactReviewLayout) PaddingValues(horizontal = DesignTokens.SpacingXs)
+                    else androidx.compose.material3.ButtonDefaults.ContentPadding
+                // Match the composer mode control: one accessible, actionable
+                // button rather than a label child without the action's role.
+                Box(
+                    modifier = modifier
+                        .heightIn(min = ChatActionSize)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { chooseComposerMode(agent) }
+                        .clearAndSetSemantics {
+                            contentDescription = label
+                            role = Role.Button
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(when {
-                        agent && ar -> "الوكيل"
-                        agent -> "Agent"
-                        ar -> "المحادثة"
-                        else -> "Chat"
-                    })
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        border = BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Box(
+                            modifier = Modifier.heightIn(min = ChatActionSize).padding(padding),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = when {
+                                    agent && ar -> "الوكيل"
+                                    agent -> "Agent"
+                                    ar -> "المحادثة"
+                                    else -> "Chat"
+                                },
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
                 }
             }
             @Composable
