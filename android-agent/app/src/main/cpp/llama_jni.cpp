@@ -536,6 +536,8 @@ static std::string extract_complete_utf8_prefix(std::string& pending) {
     return ready;
 }
 
+enum class PromptOverflowPolicy { LEGACY_MIDDLE_SPLICE, REJECT_CHAT_OVERFLOW };
+
 static std::string run_generation_locked(
     JNIEnv* env,
     const std::string& prompt_text,
@@ -544,7 +546,8 @@ static std::string run_generation_locked(
     jlong expected_cancel_epoch,
     bool stop_on_json,
     jobject callback,
-    float temperature = -1.0f
+    float temperature = -1.0f,
+    PromptOverflowPolicy overflow_policy = PromptOverflowPolicy::LEGACY_MIDDLE_SPLICE
 ) {
     try {
         const auto cancelled = [expected_cancel_epoch]() {
@@ -602,6 +605,17 @@ static std::string run_generation_locked(
             return "{\"error\":\"Failed to calculate prompt token count\"}";
         }
 
+        // Chat serializes role and attachment boundaries; never splice middle
+        // tokens or silently lose those boundaries. Reject before allocating
+        // token storage or changing the previous KV prefix. The existing
+        // Agent JSON and legacy stream paths retain their prior behavior.
+        const int max_prompt_tokens = static_cast<int>(n_ctx) - 64;
+        if (overflow_policy == PromptOverflowPolicy::REJECT_CHAT_OVERFLOW &&
+            n_tokens > max_prompt_tokens) {
+            if (cancelled()) return "{\"error\":\"Generation cancelled\"}";
+            return "{\"error\":\"CHAT_CONTEXT_OVERFLOW\"}";
+        }
+
         std::vector<llama_token> prompt_tokens(static_cast<size_t>(n_tokens));
         if (llama_tokenize(
                 g_vocab,
@@ -614,9 +628,9 @@ static std::string run_generation_locked(
             return "{\"error\":\"Prompt tokenization failed\"}";
         }
 
-        // Guard prompt length: truncate cleanly from the middle if >= n_ctx - 64
-        const int max_prompt_tokens = static_cast<int>(n_ctx) - 64;
-        if (static_cast<int>(prompt_tokens.size()) >= max_prompt_tokens) {
+        // Preserve legacy truncation only for existing non-Chat callers.
+        if (overflow_policy == PromptOverflowPolicy::LEGACY_MIDDLE_SPLICE &&
+            static_cast<int>(prompt_tokens.size()) >= max_prompt_tokens) {
             const int target_tokens = std::max(64, max_prompt_tokens - 1);
             const int head_keep = std::min(192, target_tokens / 3);
             const int tail_keep = target_tokens - head_keep;
@@ -1140,7 +1154,8 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamWithTemp
     if (g_model != nullptr && ara_reason_mode >= 0 && g_loaded_ara_reason != (ara_reason_mode == 1)) {
         return to_jbyte_array(env, "{\"error\":\"The local chat model changed. Retry the message.\"}");
     }
-    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, expected_cancel_epoch, false, callback, temperature);
+    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, expected_cancel_epoch, false, callback, temperature,
+                                               PromptOverflowPolicy::REJECT_CHAT_OVERFLOW);
     return to_jbyte_array(env, result);
 }
 
