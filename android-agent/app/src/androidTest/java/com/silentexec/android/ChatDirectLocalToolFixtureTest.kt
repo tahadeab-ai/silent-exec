@@ -68,7 +68,7 @@ class ChatDirectLocalToolFixtureTest {
                             before = vm.chatState.messages.size
                             assertTrue(vm.chatState.acceptComposerText(query))
                         }
-                        clickSend(inst, activity, ar)
+                        clickSend(inst, activity, vm, ar, session, query)
                         waitState(inst, "Direct local command did not complete: $phase") {
                             vm.chatState.messages.size == before + 2 && !vm.chatState.isStreaming
                         }
@@ -153,16 +153,27 @@ class ChatDirectLocalToolFixtureTest {
         error(label)
     }
 
-    private fun clickSend(inst: Instrumentation, activity: MainActivity, ar: Boolean) {
+    private fun clickSend(
+        inst: Instrumentation, activity: MainActivity, vm: SilentExecSessionViewModel,
+        ar: Boolean, session: String, query: String
+    ) {
         val pkg = inst.targetContext.packageName
         val label = if (ar) "إرسال" else "Send"
         val deadline = SystemClock.uptimeMillis() + 12_000
-        while (SystemClock.uptimeMillis() < deadline) {
+        val min = kotlin.math.ceil(48.0 * inst.targetContext.resources.displayMetrics.density).toInt()
+        data class Pin(val id: Int, val area: Rect, val target: Rect)
+        fun ownsDraft(): Boolean {
             var owns = false
             inst.runOnMainSync {
-                owns = MainActivity.activeInstance === activity && !activity.isFinishing && !activity.isDestroyed
+                owns = MainActivity.activeInstance === activity && !activity.isFinishing && !activity.isDestroyed &&
+                    vm.hasRuntimeAdmission() && vm.uiState.activeTab == AgentTab.CHAT &&
+                    vm.chatState.activeSessionId == session && vm.chatState.composerText == query &&
+                    !vm.chatState.isAgentMode && !vm.chatState.isStreaming && !vm.uiState.isRunning
             }
-            check(owns) { "Chat owner changed before dispatch" }
+            return owns
+        }
+        fun sample(): Pin? {
+            check(ownsDraft()) { "Chat owner or draft changed before dispatch" }
             val root = inst.uiAutomation.rootInActiveWindow
             if (root != null && root.packageName?.toString() == pkg) {
                 val id = root.windowId
@@ -182,6 +193,7 @@ class ChatDirectLocalToolFixtureTest {
                     val r = Rect().also(node::getBoundsInScreen)
                     if (node.contentDescription?.toString() == label && node.isVisibleToUser &&
                         node.isEnabled && node.isClickable && !r.isEmpty && area.contains(r) &&
+                        r.width() >= min && r.height() >= min &&
                         node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) matches.add(node)
                     for (i in 0 until node.childCount) {
                         val child = node.getChild(i)
@@ -191,15 +203,38 @@ class ChatDirectLocalToolFixtureTest {
                 if (complete) {
                     check(matches.size <= 1) { "Ambiguous Send control" }
                     if (matches.size == 1) {
-                        val latest = checkNotNull(inst.uiAutomation.rootInActiveWindow)
-                        check(latest.windowId == id && latest.packageName?.toString() == pkg)
-                        check(matches.single().performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Send was not dispatched" }
-                        return
+                        val latest = inst.uiAutomation.rootInActiveWindow ?: return null
+                        if (latest.windowId != id || latest.packageName?.toString() != pkg ||
+                            Rect().also(latest::getBoundsInScreen) != area) return null
+                        return Pin(id, Rect(area), Rect().also(matches.single()::getBoundsInScreen))
                     }
                 }
             }
-            SystemClock.sleep(100)
+            return null
         }
-        error("No unique enabled Send control")
+        var previous: Pin? = null
+        var stableSince = 0L
+        while (SystemClock.uptimeMillis() < deadline) {
+            val current = sample()
+            val now = SystemClock.uptimeMillis()
+            if (current == null || current != previous) stableSince = now
+            previous = current
+            if (current != null && now - stableSince >= 240L) {
+                // One physical tap, only after exact live pin and draft re-check.
+                // Never retry a possibly dispatched command (especially Notes).
+                check(sample() == current && ownsDraft()) { "Send geometry or draft changed before tap" }
+                val down = SystemClock.uptimeMillis()
+                for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                    val event = android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                        current.target.exactCenterX(), current.target.exactCenterY(), 0)
+                    try {
+                        check(inst.uiAutomation.injectInputEvent(event, true)) { "Send touch was not delivered" }
+                    } finally { event.recycle() }
+                }
+                return
+            }
+            SystemClock.sleep(120)
+        }
+        error("No stable unique full-size enabled Send control")
     }
 }

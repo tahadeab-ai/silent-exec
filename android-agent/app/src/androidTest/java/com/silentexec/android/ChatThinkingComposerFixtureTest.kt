@@ -70,7 +70,7 @@ class ChatThinkingComposerFixtureTest {
                         val node = awaitControl(inst, activity, expectedBefore, true)
                         val root = checkNotNull(automation.rootInActiveWindow)
                         check(root.windowId == node.windowId && root.packageName?.toString() == ctx.packageName)
-                        check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Thinking toggle not delivered" }
+                        tapOnce(inst, Rect().also(node::getBoundsInScreen))
                         waitState(inst, "Setting did not persist") {
                             vm.uiState.thinkingModeEnabled == expectedAfter &&
                                 settings.thinkingModeEnabled == expectedAfter
@@ -168,7 +168,10 @@ class ChatThinkingComposerFixtureTest {
                     if (out.size == 1) {
                         val latest = checkNotNull(inst.uiAutomation.rootInActiveWindow)
                         check(latest.windowId == id && latest.packageName?.toString() == pkg)
-                        check(out.single().performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Editor focus failed" }
+                        val area = Rect().also(root::getBoundsInScreen)
+                        val target = Rect().also(out.single()::getBoundsInScreen)
+                        check(!target.isEmpty && area.contains(target)) { "Editor is clipped" }
+                        tapOnce(inst, target)
                         return
                     }
                 }
@@ -192,6 +195,8 @@ class ChatThinkingComposerFixtureTest {
     private fun awaitControl(inst: Instrumentation, activity: MainActivity, state: String, enabled: Boolean): AccessibilityNodeInfo {
         val deadline = SystemClock.uptimeMillis() + 12_000
         val min = kotlin.math.ceil(48.0 * inst.targetContext.resources.displayMetrics.density).toInt()
+        var previous: Pair<Int, Rect>? = null
+        var stableSince = 0L
         while (SystemClock.uptimeMillis() < deadline) {
             var owns = false
             inst.runOnMainSync { owns = MainActivity.activeInstance === activity && !activity.isFinishing && !activity.isDestroyed }
@@ -203,12 +208,34 @@ class ChatThinkingComposerFixtureTest {
                 if (node != null && node.isEnabled == enabled && node.stateDescription?.toString() == state) {
                     val r = Rect().also(node::getBoundsInScreen)
                     if (r.width() >= min && r.height() >= min && (!enabled ||
-                        (node.isClickable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }))) return node
+                        (node.isClickable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }))) {
+                        val current = node.windowId to r
+                        val now = SystemClock.uptimeMillis()
+                        if (current != previous) stableSince = now
+                        previous = current
+                        if (now - stableSince >= 240L) return node
+                        SystemClock.sleep(120)
+                        continue
+                    }
                 }
             }
+            previous = null
             SystemClock.sleep(100)
         }
         error("Thinking control did not reach expected state and 48dp geometry")
+    }
+
+    /** One physical action only; never loop on an uncertain dispatched input. */
+    private fun tapOnce(inst: Instrumentation, target: Rect) {
+        check(!target.isEmpty)
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+            val event = android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                target.exactCenterX(), target.exactCenterY(), 0)
+            try {
+                check(inst.uiAutomation.injectInputEvent(event, true)) { "Fixture touch was not delivered" }
+            } finally { event.recycle() }
+        }
     }
 
     /** A complete owned tree is mandatory for visibility or absence. */
