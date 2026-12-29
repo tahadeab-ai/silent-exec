@@ -67,6 +67,76 @@ class AgentAdmissionDiagnosticsTest {
             AgentAdmissionDiagnostics.genericObservation(false, true, true, true))
     }
 
+    @Test fun genericPlanningDetailUsesOnlyClosedPhaseAndOutcomeTokens() {
+        for (phase in AgentAdmissionDiagnostics.GenericPlanningPhase.entries) {
+            for (root in AgentAdmissionDiagnostics.GenericRootSelection.entries) {
+                for (revalidation in AgentAdmissionDiagnostics.GenericRootSelection.entries) {
+                    for (result in AgentAdmissionDiagnostics.GenericPlanningResult.entries) {
+                        assertEquals(
+                            "observer=GENERIC phase=${phase.name} root=${root.name} revalidation=${revalidation.name} planning=${result.name}",
+                            AgentAdmissionDiagnostics.genericPlanning(phase, root, revalidation, result)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun fallbackAndWaitDetailsDoNotMisrepresentReturnedDataAsTaskCompletion() {
+        assertEquals(
+            "observer=GENERIC phase=AFTER_POLL root=APPLICATION_WINDOW_FALLBACK revalidation=NOT_REACHED planning=INVALID_WINDOW_ID",
+            AgentAdmissionDiagnostics.genericPlanning(
+                AgentAdmissionDiagnostics.GenericPlanningPhase.AFTER_POLL,
+                AgentAdmissionDiagnostics.GenericRootSelection.APPLICATION_WINDOW_FALLBACK,
+                AgentAdmissionDiagnostics.GenericRootSelection.NOT_REACHED,
+                AgentAdmissionDiagnostics.GenericPlanningResult.INVALID_WINDOW_ID
+            )
+        )
+        // The final sample may be nonempty even when the existing wait ran
+        // out of budget. Its outcome must not imply a verified action.
+        for (result in AgentAdmissionDiagnostics.GenericPollResult.entries) {
+            for (identity in listOf(false, true)) {
+                for (elements in listOf(false, true)) {
+                    assertEquals(
+                        "observer=GENERIC phase=POLL poll=${result.name} returned_identity=$identity returned_elements=$elements",
+                        AgentAdmissionDiagnostics.genericPoll(result, identity, elements)
+                    )
+                }
+            }
+        }
+    }
+
+    @Test fun genericDetailSinksAreBestEffortOneEventEach() {
+        val events = mutableListOf<String>()
+        AgentAdmissionDiagnostics.recordGenericPlanning(
+            AgentAdmissionDiagnostics.GenericPlanningPhase.INITIAL,
+            AgentAdmissionDiagnostics.GenericRootSelection.SELF_ROOT_REJECTED,
+            AgentAdmissionDiagnostics.GenericRootSelection.NOT_REACHED,
+            AgentAdmissionDiagnostics.GenericPlanningResult.INITIAL_ROOT_UNAVAILABLE
+        ) { events.add(it) }
+        assertEquals(listOf(
+            "observer=GENERIC phase=INITIAL root=SELF_ROOT_REJECTED revalidation=NOT_REACHED planning=INITIAL_ROOT_UNAVAILABLE"
+        ), events)
+        var attempts = 0
+        AgentAdmissionDiagnostics.recordGenericPoll(
+            AgentAdmissionDiagnostics.GenericPollResult.INTERRUPTED, true, false
+        ) {
+            attempts++
+            error("private diagnostic sink failure")
+        }
+        AgentAdmissionDiagnostics.recordGenericPlanning(
+            AgentAdmissionDiagnostics.GenericPlanningPhase.AFTER_POLL,
+            AgentAdmissionDiagnostics.GenericRootSelection.NOT_REACHED,
+            AgentAdmissionDiagnostics.GenericRootSelection.NOT_REACHED,
+            AgentAdmissionDiagnostics.GenericPlanningResult.OBSERVATION_ERROR
+        ) {
+            attempts++
+            error("private diagnostic sink failure")
+        }
+        assertEquals(2, attempts)
+        assertEquals(1, events.size)
+    }
+
     @Test fun observerDiagnosticIsOneEnumOnlyEventAndSinkFailureIsNonfatal() {
         val events = mutableListOf<String>()
         AgentAdmissionDiagnostics.recordObserved(AgentAdmissionDiagnostics.Observer.STRICT_SEARCH,

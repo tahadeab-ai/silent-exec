@@ -21,6 +21,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.silentexec.android.R
 import com.silentexec.android.core.ActionType
 import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.ui.MainActivity
@@ -189,6 +190,58 @@ class DeterministicOwnedSearchTest {
                     }
                     await("Owned search controls missing") {
                         readBound()?.physical?.elements?.count { it.resourceId == searchId || it.resourceId == decoyId } == 2
+                    }
+                    if (!arabic && case == "success" &&
+                        InstrumentationRegistry.getArguments().getString("genericAdmissionDiagnosticsFixture") == "true") {
+                        // The generic production resolver deliberately excludes SilentExec itself.
+                        // Do not map the synthetic physical window to the logical search namespace here.
+                        val pinned = checkNotNull(readBound()).physical
+                        fun ownedWindowStillPinned(): Boolean {
+                            var owned = false
+                            inst.runOnMainSync {
+                                val root = svc.rootInActiveWindow ?: return@runOnMainSync
+                                val window = root.window ?: return@runOnMainSync
+                                val appWindows = svc.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                                owned = root.packageName?.toString() == ctx.packageName &&
+                                    root.windowId == pinned.windowId && window.id == pinned.windowId &&
+                                    window.isActive && window.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                                    launched.resources.configuration.orientation == pinned.orientation &&
+                                    appWindows.any { it.id == pinned.windowId && it.isActive } &&
+                                    appWindows.all { it.root?.packageName?.toString() == ctx.packageName }
+                            }
+                            return owned
+                        }
+                        await("Diagnostic fixture has no exclusively owned active application window") {
+                            ownedWindowStillPinned()
+                        }
+                        val previous = CrashDiagnosticStore.getEvents().lastOrNull()
+                        val baseline = svc.extractCompressedPlanningWindow()
+                        check(baseline == null)
+                        check(svc.extractCompressedPlanningWindowForAdmission(
+                            AgentAdmissionDiagnostics.GenericPlanningPhase.INITIAL) == baseline)
+                        check(ownedWindowStillPinned())
+                        val poll = svc.awaitNonSelfWindowWithNodesForAdmission(ctx.packageName, 2000L, 200L)
+                        check(poll.first.isEmpty() && poll.second.isEmpty())
+                        check(ownedWindowStillPinned())
+                        check(svc.extractCompressedPlanningWindowForAdmission(
+                            AgentAdmissionDiagnostics.GenericPlanningPhase.AFTER_POLL) == baseline)
+                        check(ownedWindowStillPinned())
+                        val eventsAfter = CrashDiagnosticStore.getEvents()
+                        val start = if (previous == null) 0 else {
+                            val index = eventsAfter.indexOfFirst { it === previous }
+                            check(index >= 0) { "Diagnostic fixture ring buffer changed beyond its bounded window" }
+                            index + 1
+                        }
+                        val logged = eventsAfter.drop(start).filter {
+                            it.category == "AGENT_OBSERVATION"
+                        }.map { it.message }
+                        check(logged == listOf(
+                            "observer=GENERIC phase=INITIAL root=SELF_ROOT_REJECTED revalidation=NOT_REACHED planning=INITIAL_ROOT_UNAVAILABLE",
+                            "observer=GENERIC phase=POLL poll=WAIT_LIMIT_REACHED returned_identity=false returned_elements=false",
+                            "observer=GENERIC phase=AFTER_POLL root=SELF_ROOT_REJECTED revalidation=NOT_REACHED planning=INITIAL_ROOT_UNAVAILABLE"
+                        )) { "Expected only three fixed-token generic observation outcomes" }
+                        check(correctClicks.get() == 0 && decoyClicks.get() == 0 && modelCalls.get() == 0)
+                        mark("generic_owned_self_failure_diagnostics_verified")
                     }
                     var latest: Bound? = null
                     val actions = mutableListOf<ActionType>()

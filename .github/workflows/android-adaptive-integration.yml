@@ -146,10 +146,30 @@ jobs:
           adb install --no-streaming "$SMOKE_APK"
           adb install --no-streaming "$SMOKE_TEST_APK"
           app=com.silentexec.android.debug
+          verify_diagnostic_service_restored() {
+            local services
+            local restored=0
+            for attempt in $(seq 1 20); do
+              if [[ "$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')" == null &&
+                    "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" == 0 ]] &&
+                 services=$(timeout 8 "$adb_bin" -s emulator-5554 shell dumpsys activity services "$app") &&
+                 [[ -n "$services" ]] &&
+                 ! grep -E 'ServiceRecord.*SilentExecAccessibilityService' <<< "$services"; then
+                restored=1
+                break
+              fi
+              sleep 1
+            done
+            test "$restored" = 1
+            echo 'GENERIC_ADMISSION_FIXTURE exact secure settings restored and service disconnected'
+          }
+          adb shell settings delete secure enabled_accessibility_services
+          adb shell settings put secure accessibility_enabled 0
+          verify_diagnostic_service_restored
           report="$RUNNER_TEMP/window-privacy-test.log"
           proof="$RUNNER_TEMP/window-privacy-proof.log"
           adb logcat -c
-          if timeout 240 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e ownedSearchFixture true \
+          if timeout 240 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e ownedSearchFixture true -e genericAdmissionDiagnosticsFixture true \
               -e class com.silentexec.android.exec.DeterministicOwnedSearchTest "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$report"; then
             :
           else
@@ -167,6 +187,7 @@ jobs:
           logs = open(sys.argv[1]).read().splitlines()
           expected = [
               "service_bound",
+              "generic_owned_self_failure_diagnostics_verified",
               "en_two_real_indexed_steps_zero_model_calls",
               "en_stale_window_blocks_dispatch",
               "en_stop_after_click_prevents_type",
@@ -187,6 +208,8 @@ jobs:
               print("DETERMINISTIC_OWNED_SEARCH " + event)
           PYTHON
 
+          verify_diagnostic_service_restored
+
           # Reuse the exact same assembled candidate, but isolate app state
           # between independent test contracts. This emulator is disposable.
           run_admission_fixture() {
@@ -199,10 +222,18 @@ jobs:
             adb shell pm clear "$app" | grep -Fx Success
             adb shell input keyevent 82
             adb logcat -c
-            if ! timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e "$flag" true \
+            local -a diagnostic_args=()
+            if [[ "$flag" == settingsFastPathFixture ]]; then
+              verify_diagnostic_service_restored
+              diagnostic_args=(-e genericAdmissionDiagnosticsFixture true)
+            fi
+            if ! timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e "$flag" true "${diagnostic_args[@]}" \
               -e class "$class" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"; then
               timeout 10 "$adb_bin" -s emulator-5554 logcat -d -v brief -s SilentExec:I AndroidRuntime:E | tail -n 60 || true
               exit 1
+            fi
+            if [[ "$flag" == settingsFastPathFixture ]]; then
+              verify_diagnostic_service_restored
             fi
             adb shell settings delete secure enabled_accessibility_services
             adb shell settings put secure accessibility_enabled 0
@@ -241,7 +272,7 @@ jobs:
           fi
           run_admission_fixture exact-launch settingsFastPathFixture com.silentexec.android.SettingsFastPathFixtureTest settings_fast_path \
             service_enabled_after_instrumentation_start service_bound_in_target_process preview_no_launch_no_model \
-            english_settings_visible_no_model arabic_settings_visible_no_model whatsapp_preview_no_launch_no_model \
+            english_settings_visible_no_model generic_settings_ready_observation_redacted_no_dispatch arabic_settings_visible_no_model whatsapp_preview_no_launch_no_model \
             english_missing_whatsapp_no_model arabic_missing_whatsapp_no_model \
             youtube_preview_no_launch_no_model english_unavailable_youtube_no_model arabic_unavailable_youtube_no_model
           test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
