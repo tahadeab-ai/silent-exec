@@ -165,6 +165,65 @@ class SettingsFastPathFixtureTest {
             runGoal("Open Settings", false, ExecutionMode.INTERACTIVE, AgentCompletionSource.APP_VISIBLE)
             await("English Settings foreground not verified by independent UI automation") { foreground() == "com.android.settings" }
             mark("english_settings_visible_no_model")
+            if (InstrumentationRegistry.getArguments().getString("genericAdmissionDiagnosticsFixture") == "true") {
+                // A benign, already-open system Settings screen on the disposable emulator.
+                // Observe only. Never click or write Settings, and never log its labels or nodes.
+                val svc = checkNotNull(SilentExecAccessibilityService.get())
+                val pkg = "com.android.settings"
+                data class Pin(val window: Int, val orientation: Int)
+                fun pin(): Pin? {
+                    var result: Pin? = null
+                    inst.runOnMainSync {
+                        val root = svc.rootInActiveWindow ?: return@runOnMainSync
+                        val active = svc.windows.filter {
+                            it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive
+                        }.singleOrNull() ?: return@runOnMainSync
+                        val activeRoot = active.root ?: return@runOnMainSync
+                        val independent = automation.rootInActiveWindow ?: return@runOnMainSync
+                        if (root.packageName?.toString() != pkg || activeRoot.packageName?.toString() != pkg ||
+                            independent.packageName?.toString() != pkg ||
+                            root.windowId != active.id || activeRoot.windowId != active.id ||
+                            independent.windowId != active.id) return@runOnMainSync
+                        result = Pin(active.id, svc.resources.configuration.orientation)
+                    }
+                    return result
+                }
+                await("Active independent Settings identity unavailable") { pin() != null }
+                val pinned = checkNotNull(pin())
+                val previous = CrashDiagnosticStore.getEvents().lastOrNull()
+                var traceBefore = emptyList<TraceItem>()
+                inst.runOnMainSync { traceBefore = vm.uiState.traceItems.toList() }
+                fun verify(window: com.silentexec.android.exec.IndexedPlanningWindow?) {
+                    check(window != null && window.packageName == pkg && window.windowId == pinned.window &&
+                        window.orientation == pinned.orientation && window.elements.isNotEmpty())
+                    check(pin() == pinned)
+                }
+                verify(svc.extractCompressedPlanningWindow())
+                verify(svc.extractCompressedPlanningWindowForAdmission(
+                    com.silentexec.android.exec.AgentAdmissionDiagnostics.GenericPlanningPhase.INITIAL))
+                val poll = svc.awaitNonSelfWindowWithNodesForAdmission(context.packageName, 2000L, 200L)
+                check(poll.first == pkg && poll.second.isNotEmpty() && pin() == pinned)
+                verify(svc.extractCompressedPlanningWindowForAdmission(
+                    com.silentexec.android.exec.AgentAdmissionDiagnostics.GenericPlanningPhase.AFTER_POLL))
+                val events = CrashDiagnosticStore.getEvents()
+                val offset = if (previous == null) 0 else {
+                    val index = events.indexOfFirst { it === previous }
+                    check(index >= 0)
+                    index + 1
+                }
+                // Successful planning adds no rejection detail; the explicit poll
+                // alone publishes the closed-token outcome, without screen text or identity.
+                check(events.drop(offset).filter { it.category == "AGENT_OBSERVATION" }.map { it.message } ==
+                    listOf("observer=GENERIC phase=POLL poll=READY returned_identity=true returned_elements=true"))
+                inst.runOnMainSync {
+                    check(vm.uiState.traceItems.toList() == traceBefore)
+                    assertFalse(vm.uiState.isRunning)
+                    assertFalse(vm.agentModelWork.hasOutstandingWork())
+                    assertFalse(vm.llamaEngine.isLoaded())
+                    assertFalse(vm.liteRtLmRuntime.isLoaded())
+                }
+                mark("generic_settings_ready_observation_redacted_no_dispatch")
+            }
             backToHost()
 
             runGoal("افتح الإعدادات", true, ExecutionMode.INTERACTIVE, AgentCompletionSource.APP_VISIBLE)

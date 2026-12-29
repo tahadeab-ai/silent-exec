@@ -16,6 +16,10 @@ import android.view.accessibility.AccessibilityWindowInfo
 import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.exec.AgentAdmissionDiagnostics.Observation
 import com.silentexec.android.exec.AgentAdmissionDiagnostics.Observer
+import com.silentexec.android.exec.AgentAdmissionDiagnostics.GenericRootSelection
+import com.silentexec.android.exec.AgentAdmissionDiagnostics.GenericPlanningPhase
+import com.silentexec.android.exec.AgentAdmissionDiagnostics.GenericPlanningResult
+import com.silentexec.android.exec.AgentAdmissionDiagnostics.GenericPollResult
 import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
@@ -145,7 +149,15 @@ class SilentExecAccessibilityService : AccessibilityService() {
     /**
      * Resolves the foreground non-self, non-overlay window root so SilentExec never inspects its own UI or overlay.
      */
-    private fun resolveTargetWindowRoot(): AccessibilityNodeInfo? {
+    private fun resolveTargetWindowRoot(
+        onResolution: ((GenericRootSelection) -> Unit)? = null
+    ): AccessibilityNodeInfo? {
+        // Optional redacted provenance from the very branch that returned the
+        // root. Never inspect a second window solely for diagnostics.
+        fun resolved(root: AccessibilityNodeInfo?, selection: GenericRootSelection): AccessibilityNodeInfo? {
+            onResolution?.let { sink -> runCatching { sink(selection) } }
+            return root
+        }
         val allWindows = windows
         if (!allWindows.isNullOrEmpty()) {
             // Prefer active application window that is NOT self and NOT an accessibility overlay
@@ -155,7 +167,7 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 val pkg = root.packageName?.toString().orEmpty()
                 if (pkg.isNotEmpty() && isSelfPackage(pkg)) continue
                 if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION && win.isActive) {
-                    return root
+                    return resolved(root, GenericRootSelection.ACTIVE_APPLICATION)
                 }
             }
             // Fallback to any non-self, non-overlay application window
@@ -165,13 +177,15 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 val pkg = root.packageName?.toString().orEmpty()
                 if (pkg.isNotEmpty() && isSelfPackage(pkg)) continue
                 if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
-                    return root
+                    return resolved(root, GenericRootSelection.APPLICATION_WINDOW_FALLBACK)
                 }
             }
         }
-        val fallbackRoot = rootInActiveWindow ?: return null
+        val fallbackRoot = rootInActiveWindow
+            ?: return resolved(null, GenericRootSelection.ACTIVE_ROOT_UNAVAILABLE)
         val fallbackPkg = fallbackRoot.packageName?.toString().orEmpty()
-        return if (isSelfPackage(fallbackPkg)) null else fallbackRoot
+        return if (isSelfPackage(fallbackPkg)) resolved(null, GenericRootSelection.SELF_ROOT_REJECTED)
+        else resolved(fallbackRoot, GenericRootSelection.ACTIVE_ROOT_FALLBACK)
     }
 
     /**
@@ -610,12 +624,32 @@ class SilentExecAccessibilityService : AccessibilityService() {
         node
     }.getOrNull()
 
-    fun extractCompressedPlanningWindow(goal: String = ""): IndexedPlanningWindow? {
+    fun extractCompressedPlanningWindow(goal: String = ""): IndexedPlanningWindow? =
+        extractCompressedPlanningWindowInternal(goal, phase = null)
+
+    internal fun extractCompressedPlanningWindowForAdmission(phase: GenericPlanningPhase): IndexedPlanningWindow? =
+        extractCompressedPlanningWindowInternal(goal = "", phase = phase)
+
+    private fun extractCompressedPlanningWindowInternal(
+        goal: String,
+        phase: GenericPlanningPhase?
+    ): IndexedPlanningWindow? {
+        var initialSelection = GenericRootSelection.NOT_REACHED
+        var revalidationSelection = GenericRootSelection.NOT_REACHED
+        var result = GenericPlanningResult.OBSERVATION_ERROR
+        fun reject(reason: GenericPlanningResult): IndexedPlanningWindow? {
+            result = reason
+            return null
+        }
         val observed = runCatching {
-            val root = resolveTargetWindowRoot() ?: return@runCatching null
-            val packageName = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return@runCatching null
+            val root = (if (phase == null) resolveTargetWindowRoot()
+                else resolveTargetWindowRoot { initialSelection = it })
+                ?: return@runCatching reject(GenericPlanningResult.INITIAL_ROOT_UNAVAILABLE)
+            val packageName = root.packageName?.toString()?.takeIf { it.isNotBlank() }
+                ?: return@runCatching reject(GenericPlanningResult.PACKAGE_IDENTITY_UNAVAILABLE)
             val windowId = root.windowId
-            if (windowId < 0 || isSelfPackage(packageName)) return@runCatching null
+            if (windowId < 0) return@runCatching reject(GenericPlanningResult.INVALID_WINDOW_ID)
+            if (isSelfPackage(packageName)) return@runCatching reject(GenericPlanningResult.SELF_PACKAGE)
             val orientation = resources.configuration.orientation
             val dm = resources.displayMetrics
             val snapshots = mutableListOf<UiNodeSnapshot>()
@@ -664,16 +698,27 @@ class SilentExecAccessibilityService : AccessibilityService() {
 
             walk(root, -1, 0)
             // Do not offer an index from a partial tree that dispatch would reject.
-            if (budget.incomplete) return@runCatching null
+            if (budget.incomplete) return@runCatching reject(GenericPlanningResult.TREE_LIMIT)
             val keywords = goal.split(Regex("\\s+")).filter { it.length >= 2 }
             val compressed = TreeCompressor.compress(snapshots, keywords, dm.heightPixels)
             // Never associate the old tree with a replacement window.
-            val current = resolveTargetWindowRoot() ?: return@runCatching null
-            if (current.windowId != windowId || current.packageName?.toString() != packageName ||
-                resources.configuration.orientation != orientation) return@runCatching null
+            val current = (if (phase == null) resolveTargetWindowRoot()
+                else resolveTargetWindowRoot { revalidationSelection = it })
+                ?: return@runCatching reject(GenericPlanningResult.REVALIDATION_ROOT_UNAVAILABLE)
+            if (current.windowId != windowId) return@runCatching reject(GenericPlanningResult.WINDOW_ID_CHANGED)
+            if (current.packageName?.toString() != packageName) return@runCatching reject(GenericPlanningResult.PACKAGE_CHANGED)
+            if (resources.configuration.orientation != orientation) return@runCatching reject(GenericPlanningResult.ORIENTATION_CHANGED)
+            result = if (compressed.isEmpty()) GenericPlanningResult.EMPTY_TREE else GenericPlanningResult.READY
             IndexedPlanningWindow(packageName, windowId, orientation, compressed)
-        }.getOrNull()
+        }.onFailure { result = GenericPlanningResult.OBSERVATION_ERROR }.getOrNull()
         lastPlanningWindow = observed
+        // At most one closed-token detail for each existing failed admission
+        // planning attempt; leave successful planning at the ordinary observer summary.
+        if (phase != null && observed?.elements.isNullOrEmpty()) {
+            AgentAdmissionDiagnostics.recordGenericPlanning(phase, initialSelection, revalidationSelection, result) {
+                CrashDiagnosticStore.recordEvent("AGENT_OBSERVATION", it)
+            }
+        }
         return observed
     }
 
@@ -847,25 +892,52 @@ class SilentExecAccessibilityService : AccessibilityService() {
         timeoutMs: Long = 2000L,
         intervalMs: Long = 200L,
         isCancelled: () -> Boolean = { false }
+    ): Pair<String, List<UiElementInfo>> =
+        awaitNonSelfWindowWithNodesInternal(selfPkg, timeoutMs, intervalMs, isCancelled, admissionDiagnostics = false)
+
+    internal fun awaitNonSelfWindowWithNodesForAdmission(
+        selfPkg: String,
+        timeoutMs: Long,
+        intervalMs: Long
+    ): Pair<String, List<UiElementInfo>> =
+        awaitNonSelfWindowWithNodesInternal(selfPkg, timeoutMs, intervalMs, { false }, admissionDiagnostics = true)
+
+    private fun awaitNonSelfWindowWithNodesInternal(
+        selfPkg: String,
+        timeoutMs: Long,
+        intervalMs: Long,
+        isCancelled: () -> Boolean,
+        admissionDiagnostics: Boolean
     ): Pair<String, List<UiElementInfo>> {
         var waitedMs = 0L
         var lastPkg = activePackageName()
         var lastNodes = extractPrunedUiTree()
-        while (waitedMs < timeoutMs && !isCancelled()) {
+        fun finish(outcome: GenericPollResult): Pair<String, List<UiElementInfo>> {
+            if (admissionDiagnostics) {
+                AgentAdmissionDiagnostics.recordGenericPoll(outcome, lastPkg.isNotBlank(), lastNodes.isNotEmpty()) {
+                    CrashDiagnosticStore.recordEvent("AGENT_OBSERVATION", it)
+                }
+            }
+            return lastPkg to lastNodes
+        }
+        // Identical short-circuit order, observation calls and sleep budget.
+        // An exhausted wait can still return nonempty data from its last sample.
+        while (waitedMs < timeoutMs) {
+            if (isCancelled()) return finish(GenericPollResult.CANCELLED)
             val nonSelf = lastPkg.isNotBlank() && lastPkg != selfPkg && !isSelfPackage(lastPkg)
             if (nonSelf && lastNodes.isNotEmpty()) {
-                return lastPkg to lastNodes
+                return finish(GenericPollResult.READY)
             }
             try {
                 Thread.sleep(intervalMs)
             } catch (_: InterruptedException) {
-                break
+                return finish(GenericPollResult.INTERRUPTED)
             }
             waitedMs += intervalMs
             lastPkg = activePackageName()
             lastNodes = extractPrunedUiTree()
         }
-        return lastPkg to lastNodes
+        return finish(GenericPollResult.WAIT_LIMIT_REACHED)
     }
 
     fun computeScreenSignature(): String {
