@@ -2592,28 +2592,45 @@ class AgentWorkspaceUiTest {
                 check(activeNow.windowId == expectedWindow && activeNow.packageName?.toString() == inst.targetContext.packageName) {
                     "Agent active window changed immediately before semantic scroll"
                 }
+                // Diagnostic only: synthetic fixture, no screen text or node IDs in logs.
+                fun scrollSample(value: String) {
+                    inst.sendStatus(2, Bundle().apply { putString("agent_scroll_diagnostic", value) })
+                }
+                scrollSample("BEGIN,dir=$action,attempt=$attempt,viewportHeight=${vp.height()},beforeCount=${before.size},beforeHash=${before.hashCode()},back=${actionViewport.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD }},forward=${actionViewport.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }},targetVisible=${matched != null},targetHeight=${matched?.let { bounds(it).height() } ?: -1}")
                 check(actionViewport.performAction(action)) { "Advertised Agent semantic scroll did not execute" }
                 val movementDeadline = minOf(deadline, SystemClock.uptimeMillis() + 2_000)
                 var changed = false
+                var noEvidence = 0
+                var coherent = 0
+                var equal = 0
+                var lastHash = before.hashCode()
+                var lastCount = before.size
                 while (SystemClock.uptimeMillis() < movementDeadline) {
                     check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent workspace owner or destination changed during scroll" }
                     val latest = snapshot(inst, movementPin = pin)
                     if (latest == null) {
                         // A valid pinned window has no coherent descendant proof yet.
                         // Await only within the original deadline; no scroll retry.
+                        noEvidence++
                         SystemClock.sleep(100)
                         continue
                     }
+                    coherent++
                     check(latest.id == expectedWindow && latest.area == pin.windowArea) { "Agent scroll retargeted a different window" }
                     val freshViewport = select(latest, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
                         ?: error("Agent scroll surface disappeared")
                     check(bounds(freshViewport) == vp) { "Agent scroll viewport moved" }
-                    if (signature(latest, freshViewport, pin.viewport) != before) {
+                    val after = signature(latest, freshViewport, pin.viewport)
+                    lastHash = after.hashCode()
+                    lastCount = after.size
+                    if (after != before) {
                         changed = true
                         break
                     }
+                    equal++
                     SystemClock.sleep(100)
                 }
+                scrollSample("END,dir=$action,attempt=$attempt,coherent=$coherent,noEvidence=$noEvidence,equal=$equal,changed=$changed,lastCount=$lastCount,lastHash=$lastHash")
                 check(changed) { "Semantic scroll produced no observable progress" }
             }
         }
