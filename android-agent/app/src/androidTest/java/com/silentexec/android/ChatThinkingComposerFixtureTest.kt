@@ -195,6 +195,7 @@ class ChatThinkingComposerFixtureTest {
         val pkg = inst.targetContext.packageName
         val deadline = SystemClock.uptimeMillis() + 10_000
         while (SystemClock.uptimeMillis() < deadline) {
+            composeRule.waitForIdle()
             val root = inst.uiAutomation.rootInActiveWindow
             if (root != null && root.packageName?.toString() == pkg) {
                 val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -235,6 +236,7 @@ class ChatThinkingComposerFixtureTest {
     private fun waitState(inst: Instrumentation, label: String, predicate: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 12_000
         while (SystemClock.uptimeMillis() < deadline) {
+            composeRule.waitForIdle()
             var ok = false
             inst.runOnMainSync { ok = predicate() }
             if (ok) return
@@ -254,6 +256,9 @@ class ChatThinkingComposerFixtureTest {
             if (observed.size < 24) observed.add(sample)
         }
         while (SystemClock.uptimeMillis() < deadline) {
+            // The Compose rule installs a test frame clock. Wall-clock sleeps and
+            // provider refresh alone cannot advance a queued recomposition.
+            composeRule.waitForIdle()
             var owns = false
             inst.runOnMainSync { owns = MainActivity.activeInstance === activity && !activity.isFinishing && !activity.isDestroyed }
             check(owns) { "Thinking fixture lost Chat owner" }
@@ -290,8 +295,12 @@ class ChatThinkingComposerFixtureTest {
                 "review=${vm.chatState.requiresComposerModeReview} agent=${vm.chatState.isAgentMode} " +
                 "streaming=${vm.chatState.isStreaming} loading=${vm.chatState.isModelLoading} running=${vm.uiState.isRunning}"
         }
+        // Never accept a stale or missing platform node just because the live
+        // Compose state is correct; include current semantics for diagnosis.
+        val live = composeRule.onAllNodesWithTag("silentexec_chat_thinking", useUnmergedTree = true)
+            .fetchSemanticsNodes().map { node -> node.config.toString() }
         error("Thinking control expected state=$state enabled=$enabled minPx=$min; " +
-            "owner=$ownerState; observations=${observed.joinToString(" | ")}")
+            "owner=$ownerState; observations=${observed.joinToString(" | ")}; live=$live")
     }
 
     /** One physical action only; never loop on an uncertain dispatched input. */
