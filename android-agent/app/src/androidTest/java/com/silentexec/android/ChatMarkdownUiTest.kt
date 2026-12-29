@@ -2343,16 +2343,19 @@ class AgentWorkspaceUiTest {
      * Reject foreign, inactive, incomplete, or changing windows. A capped scan
      * is evidence only when completed; an overflow is a failure, never absence.
      */
-    private fun snapshot(inst: Instrumentation): ActiveWindow? {
-        var previous = captureWindow(inst) ?: return null
+    private fun snapshot(inst: Instrumentation, movementPin: AgentViewportPin? = null): ActiveWindow? {
+        var previous = captureWindow(inst, movementPin) ?: return null
         // Only a pair of complete, equal, independently acquired descriptors
         // supports a movement/absence claim. A changing but still owned tree
         // can settle within this bounded, observation-only retry; a missing,
         // foreign, or different window is never retried here.
         repeat(3) {
-            val current = captureWindow(inst) ?: return null
+            val current = captureWindow(inst, movementPin) ?: return null
             if (current.id != previous.id || current.area != previous.area ||
-                current.packageName != previous.packageName) return null
+                current.packageName != previous.packageName) {
+                check(movementPin == null) { "Pinned window identity changed across captures" }
+                return null
+            }
             if (matchingAgentCaptures(previous.captured, current.captured)) return current
             previous = current
             SystemClock.sleep(50)
@@ -2360,27 +2363,39 @@ class AgentWorkspaceUiTest {
         return null
     }
 
-    private fun captureWindow(inst: Instrumentation): ActiveWindow? {
-        if (!ownsActivity(inst)) return null
+    private fun captureWindow(inst: Instrumentation, movementPin: AgentViewportPin? = null): ActiveWindow? {
+        // During the bounded post-scroll observation, identity failures must
+        // throw, whereas a transient incomplete/changing descendant tree can
+        // return no evidence. Never dispatch or repin while waiting.
+        fun identity(valid: Boolean): Boolean {
+            check(valid || movementPin == null) { "Pinned Agent application window identity lost during capture" }
+            return valid
+        }
+        if (!identity(ownsActivity(inst))) return null
         val pkg = inst.targetContext.packageName
         val ui = inst.uiAutomation
-        val root = ui.rootInActiveWindow ?: return null
-        if (root.packageName?.toString() != pkg) return null
-        val id = root.windowId
-        val info = ui.windows.singleOrNull {
-            it.id == id && it.isActive && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
-        } ?: return null
-        if (info.root?.packageName?.toString() != pkg) return null
-        val area = bounds(root)
-        if (area.isEmpty) return null
+        val root = ui.rootInActiveWindow
+        if (!identity(root != null)) return null
+        val ownedRoot = checkNotNull(root)
+        val id = ownedRoot.windowId
+        val area = bounds(ownedRoot)
+        fun currentIdentity(candidate: AccessibilityNodeInfo?): Boolean =
+            candidate != null && candidate.windowId == id && candidate.packageName?.toString() == pkg &&
+                bounds(candidate) == area && !area.isEmpty &&
+                (movementPin == null || (id == movementPin.windowId && area == movementPin.windowArea)) &&
+                ui.windows.singleOrNull {
+                    it.id == id && it.isActive &&
+                        it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+                }?.root?.packageName?.toString() == pkg && ownsActivity(inst)
+        if (!identity(currentIdentity(ownedRoot))) return null
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         val nodes = mutableListOf<AccessibilityNodeInfo>()
         val captured = mutableListOf<AgentCapturedNode>()
-        queue.add(root to -1)
+        queue.add(ownedRoot to -1)
         while (queue.isNotEmpty()) {
             if (nodes.size >= 512) error("Active application tree exceeded complete 512-node fixture budget")
             val (node, parentIndex) = queue.removeFirst()
-            if (node.windowId != id || node.packageName?.toString() != pkg) return null
+            if (!identity(node.windowId == id && node.packageName?.toString() == pkg)) return null
             val index = nodes.size
             val childCount = node.childCount
             nodes.add(node)
@@ -2392,13 +2407,18 @@ class AgentWorkspaceUiTest {
             for (child in 0 until childCount) {
                 // Every provider child is queried exactly once. A null child
                 // invalidates the entire root snapshot, never a partial result.
-                queue.add((node.getChild(child) ?: return null) to index)
+                val next = node.getChild(child)
+                if (next == null) {
+                    // No partial descriptor escapes. Check the pinned identity
+                    // again before permitting the observation loop to wait.
+                    if (movementPin != null) identity(currentIdentity(ui.rootInActiveWindow))
+                    return null
+                }
+                queue.add(next to index)
             }
         }
-        val latest = ui.rootInActiveWindow ?: return null
-        if (latest.windowId != id || latest.packageName?.toString() != pkg ||
-            bounds(latest) != area || !ownsActivity(inst)) return null
-        if (captured.first().area != area.agentCapturedBounds()) return null
+        if (!identity(currentIdentity(ui.rootInActiveWindow))) return null
+        if (!identity(captured.first().area == area.agentCapturedBounds())) return null
         return ActiveWindow(id, area, pkg, nodes.toList(), captured.toList())
     }
 
@@ -2577,7 +2597,13 @@ class AgentWorkspaceUiTest {
                 var changed = false
                 while (SystemClock.uptimeMillis() < movementDeadline) {
                     check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent workspace owner or destination changed during scroll" }
-                    val latest = checkNotNull(snapshot(inst)) { "Lost active owned window after semantic scroll" }
+                    val latest = snapshot(inst, movementPin = pin)
+                    if (latest == null) {
+                        // A valid pinned window has no coherent descendant proof yet.
+                        // Await only within the original deadline; no scroll retry.
+                        SystemClock.sleep(100)
+                        continue
+                    }
                     check(latest.id == expectedWindow && latest.area == pin.windowArea) { "Agent scroll retargeted a different window" }
                     val freshViewport = select(latest, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
                         ?: error("Agent scroll surface disappeared")
