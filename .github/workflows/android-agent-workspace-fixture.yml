@@ -1,0 +1,710 @@
+name: Exact final segmented-review wide IME acceptance
+
+on:
+  push:
+    branches: [test/android-agent-final-segmented-wide-20261229]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-final-segmented-wide-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workspace:
+    if: github.repository == 'tahadeab-ai/silent-exec'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { language: en, profile: wide, width: 480, font: "1.3" }
+          - { language: ar, profile: wide, width: 480, font: "1.3" }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 17
+      - name: Verify exact shared review and workspace source, ancestry, fixture and nine blobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate=6fd1dde51c99b5f75725bb46307b49e0299d14b4
+          workspace=5e7a8e0f19e2a552c6efadaa4163e18a1c3327aa
+          choice=6af2759024aa509edc4be94c093c3b08bcfdf01d
+          relocation=1cbaf85329e45a88cbd5905a9b8b5e3c8d03c6fe
+          source=b8903b423e02c14334feadac840ee5bef9dddab5
+          test "$(git rev-parse "$candidate^{tree}")" = 51b298cc3b3f144df3f6ad807d97182803fb2ce0
+          test "$(git rev-parse "$workspace^{tree}")" = 99d02b893a77dfec9c95ee1e5b9b119ce63d8686
+          test "$(git rev-parse "$candidate^")" = "$workspace"
+          test "$(git rev-list --parents -n 1 "$workspace" | wc -w)" = 2
+          test "$(git diff --name-only "$workspace" "$candidate")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git rev-parse "$choice^{tree}")" = c5849df817edb9745e5e5a8c4cf07350a7826f49
+          test "$(git rev-parse "$workspace^")" = "$choice"
+          test "$(git rev-list --parents -n 1 "$choice" | wc -w)" = 2
+          test "$(git diff --name-only "$choice" "$workspace" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt | sort)"
+          test "$(git rev-parse "$relocation^{tree}")" = e1f29a8b2c44b070aa7b77cf70258c34ef65fcec
+          test "$(git rev-parse HEAD^)" = "$candidate"
+          test "$(git rev-parse "$choice^")" = "$relocation"
+          test "$(git rev-parse "$relocation^")" = "$source"
+          test "$(git diff --name-only "$relocation" "$choice")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git diff --name-only "$source" "$relocation")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git rev-parse "$relocation:android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt")" = 9a5926d0d19b47f4deffb8d3c935f70d73cf3fd8
+          test "$(git rev-list --parents -n 1 "$candidate" | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 "$relocation" | wc -w)" = 2
+          mode_source=33eb2cf96e147113fea1fea6e3e636a118009906
+          parallel_source=05dece7fe13692015dd2e9566b6411e03dbf22b7
+          measured_source=abfc402f83404b14e1f4723d28147c99669a589e
+          ime_source=e5d1b5ce29612c908130c943542798de689d1859
+          canonical_source=643201f9661642d5712a80d7b7e7f9945c986706
+          test "$(git rev-parse "$source^{tree}")" = 4dedd6853e9df8d81da809a7e60b2129c5c41d4f
+          test "$(git rev-parse "$mode_source^{tree}")" = 231e859c1ed377fa58bd5ddcca238e1bfa8beb92
+          test "$(git rev-parse "$parallel_source^{tree}")" = dd48e46ac2e715148cf60f3e754572e84e2a6b6c
+          test "$(git rev-parse "$measured_source^{tree}")" = 18a753fa73844dcdba0219a5e77157dc27c727e9
+          test "$(git rev-parse "$ime_source^{tree}")" = 9317d9aecd7804d161d0b8bf947acb648ebb8946
+          compact_source=0461ed7384d5a239339732fece7e65dae0bb50a0
+          original=e280cf7a6c6e9d87e94993a46ce1dde2bde47178
+          prior=6623329f99323a995b42febf9e13098986e3aee7
+          base=bfc83eebbc3c028c36a6b897e81cc803b0c3dd5b
+          test "$(git rev-parse HEAD^^^^^)" = "$source"
+          test "$(git rev-parse HEAD^^^^^^)" = "$mode_source"
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^ | wc -w)" = 2
+          test "$(git rev-parse HEAD^^^^^^^)" = "$parallel_source"
+          test "$(git rev-parse HEAD^^^^^^^^)" = "$measured_source"
+          test "$(git rev-parse HEAD^^^^^^^^^)" = "$ime_source"
+          test "$(git rev-parse HEAD^^^^^^^^^^)" = "$canonical_source"
+          test "$(git rev-parse HEAD^^^^^^^^^^^)" = "$compact_source"
+          test "$(git rev-parse HEAD^^^^^^^^^^^^)" = "$original"
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^)" = "$prior"
+          test "$(git rev-parse HEAD^^^^^^^^^^^^^^)" = "$base"
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^^^ | wc -w)" = 2
+          test "$(git rev-parse "$source^")" = "$mode_source"
+          test "$(git rev-parse "$mode_source^")" = "$parallel_source"
+          test "$(git diff --name-only "$mode_source" "$source")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git diff --name-only "$parallel_source" "$mode_source")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git diff --name-only "$measured_source" "$parallel_source")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git diff --name-only "$ime_source" "$measured_source")" = android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          test "$(git diff --name-only "$canonical_source" "$ime_source" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt | sort)"
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^^^^^^^^^^^ | wc -w)" = 2
+          test "$(git diff --name-only "$compact_source" "$canonical_source" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt | sort)"
+          test "$(git diff --name-only "$original" "$compact_source" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt | sort)"
+          test "$(git diff --name-only "$prior" "$original" | sort)" = "$(printf '%s\n' android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt | sort)"
+          test "$(git rev-list --parents -n 1 HEAD | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^ | wc -w)" = 2
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' .github/workflows/android-agent-workspace-fixture.yml android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt | sort)"
+          test "$(git rev-parse "$source:android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt")" = 475e5ec412c67119c23e68ed22b5e38e556539fa
+          test "$(git rev-parse "$source:android-agent/app/src/main/java/com/silentexec/android/ui/theme/SilentExecTheme.kt")" = 81b4d17b0ae86904b768bea5f15ff00d66738904
+          expected="$RUNNER_TEMP/agent-workspace-paths.txt"
+          cat > "$expected" <<'PIN'
+          d0c08ae1d2d7d49341cd5a414395a6f233dad43e android-agent/app/src/main/java/com/silentexec/android/ui/ChatState.kt
+          1d9f08727030d1fa37011100b4c03c64f605198e android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt
+          dc7bcc173e1fcd5b7404eed69ed5ed1ebe6867e1 android-agent/app/src/main/java/com/silentexec/android/ui/components/CompactNavigationBar.kt
+          4333e6ebf620a3c6e4d38221ae7a3819adea0c71 android-agent/app/src/main/java/com/silentexec/android/ui/screens/AgentWorkspace.kt
+          1918c7e302463da569a6bbb218f0e6b6096fb959 android-agent/app/src/main/java/com/silentexec/android/ui/screens/ChatScreen.kt
+          a273539f5e3d918c8965ded61f226b99bb530767 android-agent/app/src/test/java/com/silentexec/android/ui/ConversationDestinationTest.kt
+          625aa13cd27b994ab4fe45f248a1b0f3f528f0ec android-agent/app/src/androidTest/java/com/silentexec/android/ChatMarkdownUiTest.kt
+          7507428d97df9c519d1545cb587859fd53edea06 android-agent/app/src/androidTest/java/com/silentexec/android/CompactNavigationUiTest.kt
+          dc2f06d005798d6eee8d29b165b8310df2f6a6d9 android-agent/app/src/androidTest/java/com/silentexec/android/ForegroundAgentApprovalFixtureTest.kt
+          PIN
+          test "$(wc -l < "$expected")" = 9
+          test "$(git diff --name-only "$base" "$candidate" | sort)" = "$(cut -d' ' -f2 "$expected" | sort)"
+          while read -r blob path; do
+            test "$(git rev-parse "HEAD:$path")" = "$blob"
+          done < "$expected"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: true
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-34;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          mapfile -t host_apks < <(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk')
+          test "${#host_apks[@]}" = 1
+          apk="${host_apks[0]}"
+          test -s "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          test "$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-apk-files.txt" | sort -u)" = x86_64
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk')
+          test "${#test_apks[@]}" = 1
+          test_apk="${test_apks[0]}"
+          test -s "$test_apk"
+          unzip -Z1 "$test_apk" > "$RUNNER_TEMP/silentexec-test-apk-files.txt"
+          test_abis="$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-test-apk-files.txt" | sort -u)"
+          test -z "$test_abis" || test "$test_abis" = x86_64
+          sha256sum "$apk" "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+      - name: Verify measured IME layout and ownership (${{ matrix.language }}, wide)
+        env:
+          STOP_LANGUAGE: ${{ matrix.language }}
+          STOP_PROFILE: ${{ matrix.profile }}
+          STOP_WIDTH: "${{ matrix.width }}"
+          STOP_FONT: "${{ matrix.font }}"
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$RUNNER_TEMP/workspace-emulator.log" 2>&1 &
+          pid=$!
+          preflight_stage=EMULATOR_BOOT
+          cleanup() {
+            status=$?
+            set +e
+            timeout 10 "$adb_bin" -s emulator-5554 shell settings put system font_scale 1.0
+            timeout 10 "$adb_bin" -s emulator-5554 shell wm size reset
+            timeout 10 "$adb_bin" -s emulator-5554 shell wm density reset
+            if (( status != 0 )); then
+              printf 'AGENT_STOP_PREFLIGHT_FAILURE stage=%s exit=%s\n' "$preflight_stage" "$status"
+            fi
+            kill "$pid" 2>/dev/null || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+          for attempt in $(seq 1 90); do
+            kill -0 "$pid"
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          preflight_stage=OFFLINE_BOOT
+          for attempt in $(seq 1 12); do
+            if timeout 5 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable && timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable && timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then offline=1; break; fi
+            sleep 2
+          done
+          test "${offline:-0}" = 1
+          preflight_stage=DENSITY_SET
+          adb shell wm density 160
+          adb shell input keyevent 82
+          preflight_stage=APK_INSTALL
+          adb install --no-streaming "$SMOKE_APK"
+          adb install -t --no-streaming "$SMOKE_TEST_APK"
+          app=com.silentexec.android.debug
+          runner="$app.test/androidx.test.runner.AndroidJUnitRunner"
+          preflight_stage=INSTRUMENTATION_IDENTITY
+          adb shell pm list instrumentation | tr -d '\r' | grep -Fx "instrumentation:$runner (target=$app)"
+          adb shell settings put global mobile_data 0
+          verify_offline_shell() {
+            local conn
+            conn="$(adb shell dumpsys connectivity | tr -d '\r')" || return 1
+            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1 || return 1
+            adb shell cmd wifi status | tr -d '\r' | grep -Fxq 'Wifi is disabled' || return 1
+            test "$(adb shell settings get global mobile_data | tr -d '\r')" = 0 || return 1
+            test "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$conn" || true)" = 1 || return 1
+            test "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$conn" || true)" = 1 || return 1
+            test "$(adb shell settings get secure accessibility_enabled | tr -d '\r')" = 0 || return 1
+            test "$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')" = null ||
+              test -z "$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')"
+          }
+          # Fixed synthetic profiles only; no external screen or model.
+          preflight_stage=MATRIX_PROFILE
+          case "$STOP_LANGUAGE" in en|ar) ;; *) exit 2 ;; esac
+          case "$STOP_PROFILE:$STOP_WIDTH:$STOP_FONT" in
+            wide:480:1.3) ;;
+            *) exit 2 ;;
+          esac
+          # Android 14 printInitialDisplayDensity emits Override density only
+          # when the initial physical and base density differ. Validate the
+          # effective density, not the presence of a redundant override.
+          parse_effective_density() {
+            awk '
+              /^Physical density: [1-9][0-9]*$/ && NR == 1 { physical = $3; nphys++; next }
+              /^Override density: [1-9][0-9]*$/ && NR == 2 && nphys == 1 { override = $3; nover++; next }
+              { bad = 1 }
+              END {
+                exit !( !bad && nphys == 1 &&
+                  ((NR == 1 && physical == 160 && nover == 0) ||
+                   (NR == 2 && nover == 1 && override == 160 && physical != override)))
+              }'
+          }
+          verify_effective_density() {
+            local report
+            report="$(adb shell wm density | tr -d '\r')" || return 1
+            parse_effective_density <<< "$report"
+          }
+          preflight_stage=DENSITY_PARSER_SELFTEST
+          printf '%s\n' 'Physical density: 160' | parse_effective_density
+          printf '%s\n' 'Physical density: 320' 'Override density: 160' | parse_effective_density
+          if printf '%s\n' 'Physical density: 160' 'Override density: 320' | parse_effective_density; then exit 1; fi
+          if printf '%s\n' 'Physical density: 160' 'Override density: 160' | parse_effective_density; then exit 1; fi
+          if printf '%s\n' 'Physical density: 160' 'Physical density: 160' | parse_effective_density; then exit 1; fi
+          if printf '%s\n' 'Override density: 160' | parse_effective_density; then exit 1; fi
+          preflight_stage=DENSITY_VERIFY
+          verify_effective_density
+          printf 'AGENT_STOP_PREFLIGHT_READY DENSITY_EFFECTIVE_160\n'
+          preflight_stage=SIZE_VERIFY
+          adb shell wm size "${STOP_WIDTH}x420"
+          adb shell wm size | tr -d '\r' | grep -Fx "Override size: ${STOP_WIDTH}x420"
+          preflight_stage=FONT_VERIFY
+          adb shell settings put system font_scale "$STOP_FONT"
+          test "$(adb shell settings get system font_scale | tr -d '\r')" = "$STOP_FONT"
+          printf 'AGENT_STOP_PREFLIGHT_READY DISPLAY_PROFILE\n'
+          preflight_stage=SCENARIO_AGGREGATE
+          # Each wide scenario uses a freshly isolated app/test process.
+          # Running the function as a separate subshell and waiting on its PID
+          # preserves errexit inside it while collecting distinct outcomes.
+          run_case() {
+            set -euo pipefail
+            trap - EXIT
+            case_stage=CASE_PROFILE
+            trap 'rc=$?; if (( rc != 0 )); then printf "AGENT_STOP_CASE_FAILURE stage=%s exit=%s\\n" "$case_stage" "$rc"; fi; exit "$rc"' EXIT
+            scenario="$1"
+            case "$STOP_PROFILE:$scenario" in
+              wide:ime) ;;
+              *) exit 2 ;;
+            esac
+            test "$app" = com.silentexec.android.debug
+            test "$runner" = "$app.test/androidx.test.runner.AndroidJUnitRunner"
+            case_stage=CASE_CLEAR_EXACT_PACKAGES
+            adb shell am force-stop "$app"
+            adb shell am force-stop "$app.test"
+            adb shell settings delete secure enabled_accessibility_services
+            adb shell settings put secure accessibility_enabled 0
+            adb shell pm clear "$app" | grep -Fx Success
+            adb shell pm clear "$app.test" | grep -Fx Success
+            adb shell input keyevent 82
+            case_stage=CASE_OFFLINE_READY
+            ready=0
+            for _ in $(seq 1 8); do
+              if verify_offline_shell; then ready=1; break; fi
+              sleep 2
+            done
+            test "$ready" = 1
+            case_stage=CASE_DISPLAY_VERIFY
+            verify_effective_density
+            test "$(adb shell settings get system font_scale | tr -d '\r')" = "$STOP_FONT"
+            adb shell wm size | tr -d '\r' | grep -Fx "Override size: ${STOP_WIDTH}x420"
+            printf 'AGENT_STOP_CASE_READY %s,%s,%s\n' "$STOP_LANGUAGE" "$STOP_PROFILE" "$scenario"
+            case_stage=CASE_INSTRUMENTATION
+            report="$RUNNER_TEMP/agent-running-chat-fallbacks-$scenario.log"
+            timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+              -e stop_language "$STOP_LANGUAGE" -e stop_profile "$STOP_PROFILE" -e stop_scenario "$scenario" \
+              -e class com.silentexec.android.AgentWorkspaceUiTest#runningChatStopPlacementFallbacks \
+              "$runner" | tr -d '\r' | tee "$report"
+            case_stage=CASE_OFFLINE_AFTER
+            verify_offline_shell
+            case_stage=CASE_INSTRUMENTATION_RESULT
+            grep -Fx 'OK (1 test)' "$report"
+            grep -Fx 'INSTRUMENTATION_STATUS_CODE: 0' "$report"
+            grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+            case_stage=CASE_MARKER_PARSE
+            python3 - "$report" "$STOP_LANGUAGE" "$STOP_PROFILE" "$scenario" <<'PYTHON'
+          import re
+          import sys
+          lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          language, profile, scenario = sys.argv[2:]
+          assert language in {"en", "ar"} and profile == "wide" and scenario == "ime"
+          prefix = ",".join((language, profile, scenario)) + ","
+          def values(key):
+              rows = [x.split("=", 1)[1] for x in lines if x.startswith(f"INSTRUMENTATION_STATUS: {key}=")]
+              assert all(x.startswith(prefix) for x in rows)
+              return [x[len(prefix):] for x in rows]
+          markers = values("agent_stop_fallback")
+          geometry = values("agent_stop_fallback_geometry")
+          observed = values("agent_ime_gate")
+          restored = values("agent_ime_restored")
+          scroll_probes = values("agent_ime_scroll_probe")
+          results = values("agent_ime_result")
+          assert len(scroll_probes) <= 8
+          assert 0 <= len(observed) <= 20 and 0 <= len(restored) <= 120 and len(results) == 1
+          result = results[0]
+          stable_reasons = {"STATE_NOT_PROVEN", "IME_NOT_OBSERVED", "OWNERSHIP_GATE_NOT_PROVEN",
+              "OWNED_SNAPSHOT_NOT_PROVEN", "STOP_NOT_PROVEN", "GLOBAL_RECT_MISMATCH", "STOP_ABOVE_NOT_PROVEN",
+              "FIELD_NOT_PROVEN", "FIELD_ABOVE_NOT_PROVEN", "NAV_HIDDEN_NOT_PROVEN", "ORIGINAL_GATE_NOT_PROVEN",
+              "REVIEW_FIELD_GEOMETRY_NOT_PROVEN"}
+          assert result in stable_reasons | {"PRODUCT_IME_READY", "GEOMETRY_COMPLETE_READABILITY_UNPROVEN", "PRE_BACK_WINDOW_CHANGED", "NO_STABLE_SAMPLE", "FOCUS_ACTION_NOT_PROVEN", "SCROLL_REACHABILITY_NOT_PROVEN"}
+          keys = ("state imeTop windows unique configuredIme ownActive ownFocused imeCount trustedIme imeActive imeFocused "
+                  "infra other safe activeRole rootSame rootRect snapshot owned stopCount stopVisible stopRaw stopCandidate "
+                  "stopFull sameGlobal stopAbove fieldCount fieldVisible fieldRaw fieldRect fieldAbove fieldSameSize navVisible reviewRect "
+                  "toolbarCount warningRect chatChoiceRect agentChoiceRect layoutFieldRect panelRect layoutFull originalPass geometryPass glyphStatus postGlyphCount matchedGlyphs minGlyphBand glyphBands fullGlyphBands inventory reason").split()
+          bool_keys = set(("state unique configuredIme safe rootSame snapshot owned sameGlobal stopAbove fieldAbove "
+                           "fieldSameSize layoutFull originalPass geometryPass fullGlyphBands").split())
+          rect_keys = set(("rootRect stopRaw stopCandidate stopFull fieldRaw fieldRect reviewRect warningRect "
+                           "chatChoiceRect agentChoiceRect layoutFieldRect panelRect").split())
+          counts = set(("windows ownActive ownFocused imeCount trustedIme imeActive imeFocused infra other stopCount "
+                        "stopVisible fieldCount fieldVisible toolbarCount postGlyphCount matchedGlyphs minGlyphBand").split())
+          def rect(value):
+              if value == "NONE":
+                  return None
+              assert re.fullmatch(r"-?\d+:-?\d+:-?\d+:-?\d+", value)
+              return tuple(map(int, value.split(":")))
+          def nonempty(r):
+              return r is not None and r[0] < r[2] and r[1] < r[3]
+          def dims(r):
+              return r[2] - r[0], r[3] - r[1]
+          def full48(r):
+              return nonempty(r) and min(dims(r)) >= 48
+          def inside(r, parent):
+              return nonempty(r) and parent[0] <= r[0] and parent[1] <= r[1] and r[2] <= parent[2] and r[3] <= parent[3]
+          def disjoint(a, b):
+              return a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+          assert 4 <= len(geometry) <= 8
+          first = geometry[0].split(",")
+          assert len(first) == 6 and first[0::2] == ["CHAT_STOP", "GLOBAL", "MIN"]
+          chat, global_rect = [rect(first[i]) for i in (1, 3)]
+          assert int(first[5]) == 48 and full48(chat) and full48(global_rect) and chat != global_rect
+          glyphs = geometry[1].split(",")
+          assert len(glyphs) == 3 and glyphs[0] == "PRE_IME_GLYPHS"
+          expected_glyphs, baseline_glyphs = map(int, glyphs[1:])
+          assert expected_glyphs == (38 if language == "ar" else 63) and 0 <= baseline_glyphs <= expected_glyphs
+          baseline = geometry[2].split(",")
+          assert len(baseline) == 2 and baseline[0] == "PRE_IME_FIELD"
+          pre_field = rect(baseline[1])
+          assert full48(pre_field)
+          baseline_review = geometry[3].split(",")
+          assert len(baseline_review) == 4 and baseline_review[0] == "PRE_IME_REVIEW"
+          pre_warning, pre_chat, pre_agent = map(rect, baseline_review[1:])
+          assert nonempty(pre_warning) and full48(pre_chat) and full48(pre_agent)
+          assert disjoint(pre_warning, pre_chat) and disjoint(pre_warning, pre_agent) and disjoint(pre_chat, pre_agent)
+          assert (pre_agent[2] <= pre_chat[0] and pre_chat[2] <= pre_warning[0]) if language == "ar" else (pre_warning[2] <= pre_chat[0] and pre_chat[2] <= pre_agent[0])
+          assert min(pre_chat[3], pre_agent[3]) > max(pre_chat[1], pre_agent[1])
+          def parse_samples(records):
+              parsed = []
+              for index, row in enumerate(records, 1):
+                  parts = row.split(",")
+                  assert int(parts[0]) == index and len(parts) == len(keys) + 1
+                  fields = [x.split("=", 1) for x in parts[1:]]
+                  assert all(len(item) == 2 for item in fields) and [x[0] for x in fields] == keys
+                  data = dict(fields)
+                  assert all(data[k] in {"0", "1"} for k in bool_keys)
+                  for k in rect_keys:
+                      rect(data[k])
+                  assert all(re.fullmatch(r"-?\d+", data[k]) and -1 <= int(data[k]) <= 512 for k in counts)
+                  assert re.fullmatch(r"-?\d+", data["imeTop"]) and -1 <= int(data["imeTop"]) <= 420
+                  assert data["activeRole"] in {"NONE", "OWN", "IME", "SYSTEM", "OTHER"}
+                  assert data["navVisible"] in {"-1", "0", "1"}
+                  assert data["reason"] in stable_reasons | {"PRODUCT_IME_READY", "GEOMETRY_IME_READY"}
+                  assert (data["geometryPass"] == "1") == (data["reason"] in {"PRODUCT_IME_READY", "GEOMETRY_IME_READY"})
+                  assert data["glyphStatus"] in {"NOT_TRUSTED", "UNAVAILABLE", "INCOMPLETE", "POST_LAYOUT_PROVEN"}
+                  post_glyphs, matched_glyphs = int(data["postGlyphCount"]), int(data["matchedGlyphs"])
+                  assert 0 <= matched_glyphs <= min(baseline_glyphs, post_glyphs) and 0 <= post_glyphs <= expected_glyphs
+                  floor_px = int(data["minGlyphBand"])
+                  assert 13 <= floor_px <= 17
+                  band_tokens = [] if data["glyphBands"] == "NONE" else data["glyphBands"].split("|")
+                  bands = []
+                  for token in band_tokens:
+                      assert re.fullmatch(r"-?\d+:-?\d+", token)
+                      bands.append(tuple(map(int, token.split(":"))))
+                  assert bands == sorted(set(bands))
+                  assert all(a <= b for a, b in bands) and len(bands) <= post_glyphs
+                  assert (post_glyphs == 0) == (not bands)
+                  warning_geometry = rect(data["warningRect"])
+                  full_bands = bool(nonempty(warning_geometry) and bands and
+                    all(b-a >= floor_px for a,b in bands) and
+                    abs(bands[0][0] - warning_geometry[1]) <= 1 and
+                    abs(bands[-1][1] - warning_geometry[3]) <= 1 and
+                    all(abs(first[1] - second[0]) <= 1 for first, second in zip(bands,bands[1:])))
+                  assert (data["fullGlyphBands"] == "1") == full_bands
+                  if data["glyphStatus"] == "POST_LAYOUT_PROVEN":
+                      assert post_glyphs == expected_glyphs and full_bands
+                      assert data["safe"] == data["owned"] == data["layoutFull"] == "1"
+                  if data["geometryPass"] == "1":
+                      assert (data["reason"] == "PRODUCT_IME_READY") == (data["glyphStatus"] == "POST_LAYOUT_PROVEN")
+                  post_field = rect(data["fieldRect"])
+                  same_size = nonempty(post_field) and dims(post_field) == dims(pre_field)
+                  assert (data["fieldSameSize"] == "1") == same_size
+                  if data["unique"] == "1":
+                      inventory = data["inventory"].split("|")
+                      assert 1 <= len(inventory) == int(data["windows"]) <= 16
+                      for record in inventory:
+                          p = record.split(":")
+                          assert len(p) == 8 and p[0] in {"APP", "IME", "SYSTEM", "ACCESSIBILITY_OVERLAY", "DIVIDER", "OTHER_TYPE"}
+                          assert p[1] in {"OWN", "CONFIGURED_IME", "ANDROID", "SYSTEMUI", "MISSING", "OTHER"}
+                          assert p[2] in {"0", "1"} and p[3] in {"0", "1"}
+                          assert all(re.fullmatch(r"-?\d+", n) for n in p[4:])
+                  else:
+                      assert data["inventory"] == "NONE"
+                  if data["originalPass"] == "1":
+                      assert all(data[k] == "1" for k in ("state", "safe", "rootSame", "snapshot", "owned", "sameGlobal", "stopAbove", "fieldAbove"))
+                      assert data["activeRole"] == "OWN" and data["navVisible"] == "0" and int(data["imeTop"]) >= 0
+                      assert nonempty(post_field) and post_field[3] <= int(data["imeTop"])
+                  if data["layoutFull"] == "1":
+                      assert all(data[k] == "1" for k in ("state", "rootSame", "snapshot", "sameGlobal", "stopAbove", "fieldAbove"))
+                      assert data["activeRole"] == "OWN" and data["navVisible"] == "0"
+                      stop, warning, review_chat, review_agent, field = map(rect, (
+                          data["stopFull"], data["warningRect"], data["chatChoiceRect"], data["agentChoiceRect"], data["layoutFieldRect"]))
+                      root = rect(data["rootRect"])
+                      panel = rect(data["panelRect"])
+                      assert nonempty(root) and nonempty(warning) and nonempty(panel)
+                      for before, after in ((pre_warning, warning), (pre_chat, review_chat), (pre_agent, review_agent)):
+                          assert before[0] == after[0] and before[2] == after[2] and dims(before) == dims(after)
+                      assert (review_agent[2] <= review_chat[0] and review_chat[2] <= warning[0]) if language == "ar" else (warning[2] <= review_chat[0] and review_chat[2] <= review_agent[0])
+                      assert min(review_chat[3], review_agent[3]) > max(review_chat[1], review_agent[1])
+                      assert inside(panel, root) and panel[1] >= stop[3] and panel[3] <= int(data["imeTop"])
+                      assert all(inside(r, panel) for r in (warning, review_chat, review_agent, field))
+                      assert all(full48(r) for r in (stop, review_chat, review_agent, field))
+                      assert stop == global_rect and post_field == field
+                      regions = [stop, warning, review_chat, review_agent, field]
+                      assert all(inside(r, root) and r[3] <= int(data["imeTop"]) for r in regions)
+                      assert all(disjoint(regions[i], regions[j]) for i in range(len(regions)) for j in range(i))
+                  if data["geometryPass"] == "1":
+                      assert data["originalPass"] == "1" and data["layoutFull"] == "1"
+                  parsed.append(data)
+              return parsed
+          parsed = parse_samples(observed)
+          restored_samples = parse_samples(restored)
+          phases = []
+          events = []
+          outcomes = {}
+          probe_data = {}
+          probe_keys = ("state safe top root stop panelCount panel rawPanel panelVisible panelEnabled panelScrollable panelSame forward backward down up actions modeChain").split()
+          def mode_node(token):
+              p = token.split(":")
+              assert len(p) == 14 and 0 <= int(p[0]) <= 8
+              assert all(bit in {"0","1"} for bit in p[1:10])
+              return (int(p[0]), tuple(map(int,p[1:10])), rect(":".join(p[10:])))
+          reasons = {"OWNED_GATE", "IME_TOP", "PANEL_NODE", "ROOT_AREA", "IME_CHANGED", "GLOBAL_STOP", "STOP_BELOW", "PANEL_BOUNDS", "NAV_VISIBLE", "READY"}
+          action_outcomes = {"UNSUPPORTED_ACTION", "INITIAL_GATE", "INITIAL_PANEL", "INITIAL_TOP", "FRESH_GATE",
+              "FRESH_PANEL", "ACTIVE_ROOT", "FINAL_OWNER", "PRE_SCALAR_BLOCKED", "ACTION_NOT_ADVERTISED", "ACTION_TRUE", "ACTION_FALSE"}
+          for record in scroll_probes:
+              parts = record.split(",")
+              assert len(parts) == 3 + len(probe_keys)
+              phase, outcome, reason = parts[:3]
+              assert phase in {"INITIAL_ACTIONS", "FORWARD", "POST_FORWARD", "AFTER_FORWARD", "BACKWARD", "POST_BACKWARD", "RESTORE"} and reason in reasons
+              if phase in {"FORWARD", "BACKWARD"}:
+                  assert outcome in action_outcomes and phase not in outcomes
+              elif phase in {"POST_FORWARD","POST_BACKWARD"}:
+                  assert outcome in {"POST_ACTION_READY","GATE_BLOCKED"} and phase not in outcomes
+                  assert events and events[-1][0] == phase.removeprefix("POST_") and events[-1][1] in {"ACTION_TRUE","ACTION_FALSE"}
+              elif phase == "RESTORE":
+                  assert outcome in {"GATE_BLOCKED", "EXACT_RESTORED", "RESTORE_NOT_PROVEN"}
+              else:
+                  assert outcome in {"GATE_BLOCKED", "FULL_ACTION_ROW", "ACTION_ROW_NOT_FULL"} and phase not in outcomes
+              fields = [x.split("=",1) for x in parts[3:]]
+              assert all(len(item) == 2 for item in fields) and [x[0] for x in fields] == probe_keys
+              data = dict(fields)
+              assert all(data[k] in {"0","1"} for k in ("state","safe","panelVisible","panelEnabled","panelScrollable","panelSame","forward","backward","down","up"))
+              assert -1 <= int(data["top"]) <= 420 and -1 <= int(data["panelCount"]) <= 512
+              for k in ("root","stop","panel","rawPanel"):
+                  rect(data[k])
+              actions = data["actions"].split("|")
+              assert len(actions) == 4
+              for index, item in enumerate(actions):
+                  a = item.split(":")
+                  assert len(a) in {9,12} and int(a[0]) == index
+                  count, visible = int(a[1]), int(a[2])
+                  assert -1 <= visible <= count <= 512 and all(bit in {"0","1"} for bit in a[3:8])
+                  rect(":".join(a[8:]))
+              chain_tokens = [] if data["modeChain"] == "NONE" else data["modeChain"].split("|")
+              chain = [mode_node(token) for token in chain_tokens]
+              assert len(chain) <= 9 and [node[0] for node in chain] == list(range(len(chain)))
+              if phase != "RESTORE":
+                  probe_data[phase] = (data, chain)
+              def proven_owned_panel():
+                  if not parsed or parsed[-1]["geometryPass"] != "1":
+                      return False
+                  initial = parsed[-1]
+                  panel = rect(data["panel"])
+                  return (reason == "READY" and data["state"] == data["safe"] == "1" and
+                      data["root"] == initial["rootRect"] and data["stop"] == initial["stopFull"] and
+                      data["top"] == initial["imeTop"] and data["panel"] == initial["panelRect"] and
+                      data["rawPanel"] == data["panel"] and int(data["panelCount"]) == 1 and
+                      all(data[k] == "1" for k in ("panelVisible","panelEnabled","panelScrollable","panelSame")) and
+                      inside(panel, rect(initial["rootRect"])) and panel[1] >= global_rect[3] and panel[3] <= int(data["top"]))
+              if outcome in {"ACTION_TRUE","ACTION_FALSE"}:
+                  assert proven_owned_panel() and data["forward" if phase == "FORWARD" else "backward"] == "1"
+              if phase in {"POST_FORWARD","POST_BACKWARD"}:
+                  assert (outcome == "POST_ACTION_READY") == proven_owned_panel()
+              phases.append(phase)
+              events.append((phase,outcome))
+              outcomes[phase] = outcome
+          if scroll_probes:
+              assert phases[0] == "INITIAL_ACTIONS"
+              for phase in ("FORWARD","BACKWARD"):
+                  if outcomes.get(phase) in {"ACTION_TRUE","ACTION_FALSE"}:
+                      assert "POST_" + phase in outcomes
+              if "AFTER_FORWARD" in outcomes:
+                  assert outcomes.get("FORWARD") == "ACTION_TRUE" and outcomes.get("POST_FORWARD") == "POST_ACTION_READY"
+              if outcomes.get("INITIAL_ACTIONS") == "GATE_BLOCKED":
+                  assert len(phases) == 1
+              for index,(phase,outcome) in enumerate(events):
+                  if outcome == "GATE_BLOCKED" or (phase in {"FORWARD","BACKWARD"} and outcome != "ACTION_TRUE"):
+                      assert all(later not in {"FORWARD","BACKWARD"} for later,_ in events[index+1:])
+
+          base = ["AGENT_GLOBAL", "CHAT_INLINE_FULL_TOOLBAR"]
+          focused = base + ["EXACT_SEMANTIC_FOCUS_REQUESTED"]
+          reachable = focused + ["IME_COMPOSER_ACTIONS_REACHABLE"]
+          restored_markers = reachable + ["IME_REVIEW_AND_FOCUSED_FIELD_RESTORED"]
+          complete = restored_markers + ["IME_GLOBAL_ABOVE_KEYBOARD", "IME_DISMISSED_INLINE", "STOP_RETIRED_SAME_HISTORY_DRAFT"]
+          if result in {"PRODUCT_IME_READY", "GEOMETRY_COMPLETE_READABILITY_UNPROVEN"}:
+              assert markers == complete and len(geometry) == 8
+              assert len(parsed) >= 2 and parsed[-1] == parsed[-2] and parsed[-1]["geometryPass"] == "1"
+              assert len(restored_samples) >= 2 and restored_samples[-1] == restored_samples[-2] and restored_samples[-1]["geometryPass"] == "1"
+              before, data = parsed[-1], restored_samples[-1]
+              assert all(before[k] == data[k] for k in ("rootRect", "panelRect", "warningRect", "chatChoiceRect",
+                  "agentChoiceRect", "layoutFieldRect", "stopFull", "imeTop"))
+              assert (result == "PRODUCT_IME_READY") == (before["glyphStatus"] == data["glyphStatus"] == "POST_LAYOUT_PROVEN")
+              row = geometry[4].split(",")
+              assert len(row) == 8 and row[0] == "IME_ACTION_ROW"
+              panel, action_stop = map(rect, row[1:3])
+              action_top = int(row[3])
+              actions = list(map(rect, row[4:]))
+              root = rect(data["rootRect"])
+              assert action_stop == global_rect and action_top == int(data["imeTop"]) == int(before["imeTop"])
+              assert inside(panel, root) and panel[1] >= action_stop[3] and panel[3] <= action_top
+              assert len(actions) == 4 and all(full48(r) and inside(r, panel) and disjoint(r, global_rect) for r in actions)
+              assert all(disjoint(actions[i], actions[j]) for i in range(4) for j in range(i))
+              mode = geometry[5].split(",")
+              assert len(mode) == 3 and mode[0] == "IME_MODE_ACTION"
+              label, target = map(mode_node, mode[1:])
+              _, chain = probe_data["AFTER_FORWARD"]
+              assert chain and label == chain[0] and target == chain[-1]
+              assert len(chain) == 1 and label == target and label[0] == target[0] == 0
+              assert full48(label[2]) and target[2] == label[2] == actions[1]
+              assert inside(target[2], panel) and disjoint(target[2], global_rect)
+              for depth, flags, bounds in chain:
+                  owned, visible, enabled, clickable, advertised, button, state_matches, descendant, same = flags
+                  assert depth == 0 and bounds == label[2]
+                  assert owned == visible == enabled == clickable == advertised == button == state_matches == descendant == same == 1
+              scrolls = geometry[6].split(",")
+              assert len(scrolls) == 3 and scrolls[0] == "IME_SCROLL_COUNTS"
+              assert int(scrolls[1]) == int(scrolls[2]) == 1
+              assert outcomes.get("FORWARD") == outcomes.get("BACKWARD") == "ACTION_TRUE"
+              assert outcomes.get("POST_FORWARD") == outcomes.get("POST_BACKWARD") == "POST_ACTION_READY"
+              assert outcomes.get("AFTER_FORWARD") == "FULL_ACTION_ROW" and outcomes.get("RESTORE") == "EXACT_RESTORED"
+              ime = geometry[7].split(",")
+              assert len(ime) == 4 and ime[0] == "IME_TOP" and ime[2] == "STOP_BOTTOM"
+              assert rect(data["stopFull"]) == global_rect == rect(before["stopFull"])
+              assert int(ime[3]) == global_rect[3] and int(ime[3]) <= int(ime[1]) == int(data["imeTop"]) == int(before["imeTop"])
+          else:
+              # Diagnostics may never be mislabeled acceptance or dispatch a
+              # later action after unknown ownership or missing geometry.
+              assert markers in (base, focused, reachable, restored_markers)
+              if result == "FOCUS_ACTION_NOT_PROVEN":
+                  assert markers == base and len(geometry) == 4 and not parsed and not restored_samples
+              elif result in {"SCROLL_REACHABILITY_NOT_PROVEN", "PRE_BACK_WINDOW_CHANGED"}:
+                  assert markers in (focused, reachable, restored_markers)
+                  assert len(parsed) >= 2 and parsed[-1] == parsed[-2] and parsed[-1]["geometryPass"] == "1"
+                  if result == "PRE_BACK_WINDOW_CHANGED":
+                      assert markers == restored_markers and len(geometry) == 7
+                      assert len(restored_samples) >= 2 and restored_samples[-1] == restored_samples[-2] and restored_samples[-1]["geometryPass"] == "1"
+                      assert all(parsed[-1][k] == restored_samples[-1][k] for k in ("rootRect", "panelRect", "warningRect",
+                          "chatChoiceRect", "agentChoiceRect", "layoutFieldRect", "stopFull", "imeTop"))
+              elif result == "NO_STABLE_SAMPLE":
+                  assert markers == focused and len(geometry) == 4 and parsed and not restored_samples
+                  assert len(parsed) == 1 or parsed[-1] != parsed[-2]
+              else:
+                  assert markers == focused and len(geometry) == 4 and not restored_samples
+                  assert len(parsed) >= 2 and parsed[-1] == parsed[-2] and parsed[-1]["reason"] == result
+                  assert parsed[-1]["geometryPass"] == "0"
+          for record in geometry:
+              print("AGENT_IME_GEOMETRY", prefix + record)
+          for row in observed:
+              print("AGENT_IME_GATE", prefix + row)
+          for row in restored:
+              print("AGENT_IME_RESTORED_GATE", prefix + row)
+          for row in scroll_probes:
+              print("AGENT_IME_SCROLL_PROBE", prefix + row)
+          for marker in markers:
+              print("AGENT_IME_OBSERVED_GATE", prefix + marker)
+          print("AGENT_IME_DIAGNOSTIC_RESULT", prefix + result)
+          if result == "GEOMETRY_COMPLETE_READABILITY_UNPROVEN":
+              print("AGENT_IME_GEOMETRY_ONLY", prefix + result)
+          assert result == "PRODUCT_IME_READY", "Semantic focus only: strict acceptance not proven; see fixed diagnostic result"
+          print("AGENT_IME_PARALLEL_ACCEPTANCE_PASS", prefix + result)
+          PYTHON
+          }
+          scenarios=(ime)
+          failed=0
+          for scenario in "${scenarios[@]}"; do
+            kill -0 "$pid"
+            run_case "$scenario" &
+            case_pid=$!
+            if wait "$case_pid"; then
+              printf 'AGENT_IME_PARALLEL_SCENARIO_COMPLETE %s,%s,%s\n' "$STOP_LANGUAGE" "$STOP_PROFILE" "$scenario"
+            else
+              rc=$?
+              printf 'AGENT_IME_PARALLEL_SCENARIO_FAILED %s,%s,%s,exit=%s\n' "$STOP_LANGUAGE" "$STOP_PROFILE" "$scenario" "$rc"
+              failed=1
+              # No retries and no stale-run input. Force-stop only these two
+              # synthetic packages before the next distinct fresh scenario.
+              adb shell am force-stop "$app"
+              adb shell am force-stop "$app.test"
+              adb shell settings delete secure enabled_accessibility_services
+              adb shell settings put secure accessibility_enabled 0
+              verify_offline_shell
+            fi
+          done
+          test "$failed" = 0
