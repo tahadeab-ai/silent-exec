@@ -1630,9 +1630,9 @@ class ChatPermissionScaledUiTest {
  */
 /**
  * Immutable values captured during each complete owned-root traversal.
- * No AccessibilityNodeInfo handle is retained here; movement verification uses
- * only descriptors from two matching independent traversals. Live handles in ActiveWindow
- * remain for the existing fresh target/semantic scroll admission only.
+ * No AccessibilityNodeInfo handle is retained here. A scroll movement proof
+ * requires two matching independent traversals on the pinned viewport; other
+ * target checks retain their original live-handle and stability fences.
  */
 private data class AgentCapturedBounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     val empty: Boolean get() = left >= right || top >= bottom
@@ -2346,10 +2346,13 @@ class AgentWorkspaceUiTest {
      */
     private fun snapshot(inst: Instrumentation, movementPin: AgentViewportPin? = null): ActiveWindow? {
         var previous = captureWindow(inst, movementPin) ?: return null
-        // Only a pair of complete, equal, independently acquired descriptors
-        // supports a movement/absence claim. A changing but still owned tree
-        // can settle within this bounded, observation-only retry; a missing,
-        // foreign, or different window is never retried here.
+        // Compare complete independent descriptors only for scroll signatures,
+        // where mixed descendant samples could masquerade as movement. Other
+        // callers already revalidate their exact live targets and geometry,
+        // and do not need unrelated animated nodes to be identical.
+        if (movementPin == null) return previous
+        // A changing but still owned tree may settle during bounded read-only
+        // observation; a missing, foreign, or different window fails closed.
         repeat(3) {
             val current = captureWindow(inst, movementPin) ?: return null
             if (current.id != previous.id || current.area != previous.area ||
@@ -2581,7 +2584,9 @@ class AgentWorkspaceUiTest {
                 // Reacquire the exact pinned surface immediately before each
                 // semantic operation, rather than use a previously sampled node.
                 check(ownsAgentViewport(inst, expectedActivity, expectedVm)) { "Agent owner or destination changed before semantic scroll" }
-                val actionWindow = checkNotNull(snapshot(inst)) { "Lost active owned window before semantic scroll" }
+                val actionWindow = checkNotNull(snapshot(inst, movementPin = pin)) {
+                    "No coherent pinned window before semantic scroll"
+                }
                 check(actionWindow.id == expectedWindow && actionWindow.area == pin.windowArea) { "Agent window changed before semantic scroll" }
                 val actionViewport = select(actionWindow, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
                     ?: error("Missing unique pinned viewport before semantic scroll")
