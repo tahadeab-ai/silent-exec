@@ -1474,7 +1474,10 @@ fun ChatScreen(
                             },
                             modifier = Modifier
                                 .weight(1f)
-                                .then(if (modeReview) Modifier.heightIn(min = ChatActionSize) else Modifier)
+                                // A tall Agent editor must occupy its full touch region
+                                // in layout, not expand into the adjacent workspace.
+                                .then(if (modeReview || (agentDestination && !shortScreen))
+                                    Modifier.heightIn(min = ChatActionSize) else Modifier)
                                 .then(if (relocateReviewField) Modifier.bringIntoViewRequester(reviewFieldRequester) else Modifier)
                                 .onFocusChanged {
                                     composerFocused = it.isFocused

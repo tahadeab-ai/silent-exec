@@ -2,11 +2,13 @@ package com.silentexec.android.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -20,7 +22,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -36,9 +38,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -181,6 +189,58 @@ private fun workspaceInferenceLabel(state: AgentUiState): String =
         if (state.isArabic) "مصدر استدلال غير محلي" else "Inference: not on-device"
     }
 
+/**
+ * Present the visible label and its action as one Android accessibility
+ * button. A nested Material text node otherwise leaves the action-bearing
+ * ancestor without the Button class on Compose 1.7.5.
+ */
+@Composable
+private fun WorkspaceControl(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    filled: Boolean = false,
+    content: @Composable RowScope.() -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = ButtonDefaults.shape
+    val container = if (filled) {
+        if (enabled) colors.primary else colors.onSurface.copy(alpha = 0.12f)
+    } else Color.Transparent
+    val foreground = if (!enabled) colors.onSurface.copy(alpha = 0.38f)
+        else if (filled) colors.onPrimary else colors.primary
+    Box(
+        modifier = modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+            .clip(shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics {
+                contentDescription = label
+                role = Role.Button
+                if (!enabled) disabled()
+            }
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = shape,
+            color = container,
+            contentColor = foreground,
+            border = if (filled) null else BorderStroke(
+                DesignTokens.HairlineBorder,
+                if (enabled) colors.outline else colors.onSurface.copy(alpha = 0.12f)
+            )
+        ) {
+            Row(
+                modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+                    .padding(ButtonDefaults.ContentPadding),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                content = content
+            )
+        }
+    }
+}
+
 @Composable
 internal fun AgentWorkspaceModelSelector(
     state: AgentUiState,
@@ -189,12 +249,14 @@ internal fun AgentWorkspaceModelSelector(
     onOpenModel: () -> Unit
 ) {
     val ar = state.isArabic
-    OutlinedButton(
+    val label = state.activeProviderLabel.ifBlank { if (ar) "اختر نموذجًا" else "Choose model" }
+    WorkspaceControl(
+        label = label,
         onClick = onOpenModel,
         enabled = controlsEnabled,
-        modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Text(state.activeProviderLabel.ifBlank { if (ar) "اختر نموذجًا" else "Choose model" },
+        Text(label, style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.weight(1f), maxLines = if (compactLabel) 1 else 2, overflow = TextOverflow.Ellipsis)
         Icon(Icons.Default.ExpandMore, contentDescription = null,
             modifier = Modifier.size(DesignTokens.IconSize))
@@ -213,9 +275,10 @@ internal fun AgentWorkspaceModeLanguageSelectors(
     var showLanguage by remember { mutableStateOf(false) }
     Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)) {
         Box(Modifier.weight(1f)) {
-            OutlinedButton(onClick = { showModes = true }, enabled = controlsEnabled,
-                modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
-                Text(executionLabel(state.executionMode, ar), modifier = Modifier.weight(1f))
+            val label = executionLabel(state.executionMode, ar)
+            WorkspaceControl(label = label, onClick = { showModes = true }, enabled = controlsEnabled,
+                modifier = Modifier.fillMaxWidth()) {
+                Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                 Icon(Icons.Default.ExpandMore, contentDescription = null,
                     modifier = Modifier.size(DesignTokens.IconSize))
             }
@@ -233,9 +296,10 @@ internal fun AgentWorkspaceModeLanguageSelectors(
             }
         }
         Box(Modifier.weight(1f)) {
-            OutlinedButton(onClick = { showLanguage = true }, enabled = controlsEnabled,
-                modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
-                Text(if (ar) "العربية" else "English", modifier = Modifier.weight(1f))
+            val label = if (ar) "العربية" else "English"
+            WorkspaceControl(label = label, onClick = { showLanguage = true }, enabled = controlsEnabled,
+                modifier = Modifier.fillMaxWidth()) {
+                Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                 Icon(Icons.Default.ExpandMore, contentDescription = null,
                     modifier = Modifier.size(DesignTokens.IconSize))
             }
@@ -264,9 +328,10 @@ private fun AgentWorkspaceActionControls(
     val preview = state.executionMode == ExecutionMode.DRY_RUN
     if (!state.isRunning) {
         if (showStart) {
-            Button(onClick = onStart, enabled = startEnabled,
-                modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
-                Text(if (ar) "بدء المهمة" else "Start task")
+            val label = if (ar) "بدء المهمة" else "Start task"
+            WorkspaceControl(label = label, onClick = onStart, enabled = startEnabled,
+                modifier = Modifier.fillMaxWidth(), filled = true) {
+                Text(label, style = MaterialTheme.typography.labelLarge)
             }
         }
         if (!ready && !preview) {
