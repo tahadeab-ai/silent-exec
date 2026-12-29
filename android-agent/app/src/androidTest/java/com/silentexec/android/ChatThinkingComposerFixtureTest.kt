@@ -197,15 +197,23 @@ class ChatThinkingComposerFixtureTest {
         val min = kotlin.math.ceil(48.0 * inst.targetContext.resources.displayMetrics.density).toInt()
         var previous: Pair<Int, Rect>? = null
         var stableSince = 0L
+        val expectedChecked = state == "Thinking requested" || state == "طلب التفكير مفعّل"
+        val observed = linkedSetOf<String>()
+        fun record(sample: String) {
+            if (observed.size < 24) observed.add(sample)
+        }
         while (SystemClock.uptimeMillis() < deadline) {
             var owns = false
             inst.runOnMainSync { owns = MainActivity.activeInstance === activity && !activity.isFinishing && !activity.isDestroyed }
             check(owns) { "Thinking fixture lost Chat owner" }
-            val controls = findControls(inst)
+            val controls = findControls(inst, ::record)
             if (controls != null) {
+                record("complete count=${controls.size}")
+
                 check(controls.size <= 1) { "Ambiguous Thinking controls" }
                 val node = controls.singleOrNull()
-                if (node != null && node.isEnabled == enabled && node.stateDescription?.toString() == state) {
+                if (node != null && node.isEnabled == enabled && node.isChecked == expectedChecked &&
+                    node.stateDescription?.toString() == state) {
                     val r = Rect().also(node::getBoundsInScreen)
                     if (r.width() >= min && r.height() >= min && (!enabled ||
                         (node.isClickable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }))) {
@@ -222,7 +230,17 @@ class ChatThinkingComposerFixtureTest {
             previous = null
             SystemClock.sleep(100)
         }
-        error("Thinking control did not reach expected state and 48dp geometry")
+        var ownerState = ""
+        inst.runOnMainSync {
+            val vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+            ownerState = "requested=${vm.uiState.thinkingModeEnabled} " +
+                "persisted=${AppSettings(inst.targetContext).thinkingModeEnabled} " +
+                "historyLoaded=${vm.chatState.historyLoaded} blocked=${vm.chatState.historyInteractionBlocked} " +
+                "review=${vm.chatState.requiresComposerModeReview} agent=${vm.chatState.isAgentMode} " +
+                "streaming=${vm.chatState.isStreaming} loading=${vm.chatState.isModelLoading} running=${vm.uiState.isRunning}"
+        }
+        error("Thinking control expected state=$state enabled=$enabled minPx=$min; " +
+            "owner=$ownerState; observations=${observed.joinToString(" | ")}")
     }
 
     /** One physical action only; never loop on an uncertain dispatched input. */
@@ -239,10 +257,10 @@ class ChatThinkingComposerFixtureTest {
     }
 
     /** A complete owned tree is mandatory for visibility or absence. */
-    private fun findControls(inst: Instrumentation): List<AccessibilityNodeInfo>? {
+    private fun findControls(inst: Instrumentation, record: (String) -> Unit = {}): List<AccessibilityNodeInfo>? {
         val pkg = inst.targetContext.packageName
-        val root = inst.uiAutomation.rootInActiveWindow ?: return null
-        if (root.packageName?.toString() != pkg) return null
+        val root = inst.uiAutomation.rootInActiveWindow ?: run { record("no root"); return null }
+        if (root.packageName?.toString() != pkg) { record("foreign root"); return null }
         val id = root.windowId
         val area = Rect().also(root::getBoundsInScreen)
         val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -254,12 +272,39 @@ class ChatThinkingComposerFixtureTest {
             check(++scanned <= 512)
             if (n.windowId != id || n.packageName?.toString() != pkg) return null
             val r = Rect().also(n::getBoundsInScreen)
-            if (n.viewIdResourceName == "silentexec_chat_thinking" && n.isVisibleToUser &&
-                !r.isEmpty && area.contains(r)) out.add(n)
-            for (i in 0 until n.childCount) queue.add(n.getChild(i) ?: return null)
+            if (n.viewIdResourceName == "silentexec_chat_thinking") {
+                // getChild can return an out-of-date framework cache entry even
+                // when the VM already persisted a newer toggle state. Obtain the
+                // actual current node from the app before testing its semantics.
+                // Never accept an obsolete or foreign node or relax geometry.
+                val beforeState = n.stateDescription?.toString()
+                val beforeChecked = n.isChecked
+                if (!n.refresh()) { record("tag obsolete on refresh"); return null }
+                if (n.windowId != id || n.packageName?.toString() != pkg ||
+                    n.viewIdResourceName != "silentexec_chat_thinking") {
+                    record("tag identity changed on refresh"); return null
+                }
+                n.getBoundsInScreen(r)
+                val afterState = n.stateDescription?.toString()
+                if (beforeState != afterState || beforeChecked != n.isChecked) {
+                    val transition = "cached=$beforeState/$beforeChecked fresh=$afterState/${n.isChecked}"
+                    record(transition)
+                    inst.sendStatus(2, Bundle().apply { putString("chat_thinking_refresh", transition) })
+                }
+                record("tag state=${n.stateDescription} enabled=${n.isEnabled} checked=${n.isChecked} " +
+                    "clickable=${n.isClickable} clickAction=${n.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }} " +
+                    "visible=${n.isVisibleToUser} bounds=$r area=$area contains=${area.contains(r)}")
+                if (n.isVisibleToUser && !r.isEmpty && area.contains(r)) out.add(n)
+            }
+            for (i in 0 until n.childCount) {
+                val child = n.getChild(i) ?: run { record("incomplete child"); return null }
+                queue.add(child)
+            }
         }
         val latest = inst.uiAutomation.rootInActiveWindow ?: return null
-        if (latest.windowId != id || latest.packageName?.toString() != pkg) return null
+        if (latest.windowId != id || latest.packageName?.toString() != pkg) {
+            record("root changed at end"); return null
+        }
         return out
     }
 }
