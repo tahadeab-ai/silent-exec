@@ -1814,7 +1814,8 @@ class AgentWorkspaceUiTest {
         val actionable: Boolean,
         val viewport: Rect? = null,
         val minTouchPx: Int = 0,
-        val requiredCompactLabel: String? = null
+        val requiredCompactLabel: String? = null,
+        val pinnedWindowArea: Rect? = null
     )
     @Test
     fun separatedAgentWorkspacePreservesDraftAndDoesNotExecuteOnNavigation() {
@@ -2560,7 +2561,8 @@ class AgentWorkspaceUiTest {
                 if (bounds(freshViewport) != viewport || !viewport.contains(bounds(next))) return null
             }
             return if (bounds(next) == r && fullTouch(bounds(next))) {
-                Target(window.id, r, match, actionable, viewport, minTouchPx)
+                Target(window.id, r, match, actionable, viewport, minTouchPx,
+                    pinnedWindowArea = movementPin?.windowArea)
             } else null
         }
         if (!scroll) {
@@ -2643,7 +2645,21 @@ class AgentWorkspaceUiTest {
     }
 
     private fun click(inst: Instrumentation, target: Target, sync: Boolean = true) {
-        val current = checkNotNull(snapshot(inst)) { "No complete active owned window before tap" }
+        // A scroll target was acquired with a fresh pinned snapshot. Do not
+        // downgrade to a cached accessibility tree before its single tap.
+        val movementPin = target.viewport?.let { viewport ->
+            AgentViewportPin(target.window, checkNotNull(target.pinnedWindowArea), viewport)
+        }
+        val ownerActivity = if (movementPin != null) checkNotNull(fixtureActivity) else null
+        val ownerVm = if (movementPin != null) checkNotNull(fixtureVm) else null
+        if (movementPin != null) {
+            check(ownsAgentViewport(inst, checkNotNull(ownerActivity), checkNotNull(ownerVm))) {
+                "Agent viewport owner changed before fresh tap observation"
+            }
+        }
+        val current = checkNotNull(snapshot(inst, movementPin = movementPin)) {
+            "No complete active owned window before tap"
+        }
         check(current.id == target.window) { "Refusing stale control in changed window" }
         val node = select(current, target.match, target.actionable) ?: error("Exact target disappeared before tap")
         target.requiredCompactLabel?.let { label ->
@@ -2662,6 +2678,17 @@ class AgentWorkspaceUiTest {
                 ?: error("Agent scroll surface missing immediately before tap")
             check(bounds(scrollView) == viewport && viewport.contains(bounds(node))) {
                 "Refusing clipped or moved Agent viewport control"
+            }
+        }
+        if (movementPin != null) {
+            check(ownsAgentViewport(inst, checkNotNull(ownerActivity), checkNotNull(ownerVm))) {
+                "Agent viewport owner changed before tap"
+            }
+            val active = checkNotNull(inst.uiAutomation.rootInActiveWindow)
+            check(active.windowId == movementPin.windowId &&
+                active.packageName?.toString() == current.packageName &&
+                bounds(active) == movementPin.windowArea) {
+                "Agent window changed before tap"
             }
         }
         tap(inst, node, sync)
