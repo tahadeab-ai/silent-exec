@@ -1,0 +1,883 @@
+name: Prospective final core and real OCR regression
+
+on:
+  push:
+    branches: [test/android-core-ocr-prospective-20261230]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-core-ocr-prospective-${{ github.ref }}-${{ inputs.warm_gguf == true && 'warm' || 'core' }}
+  cancel-in-progress: true
+
+jobs:
+  launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Verify exact prospective source and evidence-only workflow
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^)" = 348505bef85a56067516d6cce24ecee2704b2275
+          test "$(git rev-parse 'HEAD^^{tree}')" = 4b73c38ba47c9715614e0c1267432e2767f3925c
+          test "$(git rev-parse HEAD^^)" = 5871d35fbb89e19257ac46fd3becb888da43a737
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/android-core-ocr-prospective.yml"
+          test "$(git hash-object .github/workflows/android-emulator-smoke.yml)" = f0d263f53b718c65b57dc2d98713bc35e88d9916
+          test "$(git hash-object android-agent/app/src/androidTest/java/com/silentexec/android/ChatImageOcrEvidenceFixtureTest.kt)" = 2284699a4eeadceb585093105936474adf7bbc6a
+          git diff --exit-code HEAD^^ HEAD -- android-agent/app/src/main android-agent/app/src/debug android-agent/app/build.gradle.kts android-agent/build.gradle.kts android-agent/gradle
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/android-v6.8-product-overhaul' }}
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-35;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/silentexec-apk-files.txt"; then
+            echo 'Unexpected release ABI in isolated emulator fixture'
+            exit 1
+          fi
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+      - name: Verify initial activity on a fresh offline emulator
+        env:
+          RUN_WARM_GGUF: ${{ inputs.warm_gguf == true }}
+          RUN_WIDE_UI: ${{ contains(github.event.head_commit.message, '[android-wide-ui-evidence]') || inputs.wide_ui == true }}
+          RUN_LANDSCAPE_UI: ${{ contains(github.event.head_commit.message, '[android-landscape-ui-evidence]') || inputs.landscape_ui == true }}
+          RUN_SCALED_COMPOSER: ${{ contains(github.event.head_commit.message, '[android-scaled-composer-evidence]') || inputs.scaled_composer == true }}
+          RUN_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-evidence]') }}
+          RUN_LARGER_LOCAL_MODEL_FIXTURE: ${{ contains(github.event.head_commit.message, '[android-model-360m-evidence]') }}
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          emulator_log="$RUNNER_TEMP/silentexec-emulator.log"
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$emulator_log" 2>&1 &
+          emulator_pid=$!
+          cleanup() {
+            status=$?
+            if (( status != 0 )); then
+              if [[ "$RUN_LOCAL_MODEL_FIXTURE" == true || "$RUN_LARGER_LOCAL_MODEL_FIXTURE" == true ]]; then
+                timeout 8 "$adb_bin" -s emulator-5554 logcat -d -s SilentExecLlama:I \
+                  | grep -E 'JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$' || true
+              fi
+              "$adb_bin" devices -l || true
+              tail -n 60 "$emulator_log" || true
+            fi
+            kill "$emulator_pid" 2>/dev/null || true
+            return "$status"
+          }
+          trap cleanup EXIT
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          for attempt in $(seq 1 90); do
+            kill -0 "$emulator_pid" 2>/dev/null || { echo 'Emulator process exited before ADB connected'; exit 1; }
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null || true)" == device ]]; then break; fi
+            sleep 2
+          done
+          test "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null)" = device
+          echo 'Emulator connected to ADB; waiting for Android boot'
+          for attempt in $(seq 1 90); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == '1' ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          # Network state may be temporarily absent while Android services settle.
+          # Require successful disable commands plus three consecutive independent
+          # readbacks, never enabling a radio or accepting missing service output.
+          read_setting() {
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings get "$1" "$2" |
+              tr -d '\r'
+          }
+          verify_offline_once() {
+            local airplane wifi_setting wifi_status mobile default_state accessibility
+            local airplane_ok=false wifi_ok=false mobile_ok=false default_ok=false accessibility_ok=false
+            if airplane=$(read_setting global airplane_mode_on) && [[ "$airplane" == 1 ]]; then airplane_ok=true; fi
+            if wifi_setting=$(read_setting global wifi_on) && [[ "$wifi_setting" == 0 || "$wifi_setting" == 3 ]] &&
+               wifi_status=$(timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi status | tr -d '\r') &&
+               grep -Eixq 'Wi-?fi is disabled' <<< "$wifi_status"; then wifi_ok=true; fi
+            if mobile=$(read_setting global mobile_data) && [[ "$mobile" == 0 ]]; then mobile_ok=true; fi
+            if default_state=$(timeout 8 "$adb_bin" -s emulator-5554 shell dumpsys connectivity | tr -d '\r') &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$default_state" || true)" == 1 ]] &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$default_state" || true)" == 1 ]]; then default_ok=true; fi
+            if accessibility=$(read_setting secure enabled_accessibility_services) &&
+               [[ -n "$accessibility" && "$accessibility" != *com.silentexec.android.debug* ]]; then accessibility_ok=true; fi
+            printf 'OFFLINE_READBACK airplane=%s wifi=%s mobile=%s default_none=%s no_app_accessibility=%s\n' \
+              "$airplane_ok" "$wifi_ok" "$mobile_ok" "$default_ok" "$accessibility_ok"
+            [[ "$airplane_ok" == true && "$wifi_ok" == true && "$mobile_ok" == true &&
+               "$default_ok" == true && "$accessibility_ok" == true ]]
+          }
+          disable_radios_once() {
+            # Only disabling operations on this disposable emulator.
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings put global mobile_data 0 >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell svc data disable >/dev/null 2>&1
+          }
+          establish_offline() {
+            local consecutive=0 attempt reassert=true
+            # Android's boot/unlock and radio transitions may briefly undo an
+            # earlier disable. Reassert within the same bounded stabilization
+            # window after any failed reading. Do not disturb successful samples.
+            for attempt in $(seq 1 18); do
+              if [[ "$reassert" == true ]]; then
+                if disable_radios_once; then
+                  echo "OFFLINE_DISABLE_OK attempt=$attempt"
+                  reassert=false
+                  sleep 3
+                else
+                  echo "OFFLINE_DISABLE_WAIT attempt=$attempt"
+                  consecutive=0
+                  sleep 3
+                  continue
+                fi
+              fi
+              if verify_offline_once; then
+                consecutive=$((consecutive+1))
+                echo "OFFLINE_STABLE_SAMPLE consecutive=$consecutive attempt=$attempt"
+              else
+                consecutive=0
+                reassert=true
+                echo "OFFLINE_REASSERT_NEEDED attempt=$attempt"
+              fi
+              if (( consecutive >= 3 )); then echo 'OFFLINE_VERIFIED consecutive=3'; return 0; fi
+              sleep 2
+            done
+            echo 'OFFLINE_UNVERIFIED'; return 1
+          }
+          echo 'OFFLINE_PROOF_BEGIN post-unlock-before-install'
+          establish_offline
+          adb install --no-streaming "$SMOKE_APK"
+          echo 'OFFLINE_PROOF_BEGIN post-app-install'
+          establish_offline
+          adb shell am start -W -n com.silentexec.android.debug/com.silentexec.android.ui.MainActivity
+          for attempt in $(seq 1 20); do
+            if adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -Fq 'com.silentexec.android.debug'; then break; fi
+            sleep 2
+          done
+          adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F 'com.silentexec.android.debug'
+          adb shell pidof com.silentexec.android.debug
+          assert_no_app_failure() {
+            local windows events
+            windows="$(timeout 10 "$adb_bin" -s emulator-5554 shell dumpsys window)" || return 1
+            events="$(timeout 10 "$adb_bin" -s emulator-5554 logcat -d -b events -v raw -s am_anr:I am_crash:I)" || return 1
+            # Never recover from, dismiss or ignore SilentExec's own ANR/crash.
+            if grep -Eq '(Application Not Responding|Application Error): com\.silentexec\.android\.debug([}:[:space:]]|$)' <<< "$windows" ||
+               grep -Fq 'com.silentexec.android.debug' <<< "$events"; then
+              echo 'SilentExec ANR/crash evidence; refusing launcher recovery'
+              return 1
+            fi
+            return 0
+          }
+          initial_hierarchy_xml=""
+          await_initial_hierarchy() {
+            local cohort="$1" attempt remote local_xml
+          # A first Compose frame can lag behind Android marking an Activity resumed.
+          # Keep the labelled-node requirement and report useful context when it is not met.
+          for attempt in $(seq 1 12); do
+            remote="/sdcard/silentexec-hierarchy-$cohort-${attempt}.xml"
+            local_xml="$RUNNER_TEMP/silentexec-hierarchy-$cohort-${attempt}.xml"
+            if timeout 15 "$adb_bin" -s emulator-5554 shell uiautomator dump "$remote" >/dev/null &&
+               timeout 5 "$adb_bin" -s emulator-5554 exec-out cat "$remote" > "$local_xml" &&
+               python3 - "$local_xml" <<'PY'
+          from collections import Counter
+          import sys
+          import xml.etree.ElementTree as ET
+          try:
+              tree = ET.parse(sys.argv[1])
+          except (ET.ParseError, OSError) as exc:
+              print(f"UI hierarchy unavailable: {type(exc).__name__}")
+              sys.exit(1)
+          app = "com.silentexec.android.debug"
+          nodes = list(tree.iter("node"))
+          labelled = sum(n.get("package") == app and bool(n.get("text") or n.get("content-desc")) for n in nodes)
+          if not labelled:
+              # Log package/count only, never UI labels or the full hierarchy.
+              print("UI node packages:", dict(Counter(n.get("package", "unknown") for n in nodes)))
+          sys.exit(0 if labelled else 1)
+          PY
+            then
+              # Retain only the successful app-labelled snapshot for the later
+              # onboarding check; the function's local path is otherwise lost.
+              initial_hierarchy_xml="$local_xml"
+              return 0
+            fi
+            echo "Waiting for a labelled SilentExec control ($cohort attempt $attempt of 12)"
+            sleep 2
+          done
+
+            return 1
+          }
+          initial_pid="$(adb shell pidof com.silentexec.android.debug | tr -d '\r')"
+          [[ "$initial_pid" =~ ^[0-9]+$ ]]
+          if ! await_initial_hierarchy initial; then
+            assert_no_app_failure
+            windows="$(timeout 10 "$adb_bin" -s emulator-5554 shell dumpsys window | tr -d '\r')"
+            focus="$(grep -E '^[[:space:]]*mCurrentFocus=' <<< "$windows" || true)"
+            # This recovery is allowed once on this disposable emulator only,
+            # only when the one current-focus window is the exact known launcher ANR.
+            if [[ "$(grep -c '^' <<< "$focus")" == 1 ]] &&
+               grep -Eq '^[[:space:]]*mCurrentFocus=Window\{[^}]*Application Not Responding: com\.google\.android\.apps\.nexuslauncher\}[[:space:]]*$' <<< "$focus"; then
+              echo 'EMULATOR_LAUNCHER_ANR_RECOVERY_BEGIN exact launcher only'
+              timeout 10 "$adb_bin" -s emulator-5554 shell am force-stop com.google.android.apps.nexuslauncher
+              verify_offline_once
+              assert_no_app_failure
+              raw="$(timeout 30 "$adb_bin" -s emulator-5554 shell am start -W --activity-reorder-to-front \
+                -n com.silentexec.android.debug/com.silentexec.android.ui.MainActivity | tr -d '\r')"
+              grep -Eq '^Status: ok[[:space:]]*$' <<< "$raw"
+              test "$(adb shell pidof com.silentexec.android.debug | tr -d '\r')" = "$initial_pid"
+              await_initial_hierarchy launcher-recovery
+              echo 'EMULATOR_LAUNCHER_ANR_RECOVERY_VERIFIED labelled original app'
+            else
+              echo 'No labelled SilentExec control exposed; launcher-only recovery not applicable'
+              grep -E 'mCurrentFocus|mFocusedApp' <<< "$windows" || true
+              exit 1
+            fi
+          fi
+          assert_no_app_failure
+          adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -F 'com.silentexec.android.debug'
+          adb shell dumpsys window | grep -E '^[[:space:]]*mCurrentFocus=' | grep -F 'com.silentexec.android.debug/'
+          test "$(adb shell pidof com.silentexec.android.debug | tr -d '\r')" = "$initial_pid"
+          verify_offline_once
+          echo 'Initial app view and labelled control verified on an Android emulator; no permissions granted'
+          assert_screen_control_off() {
+            local enabled
+            enabled="$(adb shell settings get secure enabled_accessibility_services)"
+            if [[ "$enabled" == *com.silentexec.android.debug* ]]; then
+              echo 'Unexpected fixture permission state'
+              return 1
+            fi
+          }
+
+          # Interact only with the fresh application's mode switch. No task or provider is used.
+          wait_control() {
+            local english="$1" arabic="$2" coords label_try
+            for label_try in $(seq 1 "${LABEL_ATTEMPTS:-8}"); do
+              local remote="/sdcard/silentexec-mode-${RANDOM}-${label_try}.xml"
+              if timeout 15 "$adb_bin" -s emulator-5554 shell uiautomator dump "$remote" >/dev/null &&
+                 timeout 5 "$adb_bin" -s emulator-5554 exec-out cat "$remote" > "$RUNNER_TEMP/silentexec-mode.xml" &&
+                 coords="$(python3 - "$RUNNER_TEMP/silentexec-mode.xml" "$english" "$arabic" <<'PY'
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+          try:
+              root = ET.parse(sys.argv[1])
+          except (ET.ParseError, OSError):
+              sys.exit(1)
+          labels = set(sys.argv[2:])
+          for node in root.iter("node"):
+              if node.get("package") != "com.silentexec.android.debug":
+                  continue
+              if node.get("text") not in labels and node.get("content-desc") not in labels:
+                  continue
+              points = re.findall(r"\d+", node.get("bounds", ""))
+              if len(points) == 4:
+                  left, top, right, bottom = map(int, points)
+                  if right > left and bottom > top:
+                      print((left + right) // 2, (top + bottom) // 2)
+                      sys.exit(0)
+          sys.exit(1)
+          PY
+                 )"; then
+                printf '%s\n' "$coords"
+                return 0
+              fi
+              sleep 2
+            done
+            return 1
+          }
+          assert_screen_control_off
+          [[ -n "$initial_hierarchy_xml" && -s "$initial_hierarchy_xml" ]] || { echo 'Missing verified initial hierarchy snapshot'; exit 1; }
+          readiness="$(python3 - "$initial_hierarchy_xml" <<'PY'
+          import xml.etree.ElementTree as ET
+          import sys
+          labels = {"Permissions & System Readiness", "مركز الصلاحيات والجاهزية"}
+          nodes = ET.parse(sys.argv[1]).iter("node")
+          print("present" if any(n.get("package") == "com.silentexec.android.debug" and n.get("text") in labels for n in nodes) else "absent")
+          PY
+          )"
+          case "$readiness" in
+            present) adb shell input keyevent KEYCODE_BACK ;;
+            absent) ;;
+            *) echo 'Invalid onboarding snapshot verdict'; exit 1 ;;
+          esac
+          tap_control() {
+            local label="$1" coords x y
+            coords="$(wait_control "$label" "$label")" || { echo "Missing app control: $label"; return 1; }
+            read -r x y <<< "$coords"
+            adb shell input tap "$x" "$y"
+          }
+          verify_modes() {
+            local lang="$1" to_agent="$2" unavailable="$3" to_chat="$4"
+            tap_control "$to_agent"
+            wait_control "$unavailable" "$unavailable" >/dev/null || { echo "$lang: missing screen control status"; return 1; }
+            tap_control "$to_chat"
+            wait_control "$to_agent" "$to_agent" >/dev/null || { echo "$lang: did not return to Chat"; return 1; }
+            assert_screen_control_off
+            echo "$lang: verified Chat-to-Agent-to-Chat without screen control"
+          }
+          verify_navigation_direction() {
+            local direction="$1" first="$2" second="$3" coords first_x second_x y
+            coords="$(wait_control "$first" "$first")"
+            read -r first_x y <<< "$coords"
+            coords="$(wait_control "$second" "$second")"
+            read -r second_x y <<< "$coords"
+            if [[ "$direction" == RTL ]]; then
+              test "$first_x" -gt "$second_x"
+            else
+              test "$first_x" -lt "$second_x"
+            fi
+            echo "$direction: verified horizontal order of Models and Settings tabs"
+          }
+
+          # A fresh install starts with the app's Arabic preference.
+          verify_modes Arabic 'التبديل إلى وضع الوكيل' 'التحكم بالشاشة غير مفعّل' 'التبديل إلى وضع المحادثة'
+          verify_navigation_direction RTL 'النماذج' 'الإعدادات'
+
+          tap_control 'الإعدادات'
+          # The language picker is in the app's Simple settings list, which may need scrolling.
+          size="$(adb shell wm size | tr -d '\r' | tail -n 1)"
+          if [[ "$size" =~ ([0-9]+)x([0-9]+) ]]; then
+            width="${BASH_REMATCH[1]}"
+            height="${BASH_REMATCH[2]}"
+          else
+            echo 'Unable to determine emulator screen bounds'
+            exit 1
+          fi
+          language_coords=""
+          for scroll in $(seq 1 8); do
+            if language_coords="$(LABEL_ATTEMPTS=1 wait_control 'English (LTR)' 'English (LTR)')"; then
+              break
+            fi
+            adb shell input swipe "$((width / 2))" "$((height * 3 / 4))" "$((width / 2))" "$((height / 3))" 400
+          done
+          test -n "$language_coords" || { echo 'English choice not found in app settings'; exit 1; }
+          read -r x y <<< "$language_coords"
+          adb shell input tap "$x" "$y"
+          wait_control 'Settings' 'Settings' >/dev/null || { echo 'App did not switch to English'; exit 1; }
+          tap_control 'Chat'
+          verify_modes English 'Switch to Agent mode' 'Screen control is off' 'Switch to Chat mode'
+          verify_navigation_direction LTR 'Models' 'Settings'
+          # Move this app to the background, then resume the existing process and mode.
+          # Do not submit a task, configure a provider, or grant Accessibility.
+          tap_control 'Switch to Agent mode'
+          wait_control 'Screen control is off' 'Screen control is off' >/dev/null
+          pid_before="$(adb shell pidof com.silentexec.android.debug | tr -d '\r')"
+          [[ "$pid_before" =~ ^[0-9]+$ ]]
+          resumed_activity_record() {
+            local activities
+            activities="$(adb shell dumpsys activity activities)" || return 2
+            grep -E 'topResumedActivity|mResumedActivity' <<< "$activities" |
+              grep -F 'com.silentexec.android.debug/' |
+              sed -nE 's/.*ActivityRecord[{]([^ ]+).*/\1/p'
+          }
+          original_record="$(resumed_activity_record)"
+          [[ -n "$original_record" ]] || { echo 'No foreground SilentExec activity record'; exit 1; }
+          adb shell input keyevent KEYCODE_HOME
+          left_foreground=false
+          for attempt in $(seq 1 10); do
+            state="$(adb shell dumpsys activity activities)"
+            resumed="$(grep -E 'topResumedActivity|mResumedActivity' <<< "$state" || true)"
+            if [[ -n "$resumed" && "$resumed" != *com.silentexec.android.debug/* ]]; then
+              left_foreground=true
+              break
+            fi
+            sleep 1
+          done
+          [[ "$left_foreground" == true ]] || { echo 'Home did not background SilentExec'; exit 1; }
+          # Match the fixture's initial explicit launch; bring the existing Activity forward.
+          adb shell am start -W --activity-reorder-to-front -n com.silentexec.android.debug/com.silentexec.android.ui.MainActivity
+          returned_record="$(resumed_activity_record)"
+          [[ "$returned_record" == "$original_record" ]] || { echo 'Return did not reuse the original Activity'; exit 1; }
+          test "$(adb shell pidof com.silentexec.android.debug | tr -d '\r')" = "$pid_before" ||
+            { echo 'SilentExec process restarted'; exit 1; }
+          wait_control 'Switch to Chat mode' 'Switch to Chat mode' >/dev/null ||
+            { echo 'Agent mode missing after returning to the existing Activity'; exit 1; }
+          wait_control 'Screen control is off' 'Screen control is off' >/dev/null ||
+            { echo 'Missing disabled screen-control status after resume'; exit 1; }
+          assert_screen_control_off
+          tap_control 'Switch to Chat mode'
+          wait_control 'Switch to Agent mode' 'Switch to Agent mode' >/dev/null
+          echo 'Lifecycle: resumed the existing process in Agent mode without screen control or an active task.'
+          # Exercise the real executor, with accessibility unavailable in this fresh fixture.
+          assert_screen_control_off
+          adb install --no-streaming "$SMOKE_TEST_APK"
+          echo 'OFFLINE_PROOF_BEGIN post-test-install'
+          establish_offline
+          instrumentation='com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
+          adb shell pm list instrumentation | grep -F "$instrumentation (target=com.silentexec.android.debug)"
+          if [[ "$RUN_WARM_GGUF" == true ]]; then
+            # Test-only, Apache-2.0: SmolLM2 135M/360M with exact HF revisions and digests.
+            # No model is added to the APK, persisted as an artifact, or sent to a service.
+            stage_fixture() {
+              local slot="$1" max_bytes="$2" expected="$3" url="$4"
+              local path="$RUNNER_TEMP/ci-warm-gguf-$slot.gguf" target="files/ci-warm-gguf-$slot.gguf" observed
+              curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+                --max-filesize "$max_bytes" --max-time 150 --output "$path" "$url"
+              printf '%s  %s\n' "$expected" "$path" | sha256sum -c -
+              timeout 90 "$adb_bin" -s emulator-5554 shell -T \
+                "run-as com.silentexec.android.debug sh -c 'mkdir -p files && cat > $target'" < "$path"
+              observed="$(adb shell run-as com.silentexec.android.debug sha256sum "$target" | tr -d '\r' | cut -d ' ' -f 1)"
+              [[ "$observed" == "$expected" ]]
+            }
+            stage_fixture a 110000000 bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169 \
+              'https://huggingface.co/lmstudio-community/SmolLM2-135M-Instruct-GGUF/resolve/bc0c9750aafd6018c0bf14262d2e6a58017bf500/SmolLM2-135M-Instruct-Q4_K_M.gguf'
+            stage_fixture b 390000000 48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201 \
+              'https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/smollm2-360m-instruct-q8_0.gguf'
+            report="$RUNNER_TEMP/silentexec-warm-gguf.txt"
+            adb shell am force-stop com.silentexec.android.debug
+            timeout 225 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e warmGgufFixture true \
+              -e class com.silentexec.android.WarmGgufSwitchFixtureTest "$instrumentation" \
+              | tr -d '\r' | tee "$report"
+            grep -Fx 'OK (1 test)' "$report"
+            for stage in native_a_loaded matching_context_reused_before_budget same_path_stale_generation_rejected missing_rejected_a_retained timed_out_native_a_completed_before_b native_b_loaded replaced_model_generation_rejected; do
+              grep -Fx "INSTRUMENTATION_STATUS: warm_gguf=$stage" "$report"
+            done
+            assert_screen_control_off
+            verify_offline_once
+            exit 0
+          fi
+          timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+            -e class com.silentexec.android.MissingScreenControlTest,com.silentexec.android.AgentStopBoundaryTest,com.silentexec.android.AgentStopButtonTest,com.silentexec.android.AgentDependentWorkflowTest,com.silentexec.android.ChatAttachmentPayloadTest,com.silentexec.android.ChatMarkdownUiTest,com.silentexec.android.ModelRemovalUiTest,com.silentexec.android.LauncherIconTest "$instrumentation" \
+            | tr -d '\r' | tee "$RUNNER_TEMP/silentexec-instrumentation.txt"
+          # Keep the exact suite size and named regression coverage checked.
+          if ! grep -Fx 'OK (49 tests)' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
+            echo "::error::Expected all 49 Android instrumentation tests to complete and pass."
+            exit 1
+          fi
+          for test_name in missingLocalChatModelShowsErrorAndKeepsUserTurn coldFloatingCommandOpensEditableDraftWithoutStartingAgent remoteAttachmentApprovalGatesDocumentAndImageInLoopback reachingStepLimitDoesNotReportSuccess failedReplyCannotReportSuccess foregroundSwitchRejectsAnIdenticalElementInAnotherApp visibleStopCancelsAnIsolatedInFlightFakeAction activeFixtureReturnsFromHomeAndCanStillBeStopped activityRecreationStopsTaskWithoutReplayingTheNextStep dependentStepsRecoverFromMissingTargetAndReadFixtureResult stoppingAfterAMissingTargetSkipsDependentRecoveryAndReply textFromAnAndroidFileReachesTheChatPayload textOnlyImageHandlingDistinguishesOcrFromNativeVision oversizedTextAttachmentKeepsOnlyTheBoundedPrefix rendersFixtureTableAndBilingualCodeCopyControl permissionsExplainScreenControlAndCanBeSkipped voiceTranscriptJoinsAnEditableDraftWithoutSending engineSetupShowsMissingModelsWithoutSelectingAProvider sampledImageAttachmentRespectsOutputDimensions oversizedImageStreamIsRejectedBeforeDecode pdfExtractionBoundsTextAndReportsPageLimit mixedPdfOcrPreservesNativeTextAndReportsPagesWithoutText oversizedPdfIsRejectedBeforeParsing historyDeleteControlsIdentifyEachConversationInBothLanguages modelRemovalRequiresExplicitConfirmationInBothLanguages settingsDistinguishesRequestedAndObservedLocalContext runningAgentMissionLabelsPreviewSeparatelyFromExecution imageStarterOffersTextExtractionInBothLanguages interruptedTaskDismissHasAccessibleTouchTargetInBothLanguages permissionSettingsExplainsScreenControlWithoutImplyingChatRequiresIt launcherIconsExposeAdaptiveLayers oneShotRecoveryOnlyOffersDismissInBothLanguages unreadableCheckpointRequiresExplicitBilingualIsolationConfirmation extractedPdfSurvivesOwnedChatHistoryAndFeedsFollowupWithoutUriOrPixels arabicUtf8TextIsReadButBinaryIsNotMisreportedAsExtractedText; do
+            grep -Fx "INSTRUMENTATION_STATUS: test=$test_name" "$RUNNER_TEMP/silentexec-instrumentation.txt"
+          done
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
+            exit 1
+          fi
+          assert_screen_control_off
+
+          # The voice fixture installs its own Compose content. Give it a fresh
+          # instrumentation process so earlier activities cannot own its window.
+          adb shell am force-stop com.silentexec.android.debug
+          voice_output="$RUNNER_TEMP/silentexec-voice-overlay.txt"
+          if ! timeout 60 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+            -e class 'com.silentexec.android.VoiceOverlayUiTest#voiceOverlayKeepsControlsVisibleWithLongTranscript' "$instrumentation" \
+            | tr -d '\r' | tee "$voice_output"; then
+            adb logcat -d -s 'VoiceOverlayFixture:I' || true
+            exit 1
+          fi
+          grep -Fx 'OK (1 test)' "$voice_output"
+          grep -Fx 'INSTRUMENTATION_STATUS: test=voiceOverlayKeepsControlsVisibleWithLongTranscript' "$voice_output"
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$voice_output"; then
+            exit 1
+          fi
+          assert_screen_control_off
+
+          composer_evidence=false
+          # Require the same product smoke on main as on the trusted Android integration branch.
+          if [[ "$GITHUB_REF_NAME" == 'test/android-core-ocr-prospective-20261230' || "$GITHUB_REF_NAME" == main || "$GITHUB_REF_NAME" == 'feat/android-v6.8-product-overhaul' || "$GITHUB_REF_NAME" == 'release/android-v6.8.0' || "$GITHUB_REF_NAME" == 'ui/android-v68-visual-finish' ]]; then
+            original_soft_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            composer_exit=0
+            for theme in light dark; do
+              adb shell am force-stop com.silentexec.android.debug
+              composer_output="$RUNNER_TEMP/silentexec-composer-ime-$theme.txt"
+              if ! timeout 85 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+                -e composerTheme "$theme" -e class com.silentexec.android.ChatComposerImeUiTest "$instrumentation" \
+                | tr -d '\r' | tee "$composer_output" ||
+                ! grep -Fx 'OK (1 test)' "$composer_output" ||
+                ! grep -Fx 'INSTRUMENTATION_STATUS: test=composerControlsStayAboveVisibleKeyboardAndDraftSurvivesDismissal' "$composer_output"; then
+                composer_exit=1
+                break
+              fi
+            done
+            if [[ "$original_soft_ime" == null ]]; then
+              adb shell settings delete secure show_ime_with_hard_keyboard
+            else
+              adb shell settings put secure show_ime_with_hard_keyboard "$original_soft_ime"
+            fi
+            test "$composer_exit" -eq 0
+            assert_screen_control_off
+            mkdir -p "$RUNNER_TEMP/silentexec-ui-evidence"
+            composer_evidence=true
+            for stem in {composer-ime,composer-restored,models,settings}-{en,ar}; do
+              for name in "$stem.png" "$stem-dark.png"; do
+                timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$RUNNER_TEMP/silentexec-ui-evidence/$name"
+                test -s "$RUNNER_TEMP/silentexec-ui-evidence/$name"
+              done
+            done
+          fi
+
+          # Run the same bilingual composer and navigation checks at a second size,
+          # without provisioning another emulator or rebuilding the APK.
+          if [[ "$RUN_WIDE_UI" == true || "$RUN_LANDSCAPE_UI" == true ]]; then
+            test "$composer_evidence" = true
+            test "$RUN_WIDE_UI" != "$RUN_LANDSCAPE_UI"
+            evidence_prefix=wide
+            evidence_size=480x800
+            if [[ "$RUN_LANDSCAPE_UI" == true ]]; then
+              evidence_prefix=landscape
+              evidence_size=640x360
+            fi
+            previous_size="$(adb shell wm size | tr -d '\r' | sed -n 's/^Override size: //p')"
+            adb shell wm size "$evidence_size"
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            adb shell am force-stop com.silentexec.android.debug
+            wide_output="$RUNNER_TEMP/silentexec-composer-wide.txt"
+            wide_exit=0
+            if ! timeout 105 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+              -e composerTheme dark -e class com.silentexec.android.ChatComposerImeUiTest "$instrumentation" \
+              | tr -d '\r' | tee "$wide_output" ||
+              ! grep -Fx 'OK (1 test)' "$wide_output"; then
+              wide_exit=1
+            fi
+            if [[ -n "$previous_size" ]]; then
+              adb shell wm size "$previous_size"
+            else
+              adb shell wm size reset
+            fi
+            if [[ "$original_soft_ime" == null ]]; then
+              adb shell settings delete secure show_ime_with_hard_keyboard
+            else
+              adb shell settings put secure show_ime_with_hard_keyboard "$original_soft_ime"
+            fi
+            test "$wide_exit" -eq 0
+            for stem in {composer-ime,composer-restored,models,settings}-{en,ar}; do
+              timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$stem-dark.png" > "$RUNNER_TEMP/silentexec-ui-evidence/$evidence_prefix-$stem-dark.png"
+            done
+            assert_screen_control_off
+          fi
+
+          # Opt in to the full bilingual keyboard test at 130% system text.
+          if [[ "$RUN_SCALED_COMPOSER" == true ]]; then
+            test "$composer_evidence" = true
+            original_scale="$(adb shell settings get system font_scale | tr -d '\r')"
+            adb shell settings put system font_scale 1.30
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            adb shell am force-stop com.silentexec.android.debug
+            for stem in {composer-ime,composer-restored}-{en,ar}; do
+              adb shell run-as com.silentexec.android.debug rm -f "files/$stem-dark.png"
+            done
+            scaled_composer_output="$RUNNER_TEMP/silentexec-scaled-composer.txt"
+            scaled_composer_exit=0
+            timeout 105 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+              -e composerTheme dark -e class com.silentexec.android.ChatComposerImeUiTest "$instrumentation" \
+              | tr -d '\r' | tee "$scaled_composer_output" || scaled_composer_exit=$?
+            if [[ "$original_scale" == null ]]; then
+              adb shell settings delete system font_scale
+            else
+              adb shell settings put system font_scale "$original_scale"
+            fi
+            if [[ "$original_soft_ime" == null ]]; then
+              adb shell settings delete secure show_ime_with_hard_keyboard
+            else
+              adb shell settings put secure show_ime_with_hard_keyboard "$original_soft_ime"
+            fi
+            test "$scaled_composer_exit" -eq 0
+            grep -Fx 'OK (1 test)' "$scaled_composer_output"
+            grep -Fx 'INSTRUMENTATION_STATUS: test=composerControlsStayAboveVisibleKeyboardAndDraftSurvivesDismissal' "$scaled_composer_output"
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$scaled_composer_output"; then
+              exit 1
+            fi
+            for stem in {composer-ime,composer-restored}-{en,ar}; do
+              timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$stem-dark.png" > "$RUNNER_TEMP/silentexec-ui-evidence/scaled-$stem-dark.png"
+            done
+            assert_screen_control_off
+          fi
+
+          # Exercise onboarding and primary navigation at an enlarged system text size.
+          original_scale="$(adb shell settings get system font_scale | tr -d '\r')"
+          adb shell settings put system font_scale 1.30
+          scaled_output="$RUNNER_TEMP/silentexec-scaled-permissions.txt"
+          scaled_exit=0
+          timeout 60 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e captureUiEvidence true \
+            -e class 'com.silentexec.android.ChatPermissionScaledUiTest#arabicPermissionSetupCanBeSkippedWithLargerText' "$instrumentation" \
+            | tr -d '\r' | tee "$scaled_output" || scaled_exit=$?
+          if [[ "$original_scale" == null ]]; then
+            adb shell settings delete system font_scale
+          else
+            adb shell settings put system font_scale "$original_scale"
+          fi
+          test "$scaled_exit" -eq 0
+          grep -Fx 'OK (1 test)' "$scaled_output"
+          grep -Fx 'INSTRUMENTATION_STATUS: test=arabicPermissionSetupCanBeSkippedWithLargerText' "$scaled_output"
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$scaled_output"; then
+            exit 1
+          fi
+          assert_screen_control_off
+          evidence_dir="$RUNNER_TEMP/silentexec-ui-evidence"
+          mkdir -p "$evidence_dir"
+          for name in permissions-english.png permissions-arabic-130.png agent-preview-en.png agent-running-ar-dark.png models-arabic-130.png settings-arabic-130.png; do
+            timeout 10 "$adb_bin" -s emulator-5554 exec-out run-as com.silentexec.android.debug cat "files/$name" > "$evidence_dir/$name"
+          done
+          python3 - "$evidence_dir" "$composer_evidence" "$RUN_WIDE_UI" "$RUN_SCALED_COMPOSER" "$RUN_LANDSCAPE_UI" <<'PY'
+          from pathlib import Path
+          import struct
+          import sys
+
+          directory = Path(sys.argv[1])
+          names = ["permissions-english.png", "permissions-arabic-130.png",
+                   "agent-preview-en.png", "agent-running-ar-dark.png",
+                   "models-arabic-130.png", "settings-arabic-130.png"]
+          if sys.argv[2] == "true":
+              names += [f"{screen}-{locale}{suffix}.png"
+                        for screen in ("composer-ime", "composer-restored", "models", "settings")
+                        for locale in ("en", "ar")
+                        for suffix in ("", "-dark")]
+          if sys.argv[2:4] == ["true", "true"]:
+              names += [f"wide-{screen}-{locale}-dark.png"
+                        for screen in ("composer-ime", "composer-restored", "models", "settings")
+                        for locale in ("en", "ar")]
+          if sys.argv[4] == "true":
+              names += [f"scaled-{screen}-{locale}-dark.png"
+                        for screen in ("composer-ime", "composer-restored")
+                        for locale in ("en", "ar")]
+          if sys.argv[5] == "true":
+              names += [f"landscape-{screen}-{locale}-dark.png"
+                        for screen in ("composer-ime", "composer-restored", "models", "settings")
+                        for locale in ("en", "ar")]
+          for name in names:
+              image = (directory / name).read_bytes()
+              if len(image) < 33 or image[:8] != b"\x89PNG\r\n\x1a\n" or image[12:16] != b"IHDR":
+                  raise SystemExit(f"Missing or invalid emulator screenshot: {name}")
+              width, height = struct.unpack(">II", image[16:24])
+              if width < 240 or height < (320 if name.startswith("landscape-") else 400):
+                  raise SystemExit(f"Unexpected dimensions for {name}: {width}x{height}")
+              if name.startswith("wide-") and (width, height) != (480, 800):
+                  raise SystemExit(f"Unexpected wider emulator dimensions for {name}: {width}x{height}")
+              if name.startswith("landscape-") and (width, height) != (640, 360):
+                  raise SystemExit(f"Unexpected landscape emulator dimensions for {name}: {width}x{height}")
+              print(f"Captured {name}: {width}x{height}")
+          PY
+          # Finish baseline permissions and capture evidence before focused fixtures
+          # change the active app, keyboard, or DocumentsUI state.
+          if [[ "$GITHUB_REF_NAME" == 'test/android-core-ocr-prospective-20261230' || "$GITHUB_REF_NAME" == 'main' || "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' || "$GITHUB_REF_NAME" == 'fix/android-adaptive-reviewed' ]]; then
+            (
+              set -euo pipefail
+              previous_ime="$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')"
+              restore_ime() {
+                if [[ "$previous_ime" == null || -z "$previous_ime" ]]; then
+                  adb shell settings delete secure show_ime_with_hard_keyboard
+                else
+                  adb shell settings put secure show_ime_with_hard_keyboard "$previous_ime"
+                fi
+              }
+              trap restore_ime EXIT
+              adb shell settings put secure show_ime_with_hard_keyboard 1
+              adb shell am force-stop com.silentexec.android.debug
+              adb logcat -c
+              composer_send_output="$RUNNER_TEMP/silentexec-composer-ime-send.txt"
+              timeout 110 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+                -e exerciseImeSend true -e class com.silentexec.android.ChatComposerImeUiTest "$instrumentation" \
+                | tr -d '\r' | tee "$composer_send_output"
+              grep -Fx 'OK (1 test)' "$composer_send_output"
+              if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$composer_send_output"; then
+                exit 1
+              fi
+              adb logcat -d -s ComposerImeSend:I > "$RUNNER_TEMP/silentexec-ime-send.log"
+              for locale in en ar; do
+                test "$(grep -c "SILENTEXEC_IME_SEND language=$locale$" "$RUNNER_TEMP/silentexec-ime-send.log")" = 1
+                grep "SILENTEXEC_IME_SEND language=$locale$" "$RUNNER_TEMP/silentexec-ime-send.log"
+              done
+            )
+            assert_screen_control_off
+          fi
+          if [[ "$GITHUB_REF_NAME" == 'test/android-core-ocr-prospective-20261230' || "$GITHUB_REF_NAME" == 'main' || "$GITHUB_REF_NAME" == 'test/android-composer-acceptance' || "$GITHUB_REF_NAME" == 'fix/android-adaptive-reviewed' ]]; then
+            adb shell am force-stop com.silentexec.android.debug
+            adb logcat -c
+            picker_output="$RUNNER_TEMP/silentexec-system-document-picker.txt"
+            timeout 90 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+              -e runSystemDocumentPicker true -e class com.silentexec.android.AndroidSystemDocumentPickerTest "$instrumentation" \
+              | tr -d '\r' | tee "$picker_output"
+            grep -Fx 'OK (1 test)' "$picker_output"
+            grep -Fx 'INSTRUMENTATION_STATUS: test=systemPickerImportsOnlySelectedSyntheticDocumentAndKeepsDraft' "$picker_output"
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$picker_output"; then
+              exit 1
+            fi
+            adb logcat -d -s SystemDocumentPicker:I > "$RUNNER_TEMP/silentexec-system-picker.log"
+            test "$(grep -Fc 'SILENTEXEC_SYSTEM_DOCUMENT_PICKER verified' "$RUNNER_TEMP/silentexec-system-picker.log")" = 1
+            grep -F 'SILENTEXEC_SYSTEM_DOCUMENT_PICKER verified' "$RUNNER_TEMP/silentexec-system-picker.log"
+            assert_screen_control_off
+          fi
+
+          if [[ "$RUN_LOCAL_MODEL_FIXTURE" == true || "$RUN_LARGER_LOCAL_MODEL_FIXTURE" == true ]]; then
+            # Fixed public file and SHA-256 from the quantization publisher, no credentials or upload.
+            fixture="$RUNNER_TEMP/ci-agent-fixture.gguf"
+            model_sha="bda484992f9655d22504b14e57985257fa6a86937c61f957cf99c10a3bcae169"
+            model_url="https://huggingface.co/lmstudio-community/SmolLM2-135M-Instruct-GGUF/resolve/bc0c9750aafd6018c0bf14262d2e6a58017bf500/SmolLM2-135M-Instruct-Q4_K_M.gguf"
+            model_max_bytes=110000000
+            if [[ "$RUN_LARGER_LOCAL_MODEL_FIXTURE" == true ]]; then
+              # Compare against the publisher's 360M Q8_0 artifact without changing the test.
+              model_sha="48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201"
+              model_url="https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/2633ada/smollm2-360m-instruct-q8_0.gguf"
+              model_max_bytes=390000000
+              echo 'Fixture model: SmolLM2-360M-Instruct Q8_0'
+            else
+              echo 'Fixture model: SmolLM2-135M-Instruct Q4_K_M'
+            fi
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --max-filesize "$model_max_bytes" --max-time 120 --output "$fixture" "$model_url"
+            printf '%s  %s\n' "$model_sha" "$fixture" | sha256sum -c -
+            timeout 90 "$adb_bin" -s emulator-5554 shell -T \
+              "run-as com.silentexec.android.debug sh -c 'mkdir -p files && cat > files/ci-agent-fixture.gguf'" < "$fixture"
+            staged_hash="$(adb shell run-as com.silentexec.android.debug sha256sum files/ci-agent-fixture.gguf | tr -d '\r' | cut -d ' ' -f 1)"
+            [[ "$staged_hash" == "$model_sha" ]]
+            local_report="$RUNNER_TEMP/silentexec-local-model-fixture.txt"
+            timeout 240 "$adb_bin" -s emulator-5554 shell am instrument -w -r -e offlineModelFixture true \
+              -e class com.silentexec.android.LocalModelAgentFixtureTest "$instrumentation" \
+              | tr -d '\r' | tee "$local_report"
+            grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=native_model_loaded' "$local_report"
+            grep -Fx 'INSTRUMENTATION_STATUS: local_model_fixture=dependent_fixture_verified' "$local_report"
+            grep -Fx 'OK (1 test)' "$local_report"
+            assert_screen_control_off
+            # Preserve successful native phase timings as well as the failure diagnostics.
+            timeout 8 "$adb_bin" -s emulator-5554 logcat -d -s SilentExecLlama:I \
+              | grep -E 'JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$' || true
+            rm -f "$fixture"
+          fi
+          # Diagnostic current-build sample only: stop the process, preserve its local data.
+          # This is not a regression threshold and does not measure fully drawn or first token.
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '35'
+          adb shell getprop ro.product.cpu.abi | tr -d '\r' | grep -Fx 'x86_64'
+          start_samples="$RUNNER_TEMP/silentexec-cold-start-ms.txt"
+          : > "$start_samples"
+          for sample in $(seq 0 7); do
+            raw="$(timeout 30 "$adb_bin" -s emulator-5554 shell am start -S -W \
+              -n com.silentexec.android.debug/com.silentexec.android.ui.MainActivity | tr -d '\r')"
+            grep -Eq '^Status: ok[[:space:]]*$' <<< "$raw"
+            total="$(awk '/^TotalTime: [0-9]+$/ {print $2}' <<< "$raw")"
+            [[ "$total" =~ ^[0-9]+$ ]] && (( total > 0 ))
+            if (( sample > 0 )); then
+              printf '%s\n' "$total" >> "$start_samples"
+            fi
+            sleep 2
+          done
+          python3 - "$start_samples" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          from pathlib import Path
+          from statistics import median
+          import sys
+
+          values = [int(line) for line in Path(sys.argv[1]).read_text().splitlines()]
+          if len(values) != 7 or any(value <= 0 for value in values):
+              raise SystemExit("Invalid Android launch sample series")
+          print("### SilentExec Android launch diagnostic")
+          print("API 35 / x86_64 / debug / offline / no user model configured")
+          print("Process-cold launches after one discarded warm-up; app data and OS caches retained")
+          print(f"am start -S -W TotalTime (ms): samples={values}, median={median(values)}, range={min(values)}–{max(values)}")
+          print("No before/after, production, time-to-full-display, or model latency claim.")
+          PY
+          verify_offline_once
+
+          # All previous core/keyboard/picker evidence is already on the host.
+          # Start a fresh disposable debug-app history for the actual Latin OCR
+          # regression; never read or remove a real installation or user data.
+          assert_screen_control_off
+          adb shell am force-stop com.silentexec.android.debug
+          adb shell pm clear com.silentexec.android.debug | tr -d '\r' | grep -Fx Success
+          establish_offline
+          image_report="$RUNNER_TEMP/silentexec-image-ocr-evidence.txt"
+          timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+            -e imageOcrFixture true -e class com.silentexec.android.ChatImageOcrEvidenceFixtureTest "$instrumentation" \
+            | tr -d '\r' | tee "$image_report"
+          grep -Fx 'OK (1 test)' "$image_report"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$image_report"
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$image_report"; then exit 1; fi
+          python3 - "$image_report" <<'PY'
+          import sys
+          prefix = "INSTRUMENTATION_STATUS: image_ocr_evidence="
+          lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          actual = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+          expected = [
+              "actual_clean_latin_image_three_fields",
+              "actual_image_evidence_after_disk_reload_and_removal",
+              "image_evidence_isolated_from_other_chat_and_remote_history",
+              "blank_image_truthful_no_text_and_no_vision_claim",
+              "fresh_emulator_history_restored_offline",
+          ]
+          assert actual == expected, actual
+          for marker in actual:
+              print("IMAGE_OCR_EVIDENCE " + marker)
+          PY
+          assert_screen_control_off
+          verify_offline_once
+
+      - name: Core emulator suite verified
+        if: ${{ inputs.warm_gguf != true }}
+        run: echo "All core emulator assertions and evidence steps completed."
