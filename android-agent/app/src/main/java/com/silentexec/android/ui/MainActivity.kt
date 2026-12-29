@@ -133,6 +133,7 @@ import com.silentexec.android.nlp.RemoteOpenAiRuntime
 import com.silentexec.android.nlp.RuntimeMessage
 import com.silentexec.android.nlp.ChatThinkingPolicy
 import com.silentexec.android.nlp.ChatReplyCompletionKind
+import com.silentexec.android.nlp.ChatContextOverflowException
 import com.silentexec.android.ui.screens.AgentScreen
 import com.silentexec.android.ui.screens.ChatScreen
 import com.silentexec.android.ui.screens.checkpointReviewOnlyNotice
@@ -3803,7 +3804,13 @@ class MainActivity : AppCompatActivity() {
                         }
                     },
                     onFailure = { err ->
-                        val errMsg = err.message ?: "Chat inference failed"
+                        val errMsg = if (err is ChatContextOverflowException) {
+                            if (responseArabic) {
+                                "تجاوز نص المحادثة سعة السياق المحلي. اختصر الرسالة أو المرفق، أو اختر سياقًا أكبر إذا أتاحه جهازك."
+                            } else {
+                                "The chat prompt exceeds the local context. Shorten the message or attachment, or choose a larger context if your device supports it."
+                            }
+                        } else err.message ?: "Chat inference failed"
                         CrashDiagnosticStore.recordEvent("CHAT_ERR", "Chat inference failed")
                         if (chatState.finishStreamingReply(assistantMsgId) {
                             ChatMessage(id = assistantMsgId, role = ChatRole.SYSTEM_ERROR, content = errMsg)
