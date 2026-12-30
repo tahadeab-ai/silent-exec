@@ -701,19 +701,103 @@ class ChatMarkdownUiTest {
 
             // An intervening save must not turn a tap on the old banner into a
             // dismissal of the new task. Refresh the banner, then dismiss it explicitly.
+            fun phase(value: String) = inst.sendStatus(2, Bundle().apply {
+                putString("checkpoint_fixture_phase", value)
+            })
+            fun assertShown(expected: PersistedTaskState) {
+                awaitUiFixtureOwner(inst, started)
+                inst.runOnMainSync {
+                    assertEquals(expected, vm.uiState.resumableTask)
+                    assertEquals(AgentTab.AGENT, vm.uiState.activeTab)
+                    assertTrue("Dismiss requires owned, idle, focused Agent", !vm.uiState.isRunning &&
+                        started.hasWindowFocus())
+                }
+            }
+            fun dismissByTouch(expected: PersistedTaskState, marker: String) {
+                assertShown(expected)
+                awaitText(inst, context.packageName, expected.goal, waitForIdle = false, exactLabel = true)
+                fun bounds(): Rect {
+                    val control = awaitAction(inst, context.packageName, "Dismiss interrupted task")
+                    assertTrue(control.isVisibleToUser && control.isEnabled && control.isClickable &&
+                        control.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
+                    val target = Rect().also { control.getBoundsInScreen(it) }
+                    val root = checkNotNull(inst.uiAutomation.rootInActiveWindow)
+                    assertEquals(context.packageName, root.packageName?.toString())
+                    val window = Rect().also { root.getBoundsInScreen(it) }
+                    assertTrue("Dismiss bounds must be nonempty and owned by the active app",
+                        !target.isEmpty && !window.isEmpty && window.contains(target))
+                    return target
+                }
+                // Read the real control again before injecting one sequence.
+                // No duplicate tap, generated-coordinate fallback, or direct callback.
+                val prior = bounds()
+                SystemClock.sleep(100)
+                val target = bounds()
+                assertEquals("Dismiss target moved before the physical input", prior, target)
+                assertShown(expected)
+                val pointer = arrayOf(MotionEvent.PointerProperties().apply {
+                    id = 0
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                })
+                val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                    x = target.exactCenterX()
+                    y = target.exactCenterY()
+                    pressure = 1f
+                    size = 1f
+                })
+                val down = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val motion = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                        1, pointer, coords, 0, 0, 1f, 1f, 0, 0,
+                        android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+                    try {
+                        assertEquals(android.view.InputDevice.SOURCE_TOUCHSCREEN, motion.source)
+                        assertEquals(MotionEvent.TOOL_TYPE_FINGER, motion.getToolType(0))
+                        assertTrue("Physical Dismiss input was not delivered",
+                            inst.uiAutomation.injectInputEvent(motion, true))
+                    } finally {
+                        motion.recycle()
+                    }
+                }
+                phase(marker)
+            }
+            fun awaitCheckpointViews(expected: PersistedTaskState?, marker: String) {
+                val until = SystemClock.uptimeMillis() + 12_000L
+                var ui: PersistedTaskState? = null
+                var durable: PersistedTaskState? = null
+                var running = true
+                do {
+                    inst.runOnMainSync {
+                        ui = vm.uiState.resumableTask
+                        running = vm.uiState.isRunning
+                    }
+                    durable = TaskStateStore.load(context)
+                    if (ui == expected && durable == expected && !running) break
+                    SystemClock.sleep(100)
+                } while (SystemClock.uptimeMillis() < until)
+                phase("${marker}_ui_matches=${ui == expected}_durable_matches=${durable == expected}_idle=${!running}")
+                assertEquals("Dismiss must update the owned UI checkpoint", expected, ui)
+                assertEquals("Dismiss must preserve or retire the exact durable checkpoint", expected, durable)
+                assertTrue("Dismiss must not start the agent", !running)
+            }
+            phase("missing_model_failure_checkpoint_retained")
+            assertShown(saved)
+            awaitText(inst, context.packageName, goal, waitForIdle = false, exactLabel = true)
             val replacementGoal = "Newer synthetic checkpoint"
             val replacement = PersistedTaskState(
                 replacementGoal, AgentWorkingMemory(replacementGoal), checkpointId = "replacement"
             )
-            TaskStateStore.save(context, replacement)
-            tap(inst, awaitAction(inst, context.packageName, "Dismiss interrupted task"), sync = false)
+            assertTrue("Intervening checkpoint save was not acknowledged", TaskStateStore.save(context, replacement))
+            assertEquals("Replacement must be durable before stale Dismiss", replacement, TaskStateStore.load(context))
+            assertShown(saved)
+            phase("replacement_durable_old_ui_owned")
+            dismissByTouch(saved, "stale_dismiss_touchscreen_finger_injected")
+            awaitCheckpointViews(replacement, "stale_dismiss_checkpoint")
             awaitText(inst, context.packageName, replacementGoal, waitForIdle = false)
+            phase("replacement_visible_and_retained")
             assertEquals("Stale Dismiss must not erase the replacement", replacement, TaskStateStore.load(context))
-            tap(inst, awaitAction(inst, context.packageName, "Dismiss interrupted task"))
-            inst.runOnMainSync {
-                assertEquals(null, vm.uiState.resumableTask)
-                assertEquals(null, TaskStateStore.load(context))
-            }
+            dismissByTouch(replacement, "replacement_dismiss_touchscreen_finger_injected")
+            awaitCheckpointViews(null, "replacement_dismiss_checkpoint")
         } finally {
             inst.runOnMainSync { activity?.finish() }
             settings.inferenceSource = oldSource
