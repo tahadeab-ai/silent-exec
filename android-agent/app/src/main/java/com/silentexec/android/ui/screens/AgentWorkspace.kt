@@ -1,5 +1,6 @@
 package com.silentexec.android.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,8 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.Menu
@@ -45,6 +50,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.ui.AgentUiState
@@ -255,20 +262,91 @@ internal fun AgentWorkspaceDisclosure(
 }
 
 /** Free-form entry guidance; the pinned composer owns operative safety status. */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun AgentWorkspaceReadiness(
     state: AgentUiState,
-    onOpenPermissions: () -> Unit
+    onOpenPermissions: () -> Unit,
+    spacious: Boolean = false
 ) {
     val ar = state.isArabic
-    val permissionNeeded = !state.accessibilityEnabled && state.executionMode != ExecutionMode.DRY_RUN
+    val preview = state.executionMode == ExecutionMode.DRY_RUN
+    val permissionNeeded = !state.accessibilityEnabled && !preview
+    if (!spacious) {
+        // Maintain the compact layout and its verified controls.
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(top = DesignTokens.SpacingMd),
+            verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
+        ) {
+            Text(if (ar) "اكتب مهمة للجهاز" else "Describe a task for your device",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface)
+            if (permissionNeeded) {
+                TextButton(onClick = onOpenPermissions,
+                    modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)) {
+                    Text(if (ar) "إدارة الصلاحيات" else "Manage permissions")
+                }
+            }
+        }
+        return
+    }
+
+    val colors = MaterialTheme.colorScheme
+    // Do not announce "ready": the selected model or remote connection has
+    // not yet been tested by the task admission path.
+    val title = when {
+        permissionNeeded -> if (ar) "يلزم التحكم بالشاشة" else "Screen access needed"
+        preview -> if (ar) "عاين مهمتك" else "Preview your task"
+        else -> if (ar) "ماذا تريد أن تفعل؟" else "What would you like to do?"
+    }
+    val detail = when {
+        permissionNeeded -> if (ar) "فعّل التحكم بالشاشة، ثم صف المهمة التي تريد تنفيذها."
+            else "Enable screen control, then describe the task you want to perform."
+        preview -> if (ar) "اكتب مهمة لمعاينتها دون تنفيذ الإجراءات."
+            else "Describe a task to preview without executing its actions."
+        else -> if (ar) "التحكم بالشاشة متصل. اكتب مهمة في الأسفل."
+            else "Screen control is connected. Describe a task below."
+    }
+    val accent = if (permissionNeeded) colors.tertiary else colors.primary
+    val container = if (permissionNeeded) colors.tertiaryContainer else colors.primaryContainer
+    val foreground = if (permissionNeeded) colors.onTertiaryContainer else colors.onPrimaryContainer
     Column(
-        modifier = Modifier.fillMaxWidth().padding(top = DesignTokens.SpacingMd),
-        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
+        modifier = Modifier.fillMaxWidth()
+            .padding(horizontal = DesignTokens.SpacingMd, vertical = DesignTokens.SpacingLg),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm)
     ) {
-        Text(if (ar) "اكتب مهمة للجهاز" else "Describe a task for your device",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface)
+        // A small, static state mark is not an action or an animation. Its
+        // textual sibling conveys the same status for screen readers.
+        Surface(
+            modifier = Modifier.size(88.dp),
+            shape = CircleShape,
+            color = accent.copy(alpha = 0.08f),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.26f))
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Surface(
+                    modifier = Modifier.size(60.dp),
+                    shape = CircleShape,
+                    color = container,
+                    contentColor = foreground
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(if (permissionNeeded) Icons.Default.Info else Icons.Default.AutoAwesome,
+                            contentDescription = null, modifier = Modifier.size(30.dp))
+                    }
+                }
+            }
+        }
+        Text(title, style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold, color = colors.onSurface,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+                .testTag("silentexec_agent_spacious_readiness")
+                .semantics { testTagsAsResourceId = true })
+        Text(detail, style = MaterialTheme.typography.bodyMedium,
+            color = colors.onSurfaceVariant, textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 320.dp))
         if (permissionNeeded) {
             TextButton(onClick = onOpenPermissions,
                 modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)) {

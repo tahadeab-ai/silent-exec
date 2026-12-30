@@ -1008,70 +1008,90 @@ fun ChatScreen(
                 var showTaskControls by rememberSaveable(renderedSessionId, showIdleControls) { mutableStateOf(false) }
                 var showLastMission by rememberSaveable(renderedSessionId, hasAgentRecovery) { mutableStateOf(false) }
 
-                LazyColumn(
-                    contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = DesignTokens.SpacingSm),
-                    verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm),
-                    modifier = Modifier.fillMaxSize()
-                        .testTag("silentexec_agent_workspace_scroll")
-                        .semantics { testTagsAsResourceId = true }
-                ) {
-                    if (hasAgentRecovery) {
-                        item(key = "agent_recovery") { AgentRecoveryNotice() }
-                    }
-                    if (hasAgentCard) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    // Use the actual measured Agent body, not device class or
+                    // screen height. The centered idle composition is optional
+                    // and never consumes the compact, review, IME or mission area.
+                    val spaciousIdle = showIdleControls && !imeVisible && !modeReview &&
+                        maxHeight >= 440.dp && maxWidth >= 320.dp && density.fontScale <= 1.15f
+                    LazyColumn(
+                        contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = DesignTokens.SpacingSm),
+                        verticalArrangement = if (spaciousIdle)
+                            Arrangement.spacedBy(DesignTokens.SpacingSm, Alignment.CenterVertically)
+                        else Arrangement.spacedBy(DesignTokens.SpacingSm),
+                        modifier = Modifier.fillMaxSize()
+                            .testTag("silentexec_agent_workspace_scroll")
+                            .semantics { testTagsAsResourceId = true }
+                    ) {
                         if (hasAgentRecovery) {
-                            item(key = "agent_last_mission_toggle") {
-                                AgentWorkspaceDisclosure(
-                                    label = if (ar) "آخر مهمة" else "Last mission",
-                                    expanded = showLastMission,
-                                    onToggle = { showLastMission = !showLastMission }
-                                )
+                            item(key = "agent_recovery") { AgentRecoveryNotice() }
+                        }
+                        if (hasAgentCard) {
+                            if (hasAgentRecovery) {
+                                item(key = "agent_last_mission_toggle") {
+                                    AgentWorkspaceDisclosure(
+                                        label = if (ar) "آخر مهمة" else "Last mission",
+                                        expanded = showLastMission,
+                                        onToggle = { showLastMission = !showLastMission }
+                                    )
+                                }
+                            }
+                            if (!hasAgentRecovery || showLastMission) {
+                                item(key = "live_agent_mission_card") {
+                                    LiveAgentMissionCard(agentState = agentState, isRunningForThisSession = isRunningForThisSession)
+                                }
                             }
                         }
-                        if (!hasAgentRecovery || showLastMission) {
-                            item(key = "live_agent_mission_card") {
-                                LiveAgentMissionCard(agentState = agentState, isRunningForThisSession = isRunningForThisSession)
+                        if (agentState.isRunning && !isRunningForThisSession) {
+                            item(key = "agent_running_elsewhere") {
+                                Text(if (ar) "مهمة تعمل في جلسة أخرى" else "Task running in another session",
+                                    style = MaterialTheme.typography.bodyMedium)
                             }
                         }
-                    }
-                    if (agentState.isRunning && !isRunningForThisSession) {
-                        item(key = "agent_running_elsewhere") {
-                            Text(if (ar) "مهمة تعمل في جلسة أخرى" else "Task running in another session",
-                                style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                    if (!imeVisible && !agentState.isRunning) {
-                        if (!showIdleControls) {
-                            item(key = "agent_task_controls_toggle") {
-                                AgentWorkspaceDisclosure(
-                                    label = if (ar) "إعدادات المهمة" else "Task controls",
-                                    expanded = showTaskControls,
-                                    onToggle = { showTaskControls = !showTaskControls }
-                                )
+                        if (!imeVisible && !agentState.isRunning) {
+                            if (!showIdleControls) {
+                                item(key = "agent_task_controls_toggle") {
+                                    AgentWorkspaceDisclosure(
+                                        label = if (ar) "إعدادات المهمة" else "Task controls",
+                                        expanded = showTaskControls,
+                                        onToggle = { showTaskControls = !showTaskControls }
+                                    )
+                                }
                             }
-                        }
-                        if (showIdleControls || showTaskControls) {
-                            item(key = "agent_model") {
-                                AgentWorkspaceModelSelector(
-                                    state = agentState,
-                                    controlsEnabled = canUseAgentControls(),
-                                    compactLabel = true,
-                                    onOpenModel = workspaceOpenModel
-                                )
-                            }
-                            item(key = "agent_mode_language") {
-                                AgentWorkspaceModeLanguageSelectors(
-                                    state = agentState,
-                                    controlsEnabled = canUseAgentControls(),
-                                    onSetExecutionMode = workspaceSetMode,
-                                    onSetLanguage = workspaceSetLanguage
-                                )
-                            }
-                            item(key = "agent_status") {
-                                AgentWorkspaceReadiness(
-                                    state = agentState,
-                                    onOpenPermissions = workspaceOpenPermissions
-                                )
+                            if (showIdleControls || showTaskControls) {
+                                if (spaciousIdle) {
+                                    item(key = "agent_idle_readiness") {
+                                        AgentWorkspaceReadiness(
+                                            state = agentState,
+                                            onOpenPermissions = workspaceOpenPermissions,
+                                            spacious = true
+                                        )
+                                    }
+                                }
+                                item(key = "agent_model") {
+                                    AgentWorkspaceModelSelector(
+                                        state = agentState,
+                                        controlsEnabled = canUseAgentControls(),
+                                        compactLabel = true,
+                                        onOpenModel = workspaceOpenModel
+                                    )
+                                }
+                                item(key = "agent_mode_language") {
+                                    AgentWorkspaceModeLanguageSelectors(
+                                        state = agentState,
+                                        controlsEnabled = canUseAgentControls(),
+                                        onSetExecutionMode = workspaceSetMode,
+                                        onSetLanguage = workspaceSetLanguage
+                                    )
+                                }
+                                if (!spaciousIdle) {
+                                    item(key = "agent_status") {
+                                        AgentWorkspaceReadiness(
+                                            state = agentState,
+                                            onOpenPermissions = workspaceOpenPermissions
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

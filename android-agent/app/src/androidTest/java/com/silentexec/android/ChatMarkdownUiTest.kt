@@ -1999,8 +1999,60 @@ class AgentWorkspaceUiTest {
                     fun assertPinnedStatus(phase: String, value: String) {
                         awaitPresent(inst, phase, value) { statusMatches(it, value) }
                     }
+                    val spaciousTag = "silentexec_agent_spacious_readiness"
+                    fun assertIdleReadiness(previewing: Boolean = false) {
+                        val window = checkNotNull(snapshot(inst)) { "Idle viewport evidence unavailable" }
+                        val viewport = checkNotNull(select(window,
+                            { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false))
+                        val area = bounds(viewport)
+                        val density = activity.resources.displayMetrics.density
+                        val fontScale = activity.resources.configuration.fontScale
+                        val spacious = area.height() >= kotlin.math.ceil(440.0 * density).toInt() &&
+                            area.width() >= kotlin.math.ceil(320.0 * density).toInt() && fontScale <= 1.15f
+                        // In the actual tall matrix (480x960 at font scale 1),
+                        // missing the intended spacious composition is a failure,
+                        // rather than silently accepting compact fallback.
+                        if (expectedCompactIme == false && expectedScale == 1f &&
+                            activity.resources.configuration.screenHeightDp >= 800) {
+                            assertTrue("Tall Agent body did not exercise spacious readiness", spacious)
+                        }
+                        if (!spacious) {
+                            assertAbsent(inst, "Spacious idle panel shown in compact viewport") {
+                                it.viewIdResourceName == spaciousTag
+                            }
+                            return
+                        }
+                        val title = if (previewing) {
+                            if (ar) "عاين مهمتك" else "Preview your task"
+                        } else {
+                            if (ar) "يلزم التحكم بالشاشة" else "Screen access needed"
+                        }
+                        fun titleMatch(n: AccessibilityNodeInfo) =
+                            n.viewIdResourceName == spaciousTag && exact(n, title) && !n.isClickable
+                        awaitPresent(inst, "spacious-idle-readiness", title, ::titleMatch)
+                        val fresh = checkNotNull(snapshot(inst))
+                        val body = bounds(checkNotNull(select(fresh,
+                            { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)))
+                        val heading = bounds(checkNotNull(select(fresh, ::titleMatch, false)))
+                        assertTrue("Readiness heading not contained in body", body.contains(heading))
+                        assertTrue("Spacious readiness should occupy the central body, not a top strip",
+                            heading.centerY() in (body.top + body.height() / 5)..(body.bottom - body.height() / 5))
+                        composeRule.waitForIdle()
+                        val headings = composeRule.onAllNodesWithTag(spaciousTag, useUnmergedTree = true)
+                        assertEquals("Expected exactly one spacious readiness heading", 1, headings.fetchSemanticsNodes().size)
+                        val rendered = headings[0]
+                        rendered.assertIsDisplayed()
+                        assertEquals("Spacious readiness heading clipped",
+                            rendered.getUnclippedBoundsInRoot(), rendered.getBoundsInRoot())
+                    }
+                    fun assertNoSpaciousReadiness(phase: String) {
+                        assertAbsent(inst, "Spacious idle panel displayed during $phase") {
+                            it.viewIdResourceName == spaciousTag
+                        }
+                    }
                     assertPinnedStatus("draft-review-mode-source-permission", interactiveStatus)
                     awaitPinnedCompactStart(inst, start, enabled = false)
+                    assertNoSpaciousReadiness("draft review")
                     marker(inst, language, dark, "review-preserves-draft")
 
                     val choose = if (ar) "اختيار الوكيل للمسودة المستعادة" else "Choose Agent for restored draft"
@@ -2040,6 +2092,7 @@ class AgentWorkspaceUiTest {
                     inst.runOnMainSync { vm.chatState.acceptComposerText("") }
                     awaitPinnedCompactStart(inst, start, enabled = false)
                     assertIdle(inst, vm, "")
+                    assertIdleReadiness()
                     captureRc39UiEvidence(inst, language, dark, compact, "idle") { window ->
                         compactStartNode(window, start, false, minimumTouchPx(inst)) != null &&
                             window.nodes.any { fullyVisible(window, it) && statusMatches(it, interactiveStatus) }
@@ -2065,6 +2118,7 @@ class AgentWorkspaceUiTest {
                         settings.executionMode == com.silentexec.android.core.ExecutionMode.DRY_RUN
                     }
                     assertPinnedStatus("preview-mode-source-permission", previewStatus)
+                    assertIdleReadiness(previewing = true)
                     clickLabel(inst, preview, scroll = true)
                     clickSettledModeOption(inst, interactive, preview)
                     waitState(inst, "Interactive selection did not update actual mode") {
@@ -2096,6 +2150,7 @@ class AgentWorkspaceUiTest {
                         assertPinnedStatus("saved-task-mode-source-permission", interactiveStatus)
                         assertIdle(inst, vm, draft)
                         assertEquals(null, TaskStateStore.load(ctx))
+                        assertNoSpaciousReadiness("recovery")
                         captureRc39UiEvidence(inst, language, dark, compact, "synthetic-recovery") { window ->
                             window.nodes.any { fullyVisible(window, it) && exact(it, recoveryGoal) } &&
                                 window.nodes.any { fullyVisible(window, it) && statusMatches(it, interactiveStatus) }
@@ -2124,6 +2179,7 @@ class AgentWorkspaceUiTest {
                         editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, edit))
                     waitState(inst, "Free-form input must update draft without dispatch") { vm.chatState.composerText == freeform }
                     assertIdle(inst, vm, freeform)
+                    assertIdleReadiness()
                     captureRc39UiEvidence(inst, language, dark, compact, "freeform-draft") { window ->
                         compactStartNode(window, start, true, minimumTouchPx(inst)) != null &&
                             window.nodes.any { fullyVisible(window, it) && it.isEditable && it.text?.toString() == freeform } &&
@@ -2201,6 +2257,7 @@ class AgentWorkspaceUiTest {
                             assertEquals("Test did not exercise requested compact IME branch", expected, actual)
                         }
                     }
+                    assertNoSpaciousReadiness("IME")
                     captureRc39UiEvidence(inst, language, dark, compact, "ime") { window ->
                         val top = keyboardTop(inst, activity)
                         val control = compactStartNode(window, start, true, minimumTouchPx(inst))
@@ -2245,6 +2302,7 @@ class AgentWorkspaceUiTest {
                             exact(it, preview) || exact(it, start) ||
                             exact(it, if (ar) "إعدادات المهمة" else "Task controls"))
                     }
+                    assertNoSpaciousReadiness("running task")
                     val stopLabel = if (ar) "إيقاف مهمة الوكيل" else "Stop agent task"
                     captureRc39UiEvidence(inst, language, dark, compact, "synthetic-running-stop",
                         criticalGeometry = { window ->
