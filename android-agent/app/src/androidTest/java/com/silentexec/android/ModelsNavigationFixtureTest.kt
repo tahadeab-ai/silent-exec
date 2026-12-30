@@ -283,7 +283,14 @@ class ModelsNavigationFixtureTest {
                 compose.onNodeWithTag("provider_picker").performScrollTo().assertIsDisplayed()
                 assertEquals("Form scroll moved the fixed footer", fixedFooter, footerPin())
                 evidence(ar, "providers")
-                compose.onNodeWithTag("provider_model_id").performScrollTo().performTextReplacement("fixture-edited")
+                // Test the same pinned geometry at the deeper model field
+                // before editing; no focus, IME dismissal or state shortcut.
+                val modelField = compose.onNodeWithTag("provider_model_id").performScrollTo().assertIsDisplayed()
+                assertEquals("Deep model-field scroll moved the fixed footer", fixedFooter, footerPin())
+                inst.sendStatus(2, Bundle().apply {
+                    putString("models_footer_fixture", "${if (ar) "ar" else "en"}:${if (dark) "dark" else "light"}:$shape:full-targets-stable-after-form-scroll")
+                })
+                modelField.performTextReplacement("fixture-edited")
                 footerPin()
                 compose.onNodeWithTag("provider_activate").assertIsDisplayed().assertIsNotEnabled()
                 val revision = state.providerDraftRevision
