@@ -264,7 +264,7 @@ class OnDeviceLlamaEngine(
     external fun nativeArmPrefillAbortProbeForTest(): Boolean
     external fun nativePrefillAbortProbeStateForTest(): Int
     external fun nativeResetPrefillAbortProbeForTest(): Boolean
-    internal external fun nativeVerifyExactAgentFixtureTokenBudgetForTest(): Boolean
+    private external fun nativeVerifyExactAgentFixtureTokenBudgetForTest(): Boolean
     private external fun nativeCountExactAgentFixtureTokensForTest(
         prompt: String, expectedModelPath: String, expectedModelGeneration: Long, expectedCancelEpoch: Long
     ): Int
@@ -1130,6 +1130,12 @@ class OnDeviceLlamaEngine(
             }
             rawOutput
         }
+    }
+
+    /** Debug-only wrapper; private external JNI name must not carry Kotlin's internal module suffix. */
+    internal fun verifyExactAgentFixtureTokenBudgetForTest(): Boolean {
+        check(BuildConfig.DEBUG)
+        return nativeVerifyExactAgentFixtureTokenBudgetForTest()
     }
 
     /** Debug test-branch-only exact native count. No lazy model load or KV mutation. */

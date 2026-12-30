@@ -448,7 +448,7 @@ class GoBalLoopExternalFixtureTest {
             fun ownsModel() = runtime.nativeGetActiveCtx() == GoBalFixtureGrammar.CONTEXT &&
                 runtime.nativeGetLoadedModelGeneration(model.canonicalPath) == generation
             assertTrue("Exact native token arithmetic boundary failed",
-                runtime.nativeVerifyExactAgentFixtureTokenBudgetForTest())
+                runtime.verifyExactAgentFixtureTokenBudgetForTest())
             mark("native_exact_token_boundaries_verified")
             val system = GoBalFixtureGrammar.systemPrompt(AgentProtocol.describe(tools.specs()), goal)
             var priorPrompt: String? = null
