@@ -31,7 +31,8 @@ internal class GoBalProofTools(
     private val request = GenericBootstrapRequest(originalGoal, true, true, true,
         true, true, true)
     private var catalog: GenericBootstrapCatalog? = null
-    private var listed = false
+    private var catalogObserved = false
+    private var passiveObservationIssued = false
     private var selected: GenericBootstrapSelection? = null
     private var reviewed: LocalLauncherReviewStamp? = null
     private var launched = false
@@ -47,6 +48,8 @@ internal class GoBalProofTools(
         private set
     private var modelVisibleIds: Set<String> = emptySet()
     private var modelSawFixtureListing = false
+    var passiveCatalogVisibleAtInitialTurn = false
+        private set
     private var actionAttempted = false
     var verifiedActions = 0
         private set
@@ -56,7 +59,7 @@ internal class GoBalProofTools(
     override fun notReady(): String? = if (live()) null else "Screen control is unavailable"
     override fun specs(): List<ToolSpec> = listOf(
         ToolSpec("list_apps", "Installed app labels and exact package IDs."),
-        ToolSpec("open_app", "Open explicitly approved exact ID from list_apps.",
+        ToolSpec("open_app", "Open explicitly approved exact ID from observed catalog.",
             mapOf("package_id" to "string*")),
         ToolSpec("get_screen_state", "Read current verified external screen; IDs scoped to frame."),
         ToolSpec("click_node", "Click one offered current-frame node.",
@@ -70,13 +73,18 @@ internal class GoBalProofTools(
     // Only the exact synthetic app can receive this fixture's simulated
     // explicit approval. The production adapter must show the actual user
     // the reviewed component/install stamp; this test does not claim that UI.
-    override fun settled(packageName: String): Boolean? =
-        if (packageName != expected.packageName) false else if (reviewed != null) true else null
+    override fun settled(packageName: String): Boolean? {
+        if (packageName != expected.packageName) {
+            diagnostic("fixture_gate_refused=unadmitted_package")
+            return false
+        }
+        return if (reviewed != null) true else null
+    }
 
     override suspend fun ask(packageName: String): Boolean {
-        if (!live() || !listed || !modelSawFixtureListing || packageName != expected.packageName || !hostFocused() ||
+        if (!live() || !catalogObserved || !modelSawFixtureListing || packageName != expected.packageName || !hostFocused() ||
             selected != null || launchAttempted) {
-            diagnostic("fixture_approval_denied listed=$listed listing_in_prompt=$modelSawFixtureListing exact_package=${packageName == expected.packageName} already_selected=${selected != null} launch_attempted=$launchAttempted")
+            diagnostic("fixture_approval_denied catalog_observed=$catalogObserved listing_in_prompt=$modelSawFixtureListing exact_package=${packageName == expected.packageName} already_selected=${selected != null} launch_attempted=$launchAttempted")
             return false
         }
         val current = catalog ?: run { diagnostic("fixture_approval_denied=no_catalog"); return false }
@@ -103,6 +111,41 @@ internal class GoBalProofTools(
         .replace(Regex("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"), " ")
         .replace("<|", "< ").replace("|>", " >")
 
+    /**
+     * Same bounded local launcher query as list_apps, without selecting a
+     * row, approving, or launching anything. Only the two intended fixture
+     * packages can be shown to the offline model. The exact target and
+     * duplicate package ambiguity are checked before returning any row.
+     */
+    private fun readCatalog(): ToolReply {
+        if (!live() || launched || launchAttempted || !hostFocused())
+            return fail("Local app lookup unavailable")
+        val current = catalog ?: LocalLauncherLookup.forApplication(context).genericCatalog(request)
+            ?.also { catalog = it } ?: return fail("No complete local launcher catalog")
+        val rows = current.targets.filter {
+            it.identity == expected || it.identity.packageName == "com.android.settings"
+        }
+        if (rows.none { it.identity == expected } || rows.size !in 1..2 ||
+            rows.map { it.identity.packageName }.toSet().size != rows.size ||
+            current.targets.count { it.identity.packageName == expected.packageName } != 1)
+            return fail("Fixture launcher identity ambiguous or unavailable")
+        val text = rows.joinToString("\n") { "${safeCell(it.displayedLabel)} | package_id=${it.identity.packageName}" }
+        if (text.length > 640 || text.isBlank()) return fail("Fixture launcher catalog budget exceeded")
+        catalogObserved = true
+        return ToolReply(text)
+    }
+
+    fun initialReadOnlyCatalog(): String {
+        check(!passiveObservationIssued && !catalogObserved && selected == null && reviewed == null &&
+            explicitFixtureApprovals == 0 && !launchAttempted)
+        val result = readCatalog()
+        check(!result.isError && catalogObserved && live() && hostFocused() &&
+            selected == null && reviewed == null && explicitFixtureApprovals == 0 && !launchAttempted)
+        passiveObservationIssued = true
+        diagnostic("passive_catalog_observed rows=${result.text.lineSequence().count()} approved=false launched=false")
+        return result.text
+    }
+
     override suspend fun call(tool: String, args: JsonObject): ToolReply {
         val category = if (tool in setOf("task_begin", "task_status", "task_end", "list_apps", "open_app", "get_screen_state", "click_node")) tool else "other"
         diagnostic("fixture_tool=$category")
@@ -114,17 +157,8 @@ internal class GoBalProofTools(
             "task_status" -> ToolReply("steps: $verifiedActions")
             "task_end" -> ToolReply("Fixture task ended; no archive")
             "list_apps" -> {
-                if (args.isNotEmpty() || launched || launchAttempted || !hostFocused())
-                    return fail("Local app lookup unavailable")
-                val current = catalog ?: LocalLauncherLookup.forApplication(context).genericCatalog(request)
-                    ?.also { catalog = it } ?: return fail("No complete local launcher catalog")
-                listed = true
-                // Only synthetic test target + ordinary system Settings if
-                // present; no personal installed inventory even in fixture.
-                val rows = current.targets.filter {
-                    it.identity == expected || it.identity.packageName == "com.android.settings"
-                }
-                ToolReply(rows.joinToString("\n") { "${safeCell(it.displayedLabel)} | package_id=${it.identity.packageName}" })
+                if (args.isNotEmpty()) return fail("Local app lookup unavailable")
+                readCatalog()
             }
             "open_app" -> {
                 val pkg = args.exactString("package_id")
@@ -154,7 +188,7 @@ internal class GoBalProofTools(
             }
             "get_screen_state" -> {
                 if (args.isNotEmpty()) return fail("No paginated or arbitrary screen read")
-                if (!launched) return ToolReply("No eligible external screen. Use list_apps, then open_app.")
+                if (!launched) return ToolReply("No eligible external screen. Use observed catalog or list_apps before open_app.")
                 observe()
             }
             "click_node" -> click(args)
@@ -242,7 +276,7 @@ internal class GoBalProofTools(
      * inference. A control dropped by history/context trimming is not
      * offered; a fresh guard-read cannot make a guessed ID actable.
      */
-    fun recordModelVisibleRows(prompt: String, latestUser: String) {
+    fun recordModelVisibleRows(prompt: String, latestUser: String, initial: Boolean = false) {
         // All older frames remain in the append-only prefix, but only rows
         // from the latest actual GoBal message can admit an effect or done.
         val lines = prompt.lineSequence().map { it.removeSuffix("<|im_end|>") }.toSet()
@@ -256,8 +290,14 @@ internal class GoBalProofTools(
         if (finalCheckedEvidenceCurrent) finalCheckedEvidenceSeenByModel = true
         val selectedRow = catalog?.targets?.singleOrNull { it.identity == expected }
         val listing = selectedRow?.let { "${safeCell(it.displayedLabel)} | package_id=${it.identity.packageName}" }
-        modelSawFixtureListing = listing != null && listed && lines.any {
+        modelSawFixtureListing = listing != null && catalogObserved && lines.any {
             it == listing || it == "Result of list_apps: $listing"
+        }
+        if (initial) {
+            passiveCatalogVisibleAtInitialTurn = passiveObservationIssued && modelSawFixtureListing &&
+                listing != null && listing in latestLines
+            check(passiveCatalogVisibleAtInitialTurn && explicitFixtureApprovals == 0 && !launchAttempted)
+            diagnostic("passive_catalog_visible_initial=true")
         }
         diagnostic("fixture_prompt visible_ids=${modelVisibleIds.size} listing_in_prompt=$modelSawFixtureListing final_evidence=$finalCheckedEvidenceSeenByModel current_final_evidence=$finalCheckedEvidenceCurrent")
     }

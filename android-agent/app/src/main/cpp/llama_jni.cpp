@@ -103,7 +103,26 @@ static bool g_loaded_ara_reason = false;
 static std::string g_loaded_model_path;
 static jlong g_loaded_model_generation = 0;
 
+#ifndef NDEBUG
+// Isolated exact Agent fixture only: bytes admitted to this load+epoch and
+// the exact sampled/decoded token history. The final JSON closure token was
+// sampled but not decoded by the existing stop-on-JSON loop.
+struct ExactAgentFixtureSession {
+    bool ready = false;
+    jlong generation = 0;
+    uint64_t epoch = 0;
+    std::string prefix;
+    std::string grammar;
+    std::vector<llama_token> decoded;
+    llama_token pending_closure = LLAMA_TOKEN_NULL;
+};
+static ExactAgentFixtureSession g_exact_agent_fixture;
+#endif
+
 static void clear_kv_cache_locked() {
+#ifndef NDEBUG
+    g_exact_agent_fixture = ExactAgentFixtureSession{};
+#endif
     g_cached_tokens.clear();
     if (g_ctx != nullptr) {
         llama_memory_t mem = llama_get_memory(g_ctx);
@@ -114,6 +133,9 @@ static void clear_kv_cache_locked() {
 }
 
 static void release_llama_state_locked() {
+#ifndef NDEBUG
+    g_exact_agent_fixture = ExactAgentFixtureSession{};
+#endif
     g_is_loaded.store(false);
     g_loaded_ara_reason = false;
     g_loaded_model_path.clear();
@@ -550,6 +572,233 @@ static bool exact_agent_fixture_tokens_fit(uint32_t ctx, int max_tokens, int pro
     return ctx == 4096 && max_tokens == 128 && prompt_tokens > 0 &&
            prompt_tokens <= static_cast<int>(ctx) - max_tokens - 64;
 }
+
+static const std::string k_exact_agent_suffix_start = "<|im_end|>\n<|im_start|>user\n";
+static const std::string k_exact_agent_suffix_end = "<|im_end|>\n<|im_start|>assistant\n<think></think>\n";
+
+// Require the literal admitted byte prefix and exactly one fresh user/assistant
+// framing suffix. No old message rewriting or user-controlled role tokens.
+static bool exact_agent_body_safe(const std::string& body) {
+    if (body.empty()) return false;
+    // Reject literal protocol/role/tool delimiters even if a tokenizer
+    // classifies one as ordinary text rather than a control token.
+    for (const char* marker : {"<|", "|>", "<think", "</think", "<tool_", "</tool_",
+                               "<function", "</function", "<parameter", "</parameter"}) {
+        if (body.find(marker) != std::string::npos) return false;
+    }
+    return true;
+}
+
+static bool exact_agent_suffix(const std::string& prior, const std::string& current, std::string& suffix) {
+    if (prior.empty() || current.size() <= prior.size() ||
+        current.compare(0, prior.size(), prior) != 0) return false;
+    suffix = current.substr(prior.size());
+    const size_t framing = k_exact_agent_suffix_start.size() + k_exact_agent_suffix_end.size();
+    if (suffix.size() <= framing ||
+        suffix.compare(0, k_exact_agent_suffix_start.size(), k_exact_agent_suffix_start) != 0 ||
+        suffix.compare(suffix.size() - k_exact_agent_suffix_end.size(),
+                       k_exact_agent_suffix_end.size(), k_exact_agent_suffix_end) != 0) return false;
+    const std::string body = suffix.substr(k_exact_agent_suffix_start.size(), suffix.size() - framing);
+    return exact_agent_body_safe(body);
+}
+
+// The final sampled token may be kept pending only when EVERY byte of its
+// piece belongs to the returned complete JSON, not a truncated token piece.
+static bool exact_agent_closure_piece(size_t previous, size_t piece, size_t full, size_t json_end) {
+    return piece > 0 && previous <= full && full - previous == piece &&
+           json_end == full && json_end > previous;
+}
+
+static bool exact_agent_token_piece(llama_token token, std::string& piece) {
+    char buffer[256];
+    const int size = llama_token_to_piece(g_vocab, token, buffer, sizeof(buffer), 0, true);
+    if (size <= 0 || size > static_cast<int>(sizeof(buffer))) return false;
+    piece.assign(buffer, static_cast<size_t>(size));
+    return true;
+}
+
+struct ExactAgentMarker {
+    size_t offset;
+    llama_token token;
+    std::string literal;
+};
+
+static bool exact_agent_special_token(llama_token token) {
+    if (token == LLAMA_TOKEN_NULL) return true;
+    const auto attr = llama_vocab_get_attr(g_vocab, token);
+    return llama_vocab_is_control(g_vocab, token) || llama_vocab_is_eog(g_vocab, token) ||
+           (attr & LLAMA_TOKEN_ATTR_USER_DEFINED) != 0 || (attr & LLAMA_TOKEN_ATTR_UNKNOWN) != 0;
+}
+
+// Exact byte offsets of the only admitted ChatML markers. The user/system
+// bodies are nonempty and cannot contain role/tool/reasoning delimiters.
+// Cold and suffix layouts are separate; no generic special-token scanning.
+static bool exact_agent_frame_layout(const std::string& text, bool cold,
+        std::vector<ExactAgentMarker>& markers) {
+    const std::string im_start = "<|im_start|>";
+    const std::string im_end = "<|im_end|>";
+    const std::string system_start = im_start + "system\n";
+    size_t body_start = k_exact_agent_suffix_start.size();
+    markers.clear();
+    auto add = [&](size_t offset, const std::string& literal) {
+        markers.push_back({offset, LLAMA_TOKEN_NULL, literal});
+    };
+    if (cold) {
+        if (text.compare(0, system_start.size(), system_start) != 0) return false;
+        const size_t sep = text.find(k_exact_agent_suffix_start, system_start.size());
+        if (sep == std::string::npos ||
+            !exact_agent_body_safe(text.substr(system_start.size(), sep - system_start.size()))) return false;
+        add(0, im_start);
+        add(sep, im_end);
+        add(sep + im_end.size() + 1, im_start);
+        body_start = sep + k_exact_agent_suffix_start.size();
+    } else {
+        if (text.compare(0, k_exact_agent_suffix_start.size(), k_exact_agent_suffix_start) != 0) return false;
+        add(0, im_end);
+        add(im_end.size() + 1, im_start);
+    }
+    if (text.size() <= k_exact_agent_suffix_end.size() ||
+        text.compare(text.size() - k_exact_agent_suffix_end.size(), k_exact_agent_suffix_end.size(),
+            k_exact_agent_suffix_end) != 0) return false;
+    const size_t tail = text.size() - k_exact_agent_suffix_end.size();
+    if (tail <= body_start || !exact_agent_body_safe(text.substr(body_start, tail - body_start))) return false;
+    const size_t assistant = tail + im_end.size() + 1;
+    const size_t think = assistant + im_start.size() + std::string("assistant\n").size();
+    add(tail, im_end);
+    add(assistant, im_start);
+    add(think, "<think>");
+    add(think + std::string("<think>").size(), "</think>");
+    return markers.size() == (cold ? 7u : 6u);
+}
+
+// Pure verifier used for actual vocabulary pieces and isolated negative
+// checks. An unexpected special, intended marker ID at the wrong offset,
+// wrong marker ID, or token crossing the next marker boundary is rejected.
+static bool exact_agent_frame_piece(const std::string& text, const std::string& piece,
+        llama_token token, bool special, const std::vector<ExactAgentMarker>& markers,
+        size_t& offset, size_t& next) {
+    if (piece.empty() || offset > text.size() || piece.size() > text.size() - offset ||
+        text.compare(offset, piece.size(), piece) != 0) return false;
+    if (next < markers.size() && markers[next].offset == offset) {
+        if (token != markers[next].token || piece != markers[next].literal) return false;
+        ++next;
+    } else {
+        if (special) return false;
+        for (const auto& marker : markers) if (token == marker.token) return false;
+        if (next < markers.size() && markers[next].offset < offset + piece.size()) return false;
+    }
+    offset += piece.size();
+    return true;
+}
+
+static bool exact_agent_frame_tokens(const std::string& text, bool cold,
+        const std::vector<llama_token>& tokens) {
+    std::vector<ExactAgentMarker> markers;
+    if (!exact_agent_frame_layout(text, cold, markers) || tokens.empty()) return false;
+    const std::array<std::string, 4> literals = {"<|im_start|>", "<|im_end|>", "<think>", "</think>"};
+    std::array<llama_token, 4> ids{};
+    for (size_t i = 0; i < literals.size(); ++i) {
+        const auto& literal = literals[i];
+        if (llama_tokenize(g_vocab, literal.c_str(), static_cast<int32_t>(literal.size()),
+            &ids[i], 1, false, true) != 1 || ids[i] == LLAMA_TOKEN_NULL) return false;
+        std::string piece;
+        if (!exact_agent_token_piece(ids[i], piece) || piece != literal) return false;
+        // im_start must be control, im_end control/EOG. Think delimiters
+        // may be ordinary added tokens, but their exact IDs are still fixed.
+        if ((i == 0 && (!llama_vocab_is_control(g_vocab, ids[i]) || llama_vocab_is_eog(g_vocab, ids[i]))) ||
+            (i == 1 && !llama_vocab_is_control(g_vocab, ids[i]) && !llama_vocab_is_eog(g_vocab, ids[i])) ||
+            (i >= 2 && llama_vocab_is_eog(g_vocab, ids[i]))) return false;
+        for (size_t j = 0; j < i; ++j) if (ids[j] == ids[i]) return false;
+    }
+    for (auto& marker : markers) {
+        for (size_t i = 0; i < literals.size(); ++i)
+            if (marker.literal == literals[i]) marker.token = ids[i];
+        if (marker.token == LLAMA_TOKEN_NULL) return false;
+    }
+
+    // add_special=true was used only for the canonical cold input. Account
+    // for exactly one configured auto-BOS (not part of text bytes), if
+    // present; reject auto-EOS because the assistant prefill must be open.
+    // All actual prompt text pieces are verified byte-exact below.
+    size_t first = 0;
+    if (cold) {
+        if (llama_vocab_get_add_eos(g_vocab)) return false;
+        if (llama_vocab_get_add_bos(g_vocab)) {
+            if (tokens.front() != llama_vocab_bos(g_vocab) ||
+                !exact_agent_special_token(tokens.front())) return false;
+            first = 1;
+        }
+    }
+    size_t offset = 0, next = 0;
+    for (size_t i = first; i < tokens.size(); ++i) {
+        std::string piece;
+        if (!exact_agent_token_piece(tokens[i], piece) ||
+            !exact_agent_frame_piece(text, piece, tokens[i], exact_agent_special_token(tokens[i]),
+                markers, offset, next)) return false;
+    }
+    const bool verified = offset == text.size() && next == markers.size();
+    if (verified) LOGI("Agent fixture framed tokens verified: cold=%d markers=%zu auto_bos=%zu auto_eos=0",
+        cold ? 1 : 0, markers.size(), first);
+    return verified;
+}
+
+// Pure read/validate under the model lock. For continuation the actual
+// combined count is decoded tokens + pending closure + independently
+// tokenized fresh role suffix (add_special=false). No partial rollback.
+// On count-only/overflow never modify KV or session and do not materialize.
+static bool exact_agent_fixture_prompt_tokens_locked(
+    const std::string& prompt, uint64_t epoch, int& count, bool& continuation,
+    std::vector<llama_token>* materialized
+) {
+    count = 0;
+    continuation = g_exact_agent_fixture.ready;
+    if (g_vocab == nullptr || g_ctx == nullptr || epoch != g_cancel_epoch.load()) return false;
+    if (!continuation) {
+        // A lost/invalidated session must not silently become a cold
+        // continuation over a different model's or caller's cache.
+        if (!g_cached_tokens.empty()) return false;
+        llama_memory_t memory = llama_get_memory(g_ctx);
+        if (memory == nullptr || llama_memory_seq_pos_max(memory, 0) >= 0) return false;
+        std::vector<ExactAgentMarker> layout;
+        if (!exact_agent_frame_layout(prompt, true, layout)) return false;
+        const int n = -llama_tokenize(g_vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
+            nullptr, 0, true, true);
+        if (n <= 0) return false;
+        count = n;
+        if (materialized != nullptr && exact_agent_fixture_tokens_fit(4096, 128, count)) {
+            materialized->resize(static_cast<size_t>(n));
+            if (llama_tokenize(g_vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
+                materialized->data(), n, true, true) != n ||
+                !exact_agent_frame_tokens(prompt, true, *materialized)) return false;
+        }
+        return epoch == g_cancel_epoch.load();
+    }
+    const auto& session = g_exact_agent_fixture;
+    if (session.generation != g_loaded_model_generation || session.epoch != epoch ||
+        session.pending_closure == LLAMA_TOKEN_NULL || session.decoded.empty() ||
+        session.decoded != g_cached_tokens) return false;
+    llama_memory_t memory = llama_get_memory(g_ctx);
+    if (memory == nullptr || llama_memory_seq_pos_max(memory, 0) !=
+        static_cast<llama_pos>(session.decoded.size() - 1)) return false;
+    std::string suffix;
+    std::vector<ExactAgentMarker> layout;
+    if (!exact_agent_suffix(session.prefix, prompt, suffix) ||
+        !exact_agent_frame_layout(suffix, false, layout)) return false;
+    const int suffix_count = -llama_tokenize(g_vocab, suffix.c_str(), static_cast<int32_t>(suffix.size()),
+        nullptr, 0, false, true);
+    if (suffix_count <= 0) return false;
+    count = static_cast<int>(session.decoded.size()) + 1 + suffix_count;
+    if (materialized == nullptr || !exact_agent_fixture_tokens_fit(4096, 128, count))
+        return epoch == g_cancel_epoch.load();
+    std::vector<llama_token> tail(static_cast<size_t>(suffix_count));
+    if (llama_tokenize(g_vocab, suffix.c_str(), static_cast<int32_t>(suffix.size()),
+        tail.data(), suffix_count, false, true) != suffix_count ||
+        !exact_agent_frame_tokens(suffix, false, tail) || epoch != g_cancel_epoch.load()) return false;
+    *materialized = session.decoded;
+    materialized->push_back(session.pending_closure);
+    materialized->insert(materialized->end(), tail.begin(), tail.end());
+    return static_cast<int>(materialized->size()) == count;
+}
 #endif
 
 static std::string run_generation_locked(
@@ -567,6 +816,11 @@ static std::string run_generation_locked(
         const auto cancelled = [expected_cancel_epoch]() {
             return g_cancel_epoch.load() != static_cast<uint64_t>(expected_cancel_epoch);
         };
+#ifndef NDEBUG
+        const bool exact_fixture = overflow_policy == PromptOverflowPolicy::REJECT_EXACT_AGENT_FIXTURE_OVERFLOW;
+        // Other generation paths never inherit the fixture's continuation.
+        if (!exact_fixture) g_exact_agent_fixture = ExactAgentFixtureSession{};
+#endif
         // Stop may win before JNI entry or while waiting for the native model lock.
         // Do not touch the previous valid KV state on a rejected admission.
         if (cancelled()) {
@@ -606,50 +860,43 @@ static std::string run_generation_locked(
             return "{\"error\":\"Invalid context window size\"}";
         }
 
-        int n_tokens = -llama_tokenize(
-            g_vocab,
-            prompt_text.c_str(),
-            static_cast<int32_t>(prompt_text.length()),
-            nullptr,
-            0,
-            true,
-            true
-        );
-        if (n_tokens <= 0) {
-            return "{\"error\":\"Failed to calculate prompt token count\"}";
-        }
-
-        // Chat serializes role and attachment boundaries; never splice middle
-        // tokens or silently lose those boundaries. Reject before allocating
-        // token storage or changing the previous KV prefix. The existing
-        // Agent JSON and legacy stream paths retain their prior behavior.
+        int n_tokens = 0;
+        std::vector<llama_token> prompt_tokens;
         const int max_prompt_tokens = static_cast<int>(n_ctx) - 64;
-        if (overflow_policy == PromptOverflowPolicy::REJECT_CHAT_OVERFLOW &&
-            n_tokens > max_prompt_tokens) {
-            if (cancelled()) return "{\"error\":\"Generation cancelled\"}";
-            return "{\"error\":\"CHAT_CONTEXT_OVERFLOW\"}";
-        }
-
 #ifndef NDEBUG
-        if (overflow_policy == PromptOverflowPolicy::REJECT_EXACT_AGENT_FIXTURE_OVERFLOW) {
+        bool exact_continuation = false;
+        if (exact_fixture) {
+            if ((g_exact_agent_fixture.ready && g_exact_agent_fixture.grammar != grammar_str) ||
+                !exact_agent_fixture_prompt_tokens_locked(prompt_text, static_cast<uint64_t>(expected_cancel_epoch),
+                    n_tokens, exact_continuation, &prompt_tokens)) {
+                g_exact_agent_fixture = ExactAgentFixtureSession{};
+                return "{\"error\":\"AGENT_FIXTURE_CONTINUITY_REJECTED\"}";
+            }
             if (cancelled()) return "{\"error\":\"Generation cancelled\"}";
             if (!exact_agent_fixture_tokens_fit(n_ctx, max_tokens, n_tokens)) {
                 LOGI("Agent fixture tokens rejected: prompt_tokens=%d context=%u max_tokens=%d", n_tokens, n_ctx, max_tokens);
                 return "{\"error\":\"AGENT_FIXTURE_CONTEXT_OVERFLOW\"}";
             }
+            if (static_cast<int>(prompt_tokens.size()) != n_tokens)
+                return "{\"error\":\"AGENT_FIXTURE_CONTINUITY_REJECTED\"}";
             LOGI("Agent fixture token admission: prompt_tokens=%d context=%u reserve=192 max_tokens=%d", n_tokens, n_ctx, max_tokens);
-        }
+        } else
 #endif
-        std::vector<llama_token> prompt_tokens(static_cast<size_t>(n_tokens));
-        if (llama_tokenize(
-                g_vocab,
-                prompt_text.c_str(),
-                static_cast<int32_t>(prompt_text.length()),
-                prompt_tokens.data(),
-                static_cast<int32_t>(prompt_tokens.size()),
-                true,
-                true) < 0) {
-            return "{\"error\":\"Prompt tokenization failed\"}";
+        {
+            n_tokens = -llama_tokenize(
+                g_vocab, prompt_text.c_str(), static_cast<int32_t>(prompt_text.length()),
+                nullptr, 0, true, true);
+            if (n_tokens <= 0) return "{\"error\":\"Failed to calculate prompt token count\"}";
+
+            // Preserve original Chat overflow admission and legacy behavior.
+            if (overflow_policy == PromptOverflowPolicy::REJECT_CHAT_OVERFLOW && n_tokens > max_prompt_tokens) {
+                if (cancelled()) return "{\"error\":\"Generation cancelled\"}";
+                return "{\"error\":\"CHAT_CONTEXT_OVERFLOW\"}";
+            }
+            prompt_tokens.resize(static_cast<size_t>(n_tokens));
+            if (llama_tokenize(g_vocab, prompt_text.c_str(), static_cast<int32_t>(prompt_text.length()),
+                    prompt_tokens.data(), static_cast<int32_t>(prompt_tokens.size()), true, true) < 0)
+                return "{\"error\":\"Prompt tokenization failed\"}";
         }
 
         // Preserve legacy truncation only for existing non-Chat callers.
@@ -679,6 +926,45 @@ static std::string run_generation_locked(
         if (common_prefix == prompt_tokens.size() && common_prefix > 0) {
             --common_prefix;
         }
+#ifndef NDEBUG
+        if (exact_fixture) {
+            // A continuation must preserve the *entire* previous decoded
+            // history. Never ask hybrid recurrent memory to trim any tail.
+            // Cold fixture starts with an empty cache. No fallback/replay.
+            const size_t cached_count = g_cached_tokens.size();
+            const bool trim_required = common_prefix < cached_count;
+            LOGI("Agent fixture cache admission: continuation=%d cached=%zu matched=%zu trim_required=%d",
+                exact_continuation ? 1 : 0, cached_count, common_prefix, trim_required ? 1 : 0);
+            if (exact_continuation) {
+                // Read-only comparison with the old whole-text retokenization
+                // path. Counts only; never mutate recurrent state or log tokens.
+                const int canonical_count = -llama_tokenize(g_vocab, prompt_text.c_str(),
+                    static_cast<int32_t>(prompt_text.size()), nullptr, 0, true, true);
+                size_t canonical_common = 0;
+                int canonical_valid = 0;
+                if (canonical_count > 0 && canonical_count <= 22500) {
+                    std::vector<llama_token> canonical(static_cast<size_t>(canonical_count));
+                    if (llama_tokenize(g_vocab, prompt_text.c_str(), static_cast<int32_t>(prompt_text.size()),
+                        canonical.data(), canonical_count, true, true) == canonical_count) {
+                        canonical_valid = 1;
+                        while (canonical_common < std::min(canonical.size(), cached_count) &&
+                            canonical[canonical_common] == g_cached_tokens[canonical_common]) ++canonical_common;
+                    }
+                }
+                LOGI("Agent fixture canonical comparison: valid=%d cached=%zu matched=%zu would_trim=%d",
+                    canonical_valid, cached_count, canonical_common,
+                    canonical_valid && canonical_common < cached_count ? 1 : 0);
+            }
+            if ((exact_continuation && (cached_count == 0 || common_prefix != cached_count)) ||
+                (!exact_continuation && cached_count != 0) || trim_required) {
+                g_exact_agent_fixture = ExactAgentFixtureSession{};
+                return "{\"error\":\"AGENT_FIXTURE_CONTINUITY_REJECTED\"}";
+            }
+            // Consumed once after all admission checks; re-established only
+            // by a successful exact sampled JSON closure below.
+            g_exact_agent_fixture = ExactAgentFixtureSession{};
+        } else
+#endif
         if (common_prefix == 0) {
             clear_kv_cache_locked();
         } else if (common_prefix < g_cached_tokens.size()) {
@@ -859,6 +1145,9 @@ static std::string run_generation_locked(
         size_t scan_idx = 0;
         bool passed_think = false;
         bool was_cancelled = false;
+#ifndef NDEBUG
+        llama_token exact_pending_closure = LLAMA_TOKEN_NULL;
+#endif
 
         for (int i = 0; i < limit; ++i) {
             if (cancelled()) {
@@ -875,6 +1164,12 @@ static std::string run_generation_locked(
             llama_token new_token = llama_sampler_sample(smpl, g_ctx, -1);
             if (i == 0) trace_json_stage("first_token_sampled");
 
+#ifndef NDEBUG
+            if (exact_fixture && exact_agent_special_token(new_token)) {
+                clear_kv_cache_locked();
+                return "{\"error\":\"AGENT_FIXTURE_SPECIAL_TOKEN_REJECTED\"}";
+            }
+#endif
             if (llama_vocab_is_eog(g_vocab, new_token)) {
                 break;
             }
@@ -882,8 +1177,24 @@ static std::string run_generation_locked(
             char piece_buf[256];
             int n_piece = llama_token_to_piece(g_vocab, new_token, piece_buf, sizeof(piece_buf), 0, true);
             std::string piece;
+#ifndef NDEBUG
+            const size_t exact_before_piece = output_str.size();
+            if (exact_fixture && (n_piece <= 0 || n_piece > static_cast<int>(sizeof(piece_buf)))) {
+                clear_kv_cache_locked();
+                return "{\"error\":\"AGENT_FIXTURE_TOKEN_PIECE_REJECTED\"}";
+            }
+#endif
             if (n_piece > 0 && n_piece <= static_cast<int>(sizeof(piece_buf))) {
                 piece.assign(piece_buf, static_cast<size_t>(n_piece));
+#ifndef NDEBUG
+                if (exact_fixture && (piece.find('<') != std::string::npos || piece.find('>') != std::string::npos)) {
+                    // Compact JSON grammar forbids angle brackets in every
+                    // generated string; even a normal-vocab role fragment
+                    // cannot become part of the retained raw response.
+                    clear_kv_cache_locked();
+                    return "{\"error\":\"AGENT_FIXTURE_SPECIAL_TOKEN_REJECTED\"}";
+                }
+#endif
                 output_str.append(piece);
             }
 
@@ -949,6 +1260,16 @@ static std::string run_generation_locked(
                                 if (saw_open_brace) {
                                     --brace_depth;
                                     if (brace_depth <= 0) {
+#ifndef NDEBUG
+                                        if (exact_fixture) {
+                                            if (!exact_agent_closure_piece(exact_before_piece, piece.size(),
+                                                    output_str.size(), scan_idx + 1)) {
+                                                clear_kv_cache_locked();
+                                                return "{\"error\":\"AGENT_FIXTURE_TOKEN_PIECE_REJECTED\"}";
+                                            }
+                                            exact_pending_closure = new_token;
+                                        }
+#endif
                                         output_str.resize(scan_idx + 1);
                                         json_complete = true;
                                         break;
@@ -1018,6 +1339,28 @@ static std::string run_generation_locked(
             clear_kv_cache_locked();
             return "{\"error\":\"Generation cancelled\"}";
         }
+#ifndef NDEBUG
+        if (exact_fixture) {
+            llama_memory_t exact_memory = llama_get_memory(g_ctx);
+            if (exact_pending_closure == LLAMA_TOKEN_NULL || output_str.empty() ||
+                g_cached_tokens.empty() || exact_memory == nullptr ||
+                llama_memory_seq_pos_max(exact_memory, 0) != static_cast<llama_pos>(g_cached_tokens.size() - 1) ||
+                cancelled()) {
+                clear_kv_cache_locked();
+                return "{\"error\":\"AGENT_FIXTURE_INCOMPLETE_JSON\"}";
+            }
+            // The closure token's full piece is in output_str but not yet
+            // decoded. Keep exact bytes and decoded history under this load
+            // and epoch; it will be the first uncached token next turn.
+            g_exact_agent_fixture.generation = g_loaded_model_generation;
+            g_exact_agent_fixture.epoch = static_cast<uint64_t>(expected_cancel_epoch);
+            g_exact_agent_fixture.prefix = prompt_text + output_str;
+            g_exact_agent_fixture.grammar = grammar_str;
+            g_exact_agent_fixture.decoded = g_cached_tokens;
+            g_exact_agent_fixture.pending_closure = exact_pending_closure;
+            g_exact_agent_fixture.ready = true;
+        }
+#endif
         return output_str;
     } catch (const std::exception&) {
         // Exceptions from grammars/samplers may contain generated text or token
@@ -1079,12 +1422,52 @@ JNIEXPORT jboolean JNICALL
 Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeVerifyExactAgentFixtureTokenBudgetForTest(
     JNIEnv*, jobject
 ) {
-    return exact_agent_fixture_tokens_fit(4096, 128, 3904) &&
+    try {
+        return exact_agent_fixture_tokens_fit(4096, 128, 3904) &&
            exact_agent_fixture_tokens_fit(4096, 128, 1) &&
            !exact_agent_fixture_tokens_fit(4096, 128, 3905) &&
            !exact_agent_fixture_tokens_fit(4096, 128, 0) &&
            !exact_agent_fixture_tokens_fit(4096, 127, 3904) &&
-           !exact_agent_fixture_tokens_fit(8192, 128, 3904) ? JNI_TRUE : JNI_FALSE;
+           !exact_agent_fixture_tokens_fit(8192, 128, 3904) &&
+           exact_agent_closure_piece(10, 2, 12, 12) &&
+           !exact_agent_closure_piece(10, 2, 12, 11) &&
+           !exact_agent_closure_piece(10, 0, 10, 10) &&
+           [] {
+               std::string suffix;
+               const std::string good = "prefix" + k_exact_agent_suffix_start + "fresh" + k_exact_agent_suffix_end;
+               return exact_agent_suffix("prefix", good, suffix) &&
+                   suffix == k_exact_agent_suffix_start + "fresh" + k_exact_agent_suffix_end &&
+                   !exact_agent_suffix("wrong", good, suffix) &&
+                   !exact_agent_suffix("prefix", "prefix" + k_exact_agent_suffix_start + "<|im_end|>" + k_exact_agent_suffix_end, suffix) &&
+                   !exact_agent_suffix("prefix", "prefix" + k_exact_agent_suffix_start + "<tool_call>" + k_exact_agent_suffix_end, suffix);
+           }() &&
+           [] {
+               const std::string text = "A<M>B";
+               const std::vector<ExactAgentMarker> markers = {{1, 11, "<M>"}};
+               size_t offset = 0, next = 0;
+               if (!exact_agent_frame_piece(text, "A", 1, false, markers, offset, next) ||
+                   !exact_agent_frame_piece(text, "<M>", 11, true, markers, offset, next) ||
+                   !exact_agent_frame_piece(text, "B", 2, false, markers, offset, next) ||
+                   offset != text.size() || next != markers.size()) return false;
+               offset = 0; next = 0;
+               if (exact_agent_frame_piece(text, "A", 9, true, markers, offset, next)) return false;
+               if (exact_agent_frame_piece(text, "A", 11, false, markers, offset, next)) return false;
+               offset = 1; next = 0;
+               if (exact_agent_frame_piece(text, "<M>", 12, true, markers, offset, next)) return false;
+               offset = 0; next = 0;
+               if (exact_agent_frame_piece(text, "A<M>", 1, false, markers, offset, next)) return false;
+               std::vector<ExactAgentMarker> layout;
+               const std::string cold = "<|im_start|>system\nsafe" + k_exact_agent_suffix_start +
+                   "fresh" + k_exact_agent_suffix_end;
+               return exact_agent_frame_layout(cold, true, layout) && layout.size() == 7 &&
+                   exact_agent_frame_layout(k_exact_agent_suffix_start + "fresh" + k_exact_agent_suffix_end,
+                       false, layout) && layout.size() == 6 &&
+                   !exact_agent_frame_layout(k_exact_agent_suffix_start + "<tool_response>" +
+                       k_exact_agent_suffix_end, false, layout);
+           }() ? JNI_TRUE : JNI_FALSE;
+    } catch (...) {
+        return JNI_FALSE;
+    }
 }
 
 // Read-only count solely for the synthetic overflow probe. The actual
@@ -1099,20 +1482,34 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeCountExactAgentFixture
         env->GetStringUTFLength(prompt) > 22500) return 0;
     const char* chars = env->GetStringUTFChars(prompt, nullptr);
     if (chars == nullptr) return 0;
-    std::string prompt_text(chars);
+    std::string prompt_text;
+    try {
+        prompt_text.assign(chars);
+    } catch (...) {
+        env->ReleaseStringUTFChars(prompt, chars);
+        return 0;
+    }
     env->ReleaseStringUTFChars(prompt, chars);
-    std::lock_guard<std::mutex> lock(g_llama_mutex);
-    if (g_cancel_epoch.load() != static_cast<uint64_t>(expected_cancel_epoch)) return 0;
-    const char* path = env->GetStringUTFChars(expected_model_path, nullptr);
-    if (path == nullptr) return 0;
-    const bool matches = g_model != nullptr && g_ctx != nullptr && g_vocab != nullptr &&
-                         g_loaded_model_path == path && g_loaded_model_generation == expected_model_generation &&
-                         !g_loaded_ara_reason && llama_n_ctx(g_ctx) == 4096;
-    env->ReleaseStringUTFChars(expected_model_path, path);
-    if (!matches) return 0;
-    const int count = -llama_tokenize(g_vocab, prompt_text.c_str(),
-        static_cast<int32_t>(prompt_text.length()), nullptr, 0, true, true);
-    return g_cancel_epoch.load() == static_cast<uint64_t>(expected_cancel_epoch) && count > 0 ? count : 0;
+    try {
+        std::lock_guard<std::mutex> lock(g_llama_mutex);
+        if (g_cancel_epoch.load() != static_cast<uint64_t>(expected_cancel_epoch)) return 0;
+        const char* path = env->GetStringUTFChars(expected_model_path, nullptr);
+        if (path == nullptr) return 0;
+        const bool matches = g_model != nullptr && g_ctx != nullptr && g_vocab != nullptr &&
+                             g_loaded_model_path == path && g_loaded_model_generation == expected_model_generation &&
+                             !g_loaded_ara_reason && llama_n_ctx(g_ctx) == 4096;
+        env->ReleaseStringUTFChars(expected_model_path, path);
+        if (!matches) return 0;
+        int count = 0;
+        bool continuation = false;
+        if (!exact_agent_fixture_prompt_tokens_locked(prompt_text, static_cast<uint64_t>(expected_cancel_epoch),
+            count, continuation, nullptr)) return 0;
+        return g_cancel_epoch.load() == static_cast<uint64_t>(expected_cancel_epoch) && count > 0 ? count : 0;
+    } catch (...) {
+        // A tokenizer or bounded temporary allocation failure is a denied
+        // count, never a C++ exception crossing the JNI boundary.
+        return 0;
+    }
 }
 
 JNIEXPORT jbyteArray JNICALL
