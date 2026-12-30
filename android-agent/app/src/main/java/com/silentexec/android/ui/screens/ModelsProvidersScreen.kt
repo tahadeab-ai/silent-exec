@@ -49,6 +49,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,9 +96,20 @@ import java.util.Locale
 private enum class ModelRuntimeFilterTab(val labelEn: String, val labelAr: String) {
     ALL("All", "الكل"),
     GGUF("GGUF", "GGUF"),
-    LITERT_LM("LiteRT-LM", "LiteRT-LM"),
-    CLOUD_LAN("Cloud & LAN", "سحابي / LAN")
+    LITERT_LM("LiteRT-LM", "LiteRT-LM")
 }
+
+private enum class ModelsSection(val labelEn: String, val labelAr: String) {
+    INSTALLED("Installed", "مثبّتة"),
+    DISCOVER("Discover", "استكشاف"),
+    PROVIDERS("Providers", "المزوّدون");
+
+    val tag get() = "models_section_${name.lowercase(Locale.ROOT)}"
+}
+
+// Transfers and failures remain actionable alongside installed files, not duplicated in discovery.
+private fun ModelCardState.belongsToInventory(): Boolean =
+    isDownloaded || isActive || status != null || errorMessage != null
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -145,6 +158,8 @@ fun ModelsProvidersScreen(
     var providerModelQuery by remember { mutableStateOf("") }
     val discoveryCurrent = discoveryResultRevision == state.providerDiscoveryRevision
 
+    var section by rememberSaveable { mutableStateOf(ModelsSection.INSTALLED) }
+    var showSectionMenu by remember { mutableStateOf(false) }
     var selectedTier by remember { mutableStateOf<RamTier?>(null) }
     var showRamMenu by remember { mutableStateOf(false) }
     var selectedRuntimeTab by remember { mutableStateOf(ModelRuntimeFilterTab.ALL) }
@@ -156,23 +171,34 @@ fun ModelsProvidersScreen(
     var repoFiles by remember { mutableStateOf<List<ModelReleaseItem>>(emptyList()) }
     var loadingFiles by remember { mutableStateOf(false) }
 
-    val filteredModels = remember(state.models.toList(), selectedTier, selectedRuntimeTab) {
-        if (selectedRuntimeTab == ModelRuntimeFilterTab.CLOUD_LAN) {
-            emptyList()
-        } else {
-            state.models.filter { m ->
-                val runtime = ModelRuntimeType.fromFilename(m.release.filename)
-                val runtimeMatch = when (selectedRuntimeTab) {
-                    ModelRuntimeFilterTab.ALL -> true
-                    ModelRuntimeFilterTab.GGUF -> runtime == ModelRuntimeType.LLAMA_CPP
-                    ModelRuntimeFilterTab.LITERT_LM -> runtime == ModelRuntimeType.LITERT_LM
-                    ModelRuntimeFilterTab.CLOUD_LAN -> false
-                }
-                val tierMatch = selectedTier == null ||
-                    ModelCatalog.findByFilename(m.release.filename)?.ramTier == selectedTier
-                runtimeMatch && tierMatch
+    val filteredModels = remember(state.models.toList(), selectedTier, selectedRuntimeTab, section) {
+        state.models.filter { m ->
+            val sectionMatch = when (section) {
+                ModelsSection.INSTALLED -> m.belongsToInventory()
+                ModelsSection.DISCOVER -> !m.belongsToInventory()
+                ModelsSection.PROVIDERS -> false
             }
+            val runtime = ModelRuntimeType.fromFilename(m.release.filename)
+            val runtimeMatch = when (selectedRuntimeTab) {
+                ModelRuntimeFilterTab.ALL -> true
+                ModelRuntimeFilterTab.GGUF -> runtime == ModelRuntimeType.LLAMA_CPP
+                ModelRuntimeFilterTab.LITERT_LM -> runtime == ModelRuntimeType.LITERT_LM
+            }
+            val tierMatch = selectedTier == null ||
+                ModelCatalog.findByFilename(m.release.filename)?.ramTier == selectedTier
+            sectionMatch && runtimeMatch && tierMatch
         }
+    }
+    val changeSection: (ModelsSection) -> Unit = { next ->
+        if (next != section) {
+            section = next
+            selectedTier = null
+            selectedRuntimeTab = ModelRuntimeFilterTab.ALL
+            showRamMenu = false
+            showProviderMenu = false
+            showProviderModelPicker = false
+        }
+        showSectionMenu = false
     }
 
     val configuration = LocalConfiguration.current
@@ -207,40 +233,61 @@ fun ModelsProvidersScreen(
         }
     }
 
-    LazyColumn(
-        modifier = modifier
-            .testTag("models_screen_list")
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    Column(
+        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
     ) {
-        item {
+        // Keep the destination reachable even while scrolling through long catalogs.
+        Column(Modifier.fillMaxWidth().padding(horizontal = DesignTokens.ScreenHorizontalPadding)) {
             Text(
                 text = if (ar) "النماذج" else "Models",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold
             )
-            Spacer(Modifier.height(4.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                ModelRuntimeFilterTab.entries.forEach { tab ->
-                    FilterChip(
-                        selected = selectedRuntimeTab == tab,
-                        onClick = { selectedRuntimeTab = tab },
-                        label = { Text(if (ar) tab.labelAr else tab.labelEn) },
-                        modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget),
-                        shape = RoundedCornerShape(12.dp)
-                    )
+            if (configuration.screenWidthDp < 360 || configuration.screenHeightDp in 1..400 || fontScale > 1.3f) {
+                Box(Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { showSectionMenu = true },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)
+                            .testTag("models_section_picker")
+                    ) {
+                        Text(if (ar) section.labelAr else section.labelEn, Modifier.weight(1f))
+                        Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(20.dp))
+                    }
+                    DropdownMenu(expanded = showSectionMenu, onDismissRequest = { showSectionMenu = false }) {
+                        ModelsSection.entries.forEach { tab ->
+                            DropdownMenuItem(
+                                text = { Text(if (ar) tab.labelAr else tab.labelEn) },
+                                onClick = { changeSection(tab) },
+                                modifier = Modifier.testTag(tab.tag).semantics { selected = section == tab }
+                            )
+                        }
+                    }
+                }
+            } else {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    ModelsSection.entries.forEach { tab ->
+                        FilterChip(
+                            selected = section == tab,
+                            onClick = { changeSection(tab) },
+                            label = { Text(if (ar) tab.labelAr else tab.labelEn) },
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget).testTag(tab.tag)
+                        )
+                    }
                 }
             }
         }
-
+        key(section) {
+    LazyColumn(
+        modifier = Modifier.weight(1f).fillMaxWidth().testTag("models_screen_list"),
+        contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         // Section Header: On-Device Edge Models
-        if (selectedRuntimeTab != ModelRuntimeFilterTab.CLOUD_LAN) {
+        if (section != ModelsSection.PROVIDERS) {
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -254,7 +301,9 @@ fun ModelsProvidersScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (ar) "النماذج المحلية (بدون إنترنت)" else "On-Device Edge Models",
+                        text = if (section == ModelsSection.INSTALLED) {
+                            if (ar) "النماذج المحلية (بدون إنترنت)" else "On-Device Edge Models"
+                        } else if (ar) "نماذج محلية متاحة" else "Available local models",
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f)
                     )
@@ -271,6 +320,7 @@ fun ModelsProvidersScreen(
                     }
                 }
                 Spacer(Modifier.height(4.dp))
+                if (section == ModelsSection.INSTALLED) {
                 OutlinedButton(
                     onClick = { localModelPicker.launch(arrayOf("*/*")) },
                     shape = DesignTokens.PrimaryButtonShape,
@@ -285,26 +335,33 @@ fun ModelsProvidersScreen(
                         else "Local File Import (.gguf / .litertlm)"
                     )
                 }
+                } else {
+                    Text(
+                        if (ar) "تابع التنزيلات في قسم النماذج المثبّتة." else "Track downloads under Installed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ModelRuntimeFilterTab.entries.forEach { tab ->
+                        FilterChip(
+                            selected = selectedRuntimeTab == tab,
+                            onClick = { selectedRuntimeTab = tab },
+                            label = { Text(if (ar) tab.labelAr else tab.labelEn) },
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+                        )
+                    }
+                }
                 if (!inlineMemoryFilter) memoryFilter()
             }
         }
 
-        items(filteredModels, key = { it.release.filename }) { model ->
-            EdgeModelCard(
-                model = model,
-                activeEngine = state.executionEngine,
-                isArabic = ar,
-                onDownload = { onDownloadModel(model) },
-                onPause = { onPauseModel(model) },
-                onResume = { onResumeModel(model) },
-                onCancel = { onCancelModel(model) },
-                onActivate = { onActivateModel(model) },
-                onDelete = { onDeleteModel(model) }
-            )
-        }
-
-        // Group the online controls without a second heavy outline.
-        item {
+        // Online discovery is separate from installed files.
+        if (section == ModelsSection.DISCOVER) {
+        item(key = "hf_discovery") {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -522,7 +579,48 @@ fun ModelsProvidersScreen(
             }
         }
 
+        }
+
+        if (section != ModelsSection.PROVIDERS) {
+            if (filteredModels.isEmpty()) {
+                item(key = "local_empty") {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            if (selectedTier != null || selectedRuntimeTab != ModelRuntimeFilterTab.ALL) {
+                                if (ar) "لا توجد نماذج تطابق التصفية" else "No models match these filters"
+                            } else if (section == ModelsSection.INSTALLED) {
+                                if (ar) "لا توجد نماذج مثبّتة أو تنزيلات" else "No installed models or downloads"
+                            } else if (ar) "لا توجد نماذج متاحة في الكتالوج" else "No available catalog models",
+                            modifier = Modifier.testTag("models_local_empty"),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        if (section == ModelsSection.INSTALLED &&
+                            selectedTier == null && selectedRuntimeTab == ModelRuntimeFilterTab.ALL) {
+                            TextButton(onClick = { changeSection(ModelsSection.DISCOVER) }) {
+                                Text(if (ar) "استكشاف النماذج" else "Browse models")
+                            }
+                        }
+                    }
+                }
+            }
+        items(filteredModels, key = { it.release.filename }) { model ->
+            EdgeModelCard(
+                model = model,
+                activeEngine = state.executionEngine,
+                isArabic = ar,
+                onDownload = { onDownloadModel(model) },
+                onPause = { onPauseModel(model) },
+                onResume = { onResumeModel(model) },
+                onCancel = { onCancelModel(model) },
+                onActivate = { onActivateModel(model) },
+                onDelete = { onDeleteModel(model) }
+            )
+        }
+
+        }
+
         // Cloud configuration is separate from the local model inventory.
+        if (section == ModelsSection.PROVIDERS) {
         item(key = "cloud_provider") {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -623,35 +721,6 @@ fun ModelsProvidersScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(8.dp))
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                finishProviderEditing()
-                                onSaveCloudConfig()
-                            },
-                            enabled = state.canActivateProvider,
-                            shape = DesignTokens.PrimaryButtonShape,
-                            modifier = Modifier.testTag("provider_activate").heightIn(min = DesignTokens.MinimumTouchTarget)
-                        ) {
-                            Text(if (ar) "حفظ وتفعيل" else "Save & Activate")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                finishProviderEditing()
-                                onTestConnection()
-                            },
-                            enabled = !state.isTestingConnection && validCloudPreset && state.apiModel.isNotBlank() && state.apiBaseUrl.isNotBlank() && (selectedPreset?.requiresApiKey != true || state.apiKey.isNotBlank()),
-                            shape = DesignTokens.PrimaryButtonShape,
-                            modifier = Modifier.testTag("provider_test").heightIn(min = DesignTokens.MinimumTouchTarget)
-                        ) {
-                            Text(if (state.isTestingConnection) { if (ar) "جارٍ الاختبار…" else "Testing…" } else { if (ar) "اختبار المحادثة" else "Test chat" })
-                        }
-                    }
-
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = {
@@ -773,6 +842,54 @@ fun ModelsProvidersScreen(
                 }
             }
         }
+        }
+    }
+        }
+        // Keep the only two provider submit controls outside the scrolling
+        // form so input focus/IME reflow cannot clip them at a list edge.
+        // The weighted form yields space; labels may wrap at large text sizes.
+        if (section == ModelsSection.PROVIDERS) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth().testTag("provider_submit_footer")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(
+                        horizontal = DesignTokens.ScreenHorizontalPadding, vertical = 4.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = {
+                            finishProviderEditing()
+                            onSaveCloudConfig()
+                        },
+                        enabled = state.canActivateProvider,
+                        shape = DesignTokens.PrimaryButtonShape,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = DesignTokens.MinimumTouchTarget)
+                            .testTag("provider_activate")
+                    ) {
+                        Text(if (ar) "حفظ وتفعيل" else "Save & Activate")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            finishProviderEditing()
+                            onTestConnection()
+                        },
+                        enabled = !state.isTestingConnection && validCloudPreset && state.apiModel.isNotBlank() &&
+                            state.apiBaseUrl.isNotBlank() && (selectedPreset?.requiresApiKey != true || state.apiKey.isNotBlank()),
+                        shape = DesignTokens.PrimaryButtonShape,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = DesignTokens.MinimumTouchTarget)
+                            .testTag("provider_test")
+                    ) {
+                        Text(if (state.isTestingConnection) { if (ar) "جارٍ الاختبار…" else "Testing…" } else { if (ar) "اختبار المحادثة" else "Test chat" })
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -818,21 +935,37 @@ internal fun EdgeModelCard(
         ?.ifBlank { sizeLabel }
         ?: sizeLabel
 
+    val statusLabel = when (model.status) {
+        DownloadStatus.DOWNLOADING -> if (isArabic) "جارٍ التنزيل" else "Downloading"
+        DownloadStatus.PAUSED -> if (isArabic) "متوقف مؤقتًا" else "Paused"
+        DownloadStatus.VERIFYING -> if (isArabic) "جارٍ التحقق" else "Verifying"
+        DownloadStatus.ERROR -> if (isArabic) "تعذّر التنزيل" else "Download failed"
+        else -> when {
+            model.isActive -> if (isArabic) "محدّد" else "Selected"
+            model.isDownloaded -> if (isArabic) "مثبّت" else "Installed"
+            model.status == DownloadStatus.COMPLETED -> if (isArabic) "حدّث الحالة" else "Refresh local status"
+            model.errorMessage != null -> if (isArabic) "يتطلب مراجعة" else "Needs attention"
+            else -> if (isArabic) "متاح" else "Available"
+        }
+    }
+    val catalogContext = catalogEntry?.contextLength?.takeIf { it > 0 }
+    val hasTechnicalDetails = metaLine != sizeLabel || catalogContext != null
+
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = if (model.isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
             else MaterialTheme.colorScheme.surface,
         border = if (model.isActive) BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.primary)
             else null,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().testTag("models_item_$filename")
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 text = displayName,
-                style = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Content),
+                style = MaterialTheme.typography.titleSmall.copy(textDirection = TextDirection.Content),
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -866,6 +999,12 @@ internal fun EdgeModelCard(
                     style = MaterialTheme.typography.labelSmall.copy(textDirection = TextDirection.Ltr),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (model.isActive) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             // Keep short summaries compact, while making any truncated model details
@@ -880,7 +1019,7 @@ internal fun EdgeModelCard(
                     if (!expandedDescription) descriptionOverflow = result.hasVisualOverflow
                 }
             )
-            if (descriptionOverflow || expandedDescription) {
+            if (descriptionOverflow || expandedDescription || hasTechnicalDetails) {
                 TextButton(
                     onClick = { expandedDescription = !expandedDescription },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -911,14 +1050,14 @@ internal fun EdgeModelCard(
                 LtrCodeBlock(text = err, borderColor = MaterialTheme.colorScheme.error)
             }
 
-            if (metaLine != sizeLabel) {
+            if (expandedDescription && metaLine != sizeLabel) {
                 Text(
                     text = metaLine,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            catalogEntry?.contextLength?.takeIf { it > 0 }?.let { catalogContext ->
+            catalogContext?.takeIf { expandedDescription }?.let { catalogContext ->
                 val count = String.format(Locale.US, "%,d", catalogContext)
                 Text(
                     text = if (isArabic) "السياق حسب الكتالوج: $count رمز" else "Catalog context: $count tokens",
@@ -950,10 +1089,6 @@ internal fun EdgeModelCard(
                         }
                     }
                     model.release.expectedSha256 != null && model.status == DownloadStatus.VERIFYING -> {
-                        Text(
-                            if (isArabic) "\u062c\u0627\u0631\u064d \u0627\u0644\u062a\u062d\u0642\u0642" else "Verifying",
-                            style = MaterialTheme.typography.labelMedium
-                        )
                         TextButton(
                             onClick = onCancel,
                             modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
@@ -989,21 +1124,16 @@ internal fun EdgeModelCard(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        Button(
-                            onClick = onActivate,
-                            enabled = !model.isActive,
-                            shape = DesignTokens.CompactButtonShape,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
-                        ) {
-                            Text(
-                                text = if (model.isActive) {
-                                    if (isArabic) "نشط ✓" else "Active ✓"
-                                } else {
-                                    if (isArabic) "تحميل" else "Load"
-                                },
-                                style = MaterialTheme.typography.labelMedium
-                            )
+                        if (!model.isActive) {
+                            Button(
+                                onClick = onActivate,
+                                shape = DesignTokens.CompactButtonShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+                                    .testTag("models_activate_$filename")
+                            ) {
+                                Text(if (isArabic) "تحميل" else "Load", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                     model.release.downloadUrl.isNotBlank() -> {
@@ -1011,7 +1141,7 @@ internal fun EdgeModelCard(
                             onClick = onDownload,
                             shape = DesignTokens.CompactButtonShape,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget).testTag("models_download_$filename")
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(5.dp))
