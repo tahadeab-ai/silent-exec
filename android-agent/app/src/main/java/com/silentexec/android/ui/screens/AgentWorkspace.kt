@@ -1,9 +1,6 @@
 package com.silentexec.android.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,34 +10,31 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -50,9 +44,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.ui.AgentUiState
@@ -90,104 +82,41 @@ private fun executionLabel(mode: ExecutionMode, ar: Boolean): String = when (mod
     ExecutionMode.SILENT -> if (ar) "تلقائي" else "Automatic"
 }
 
-/**
- * Agent-only presentation. No actions are executed by rendering, changing tabs,
- * choosing suggestions, or changing model/language. Start invokes the same
- * reviewed composer admission as the keyboard and Send action.
- */
-@Composable
-internal fun AgentWorkspaceDashboard(
-    state: AgentUiState,
-    ownSessionRunning: Boolean,
-    hasMission: Boolean,
-    startEnabled: Boolean,
-    controlsEnabled: Boolean,
-    suggestionsEnabled: Boolean,
-    onOpenModel: () -> Unit,
-    onOpenPermissions: () -> Unit,
-    onSetExecutionMode: (ExecutionMode) -> Unit,
-    onSetLanguage: (Boolean) -> Unit,
-    onStart: () -> Unit,
-    onSuggestion: (String) -> Unit,
-    showStart: Boolean = true
-) {
-    val colors = MaterialTheme.colorScheme
-    val ready = state.accessibilityEnabled
-    val preview = state.executionMode == ExecutionMode.DRY_RUN
-    val status = workspaceStatus(state, ownSessionRunning, hasMission)
-    val accent = if (!ready && !preview && !state.isRunning) colors.tertiary else colors.primary
-    val titleStyle = MaterialTheme.typography.titleLarge
-    Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm)) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = colors.surface,
-            border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.28f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.background(
-                    Brush.verticalGradient(listOf(
-                        colors.primaryContainer.copy(alpha = 0.50f),
-                        colors.surface,
-                        colors.secondaryContainer.copy(alpha = 0.28f)
-                    ))
-                ).padding(DesignTokens.SpacingMd),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm)
-            ) {
-                Box(
-                    modifier = Modifier.size(if (hasMission || state.isRunning) 64.dp else 104.dp)
-                        .background(accent.copy(alpha = 0.10f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier.size(if (hasMission || state.isRunning) 48.dp else 80.dp)
-                            .background(Brush.radialGradient(listOf(
-                                colors.surface, accent.copy(alpha = 0.27f), accent.copy(alpha = 0.66f)
-                            )), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = colors.onSurface,
-                            modifier = Modifier.size(if (hasMission || state.isRunning) 22.dp else 34.dp))
-                    }
-                }
-                Text(status, style = titleStyle, fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                Text(
-                    workspaceInferenceLabel(state),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant, textAlign = TextAlign.Center
-                )
-                AgentWorkspaceModelSelector(state, controlsEnabled, compactLabel = false, onOpenModel = onOpenModel)
-                AgentWorkspaceModeLanguageSelectors(state, controlsEnabled, onSetExecutionMode, onSetLanguage)
-                AgentWorkspaceActionControls(state, startEnabled, onStart, onOpenPermissions, showStart)
-            }
-        }
-        AgentWorkspaceSuggestions(state, suggestionsEnabled, onSuggestion)
-    }
-}
 
-private fun workspaceStatus(state: AgentUiState, ownSessionRunning: Boolean, hasMission: Boolean): String {
+/** Safety context is always visible next to the single Agent composer action. */
+internal fun agentExecutionStatusText(state: AgentUiState): String {
     val ar = state.isArabic
-    val ready = state.accessibilityEnabled
     val preview = state.executionMode == ExecutionMode.DRY_RUN
-    return when {
-        ownSessionRunning -> if (ar) "المهمة قيد التنفيذ" else "Task running"
-        state.isRunning -> if (ar) "مهمة تعمل في جلسة أخرى" else "Task running in another session"
-        hasMission -> if (ar) "نتيجة المهمة أدناه" else "Mission details below"
-        preview -> if (ar) "وضع المعاينة" else "Preview mode"
-        !ready -> if (ar) "فعّل صلاحية التحكم" else "Screen permission needed"
-        else -> if (ar) "جاهز لاستقبال أمرك" else "Ready for your command"
+    val mode = if (preview) {
+        if (ar) "معاينة فقط" else "Preview only"
+    } else executionLabel(state.executionMode, ar)
+    val source = if (state.inferenceSource == InferenceSource.OFFLINE) {
+        if (ar) "على الجهاز" else "On-device"
+    } else {
+        if (ar) "غير محلي" else "Not on-device"
     }
+    val screen = when {
+        state.accessibilityEnabled -> if (ar) "التحكم بالشاشة متصل" else "Screen control connected"
+        preview -> if (ar) "التحكم بالشاشة متوقف" else "Screen control off"
+        else -> if (ar) "يلزم تفعيل التحكم بالشاشة" else "Screen permission needed"
+    }
+    return "$mode · $source · $screen"
 }
 
-private fun workspaceInferenceLabel(state: AgentUiState): String =
-    if (state.inferenceSource == InferenceSource.OFFLINE) {
-        if (state.isArabic) "مصدر الاستدلال: الجهاز" else "Inference: on-device"
-    } else {
-        if (state.isArabic) "مصدر استدلال غير محلي" else "Inference: not on-device"
-    }
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+internal fun AgentWorkspaceExecutionStatus(state: AgentUiState) {
+    val permissionNeeded = !state.accessibilityEnabled && state.executionMode != ExecutionMode.DRY_RUN
+    Text(
+        text = agentExecutionStatusText(state),
+        style = MaterialTheme.typography.bodySmall,
+        color = if (permissionNeeded) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth()
+            .padding(horizontal = DesignTokens.SpacingSm, vertical = DesignTokens.SpacingXs)
+            .testTag("silentexec_agent_execution_status")
+            .semantics { testTagsAsResourceId = true; liveRegion = LiveRegionMode.Polite }
+    )
+}
 
 /**
  * Present the visible label and its action as one Android accessibility
@@ -200,16 +129,12 @@ private fun WorkspaceControl(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    filled: Boolean = false,
     content: @Composable RowScope.() -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val shape = ButtonDefaults.shape
-    val container = if (filled) {
-        if (enabled) colors.primary else colors.onSurface.copy(alpha = 0.12f)
-    } else Color.Transparent
-    val foreground = if (!enabled) colors.onSurface.copy(alpha = 0.38f)
-        else if (filled) colors.onPrimary else colors.primary
+    val shape = DesignTokens.InnerControlShape
+    val container = colors.surfaceContainerLow
+    val foreground = if (!enabled) colors.onSurface.copy(alpha = 0.38f) else colors.onSurface
     Box(
         modifier = modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
             .clip(shape)
@@ -225,14 +150,11 @@ private fun WorkspaceControl(
             shape = shape,
             color = container,
             contentColor = foreground,
-            border = if (filled) null else BorderStroke(
-                DesignTokens.HairlineBorder,
-                if (enabled) colors.outline else colors.onSurface.copy(alpha = 0.12f)
-            )
+            border = null
         ) {
             Row(
                 modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
-                    .padding(ButtonDefaults.ContentPadding),
+                    .padding(horizontal = DesignTokens.SpacingMd, vertical = DesignTokens.SpacingXs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
                 content = content
@@ -315,94 +237,42 @@ internal fun AgentWorkspaceModeLanguageSelectors(
     }
 }
 
+
+/** Flat, compact selector disclosure; no task action is dispatched here. */
 @Composable
-private fun AgentWorkspaceActionControls(
-    state: AgentUiState,
-    startEnabled: Boolean,
-    onStart: () -> Unit,
-    onOpenPermissions: () -> Unit,
-    showStart: Boolean = true
+internal fun AgentWorkspaceDisclosure(
+    label: String,
+    expanded: Boolean,
+    onToggle: () -> Unit
 ) {
-    val ar = state.isArabic
-    val ready = state.accessibilityEnabled
-    val preview = state.executionMode == ExecutionMode.DRY_RUN
-    if (!state.isRunning) {
-        if (showStart) {
-            val label = if (ar) "بدء المهمة" else "Start task"
-            WorkspaceControl(label = label, onClick = onStart, enabled = startEnabled,
-                modifier = Modifier.fillMaxWidth(), filled = true) {
-                Text(label, style = MaterialTheme.typography.labelLarge)
-            }
-        }
-        if (!ready && !preview) {
-            OutlinedButton(onClick = onOpenPermissions,
-                modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)) {
-                Text(if (ar) "إدارة الصلاحيات" else "Manage permissions")
-            }
-        }
+    WorkspaceControl(label = label, enabled = true, onClick = onToggle,
+        modifier = Modifier.fillMaxWidth()) {
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            contentDescription = null,
+            modifier = Modifier.size(DesignTokens.IconSize))
     }
 }
 
-/**
- * The decorative idle orb is not useful in a short measured viewport.
- * Selectors are separate lazy items ahead of this truthful compact status.
- * On short screens the composer supplies the same Start admission, so this
- * status card omits the redundant off-fold Start while retaining permissions.
- */
+/** Free-form entry guidance; the pinned composer owns operative safety status. */
 @Composable
-internal fun AgentWorkspaceCompactStatus(
+internal fun AgentWorkspaceReadiness(
     state: AgentUiState,
-    ownSessionRunning: Boolean,
-    hasMission: Boolean,
-    showStart: Boolean,
-    startEnabled: Boolean,
-    onStart: () -> Unit,
     onOpenPermissions: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = DesignTokens.CardShape,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-    ) {
-        Column(
-            modifier = Modifier.padding(DesignTokens.SpacingSm),
-            verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm)
-        ) {
-            Text(
-                workspaceStatus(state, ownSessionRunning, hasMission),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-            )
-            Text(
-                workspaceInferenceLabel(state),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            AgentWorkspaceActionControls(state, startEnabled, onStart, onOpenPermissions, showStart)
-        }
-    }
-}
-
-@Composable
-internal fun AgentWorkspaceSuggestions(
-    state: AgentUiState,
-    suggestionsEnabled: Boolean,
-    onSuggestion: (String) -> Unit
-) {
     val ar = state.isArabic
-    if (!state.isRunning) {
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
-        ) {
-            val prompts = if (ar) listOf("افتح YouTube", "افتح الإعدادات")
-                else listOf("Open YouTube", "Open Settings")
-            prompts.forEach { prompt ->
-                OutlinedButton(onClick = { onSuggestion(prompt) }, enabled = suggestionsEnabled,
-                    modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)) {
-                    Text(prompt)
-                }
+    val permissionNeeded = !state.accessibilityEnabled && state.executionMode != ExecutionMode.DRY_RUN
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = DesignTokens.SpacingMd),
+        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
+    ) {
+        Text(if (ar) "اكتب مهمة للجهاز" else "Describe a task for your device",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface)
+        if (permissionNeeded) {
+            TextButton(onClick = onOpenPermissions,
+                modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)) {
+                Text(if (ar) "إدارة الصلاحيات" else "Manage permissions")
             }
         }
     }

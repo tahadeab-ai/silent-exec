@@ -131,17 +131,17 @@ class ChatThinkingComposerFixtureTest {
                     // Test the live Compose tree instead, with positive route evidence,
                     // and switch using a real, fully visible physical touch target.
                     val thinkingTag = "silentexec_chat_thinking"
-                    val agentLabel = if (ar) "التبديل إلى وضع الوكيل" else "Switch to Agent mode"
-                    val chatLabel = if (ar) "التبديل إلى وضع المحادثة" else "Switch to Chat mode"
+                    val agentTag = "silentexec_nav_agent"
+                    val chatTag = "silentexec_nav_chat"
                     composeRule.waitForIdle()
                     assertEquals(1, composeRule.onAllNodesWithTag(thinkingTag, useUnmergedTree = true)
                         .fetchSemanticsNodes().size)
                     composeRule.onNodeWithTag(thinkingTag).assertIsDisplayed()
-                    val mode = composeRule.onNodeWithContentDescription(agentLabel)
+                    val mode = composeRule.onNodeWithTag(agentTag)
                     mode.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
                     val visible = mode.getBoundsInRoot()
-                    assertEquals("Mode switch clipped", mode.getUnclippedBoundsInRoot(), visible)
-                    assertTrue("Mode switch must have a full 48dp target",
+                    assertEquals("Agent tab clipped", mode.getUnclippedBoundsInRoot(), visible)
+                    assertTrue("Agent tab must have a full 48dp target",
                         visible.right - visible.left >= 48.dp && visible.bottom - visible.top >= 48.dp)
                     inst.runOnMainSync {
                         assertSame(activity, MainActivity.activeInstance)
@@ -181,7 +181,7 @@ class ChatThinkingComposerFixtureTest {
                             !vm.chatState.requiresComposerModeReview && vm.chatState.composerText == draft
                     }
                     composeRule.waitForIdle()
-                    composeRule.onNodeWithContentDescription(chatLabel)
+                    composeRule.onNodeWithTag(chatTag)
                         .assertIsDisplayed().assertIsEnabled().assertHasClickAction()
                     assertTrue("Thinking belongs in Chat, not Agent",
                         composeRule.onAllNodesWithTag(thinkingTag, useUnmergedTree = true)

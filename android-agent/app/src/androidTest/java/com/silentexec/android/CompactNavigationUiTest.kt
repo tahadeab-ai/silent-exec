@@ -53,12 +53,12 @@ class CompactNavigationUiTest {
                     Tab("محادثة", AgentTab.CHAT, "محادثة SilentExec"),
                     Tab("الوكيل", AgentTab.AGENT, "وكيل SilentExec"),
                     Tab("النماذج", AgentTab.MODELS, "النماذج المحلية (بدون إنترنت)"),
-                    Tab("الإعدادات", AgentTab.SETTINGS, "بسيط")
+                    Tab("الإعدادات", AgentTab.SETTINGS, "المظهر")
                 ) else listOf(
                     Tab("Chat", AgentTab.CHAT, "SilentExec Chat"),
                     Tab("Agent", AgentTab.AGENT, "SilentExec Agent"),
                     Tab("Models", AgentTab.MODELS, "On-Device Edge Models"),
-                    Tab("Settings", AgentTab.SETTINGS, "Simple")
+                    Tab("Settings", AgentTab.SETTINGS, "Appearance")
                 )
                 // Set both the persisted and Android app locale before the Activity
                 // applies it; a UI flag alone does not exercise Android RTL resources.

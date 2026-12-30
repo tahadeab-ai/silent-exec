@@ -111,6 +111,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -397,7 +398,6 @@ fun ChatScreen(
     val imeAnimationTarget = WindowInsets.imeAnimationTarget
     val imeVisible = imeInsets.getBottom(density) > 0
     val shortScreen = LocalConfiguration.current.screenHeightDp in 1..400
-    val compactAgentStart = agentDestination && shortScreen && !chatState.isStreaming && !agentState.isRunning
     val compactIme = shortScreen && imeVisible
     // A pending draft review can exceed the actual remaining height even
     // without the keyboard, in either destination. Measure the entire lower
@@ -845,82 +845,85 @@ fun ChatScreen(
         // Resumable Interrupted Task Banner
         val resumable = agentState.resumableTask
         val unreadable = agentState.unreadableCheckpoint
-        if (agentDestination && checkpointCleanupRetryId != null && !agentState.isRunning) {
-            Surface(
-                shape = DesignTokens.CardShape,
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Text(
-                        if (ar) "حذف نقطة الاستئناف غير مؤكد" else "Checkpoint cleanup uncertain",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                    Text(
-                        if (ar) "أعد محاولة الحذف فقط، دون استئناف المهمة. أبق التطبيق مفتوحًا حتى تأكيد الحذف."
-                        else "Retry cleanup only, without resuming the task. Keep the app open until cleanup is confirmed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                    OutlinedButton(onClick = { onRetryCheckpointCleanup(checkpointCleanupRetryId) },
-                        modifier = Modifier.heightIn(min = ChatActionSize)) {
-                        Text(if (ar) "إعادة محاولة الحذف" else "Retry cleanup")
-                    }
-                }
-            }
-        } else if (agentDestination && unreadable != null && !agentState.isRunning) {
-            UnreadableCheckpointControls(unreadable, ar, onIsolateUnreadableCheckpoint)
-        } else if (agentDestination && resumable != null && !agentState.isRunning) {
-            val recovery = checkpointRecoveryPresentation(resumable, ar)
-            Surface(
-                shape = DesignTokens.CardShape,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Column {
-                    recovery.notice?.let { notice ->
+        val hasAgentRecovery = !agentState.isRunning &&
+            (checkpointCleanupRetryId != null || unreadable != null || resumable != null)
+        @Composable
+        fun AgentRecoveryNotice() {
+            if (agentDestination && checkpointCleanupRetryId != null && !agentState.isRunning) {
+                Surface(
+                    shape = DesignTokens.CardShape,
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Text(
-                            text = notice,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp)
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = DesignTokens.SpacingMd,
-                            vertical = DesignTokens.SpacingXs),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
-                    ) {
-                        Text(
-                            text = recovery.title,
+                            if (ar) "حذف نقطة الاستئناف غير مؤكد" else "Checkpoint cleanup uncertain",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = MaterialTheme.colorScheme.onErrorContainer
                         )
-                        recovery.goal?.let { shownGoal -> Text(
-                            text = shownGoal,
+                        Text(
+                            if (ar) "أعد محاولة الحذف فقط، دون استئناف المهمة. أبق التطبيق مفتوحًا حتى تأكيد الحذف."
+                            else "Retry cleanup only, without resuming the task. Keep the app open until cleanup is confirmed.",
                             style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        ) }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            InterruptedTaskControls(
-                                isArabic = ar,
-                                onResume = { onResumeInterruptedTask(resumable) },
-                                onDismiss = { onDismissResumableTask(resumable) },
-                                reviewOnly = recovery.reviewOnly
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        OutlinedButton(onClick = { onRetryCheckpointCleanup(checkpointCleanupRetryId) },
+                            modifier = Modifier.heightIn(min = ChatActionSize)) {
+                            Text(if (ar) "إعادة محاولة الحذف" else "Retry cleanup")
+                        }
+                    }
+                }
+            } else if (agentDestination && unreadable != null && !agentState.isRunning) {
+                UnreadableCheckpointControls(unreadable, ar, onIsolateUnreadableCheckpoint)
+            } else if (agentDestination && resumable != null && !agentState.isRunning) {
+                val recovery = checkpointRecoveryPresentation(resumable, ar)
+                Surface(
+                    shape = DesignTokens.CardShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        recovery.notice?.let { notice ->
+                            Text(
+                                text = notice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp)
                             )
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = DesignTokens.SpacingMd,
+                                vertical = DesignTokens.SpacingXs),
+                            verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
+                        ) {
+                            Text(
+                                text = recovery.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            recovery.goal?.let { shownGoal -> Text(
+                                text = shownGoal,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            ) }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                InterruptedTaskControls(
+                                    isArabic = ar,
+                                    onResume = { onResumeInterruptedTask(resumable) },
+                                    onDismiss = { onDismissResumableTask(resumable) },
+                                    reviewOnly = recovery.reviewOnly
+                                )
+                            }
                         }
                     }
                 }
@@ -937,30 +940,7 @@ fun ChatScreen(
                 Text(if (ar) "راجع مهمة الوكيل المحفوظة" else "Review saved Agent task")
             }
         }
-        if (agentDestination) {
-            val mode = agentState.executionMode
-            val preview = mode == ExecutionMode.DRY_RUN
-            Text(
-                text = stringResource(
-                    when (mode) {
-                        ExecutionMode.DRY_RUN -> R.string.agent_mode_preview_status
-                        ExecutionMode.INTERACTIVE -> R.string.agent_mode_interactive_status
-                        ExecutionMode.SILENT -> R.string.agent_mode_automatic_status
-                    }
-                ),
-                style = MaterialTheme.typography.labelMedium,
-                color = if (preview) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-            )
-        }
-        if (agentDestination && !agentState.accessibilityEnabled) {
-            Text(
-                text = if (ar) "التحكم بالشاشة غير مفعّل" else "Screen control is off",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-            )
-        }
+
 
         if (agentModelBlocked) {
             Text(if (ar) "نموذج Ara-Reason مخصص للمحادثة فقط. اختر نموذجًا آخر للوكيل."
@@ -1010,106 +990,89 @@ fun ChatScreen(
                 (agentState.runningSessionId == null || agentState.runningSessionId == chatState.activeSessionId)
             val hasAgentCard = isRunningForThisSession || agentState.traceItems.isNotEmpty()
             if (agentDestination) {
-                // Measure the actual remaining Agent workspace, not the display
-                // height: header, permission notices, composer and nav already
-                // consume part of it. Idle controls take priority in short
-                // windows. Running missions and normal windows retain the full
-                // dashboard without changing task or composer admission.
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val compactIdleWorkspace = maxHeight < 240.dp && !agentState.isRunning
-                    val workspaceOpenModel: () -> Unit = {
-                        if (canUseAgentControls()) onOpenEngineSwitcher()
-                    }
-                    val workspaceOpenPermissions: () -> Unit = {
-                        if (agentDestination && ownsRenderedDestination() && !agentState.isRunning) onOpenAgentPermissions()
-                    }
-                    val workspaceSetMode: (ExecutionMode) -> Unit = {
-                        if (canUseAgentControls()) onSetAgentExecutionMode(it)
-                    }
-                    val workspaceSetLanguage: (Boolean) -> Unit = {
-                        if (canUseAgentControls()) onSetAgentLanguage(it)
-                    }
-                    val workspaceStart: () -> Unit = {
-                        if (agentDestination) submitRenderedComposer()
-                    }
-                    val workspaceSuggestion: (String) -> Unit = { prompt ->
-                        if (agentDestination && canDispatchRenderedDestination() &&
-                            chatState.composerText.isBlank()) {
-                            onBeforeScopeMutation()
-                            if (canDispatchRenderedDestination() && chatState.composerText.isBlank()) {
-                                chatState.acceptComposerText(prompt)
-                            }
-                        }
-                    }
+                // Recovery, current mission and idle workspace share the same scroll surface.
+                // Keep the mission foreground, never stack a full idle dashboard above it.
+                val workspaceOpenModel: () -> Unit = {
+                    if (canUseAgentControls()) onOpenEngineSwitcher()
+                }
+                val workspaceOpenPermissions: () -> Unit = {
+                    if (ownsRenderedDestination() && !agentState.isRunning) onOpenAgentPermissions()
+                }
+                val workspaceSetMode: (ExecutionMode) -> Unit = {
+                    if (canUseAgentControls()) onSetAgentExecutionMode(it)
+                }
+                val workspaceSetLanguage: (Boolean) -> Unit = {
+                    if (canUseAgentControls()) onSetAgentLanguage(it)
+                }
+                val showIdleControls = !hasAgentCard && !hasAgentRecovery && !agentState.isRunning
+                var showTaskControls by rememberSaveable(renderedSessionId, showIdleControls) { mutableStateOf(false) }
+                var showLastMission by rememberSaveable(renderedSessionId, hasAgentRecovery) { mutableStateOf(false) }
 
-                    LazyColumn(
-                        contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = DesignTokens.SpacingSm),
-                        verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm),
-                        modifier = Modifier.fillMaxSize()
-                            .testTag("silentexec_agent_workspace_scroll")
-                            .semantics { testTagsAsResourceId = true }
-                    ) {
-                        if (!imeVisible) {
-                            if (compactIdleWorkspace) {
-                                // Separate measured rows: model + mode/language
-                                // occupy only two minimum touch targets and the
-                                // inter-item gap before status and action cards.
-                                item(key = "compact_agent_model") {
-                                    AgentWorkspaceModelSelector(
-                                        state = agentState,
-                                        controlsEnabled = canUseAgentControls(),
-                                        compactLabel = true,
-                                        onOpenModel = workspaceOpenModel
-                                    )
-                                }
-                                item(key = "compact_agent_mode_language") {
-                                    AgentWorkspaceModeLanguageSelectors(
-                                        state = agentState,
-                                        controlsEnabled = canUseAgentControls(),
-                                        onSetExecutionMode = workspaceSetMode,
-                                        onSetLanguage = workspaceSetLanguage
-                                    )
-                                }
-                                item(key = "compact_agent_status") {
-                                    AgentWorkspaceCompactStatus(
-                                        state = agentState,
-                                        ownSessionRunning = isRunningForThisSession,
-                                        hasMission = hasAgentCard,
-                                        showStart = !compactAgentStart,
-                                        startEnabled = agentStartEnabled,
-                                        onStart = workspaceStart,
-                                        onOpenPermissions = workspaceOpenPermissions
-                                    )
-                                }
-                                item(key = "compact_agent_suggestions") {
-                                    AgentWorkspaceSuggestions(
-                                        state = agentState,
-                                        suggestionsEnabled = canDispatchRenderedDestination() && chatState.composerText.isBlank(),
-                                        onSuggestion = workspaceSuggestion
-                                    )
-                                }
-                            } else {
-                                item(key = "agent_dashboard") {
-                                    AgentWorkspaceDashboard(
-                                        state = agentState,
-                                        ownSessionRunning = isRunningForThisSession,
-                                        hasMission = hasAgentCard,
-                                        showStart = !compactAgentStart,
-                                        startEnabled = agentStartEnabled,
-                                        controlsEnabled = canUseAgentControls(),
-                                        suggestionsEnabled = canDispatchRenderedDestination() && chatState.composerText.isBlank(),
-                                        onOpenModel = workspaceOpenModel,
-                                        onOpenPermissions = workspaceOpenPermissions,
-                                        onSetExecutionMode = workspaceSetMode,
-                                        onSetLanguage = workspaceSetLanguage,
-                                        onStart = workspaceStart,
-                                        onSuggestion = workspaceSuggestion
-                                    )
-                                }
+                LazyColumn(
+                    contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = DesignTokens.SpacingSm),
+                    verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm),
+                    modifier = Modifier.fillMaxSize()
+                        .testTag("silentexec_agent_workspace_scroll")
+                        .semantics { testTagsAsResourceId = true }
+                ) {
+                    if (hasAgentRecovery) {
+                        item(key = "agent_recovery") { AgentRecoveryNotice() }
+                    }
+                    if (hasAgentCard) {
+                        if (hasAgentRecovery) {
+                            item(key = "agent_last_mission_toggle") {
+                                AgentWorkspaceDisclosure(
+                                    label = if (ar) "آخر مهمة" else "Last mission",
+                                    expanded = showLastMission,
+                                    onToggle = { showLastMission = !showLastMission }
+                                )
                             }
                         }
-                        if (hasAgentCard) item(key = "live_agent_mission_card") {
-                            LiveAgentMissionCard(agentState = agentState, isRunningForThisSession = isRunningForThisSession)
+                        if (!hasAgentRecovery || showLastMission) {
+                            item(key = "live_agent_mission_card") {
+                                LiveAgentMissionCard(agentState = agentState, isRunningForThisSession = isRunningForThisSession)
+                            }
+                        }
+                    }
+                    if (agentState.isRunning && !isRunningForThisSession) {
+                        item(key = "agent_running_elsewhere") {
+                            Text(if (ar) "مهمة تعمل في جلسة أخرى" else "Task running in another session",
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    if (!imeVisible && !agentState.isRunning) {
+                        if (!showIdleControls) {
+                            item(key = "agent_task_controls_toggle") {
+                                AgentWorkspaceDisclosure(
+                                    label = if (ar) "إعدادات المهمة" else "Task controls",
+                                    expanded = showTaskControls,
+                                    onToggle = { showTaskControls = !showTaskControls }
+                                )
+                            }
+                        }
+                        if (showIdleControls || showTaskControls) {
+                            item(key = "agent_model") {
+                                AgentWorkspaceModelSelector(
+                                    state = agentState,
+                                    controlsEnabled = canUseAgentControls(),
+                                    compactLabel = true,
+                                    onOpenModel = workspaceOpenModel
+                                )
+                            }
+                            item(key = "agent_mode_language") {
+                                AgentWorkspaceModeLanguageSelectors(
+                                    state = agentState,
+                                    controlsEnabled = canUseAgentControls(),
+                                    onSetExecutionMode = workspaceSetMode,
+                                    onSetLanguage = workspaceSetLanguage
+                                )
+                            }
+                            item(key = "agent_status") {
+                                AgentWorkspaceReadiness(
+                                    state = agentState,
+                                    onOpenPermissions = workspaceOpenPermissions
+                                )
+                            }
                         }
                     }
                 }
@@ -1449,7 +1412,36 @@ fun ChatScreen(
 
         if (compactReviewLayout) Spacer(Modifier.height(2.dp))
 
-        // Compact, two-row composer: visual controls are smaller than their touch targets.
+        // Agent has one pinned action beside the draft. Chat retains its attachment,
+        // thinking and voice controls without duplicating tab navigation.
+        @Composable
+        fun AgentComposerAction() {
+            if (agentState.isRunning) {
+                // The activity-level emergency Stop remains accessible on Agent.
+                Text(
+                    if (ar) "قيد التنفيذ" else "Running",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else if (chatState.isStreaming) {
+                IconButton(onClick = onStopStreaming, modifier = Modifier.size(ChatActionSize)) {
+                    Icon(Icons.Default.Stop, if (ar) "إيقاف المحادثة" else "Stop chat", tint = MaterialTheme.colorScheme.error)
+                }
+            } else {
+                Button(
+                    onClick = submitRenderedComposer,
+                    enabled = agentStartEnabled,
+                    modifier = Modifier.heightIn(min = ChatActionSize).widthIn(min = ChatActionSize)
+                        .testTag("silentexec_agent_compact_start")
+                        .semantics { testTagsAsResourceId = true },
+                    contentPadding = PaddingValues(horizontal = DesignTokens.SpacingSm),
+                    shape = DesignTokens.PrimaryButtonShape
+                ) {
+                    Text(if (ar) "بدء المهمة" else "Start task",
+                        style = MaterialTheme.typography.labelLarge, maxLines = 2)
+                }
+            }
+        }
         val composerBorderColor = if (composerFocused) {
             MaterialTheme.colorScheme.primary.copy(alpha = 0.70f)
         } else {
@@ -1471,6 +1463,7 @@ fun ChatScreen(
                     horizontal = DesignTokens.SpacingXs,
                     vertical = if (compactReviewLayout) 0.dp else 2.dp
                 )) {
+                    if (agentDestination) AgentWorkspaceExecutionStatus(agentState)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1501,8 +1494,8 @@ fun ChatScreen(
                                     if (chatState.composerText.isEmpty()) {
                                         Text(
                                             text = when {
-                                                agentDestination && ar -> "أمر الوكيل للتحكم بالجهاز..."
-                                                agentDestination -> "Command Agent to control phone..."
+                                                agentDestination && ar -> "ماذا تريد أن أفعل؟"
+                                                agentDestination -> "What should I do?"
                                                 ar -> "اكتب رسالتك هنا..."
                                                 else -> "Message SilentExec..."
                                             },
@@ -1517,7 +1510,7 @@ fun ChatScreen(
                                 .weight(1f)
                                 // A tall Agent editor must occupy its full touch region
                                 // in layout, not expand into the adjacent workspace.
-                                .then(if (modeReview || (agentDestination && !shortScreen))
+                                .then(if (modeReview || agentDestination)
                                     Modifier.heightIn(min = ChatActionSize) else Modifier)
                                 .then(if (relocateReviewField) Modifier.bringIntoViewRequester(reviewFieldRequester) else Modifier)
                                 .onFocusChanged {
@@ -1526,9 +1519,10 @@ fun ChatScreen(
                                         renderedDestination to renderedSessionId else null
                                 }
                         )
+                        if (agentDestination) AgentComposerAction()
                     }
 
-                    Row(
+                    if (!agentDestination) Row(
                         modifier = Modifier.fillMaxWidth()
                             .then(if (modeReview) Modifier.heightIn(min = ChatActionSize) else Modifier),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1624,72 +1618,6 @@ fun ChatScreen(
                                     if (canToggleThinking()) onSetThinkingMode(!renderedRequested)
                                 }
                             }
-
-                            // Give the mode switch a different accessible label from the Chat tab.
-                            val agentActive = agentDestination
-                            val switchLabel = when {
-                                agentActive && ar -> "التبديل إلى وضع المحادثة"
-                                agentActive -> "Switch to Chat mode"
-                                ar -> "التبديل إلى وضع الوكيل"
-                                else -> "Switch to Agent mode"
-                            }
-                            val currentModeLabel = if (agentActive) {
-                                if (ar) "الوكيل" else "Agent"
-                            } else {
-                                if (ar) "محادثة" else "Chat"
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .widthIn(min = ChatActionSize)
-                                    .heightIn(min = ChatActionSize)
-                                    .clip(DesignTokens.InnerControlShape)
-                                    .clickable(role = Role.Button) {
-                                        if (ownsRenderedDestination()) {
-                                            onBeforeScopeMutation()
-                                            if (ownsRenderedDestination()) {
-                                                chatState.enterConversationDestination(!agentActive)
-                                                agentState.activeTab = if (agentActive) AgentTab.CHAT else AgentTab.AGENT
-                                            }
-                                        }
-                                    }
-                                    // Keep the clickable action and expose a single
-                                    // control instead of separate visual Surface/Text
-                                    // descendants. Preserve the displayed mode as state.
-                                    .clearAndSetSemantics {
-                                        contentDescription = switchLabel
-                                        stateDescription = currentModeLabel
-                                        role = Role.Button
-                                    },
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                Surface(
-                                    shape = DesignTokens.InnerControlShape,
-                                    color = if (agentActive) MaterialTheme.colorScheme.primaryContainer
-                                        else MaterialTheme.colorScheme.surfaceVariant,
-                                    contentColor = if (agentActive) MaterialTheme.colorScheme.onPrimaryContainer
-                                        else MaterialTheme.colorScheme.onSurfaceVariant
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = DesignTokens.SpacingSm, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.AutoAwesome,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(if (agentActive) ChatActionIconSize else 18.dp)
-                                        )
-                                        Text(
-                                            text = currentModeLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (agentActive) FontWeight.SemiBold else FontWeight.Medium,
-                                            maxLines = if (agentActive) Int.MAX_VALUE else 1,
-                                            overflow = if (agentActive) TextOverflow.Clip else TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
                         }
 
                         Row(
@@ -1725,55 +1653,35 @@ fun ChatScreen(
                                 canSend -> MaterialTheme.colorScheme.onPrimary
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
                             }
-                            if (compactAgentStart) {
-                                // Compact Agent starts from the existing pinned composer
-                                // action row. No additional row or scrolling is required.
-                                Button(
-                                    onClick = submitRenderedComposer,
-                                    enabled = agentStartEnabled,
-                                    modifier = Modifier.height(ChatActionSize).widthIn(min = ChatActionSize)
-                                        .testTag("silentexec_agent_compact_start")
-                                        .semantics { testTagsAsResourceId = true },
-                                    contentPadding = PaddingValues(horizontal = DesignTokens.SpacingSm)
-                                ) {
-                                    Text(
-                                        if (ar) "بدء المهمة" else "Start task",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                            IconButton(
+                                onClick = {
+                                    if (isBusy) {
+                                        if (agentState.isRunning) onStopAgent()
+                                        else if (chatState.isStreaming) onStopStreaming()
+                                    } else {
+                                        submitRenderedComposer()
+                                    }
+                                },
+                                enabled = actionEnabled,
+                                modifier = Modifier.size(ChatActionSize).semantics {
+                                    contentDescription = if (isBusy) {
+                                        if (ar) "إيقاف" else "Stop"
+                                    } else {
+                                        if (ar) "إرسال" else "Send"
+                                    }
                                 }
-                            } else {
-                                IconButton(
-                                    onClick = {
-                                        if (isBusy) {
-                                            if (agentState.isRunning) onStopAgent()
-                                            else if (chatState.isStreaming) onStopStreaming()
-                                        } else {
-                                            submitRenderedComposer()
-                                        }
-                                    },
-                                    enabled = actionEnabled,
-                                    modifier = Modifier.size(ChatActionSize).semantics {
-                                        contentDescription = if (isBusy) {
-                                            if (ar) "إيقاف" else "Stop"
-                                        } else {
-                                            if (ar) "إرسال" else "Send"
-                                        }
-                                    }
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(DesignTokens.ControlVisualSize)
+                                        .clip(CircleShape).background(actionBackground),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Box(
-                                        modifier = Modifier.size(DesignTokens.ControlVisualSize)
-                                            .clip(CircleShape).background(actionBackground),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isBusy) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
-                                            contentDescription = null,
-                                            tint = actionForeground,
-                                            modifier = Modifier.size(if (agentDestination) ChatActionIconSize else 18.dp)
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = if (isBusy) Icons.Default.Stop else Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = null,
+                                        tint = actionForeground,
+                                        modifier = Modifier.size(if (agentDestination) ChatActionIconSize else 18.dp)
+                                    )
                                 }
                             }
                         }

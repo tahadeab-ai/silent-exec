@@ -347,7 +347,7 @@ jobs:
             fi
           }
 
-          # Interact only with the fresh application's mode switch. No task or provider is used.
+          # Interact only with the fresh application's bottom navigation. No task or provider is used.
           wait_control() {
             local english="$1" arabic="$2" coords label_try
             for label_try in $(seq 1 "${LABEL_ATTEMPTS:-8}"); do
@@ -405,20 +405,92 @@ jobs:
             read -r x y <<< "$coords"
             adb shell input tap "$x" "$y"
           }
+          # Route assertions use the actual stable resource ID, localized label,
+          # enabled/clickable state, and selected property of the owned tab node.
+          # The pinned read-only execution status has its own exact resource ID.
+          wait_owned_tag() {
+            local tag="$1" label="$2" selected="$3" coords label_try
+            for label_try in $(seq 1 "${LABEL_ATTEMPTS:-8}"); do
+              local remote="/sdcard/silentexec-nav-${RANDOM}-${label_try}.xml"
+              if timeout 15 "$adb_bin" -s emulator-5554 shell uiautomator dump "$remote" >/dev/null &&
+                 timeout 5 "$adb_bin" -s emulator-5554 exec-out cat "$remote" > "$RUNNER_TEMP/silentexec-nav.xml" &&
+                 coords="$(python3 - "$RUNNER_TEMP/silentexec-nav.xml" "$tag" "$label" "$selected" <<'PY'
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+          try:
+              root = ET.parse(sys.argv[1])
+          except (ET.ParseError, OSError):
+              sys.exit(1)
+          app = "com.silentexec.android.debug"
+          tag, label, selected = sys.argv[2:]
+          ids = {tag, f"{app}:id/{tag}"}
+          nodes = [n for n in root.iter("node") if n.get("package") == app and n.get("resource-id") in ids]
+          if len(nodes) != 1:
+              sys.exit(1)
+          node = nodes[0]
+          labels = {v for n in node.iter("node") if n.get("package") == app
+                    for v in (n.get("text"), n.get("content-desc")) if v}
+          if label not in labels:
+              sys.exit(1)
+          if selected == "-":
+              if node.get("clickable") == "true":
+                  sys.exit(1)
+          elif (node.get("selected") != selected or node.get("enabled") != "true" or
+                (selected == "false" and node.get("clickable") != "true")):
+              sys.exit(1)
+          points = re.findall(r"\d+", node.get("bounds", ""))
+          if len(points) != 4:
+              sys.exit(1)
+          left, top, right, bottom = map(int, points)
+          if right <= left or bottom <= top:
+              sys.exit(1)
+          print((left + right) // 2, (top + bottom) // 2)
+          PY
+                 )"; then
+                printf '%s\n' "$coords"
+                return 0
+              fi
+              sleep 2
+            done
+            return 1
+          }
+          tap_tab() {
+            local tab="$1" label="$2" coords x y
+            coords="$(wait_owned_tag "silentexec_nav_$tab" "$label" false)" ||
+              { echo "Missing unselected owned tab: $tab"; return 1; }
+            read -r x y <<< "$coords"
+            adb shell input tap "$x" "$y"
+          }
           verify_modes() {
-            local lang="$1" to_agent="$2" unavailable="$3" to_chat="$4"
-            tap_control "$to_agent"
-            wait_control "$unavailable" "$unavailable" >/dev/null || { echo "$lang: missing screen control status"; return 1; }
-            tap_control "$to_chat"
-            wait_control "$to_agent" "$to_agent" >/dev/null || { echo "$lang: did not return to Chat"; return 1; }
+            local lang="$1" agent_label="$2" status="$3" chat_label="$4"
+            local chat_hint='Message SilentExec...'
+            if [[ "$lang" == Arabic ]]; then chat_hint='اكتب رسالتك هنا...'; fi
+            wait_owned_tag silentexec_nav_chat "$chat_label" true >/dev/null ||
+              { echo "$lang: initial Chat selection missing"; return 1; }
+            wait_control "$chat_hint" "$chat_hint" >/dev/null ||
+              { echo "$lang: initial Chat composer missing"; return 1; }
+            assert_screen_control_off
+            tap_tab agent "$agent_label"
+            wait_owned_tag silentexec_nav_agent "$agent_label" true >/dev/null ||
+              { echo "$lang: Agent tab not selected"; return 1; }
+            wait_owned_tag silentexec_agent_execution_status "$status" - >/dev/null ||
+              { echo "$lang: missing pinned mode/source/screen status"; return 1; }
+            assert_screen_control_off
+            tap_tab chat "$chat_label"
+            wait_owned_tag silentexec_nav_chat "$chat_label" true >/dev/null ||
+              { echo "$lang: did not return to Chat"; return 1; }
+            wait_control "$chat_hint" "$chat_hint" >/dev/null ||
+              { echo "$lang: returned Chat composer missing"; return 1; }
+            wait_owned_tag silentexec_nav_agent "$agent_label" false >/dev/null
             assert_screen_control_off
             echo "$lang: verified Chat-to-Agent-to-Chat without screen control"
           }
           verify_navigation_direction() {
             local direction="$1" first="$2" second="$3" coords first_x second_x y
-            coords="$(wait_control "$first" "$first")"
+            coords="$(wait_owned_tag silentexec_nav_models "$first" false)"
             read -r first_x y <<< "$coords"
-            coords="$(wait_control "$second" "$second")"
+            coords="$(wait_owned_tag silentexec_nav_settings "$second" false)"
             read -r second_x y <<< "$coords"
             if [[ "$direction" == RTL ]]; then
               test "$first_x" -gt "$second_x"
@@ -428,12 +500,17 @@ jobs:
             echo "$direction: verified horizontal order of Models and Settings tabs"
           }
 
-          # A fresh install starts with the app's Arabic preference.
-          verify_modes Arabic 'التبديل إلى وضع الوكيل' 'التحكم بالشاشة غير مفعّل' 'التبديل إلى وضع المحادثة'
+          # A fresh install starts with the app's Arabic preference, local inference,
+          # automatic mode and no screen-control connection.
+          arabic_status='تلقائي · على الجهاز · يلزم تفعيل التحكم بالشاشة'
+          english_status='Automatic · On-device · Screen permission needed'
+          verify_modes Arabic 'الوكيل' "$arabic_status" 'محادثة'
           verify_navigation_direction RTL 'النماذج' 'الإعدادات'
 
-          tap_control 'الإعدادات'
-          # The language picker is in the app's Simple settings list, which may need scrolling.
+          tap_tab settings 'الإعدادات'
+          # Enter the real Appearance category before reaching the language picker.
+          tap_control 'المظهر'
+          # The language choices may still need scrolling at large font sizes.
           size="$(adb shell wm size | tr -d '\r' | tail -n 1)"
           if [[ "$size" =~ ([0-9]+)x([0-9]+) ]]; then
             width="${BASH_REMATCH[1]}"
@@ -452,14 +529,16 @@ jobs:
           test -n "$language_coords" || { echo 'English choice not found in app settings'; exit 1; }
           read -r x y <<< "$language_coords"
           adb shell input tap "$x" "$y"
-          wait_control 'Settings' 'Settings' >/dev/null || { echo 'App did not switch to English'; exit 1; }
-          tap_control 'Chat'
-          verify_modes English 'Switch to Agent mode' 'Screen control is off' 'Switch to Chat mode'
+          wait_owned_tag silentexec_nav_settings 'Settings' true >/dev/null ||
+            { echo 'App did not switch to English'; exit 1; }
+          tap_tab chat 'Chat'
+          verify_modes English Agent "$english_status" Chat
           verify_navigation_direction LTR 'Models' 'Settings'
           # Move this app to the background, then resume the existing process and mode.
           # Do not submit a task, configure a provider, or grant Accessibility.
-          tap_control 'Switch to Agent mode'
-          wait_control 'Screen control is off' 'Screen control is off' >/dev/null
+          tap_tab agent Agent
+          wait_owned_tag silentexec_nav_agent Agent true >/dev/null
+          wait_owned_tag silentexec_agent_execution_status "$english_status" - >/dev/null
           pid_before="$(adb shell pidof com.silentexec.android.debug | tr -d '\r')"
           [[ "$pid_before" =~ ^[0-9]+$ ]]
           resumed_activity_record() {
@@ -489,13 +568,14 @@ jobs:
           [[ "$returned_record" == "$original_record" ]] || { echo 'Return did not reuse the original Activity'; exit 1; }
           test "$(adb shell pidof com.silentexec.android.debug | tr -d '\r')" = "$pid_before" ||
             { echo 'SilentExec process restarted'; exit 1; }
-          wait_control 'Switch to Chat mode' 'Switch to Chat mode' >/dev/null ||
+          wait_owned_tag silentexec_nav_agent Agent true >/dev/null ||
             { echo 'Agent mode missing after returning to the existing Activity'; exit 1; }
-          wait_control 'Screen control is off' 'Screen control is off' >/dev/null ||
-            { echo 'Missing disabled screen-control status after resume'; exit 1; }
+          wait_owned_tag silentexec_agent_execution_status "$english_status" - >/dev/null ||
+            { echo 'Missing pinned disabled screen-control status after resume'; exit 1; }
           assert_screen_control_off
-          tap_control 'Switch to Chat mode'
-          wait_control 'Switch to Agent mode' 'Switch to Agent mode' >/dev/null
+          tap_tab chat Chat
+          wait_owned_tag silentexec_nav_chat Chat true >/dev/null
+          wait_owned_tag silentexec_nav_agent Agent false >/dev/null
           echo 'Lifecycle: resumed the existing process in Agent mode without screen control or an active task.'
           # Exercise the real executor, with accessibility unavailable in this fresh fixture.
           assert_screen_control_off
