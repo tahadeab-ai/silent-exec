@@ -1,10 +1,14 @@
 package com.silentexec.android
 
 import android.app.Activity
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityWindowInfo
 import android.net.Uri
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
@@ -58,37 +62,124 @@ class ModelsNavigationFixtureTest {
 
     @Test fun separatedDestinationsPreserveDraftAndTransferControls() {
         val inst = InstrumentationRegistry.getInstrumentation()
-        val activity = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val args = InstrumentationRegistry.getArguments()
         val dark = args.getString("modelsTheme") == "dark"
         val shape = args.getString("modelsShape") ?: "default"
         val capture = args.getString("captureModelsEvidence") == "true"
+        // Connect before activity launch, not lazily during the first screenshot.
+        // This is the instrumentation-only observer, not the app's accessibility service.
+        val automation = if (capture) inst.uiAutomation else null
+        val savedAutomationFlags = automation?.let { checkNotNull(it.serviceInfo).flags }
+        val activity = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         assertTrue(shape in setOf("default", "tall", "compact", "large"))
         val scale = args.getString("expectFontScale")?.toFloatOrNull()
         scale?.let { assertEquals(it, activity.resources.configuration.fontScale, 0.02f) }
         val state = AgentUiState().apply { activeTab = AgentTab.MODELS }
         fun evidence(ar: Boolean, stage: String) {
             if (!capture) return
-            check(inst.targetContext.packageName == "com.silentexec.android.debug")
+            val pkg = inst.targetContext.packageName
+            check(pkg == "com.silentexec.android.debug")
             check(stage in setOf("installed", "discover", "providers"))
-            checkNotNull(inst.targetContext.getSystemService(ConnectivityManager::class.java)).let {
-                check(it.activeNetwork == null)
+            val ui = checkNotNull(automation) { "Evidence observer was not initialized" }
+            val cm = checkNotNull(inst.targetContext.getSystemService(ConnectivityManager::class.java))
+            val cohort = "${if (ar) "ar" else "en"}:${if (dark) "dark" else "light"}:$shape:$stage"
+            data class CapturePin(val id: Int, val root: Rect, val window: Rect)
+            // Only fixed observation categories are recorded; never dump a UI tree.
+            val reasons = linkedMapOf<String, Int>()
+            fun rejected(reason: String): CapturePin? {
+                reasons[reason] = (reasons[reason] ?: 0) + 1
+                return null
             }
-            compose.waitForIdle()
-            inst.waitForIdleSync()
-            inst.runOnMainSync {
-                check(MainActivity.activeInstance === activity && !activity.isDestroyed)
-                check(state.activeTab == AgentTab.MODELS && state.apiKey.isBlank())
+            fun report(result: String) {
+                inst.sendStatus(2, Bundle().apply {
+                    putString("models_capture_admission", "$cohort:$result")
+                    putString("models_capture_reasons", reasons.entries.joinToString(",") { "${it.key}=${it.value}" }.ifEmpty { "none=0" })
+                })
             }
-            val root = checkNotNull(inst.uiAutomation.rootInActiveWindow)
-            check(root.packageName?.toString() == inst.targetContext.packageName)
-            val bitmap = checkNotNull(inst.uiAutomation.takeScreenshot())
+            fun observe(): CapturePin? {
+                check(cm.activeNetwork == null) { "Models evidence must remain offline" }
+                check(compose.mainClock.autoAdvance) { "Models evidence requires an auto-advancing Compose clock" }
+                // A real assertion may see Compose semantics before Android has
+                // published the active accessibility window. Settle both each time.
+                compose.waitForIdle()
+                inst.waitForIdleSync()
+                var focused = false
+                inst.runOnMainSync {
+                    check(MainActivity.activeInstance === activity && !activity.isDestroyed && !activity.isFinishing) {
+                        "Models evidence lost its activity owner"
+                    }
+                    check(state.activeTab == AgentTab.MODELS && state.isArabic == ar && state.apiKey.isBlank()) {
+                        "Models evidence lost its synthetic state"
+                    }
+                    focused = activity.hasWindowFocus() && activity.window.decorView.isAttachedToWindow &&
+                        activity.window.decorView.isShown
+                }
+                if (!focused) return rejected("activity_unfocused")
+                // Re-prove the rendered destination without sending any input.
+                when (stage) {
+                    "installed" -> compose.onNodeWithText(if (ar) "النماذج المحلية (بدون إنترنت)" else "On-Device Edge Models").assertIsDisplayed()
+                    "discover" -> compose.onNodeWithText(if (ar) "بحث مباشر في Hugging Face (GGUF)" else "Search Hugging Face (GGUF)").assertIsDisplayed()
+                    "providers" -> compose.onNodeWithTag("provider_picker").assertIsDisplayed()
+                }
+                val root = ui.rootInActiveWindow ?: return rejected("no_active_root")
+                val id = root.windowId
+                if (root.packageName?.toString() != pkg) return rejected("foreign_root")
+                if (!root.refresh() || root.windowId != id || root.packageName?.toString() != pkg)
+                    return rejected("root_identity")
+                val rootBounds = Rect().also(root::getBoundsInScreen)
+                if (rootBounds.isEmpty) return rejected("root_bounds")
+                val window = ui.windows.singleOrNull { it.isActive }
+                    ?: return rejected("active_window_not_unique")
+                if (window.id != id || window.type != AccessibilityWindowInfo.TYPE_APPLICATION || !window.isActive)
+                    return rejected("active_window_identity")
+                val windowBounds = Rect().also(window::getBoundsInScreen)
+                if (windowBounds.isEmpty || !windowBounds.contains(rootBounds))
+                    return rejected("window_bounds")
+                val windowRoot = window.root ?: return rejected("no_window_root")
+                if (!windowRoot.refresh() || windowRoot.windowId != id ||
+                    windowRoot.packageName?.toString() != pkg ||
+                    Rect().also(windowRoot::getBoundsInScreen) != rootBounds)
+                    return rejected("window_root_identity")
+                return CapturePin(id, rootBounds, windowBounds)
+            }
+            // Bounded observation only. No additional navigation, gestures, or
+            // screenshots are attempted while the active window settles.
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            var previous: CapturePin? = null
+            var pin: CapturePin? = null
+            while (SystemClock.uptimeMillis() < deadline && pin == null) {
+                val sample = observe()
+                if (sample != null && sample == previous) pin = sample
+                else if (sample != null && previous != null) rejected("window_moved")
+                previous = sample
+                if (pin == null) SystemClock.sleep(100)
+            }
+            if (pin == null || SystemClock.uptimeMillis() >= deadline) {
+                report("timeout")
+                error("No stable owned Models application window for $cohort: $reasons")
+            }
+            if (observe() != pin || SystemClock.uptimeMillis() >= deadline) {
+                report("window_changed_before_capture")
+                error("Models evidence window changed before capture for $cohort")
+            }
+            val bitmap = ui.takeScreenshot()
+            if (bitmap == null) {
+                report("screenshot_unavailable")
+                error("Models screenshot unavailable for $cohort")
+            }
             try {
+                // Re-observe before writing a single byte. A transient foreign
+                // or replaced window is not valid screenshot evidence.
+                if (observe() != pin || SystemClock.uptimeMillis() >= deadline) {
+                    report("window_changed_after_capture")
+                    error("Models evidence window changed during capture for $cohort")
+                }
                 val name = "rc39-models-${if (ar) "ar" else "en"}-${if (dark) "dark" else "light"}-$shape-$stage.png"
                 File(inst.targetContext.filesDir, name).outputStream().use {
                     check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
                 }
+                report("captured_owned_window")
             } finally { bitmap.recycle() }
         }
         val installed = ModelCardState(ModelReleaseItem("fixture", "installed-fixture.gguf", 4096, "https://example.invalid/installed", null), true, false)
@@ -165,6 +256,11 @@ class ModelsNavigationFixtureTest {
         }
         fun row(name: String) = compose.onNodeWithTag("models_screen_list").performScrollToKey(name)
         try {
+            if (automation != null) {
+                automation.serviceInfo = automation.serviceInfo.apply {
+                    flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                }
+            }
             inst.runOnMainSync {
                 state.models.addAll(listOf(installed, available))
                 activity.setContent {
@@ -283,7 +379,14 @@ class ModelsNavigationFixtureTest {
                 compose.onNodeWithTag("provider_picker").performScrollTo().assertIsDisplayed()
                 assertEquals("Form scroll moved the fixed footer", fixedFooter, footerPin())
                 evidence(ar, "providers")
-                compose.onNodeWithTag("provider_model_id").performScrollTo().performTextReplacement("fixture-edited")
+                // Test the same pinned geometry at the deeper model field
+                // before editing; no focus, IME dismissal or state shortcut.
+                val modelField = compose.onNodeWithTag("provider_model_id").performScrollTo().assertIsDisplayed()
+                assertEquals("Deep model-field scroll moved the fixed footer", fixedFooter, footerPin())
+                inst.sendStatus(2, Bundle().apply {
+                    putString("models_footer_fixture", "${if (ar) "ar" else "en"}:${if (dark) "dark" else "light"}:$shape:full-targets-stable-after-form-scroll")
+                })
+                modelField.performTextReplacement("fixture-edited")
                 footerPin()
                 compose.onNodeWithTag("provider_activate").assertIsDisplayed().assertIsNotEnabled()
                 val revision = state.providerDraftRevision
@@ -323,7 +426,13 @@ class ModelsNavigationFixtureTest {
                 })
             }
         } finally {
-            inst.runOnMainSync { activity.finish() }
+            try {
+                inst.runOnMainSync { activity.finish() }
+            } finally {
+                if (automation != null && savedAutomationFlags != null) {
+                    automation.serviceInfo = automation.serviceInfo.apply { flags = savedAutomationFlags }
+                }
+            }
         }
     }
 }
