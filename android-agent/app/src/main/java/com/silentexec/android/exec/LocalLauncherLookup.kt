@@ -136,6 +136,28 @@ internal class LocalLauncherLookup(
         return (result as? ExplicitAppIdentityResult.Candidate)?.identity == expected
     }
 
+    /**
+     * Fresh arbitrary task: an explicitly approved local chooser lists exact
+     * eligible launcher components. No app-name parser or Fast Path routing.
+     * The caller keeps the catalog local and owns the user gesture/scope.
+     */
+    fun genericCatalog(request: GenericBootstrapRequest): GenericBootstrapCatalog? {
+        if (!request.eligible()) return null
+        val candidates = rows(null) ?: return null
+        return GenericBootstrapCatalog.create(request, hostPackage, snapshotComplete = true, candidates = candidates)
+    }
+
+    /** Package-scoped exact row revalidation after the human selected it. */
+    fun stillEligibleGenericSelectedComponent(selection: GenericBootstrapSelection): Boolean {
+        if (!selection.eligibility()) return false
+        val target = selection.target
+        if (!ExplicitAppIdentitySelector.isAddressableIdentity(target.identity, hostPackage)) return false
+        val candidates = rows(target.identity.packageName) ?: return false
+        val exact = candidates.filter { it.packageName == target.identity.packageName &&
+            it.activityName == target.identity.activityName }.singleOrNull() ?: return false
+        return exact.label == target.displayedLabel && GenericBootstrapCatalog.eligibleRow(exact, hostPackage)
+    }
+
     companion object {
         /** Construct only; no platform query happens until a subsequent admitted request. */
         fun forApplication(context: Context): LocalLauncherLookup {

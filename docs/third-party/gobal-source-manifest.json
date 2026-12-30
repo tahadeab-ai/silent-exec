@@ -1,0 +1,119 @@
+{
+  "upstream": "https://github.com/4ward2/GoBal",
+  "commit": "79a256a615255cad87abc3f708f11bc2c51c0327",
+  "license": "MIT",
+  "licenseBlob": "3f1b017b59411ead288279cdd42154afa18e2a01",
+  "files": [
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/agent/TaskBoard.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/agent/TaskBoard.kt",
+      "blob": "412521e95976381ee00d2abe8d76820831e4c2de",
+      "mod": "unchanged source"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/agent/TaskTree.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/agent/TaskTree.kt",
+      "blob": "96cc8bc185c492700cc7e18c648563e43c0fa04d",
+      "mod": "unchanged source"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/agent/SearchKeeper.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/agent/SearchKeeper.kt",
+      "blob": "b88e72722dfc8b1d2c3881d3e9da7ccd3dc1d81b",
+      "mod": "unchanged source"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/agent/ScreenText.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/agent/ScreenText.kt",
+      "blob": "fe263bf182c3dfddc59f330f571c5acf584116db",
+      "mod": "unchanged source"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/agent/Mapper.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/agent/Mapper.kt",
+      "blob": "2fbaac8c91f439bd9c65838343f326445e41e8a2",
+      "mod": "map hint adjusted to disable jumps"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/agent/AgentGuards.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/agent/AgentGuards.kt",
+      "blob": "6ab5cda232bf29a3dd18d4ba517ed9db7852c193",
+      "mod": "unchanged source"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/agent/PhoneAgent.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/agent/PhoneAgent.kt",
+      "blob": "184c3321f411dde63e82f6ceae169faab72cd8d4",
+      "mod": "original loop adapted to remove skill replay/archive, goto and broad offered tools; exact strict adapter remains sole dispatch"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/agent/AgentProtocol.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/agent/AgentProtocol.kt",
+      "blob": "5d82960df5fbb976d850c607b068b2554fbfc1e2",
+      "mod": "compact local strict-tool policy, no skill/replay prompts, explicit done success"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/agent/Cooldown.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/agent/Cooldown.kt",
+      "blob": "167797ad70247b6fe7e107c2626257de748677af",
+      "mod": "hard-disable captcha cooldown/relaunch"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/agent/Jumps.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/agent/Jumps.kt",
+      "blob": "4a88a8547ba3ff90317068b7c270610c6d13951c",
+      "mod": "hard-disable replay/back-out"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/agent/SearchTree.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/agent/SearchTree.kt",
+      "blob": "fde2c5b737ca470194a05b6693eb5e004ce41a6a",
+      "mod": "inline original Skill.kt DEFAULT_END_TEXTS without skill implementation"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/agent/AgentTypes.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/agent/AgentRun.kt",
+      "blob": "38d53145515626eb10085023c925822913bde92c",
+      "mod": "only immutable run/plan DTOs; storage not imported"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/chat/ChatMessage.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/chat/ModelGateway.kt",
+      "blob": "90480e6d274c65e617c8571d27a9d9a85a2da65d",
+      "mod": "only ChatMessage DTO; provider/network excluded"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/chat/ChatApiResult.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/chat/PhoneMcpChatLogic.kt",
+      "blob": "cf207c3254c42d337c2561a821fbabe1b41a7ccd",
+      "mod": "only ChatApiResult DTO; root/loopback logic excluded"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/skill/PaymentGuard.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/skill/SkillRules.kt",
+      "blob": "07b7aba5e606fcfc9d25643f8f6156f5a70f9683",
+      "mod": "only lexical payment guard; inlined upstream SelectorMatcher.squeeze"
+    },
+    {
+      "dst": "android-agent/app/src/androidTest/java/com/danielealbano/androidremotecontrolmcp/services/skill/ScreenBlockers.kt",
+      "src": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/skill/ScreenBlockers.kt",
+      "blob": "159177e651bde37bb3a636625332f206315462f8",
+      "mod": "only text blocker; platform traversal and replay not imported"
+    }
+  ],
+  "additionalSourceReferences": [
+    {
+      "path": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/accessibility/CompactTreeFormatter.kt",
+      "blob": "6ba9241b33dec554090d2b1d29040c70732cf9f3"
+    },
+    {
+      "path": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/skill/SelectorMatcher.kt",
+      "blob": "6bcd357b700bf73c62d308d729645ffb7a6c45bc"
+    },
+    {
+      "path": "app/src/main/kotlin/com/danielealbano/androidremotecontrolmcp/services/skill/Skill.kt",
+      "blob": "187c6e3727d817e3846ad88a01e5c223d822a981"
+    }
+  ],
+  "status": "test-only adapted proof; not compiled, not production route, no APK"
+}

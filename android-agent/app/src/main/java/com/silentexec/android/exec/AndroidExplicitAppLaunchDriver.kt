@@ -147,6 +147,38 @@ internal class AndroidExplicitAppLaunchDriver(
             }
         } catch (_: Exception) { null }
 
+        /** Exact user-selected component for an arbitrary task; no goal regex. */
+        fun captureGenericReviewStamp(
+            context: Context,
+            selection: GenericBootstrapSelection
+        ): LocalLauncherReviewStamp? = try {
+            val app = context.applicationContext
+            val lookup = LocalLauncherLookup.forApplication(app)
+            if (!lookup.stillEligibleGenericSelectedComponent(selection)) null
+            else AndroidExplicitLaunchPlatform.readStamp(app, selection.target.identity)?.takeIf {
+                it.identity == selection.target.identity && it.displayedLabel == selection.target.displayedLabel
+            }
+        } catch (_: Exception) { null }
+
+        /**
+         * Caller must own explicit user review and the final checkpoint/Stop
+         * fence. The launch driver retains exact install identity, foreground
+         * revalidation and one-shot behavior from the exact-launch path.
+         */
+        fun forGenericApplication(
+            context: Context,
+            selection: GenericBootstrapSelection,
+            reviewed: LocalLauncherReviewStamp,
+            hostOwnedAndFocused: () -> Boolean,
+            cancelled: () -> Boolean
+        ): AndroidExplicitAppLaunchDriver {
+            val app = context.applicationContext
+            require(selection.target.identity == reviewed.identity &&
+                selection.target.displayedLabel == reviewed.displayedLabel)
+            val p = AndroidExplicitLaunchPlatform(app, null, hostOwnedAndFocused, selection)
+            return AndroidExplicitAppLaunchDriver(reviewed, app.packageName, p, cancelled)
+        }
+
         /**
          * Construct only after the caller has independently bound the reviewed
          * stamp to human approval and the current unmodified task. This method
@@ -168,17 +200,24 @@ internal class AndroidExplicitAppLaunchDriver(
 
 private class AndroidExplicitLaunchPlatform(
     private val app: Context,
-    private val request: LocalLauncherLookupRequest,
-    private val hostOwnedAndFocused: () -> Boolean
+    private val request: LocalLauncherLookupRequest?,
+    private val hostOwnedAndFocused: () -> Boolean,
+    private val genericSelection: GenericBootstrapSelection? = null
 ) : ExplicitAppLaunchPlatform {
+    init { require((request == null) != (genericSelection == null)) }
     private val lookup = LocalLauncherLookup.forApplication(app)
 
     override fun stillEligible(identity: LocalLauncherIdentity): Boolean =
-        lookup.stillEligibleSelectedComponent(request, identity)
+        if (genericSelection != null) {
+            genericSelection.target.identity == identity && lookup.stillEligibleGenericSelectedComponent(genericSelection)
+        } else lookup.stillEligibleSelectedComponent(requireNotNull(request), identity)
 
     override fun readReviewStamp(identity: LocalLauncherIdentity): LocalLauncherReviewStamp? =
         readStamp(app, identity)?.takeIf {
-            ExplicitAppIdentitySelector.matchesReviewedName(request.goal, it.identity, it.displayedLabel)
+            if (genericSelection != null) {
+                it.identity == genericSelection.target.identity &&
+                    it.displayedLabel == genericSelection.target.displayedLabel
+            } else ExplicitAppIdentitySelector.matchesReviewedName(requireNotNull(request).goal, it.identity, it.displayedLabel)
         }
 
     private fun activeHostRoot(
