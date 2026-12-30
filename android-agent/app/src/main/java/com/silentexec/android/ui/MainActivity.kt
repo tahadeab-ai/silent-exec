@@ -121,6 +121,10 @@ import com.silentexec.android.net.localImportedModelReleases
 import com.silentexec.android.net.AppUpdateStatus
 import com.silentexec.android.net.UpdateFailure
 import com.silentexec.android.nlp.CloudApiClient
+import com.silentexec.android.nlp.ProviderFailure
+import com.silentexec.android.nlp.ProviderFailureKind
+import com.silentexec.android.nlp.providerErrorMessage
+import com.silentexec.android.nlp.verifyChatStream
 import com.silentexec.android.nlp.KvCacheQuant
 import com.silentexec.android.nlp.LiteRtLmRuntime
 import com.silentexec.android.nlp.GgufFileStamp
@@ -152,6 +156,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.UUID
@@ -651,7 +656,18 @@ class MainActivity : AppCompatActivity() {
                     onSelectCloudEngine = onSelectCloudEngine@{
                         if (warnIfRuntimeBusy()) return@onSelectCloudEngine
                         beforeLocalLaunchScopeMutation()
-                        settings.inferenceSource = InferenceSource.OPENAI_COMPAT
+                        if (!settings.activateVerifiedCloudConfig()) {
+                            // A legacy active provider remains active, but an unverified saved
+                            // config cannot be activated by switching engines.
+                            uiState.storedCloudVerified = false
+                            uiState.activeTab = AgentTab.MODELS
+                            uiState.connectionTestMessage = if (uiState.isArabic)
+                                "اختبر إعدادات المزود قبل التفعيل."
+                            else "Test provider settings before activation."
+                            return@onSelectCloudEngine
+                        }
+                        uiState.storedCloudVerified = true
+                        uiState.storedCloudModel = settings.openAiApiModel
                         uiState.inferenceSource = InferenceSource.OPENAI_COMPAT
                         uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
                     },
@@ -988,6 +1004,10 @@ class MainActivity : AppCompatActivity() {
         uiState.apiBaseUrl = settings.openAiApiBase
         uiState.apiModel = settings.openAiApiModel
         uiState.apiKey = settings.openAiApiKey
+        uiState.storedCloudVerified = settings.hasVerifiedCloudConfig()
+        uiState.storedCloudModel = settings.openAiApiModel.takeIf {
+            uiState.storedCloudVerified || settings.inferenceSource == InferenceSource.OPENAI_COMPAT
+        }.orEmpty()
         uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
         refreshPermissionStates()
         reloadInterruptedTask()
@@ -2167,46 +2187,74 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectPreset(preset: ProviderPreset) {
+        if (uiState.selectedPresetId == preset.id) return
         beforeLocalLaunchScopeMutation()
         uiState.selectedPresetId = preset.id
         uiState.apiBaseUrl = preset.baseUrl
         uiState.apiModel = preset.defaultModel
-        uiState.connectionTestMessage = null
     }
 
     private fun saveCloudConfig() {
         if (warnIfRuntimeBusy()) return
+        if (!uiState.canActivateProvider) {
+            uiState.connectionTestMessage = if (uiState.isArabic) "اختبر هذه الإعدادات أولًا." else "Test these settings first."
+            return
+        }
+        val preset = ProviderCatalog.findById(uiState.selectedPresetId)
+        if (preset == null || preset.inferenceSource != InferenceSource.OPENAI_COMPAT) return
         beforeLocalLaunchScopeMutation()
-        settings.providerPreset = uiState.selectedPresetId
-        settings.inferenceSource = InferenceSource.OPENAI_COMPAT
-        settings.openAiApiBase = uiState.apiBaseUrl.trim()
-        settings.openAiApiModel = uiState.apiModel.trim()
-        settings.openAiApiKey = uiState.apiKey.trim()
+        val saved = settings.saveVerifiedCloudConfig(
+            preset = preset.id,
+            base = uiState.apiBaseUrl.trim(),
+            model = uiState.apiModel.trim(),
+            key = uiState.apiKey.trim()
+        )
+        if (saved.isFailure) {
+            uiState.connectionTestMessage = if (uiState.isArabic)
+                "تعذر حفظ المفتاح بأمان. لم تتغير إعدادات المزود."
+            else "Could not securely store the key. Provider settings were not changed."
+            return
+        }
+        uiState.storedCloudVerified = settings.hasVerifiedCloudConfig()
+        uiState.storedCloudModel = settings.openAiApiModel
         uiState.inferenceSource = InferenceSource.OPENAI_COMPAT
         uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
-        uiState.connectionTestMessage = if (uiState.isArabic) "✓ تم الحفظ والتفعيل" else "✓ Saved & activated"
+        uiState.connectionTestMessage = if (uiState.isArabic) "تم تفعيل المزود المختبر." else "Verified provider activated."
     }
 
     private fun testCloudConnection() {
-        uiState.isTestingConnection = true
-        uiState.connectionTestMessage = null
+        val revision = uiState.beginProviderTest() ?: return
+        val preset = ProviderCatalog.findById(uiState.selectedPresetId)
         val client = CloudApiClient(
             baseUrl = uiState.apiBaseUrl.trim(),
             model = uiState.apiModel.trim(),
             apiKey = uiState.apiKey.trim()
         )
-        thread(name = "cloud-test") {
-            val res = client.generateCompletion(
-                systemPrompt = "Reply with JSON: {\"action\":\"done\",\"target\":\"ok\",\"platform\":\"android\",\"confidence\":1.0}",
-                userPrompt = "ping",
-                useToolCalling = false
-            )
-            postOwned {
-                uiState.isTestingConnection = false
-                uiState.connectionTestMessage = res.fold(
-                    onSuccess = { if (uiState.isArabic) "✓ الاتصال ناجح" else "✓ Connection succeeded" },
-                    onFailure = { e -> "✕ ${e.message ?: "Connection failed"}" }
-                )
+        val valid = preset?.inferenceSource == InferenceSource.OPENAI_COMPAT && client.model.isNotEmpty() &&
+            (preset?.requiresApiKey == false || client.apiKey.isNotEmpty()) &&
+            runCatching { CloudApiClient.validateProviderEndpoint(
+                CloudApiClient.buildChatCompletionsUrl(client.baseUrl), client.apiKey.isNotBlank()
+            ) }.isSuccess
+        if (!valid) {
+            uiState.completeProviderTest(revision, false)
+            uiState.connectionTestMessage = providerErrorMessage(ProviderFailure(ProviderFailureKind.INVALID_CONFIG), uiState.isArabic)
+            return
+        }
+        lifecycleScope.launch {
+            var finished = false
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    client.verifyChatStream(isCancelled = { !isActive })
+                }
+                if (uiState.completeProviderTest(revision, res.isSuccess)) {
+                    uiState.connectionTestMessage = res.fold(
+                        onSuccess = { if (uiState.isArabic) "نجح اختبار المحادثة. يمكنك التفعيل الآن." else "Chat test passed. You can activate now." },
+                        onFailure = { providerErrorMessage(it, uiState.isArabic) }
+                    )
+                }
+                finished = true
+            } finally {
+                if (!finished) uiState.completeProviderTest(revision, false)
             }
         }
     }
@@ -3564,7 +3612,7 @@ class MainActivity : AppCompatActivity() {
         val cloudBaseUrl = settings.openAiApiBase
         val cloudModel = settings.openAiApiModel
         val cloudApiKey = settings.openAiApiKey
-        val providerPreset = uiState.selectedPresetId
+        val providerPreset = ProviderCatalog.inferPresetId(settings)
 
         activeChatJob?.cancel()
         val chatJob = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
@@ -3814,7 +3862,8 @@ class MainActivity : AppCompatActivity() {
                             } else {
                                 "The chat prompt exceeds the local context. Shorten the message or attachment, or choose a larger context if your device supports it."
                             }
-                        } else err.message ?: "Chat inference failed"
+                        } else if (useCloud) providerErrorMessage(err, responseArabic)
+                        else err.message ?: "Chat inference failed"
                         CrashDiagnosticStore.recordEvent("CHAT_ERR", "Chat inference failed")
                         if (chatState.finishStreamingReply(assistantMsgId) {
                             ChatMessage(id = assistantMsgId, role = ChatRole.SYSTEM_ERROR, content = errMsg)

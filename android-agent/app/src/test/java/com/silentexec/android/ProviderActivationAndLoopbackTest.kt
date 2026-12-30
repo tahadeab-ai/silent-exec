@@ -1,0 +1,313 @@
+package com.silentexec.android
+
+import com.silentexec.android.nlp.CloudApiClient
+import com.silentexec.android.nlp.ProviderFailure
+import com.silentexec.android.nlp.ProviderFailureKind
+import com.silentexec.android.nlp.providerErrorMessage
+import com.silentexec.android.nlp.verifyChatStream
+import com.silentexec.android.ui.AgentUiState
+import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.InMemorySharedPreferences
+import java.io.DataInputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import org.junit.Assert.*
+import org.junit.Test
+
+class ProviderActivationAndLoopbackTest {
+    @Test fun draftCannotActivateBeforeTestOrAfterAnyEdit() {
+        val state = AgentUiState()
+        state.apiModel = "fixture-model"
+        state.apiKey = "synthetic-fixture-key"
+        assertFalse(state.canActivateProvider)
+        val first = checkNotNull(state.beginProviderTest())
+        assertFalse(state.canActivateProvider)
+        assertNull(state.beginProviderTest())
+        assertTrue(state.completeProviderTest(first, true))
+        assertTrue(state.canActivateProvider)
+
+        val discovery = state.providerDiscoveryRevision
+        state.apiModel = "another-model"
+        assertEquals(discovery, state.providerDiscoveryRevision)
+        assertFalse(state.canActivateProvider)
+        val second = checkNotNull(state.beginProviderTest())
+        state.apiModel = "fixture-model"
+        state.apiModel = "another-model" // Even returning to the same value cannot reuse stale result.
+        assertFalse(state.completeProviderTest(second, true))
+        assertFalse(state.canActivateProvider)
+
+        val third = checkNotNull(state.beginProviderTest())
+        assertTrue(state.completeProviderTest(third, false))
+        assertFalse(state.canActivateProvider)
+    }
+
+    @Test fun endpointAndProviderEditsDoNotCarryKeyOrVerification() {
+        val state = AgentUiState()
+        state.apiKey = "synthetic-fixture-key"
+        state.apiModel = "fixture"
+        assertTrue(state.completeProviderTest(checkNotNull(state.beginProviderTest()), true))
+        val revision = state.providerDiscoveryRevision
+        state.apiBaseUrl = "https://different.invalid/v1"
+        assertEquals("", state.apiKey)
+        assertTrue(state.providerDiscoveryRevision > revision)
+        assertFalse(state.canActivateProvider)
+        state.apiKey = "new-synthetic-key"
+        state.selectedPresetId = "GROQ"
+        assertEquals("", state.apiKey)
+        assertFalse(state.canActivateProvider)
+    }
+
+    @Test fun persistedReceiptFollowsExactConfigurationAndCannotActivateLegacyStorage() {
+        val prefs = InMemorySharedPreferences()
+        val settings = AppSettings(injectedPrefs = prefs)
+        assertFalse(settings.activateVerifiedCloudConfig())
+        assertEquals(InferenceSource.OFFLINE, settings.inferenceSource)
+        assertTrue(settings.saveVerifiedCloudConfig(
+            "OLLAMA", "http://127.0.0.1:8080/v1", "fixture-model", ""
+        ).isSuccess)
+        assertTrue(settings.hasVerifiedCloudConfig())
+        assertEquals(InferenceSource.OPENAI_COMPAT, settings.inferenceSource)
+        settings.inferenceSource = InferenceSource.OFFLINE
+        settings.providerPreset = "LOCAL_GGUF"
+        val restored = AppSettings(injectedPrefs = prefs)
+        assertTrue(restored.activateVerifiedCloudConfig())
+        assertEquals("OLLAMA", restored.providerPreset)
+        assertEquals("fixture-model", restored.openAiApiModel)
+        assertEquals(InferenceSource.OPENAI_COMPAT, restored.inferenceSource)
+
+        restored.inferenceSource = InferenceSource.OFFLINE
+        restored.openAiApiModel = "new-model"
+        assertFalse(restored.hasVerifiedCloudConfig())
+        assertFalse(restored.activateVerifiedCloudConfig())
+        assertEquals(InferenceSource.OFFLINE, restored.inferenceSource)
+
+        // A legacy configuration already active remains intact, but cannot be
+        // reactivated after switching away without a previously verified receipt.
+        restored.inferenceSource = InferenceSource.OPENAI_COMPAT
+        assertFalse(restored.activateVerifiedCloudConfig())
+        assertEquals(InferenceSource.OPENAI_COMPAT, restored.inferenceSource)
+        assertEquals("new-model", restored.openAiApiModel)
+    }
+
+    @Test fun oldTestTicketCannotCompleteLaterRetryOfSameDraft() {
+        val state = AgentUiState()
+        val first = checkNotNull(state.beginProviderTest())
+        assertTrue(state.completeProviderTest(first, false))
+        val second = checkNotNull(state.beginProviderTest())
+        assertFalse(state.completeProviderTest(first, true))
+        assertTrue(state.isTestingConnection)
+        assertFalse(state.canActivateProvider)
+        assertTrue(state.completeProviderTest(second, true))
+        assertTrue(state.canActivateProvider)
+    }
+
+    @Test fun discoversAllReturnedModelsBut404DoesNotVerifyListedModel() {
+        withServer(2) { server, base ->
+            val modelIds = (1..35).map { "fixture-%02d".format(it) }
+            server.createContext("/v1/models") { exchange ->
+                assertEquals("GET", exchange.requestMethod)
+                exchange.reply(200, """{"data":[${modelIds.joinToString(",") { """{"id":"$it"}""" }}]}""")
+            }
+            val posts = AtomicInteger()
+            server.createContext("/v1/chat/completions") { exchange ->
+                assertEquals("POST", exchange.requestMethod)
+                posts.incrementAndGet()
+                val body = exchange.requestBody
+                assertTrue(body.contains("\"model\":\"fixture-35\""))
+                assertTrue(body.contains("\"stream\":true"))
+                assertNull(exchange.requestHeaders["authorization"])
+                exchange.reply(404, """{"error":{"message":"fixture-private-server-text"}}""")
+            }
+            val client = CloudApiClient(baseUrl = base, model = "fixture-35")
+            assertEquals(modelIds, client.fetchModels().getOrThrow())
+            val error = client.verifyChatStream().exceptionOrNull() as ProviderFailure
+            assertEquals(ProviderFailureKind.MODEL_OR_ENDPOINT, error.kind)
+            assertEquals(404, error.httpStatus)
+            assertFalse(providerErrorMessage(error, false).contains("fixture-private-server-text"))
+            assertFalse(providerErrorMessage(error, true).contains("fixture-private-server-text"))
+            assertEquals(1, posts.get())
+        }
+    }
+
+    @Test fun validatesCompleteSseAndRejectsEmptyTruncatedOrNormalJsonProbe() {
+        withServer(5) { server, base ->
+            val replies = listOf(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":null}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                "data: [DONE]\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+                """{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}""",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n"
+            )
+            val posts = AtomicInteger()
+            server.createContext("/v1/chat/completions") { exchange ->
+                assertEquals("POST", exchange.requestMethod)
+                assertTrue(exchange.requestBody.isNotBlank())
+                exchange.reply(200, replies[posts.getAndIncrement()], "text/event-stream")
+            }
+            val client = CloudApiClient(base, "fixture")
+            assertTrue(client.verifyChatStream().isSuccess)
+            repeat(4) {
+                assertEquals(ProviderFailureKind.INVALID_RESPONSE, (client.verifyChatStream().exceptionOrNull() as ProviderFailure).kind)
+            }
+            assertEquals(5, posts.get())
+        }
+    }
+
+    @Test fun redirectsAndAuthenticationFailuresDoNotRetryOrExposeBody() {
+        withServer(2) { server, base ->
+            val calls = AtomicInteger()
+            val targetCalls = AtomicInteger()
+            server.createContext("/v1/chat/completions") { exchange ->
+                assertEquals("POST", exchange.requestMethod)
+                assertTrue(exchange.requestBody.isNotBlank())
+                if (calls.getAndIncrement() == 0) {
+                    exchange.reply(302, "private fixture", extraHeaders = mapOf("Location" to "$base/unapproved"))
+                } else exchange.reply(401, "private fixture")
+            }
+            server.createContext("/v1/unapproved") { exchange ->
+                targetCalls.incrementAndGet()
+                exchange.reply(200, "")
+            }
+            val client = CloudApiClient(base, "fixture")
+            assertEquals(ProviderFailureKind.REDIRECT, (client.verifyChatStream().exceptionOrNull() as ProviderFailure).kind)
+            assertEquals(ProviderFailureKind.AUTH, (client.verifyChatStream().exceptionOrNull() as ProviderFailure).kind)
+            assertEquals(2, calls.get())
+            assertEquals(0, targetCalls.get())
+        }
+    }
+
+    @Test fun validatesFullEndpointNormalizationAndRejectsEmbeddedQuerySecrets() {
+        assertEquals("https://example.invalid/v1/models", CloudApiClient.buildModelsUrl("https://example.invalid/v1/chat/completions/"))
+        assertEquals("https://example.invalid/v1/chat/completions", CloudApiClient.buildChatCompletionsUrl("https://example.invalid/v1/models"))
+        assertTrue(runCatching { CloudApiClient.validateProviderEndpoint("https://example.invalid/v1?key=synthetic", true) }.isFailure)
+    }
+
+    @Test fun loopbackFixtureAcceptsBothHttpBodyFramingsWithinBound() {
+        fun decode(wire: String, headers: Map<String, String>) =
+            DataInputStream(wire.byteInputStream(Charsets.US_ASCII)).readFixtureBody(headers).toString(Charsets.US_ASCII)
+        assertEquals("body", decode("body", mapOf("content-length" to "4")))
+        assertEquals("body", decode("2\r\nbo\r\n2\r\ndy\r\n0\r\n\r\n", mapOf("transfer-encoding" to "chunked")))
+        assertTrue(runCatching { decode("", mapOf("content-length" to "65537")) }.isFailure)
+        assertTrue(runCatching { decode("0\r\n\r\n", mapOf("transfer-encoding" to "chunked", "content-length" to "0")) }.isFailure)
+    }
+
+    private fun withServer(expectedRequests: Int, block: (LoopbackFixture, String) -> Unit) {
+        val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val fixture = LoopbackFixture()
+        val worker = FutureTask(Callable {
+            server.soTimeout = 10_000
+            repeat(expectedRequests) {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    fixture.handle(socket)
+                }
+            }
+        })
+        Thread(worker, "provider-host-loopback-fixture").apply { isDaemon = true; start() }
+        try {
+            block(fixture, "http://127.0.0.1:${server.localPort}/v1")
+            worker.get(8, TimeUnit.SECONDS)
+        } catch (failure: Throwable) {
+            // Surface request assertion/parser errors, not a later generic client error.
+            if (worker.isDone && !worker.isCancelled) worker.get()
+            throw failure
+        } finally {
+            server.close()
+            worker.cancel(true)
+        }
+    }
+
+    private inner class LoopbackFixture {
+        private val handlers = ConcurrentHashMap<String, (FixtureExchange) -> Unit>()
+
+        fun createContext(path: String, handler: (FixtureExchange) -> Unit) {
+            check(handlers.putIfAbsent(path, handler) == null)
+        }
+
+        @Suppress("DEPRECATION")
+        fun handle(socket: Socket) {
+            val input = DataInputStream(socket.getInputStream().buffered())
+            val requestLine = checkNotNull(input.readLine()).split(' ')
+            check(requestLine.size == 3 && requestLine[2].startsWith("HTTP/1."))
+            val headers = linkedMapOf<String, String>()
+            repeat(128) {
+                val line = checkNotNull(input.readLine())
+                if (line.isEmpty()) {
+                    val body = input.readFixtureBody(headers).toString(Charsets.UTF_8)
+                    val handler = checkNotNull(handlers[requestLine[1]]) { "Unexpected fixture route" }
+                    handler(FixtureExchange(socket, requestLine[0], headers, body))
+                    return
+                }
+                val colon = line.indexOf(':')
+                check(colon > 0 && line.length <= 8192)
+                val name = line.substring(0, colon).lowercase(Locale.ROOT)
+                check(headers.put(name, line.substring(colon + 1).trim()) == null)
+            }
+            error("Too many fixture request headers")
+        }
+    }
+
+    private class FixtureExchange(
+        private val socket: Socket,
+        val requestMethod: String,
+        val requestHeaders: Map<String, String>,
+        val requestBody: String
+    ) {
+        fun reply(status: Int, body: String, mime: String = "application/json", extraHeaders: Map<String, String> = emptyMap()) {
+            val reason = when (status) {
+                200 -> "OK"
+                302 -> "Found"
+                401 -> "Unauthorized"
+                404 -> "Not Found"
+                else -> error("Unexpected fixture status")
+            }
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            val extra = extraHeaders.entries.joinToString("") { "${it.key}: ${it.value}\r\n" }
+            socket.getOutputStream().apply {
+                write(("HTTP/1.1 $status $reason\r\nContent-Type: $mime\r\n" +
+                    "Content-Length: ${bytes.size}\r\nConnection: close\r\n$extra\r\n").toByteArray(Charsets.US_ASCII))
+                write(bytes)
+                flush()
+            }
+        }
+    }
+
+    // Read only the bounded HTTP/1.1 framing used by these synthetic requests.
+    // Android and host HTTP stacks may choose either fixed-length or chunked bodies.
+    @Suppress("DEPRECATION")
+    private fun DataInputStream.readFixtureBody(headers: Map<String, String>): ByteArray {
+        val limit = 65_536
+        val lengthHeader = headers["content-length"]
+        val encoding = headers["transfer-encoding"]
+        if (encoding == null) {
+            val length = lengthHeader?.toInt() ?: 0
+            check(length in 0..limit)
+            return ByteArray(length).also { readFully(it) }
+        }
+        check(encoding.equals("chunked", ignoreCase = true) && lengthHeader == null)
+        val output = java.io.ByteArrayOutputStream()
+        while (true) {
+            val line = checkNotNull(readLine()) { "Missing chunk framing" }
+            val size = line.substringBefore(';').trim().toInt(16)
+            check(size in 0..(limit - output.size()))
+            if (size == 0) {
+                // Trailers are not expected from the fixture client.
+                check(readLine() == "") { "Unexpected chunk trailer" }
+                return output.toByteArray()
+            }
+            val bytes = ByteArray(size)
+            readFully(bytes)
+            output.write(bytes)
+            check(readLine() == "") { "Missing chunk terminator" }
+        }
+    }
+}

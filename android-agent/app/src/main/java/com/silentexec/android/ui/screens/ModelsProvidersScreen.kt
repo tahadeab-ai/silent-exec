@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,10 +58,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,9 +76,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.silentexec.android.nlp.CloudApiClient
+import com.silentexec.android.nlp.providerErrorMessage
 import com.silentexec.android.nlp.ModelRuntimeType
 import com.silentexec.android.nlp.ProviderCatalog
 import com.silentexec.android.nlp.ProviderPreset
+import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.ModelCardState
 import com.silentexec.android.ui.components.LtrCodeBlock
@@ -110,6 +115,7 @@ fun ModelsProvidersScreen(
 ) {
     val ar = state.isArabic
     val selectedPreset = ProviderCatalog.findById(state.selectedPresetId)
+    val validCloudPreset = selectedPreset != null && selectedPreset.tier != com.silentexec.android.nlp.ProviderTier.LOCAL_GGUF
     val scope = rememberCoroutineScope()
 
     val localModelPicker = rememberLauncherForActivityResult(
@@ -121,6 +127,11 @@ fun ModelsProvidersScreen(
     var discoveredModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var discoveringModels by remember { mutableStateOf(false) }
     var discoverError by remember { mutableStateOf<String?>(null) }
+    var discoveryResultRevision by remember { mutableStateOf<Long?>(null) }
+    var showProviderModelPicker by remember { mutableStateOf(false) }
+    var showProviderMenu by remember { mutableStateOf(false) }
+    var providerModelQuery by remember { mutableStateOf("") }
+    val discoveryCurrent = discoveryResultRevision == state.providerDiscoveryRevision
 
     var selectedTier by remember { mutableStateOf<RamTier?>(null) }
     var showRamMenu by remember { mutableStateOf(false) }
@@ -186,6 +197,7 @@ fun ModelsProvidersScreen(
 
     LazyColumn(
         modifier = modifier
+            .testTag("models_screen_list")
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(horizontal = DesignTokens.ScreenHorizontalPadding, vertical = 12.dp),
@@ -499,7 +511,7 @@ fun ModelsProvidersScreen(
         }
 
         // Cloud configuration is separate from the local model inventory.
-        item {
+        item(key = "cloud_provider") {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -521,20 +533,30 @@ fun ModelsProvidersScreen(
                     }
                     Spacer(Modifier.height(8.dp))
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        ProviderCatalog.PRESETS.filter { it.id != "LOCAL_GGUF" }.forEach { preset ->
-                            FilterChip(
-                                selected = state.selectedPresetId == preset.id,
-                                onClick = { onSelectPreset(preset) },
-                                label = {
-                                    Text(if (ar) preset.displayNameAr else preset.displayName)
-                                },
-                                modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget),
-                                shape = RoundedCornerShape(12.dp)
+                    Box {
+                        OutlinedButton(
+                            onClick = { showProviderMenu = true },
+                            modifier = Modifier.testTag("provider_picker").fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)
+                        ) {
+                            Text(
+                                if (selectedPreset == null || selectedPreset.id == "LOCAL_GGUF") {
+                                    if (ar) "اختر المزود" else "Choose provider"
+                                } else if (ar) selectedPreset.displayNameAr else selectedPreset.displayName,
+                                modifier = Modifier.weight(1f)
                             )
+                            Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(20.dp))
+                        }
+                        DropdownMenu(expanded = showProviderMenu, onDismissRequest = { showProviderMenu = false }) {
+                            ProviderCatalog.PRESETS.filter { it.id != "LOCAL_GGUF" }.forEach { preset ->
+                                DropdownMenuItem(
+                                    text = { Text(if (ar) preset.displayNameAr else preset.displayName) },
+                                    modifier = Modifier.testTag("provider_option_" + preset.id),
+                                    onClick = {
+                                        showProviderMenu = false
+                                        onSelectPreset(preset)
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -545,8 +567,16 @@ fun ModelsProvidersScreen(
                         label = { Text(if (ar) "رابط API الأساسي" else "API Base URL") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.testTag("provider_base_url").fillMaxWidth()
                     )
+                    if (selectedPreset?.id == "OLLAMA") {
+                        Text(
+                            if (ar) "HTTP دون مفتاح مسموح فقط على الجهاز نفسه. تتطلب الشبكة المحلية HTTPS."
+                            else "Keyless HTTP is allowed only on this device. LAN servers require HTTPS.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = state.apiModel,
@@ -554,22 +584,33 @@ fun ModelsProvidersScreen(
                         label = { Text(if (ar) "اسم النموذج" else "Model ID") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.testTag("provider_model_id").fillMaxWidth()
                     )
-                    if (selectedPreset?.requiresApiKey != false) {
+                    if (selectedPreset?.requiresApiKey != false || selectedPreset?.id == "OLLAMA") {
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
                             value = state.apiKey,
                             onValueChange = { state.apiKey = it },
-                            label = { Text(if (ar) "مفتاح API" else "API Key") },
+                            label = { Text(if (selectedPreset?.requiresApiKey == false) { if (ar) "مفتاح API (اختياري، HTTPS فقط)" else "API Key (optional, HTTPS only)" } else { if (ar) "مفتاح API" else "API Key" }) },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
 
-                    Spacer(Modifier.height(12.dp))
+                    if (state.inferenceSource == InferenceSource.OPENAI_COMPAT && !state.storedCloudVerified) {
+                        Text(if (ar) "المزوّد الحالي مُفعّل من إصدار سابق دون تحقق. اختبره قبل التفعيل مجددًا." else "Current provider was activated by an older version without verification. Test it before reactivation.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (ar) "الاختبار يرسل طلبًا قصيرًا إلى المزود وقد يستهلك من حصتك. يظل النموذج الحالي نشطًا حتى التفعيل."
+                        else "Test sends a short request to the provider and may use your quota. Your current model stays active until activation.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -577,18 +618,19 @@ fun ModelsProvidersScreen(
                     ) {
                         Button(
                             onClick = onSaveCloudConfig,
+                            enabled = state.canActivateProvider,
                             shape = DesignTokens.PrimaryButtonShape,
-                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+                            modifier = Modifier.testTag("provider_activate").heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
                             Text(if (ar) "حفظ وتفعيل" else "Save & Activate")
                         }
                         OutlinedButton(
                             onClick = onTestConnection,
-                            enabled = !state.isTestingConnection,
+                            enabled = !state.isTestingConnection && validCloudPreset && state.apiModel.isNotBlank() && state.apiBaseUrl.isNotBlank() && (selectedPreset?.requiresApiKey != true || state.apiKey.isNotBlank()),
                             shape = DesignTokens.PrimaryButtonShape,
-                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+                            modifier = Modifier.testTag("provider_test").heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
-                            Text(if (ar) "اختبار" else "Test")
+                            Text(if (state.isTestingConnection) { if (ar) "جارٍ الاختبار…" else "Testing…" } else { if (ar) "اختبار المحادثة" else "Test chat" })
                         }
                     }
 
@@ -596,42 +638,56 @@ fun ModelsProvidersScreen(
                     OutlinedButton(
                         onClick = {
                             discoveringModels = true
+                            discoveredModels = emptyList()
                             discoverError = null
+                            showProviderModelPicker = false
+                            val revision = state.providerDiscoveryRevision
+                            discoveryResultRevision = revision
+                            val client = CloudApiClient(
+                                baseUrl = state.apiBaseUrl.trim(),
+                                model = state.apiModel.trim(),
+                                apiKey = state.apiKey.trim()
+                            )
                             scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    CloudApiClient(
-                                        baseUrl = state.apiBaseUrl,
-                                        model = state.apiModel,
-                                        apiKey = state.apiKey
-                                    ).fetchModels()
-                                }
-                                discoveringModels = false
-                                res.onSuccess { list ->
-                                    discoveredModels = list
-                                    if (list.isEmpty()) {
-                                        discoverError = if (ar) "لم يتم العثور على نماذج في /v1/models" else "No models returned by /v1/models"
+                                try {
+                                    val res = withContext(Dispatchers.IO) { client.fetchModels() }
+                                    if (revision == state.providerDiscoveryRevision) {
+                                        res.onSuccess { list ->
+                                            discoveredModels = list
+                                            if (list.isEmpty()) {
+                                                discoverError = if (ar) "لم يُرجع المزود أي نماذج." else "Provider returned no models."
+                                            } else {
+                                                providerModelQuery = ""
+                                                showProviderModelPicker = true
+                                            }
+                                        }.onFailure { err ->
+                                            discoverError = providerErrorMessage(err, ar)
+                                        }
                                     }
-                                }.onFailure { err ->
-                                    discoverError = err.message ?: "Discovery failed"
+                                } finally {
+                                    discoveringModels = false
                                 }
                             }
                         },
-                        enabled = !discoveringModels && state.apiBaseUrl.isNotBlank(),
+                        enabled = !discoveringModels && state.apiBaseUrl.isNotBlank() &&
+                            validCloudPreset &&
+                            (selectedPreset?.requiresApiKey != true || state.apiKey.isNotBlank()),
                         shape = DesignTokens.PrimaryButtonShape,
                         modifier = Modifier
+                            .testTag("provider_discover")
                             .fillMaxWidth()
                             .heightIn(min = DesignTokens.MinimumTouchTarget)
                     ) {
                         Text(
                             if (discoveringModels) {
-                                if (ar) "جارٍ اكتشاف النماذج..." else "Discovering /v1/models..."
+                                if (ar) "جارٍ اكتشاف النماذج…" else "Discovering models…"
                             } else {
-                                if (ar) "اكتشاف النماذج المتاحة (/v1/models)" else "Discover Models (/v1/models)"
+                                if (ar) "اكتشاف النماذج" else "Discover models"
                             }
                         )
                     }
 
-                    if (!discoverError.isNullOrBlank()) {
+                    if (discoveryCurrent && !discoverError.isNullOrBlank()) {
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = discoverError!!,
@@ -640,27 +696,61 @@ fun ModelsProvidersScreen(
                         )
                     }
 
-                    if (discoveredModels.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                    if (discoveryCurrent && discoveredModels.isNotEmpty()) {
+                        TextButton(
+                            onClick = { providerModelQuery = ""; showProviderModelPicker = true },
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
-                            discoveredModels.take(16).forEach { modelId ->
-                                FilterChip(
-                                    selected = state.apiModel == modelId,
-                                    onClick = { state.apiModel = modelId },
-                                    label = { Text(modelId, style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content)) },
-                                    modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget),
-                                    shape = RoundedCornerShape(12.dp)
-                                )
+                            Text(if (ar) "اختر من ${discoveredModels.size} نموذجًا" else "Choose from ${discoveredModels.size} models")
+                        }
+                        if (showProviderModelPicker) {
+                            val matching = remember(discoveredModels, providerModelQuery) {
+                                discoveredModels.filter { it.contains(providerModelQuery.trim(), ignoreCase = true) }
                             }
+                            AlertDialog(
+                                onDismissRequest = { showProviderModelPicker = false },
+                                title = { Text(if (ar) "اختر نموذجًا" else "Choose a model") },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedTextField(
+                                            value = providerModelQuery,
+                                            onValueChange = { providerModelQuery = it },
+                                            label = { Text(if (ar) "بحث" else "Search") },
+                                            singleLine = true,
+                                            modifier = Modifier.testTag("provider_model_search").fillMaxWidth()
+                                        )
+                                        LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                                            items(matching, key = { it }) { modelId ->
+                                                TextButton(
+                                                    onClick = {
+                                                        state.apiModel = modelId
+                                                        showProviderModelPicker = false
+                                                    },
+                                                    modifier = Modifier.testTag("provider_model_option_" + modelId).fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)
+                                                ) {
+                                                    Text(modelId, style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content))
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = { showProviderModelPicker = false }) {
+                                        Text(if (ar) "إغلاق" else "Close")
+                                    }
+                                }
+                            )
                         }
                     }
 
                     state.connectionTestMessage?.let { msg ->
                         Spacer(Modifier.height(8.dp))
-                        LtrCodeBlock(text = msg)
+                        Text(
+                            text = msg,
+                            modifier = Modifier.testTag("provider_test_status"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (state.canActivateProvider) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

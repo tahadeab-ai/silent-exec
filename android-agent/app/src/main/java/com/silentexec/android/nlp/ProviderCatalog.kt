@@ -43,15 +43,15 @@ object ProviderCatalog {
     val PRESETS: List<ProviderPreset> = listOf(
         ProviderPreset(
             id = "GEMINI",
-            displayName = "Gemini (Free Tier)",
-            displayNameAr = "Gemini (المجاني)",
+            displayName = "Gemini",
+            displayNameAr = "Gemini",
             inferenceSource = InferenceSource.OPENAI_COMPAT,
             baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-            defaultModel = "gemini-2.5-flash",
+            defaultModel = "",
             requiresApiKey = true,
             tier = ProviderTier.CLOUD_FAST,
-            badgeEn = "Instant 95%+ multi-step",
-            badgeAr = "موثوقية +95% متعددة الخطوات"
+            badgeEn = "Check account availability",
+            badgeAr = "تحقق من توفره لحسابك"
         ),
         ProviderPreset(
             id = "GROQ",
@@ -59,11 +59,11 @@ object ProviderCatalog {
             displayNameAr = "Groq فائق السرعة",
             inferenceSource = InferenceSource.OPENAI_COMPAT,
             baseUrl = "https://api.groq.com/openai/v1",
-            defaultModel = "llama-3.3-70b-versatile",
+            defaultModel = "",
             requiresApiKey = true,
             tier = ProviderTier.CLOUD_FAST,
-            badgeEn = "Instant 95%+ multi-step",
-            badgeAr = "موثوقية +95% متعددة الخطوات"
+            badgeEn = "Check account availability",
+            badgeAr = "تحقق من توفره لحسابك"
         ),
         ProviderPreset(
             id = "OPENROUTER",
@@ -71,11 +71,11 @@ object ProviderCatalog {
             displayNameAr = "OpenRouter",
             inferenceSource = InferenceSource.OPENAI_COMPAT,
             baseUrl = "https://openrouter.ai/api/v1",
-            defaultModel = "google/gemini-2.5-flash",
+            defaultModel = "",
             requiresApiKey = true,
             tier = ProviderTier.CLOUD_FAST,
-            badgeEn = "Instant 95%+ multi-step",
-            badgeAr = "موثوقية +95% متعددة الخطوات"
+            badgeEn = "Check account availability",
+            badgeAr = "تحقق من توفره لحسابك"
         ),
         ProviderPreset(
             id = "OPENAI",
@@ -83,23 +83,23 @@ object ProviderCatalog {
             displayNameAr = "OpenAI",
             inferenceSource = InferenceSource.OPENAI_COMPAT,
             baseUrl = "https://api.openai.com/v1",
-            defaultModel = "gpt-4o-mini",
+            defaultModel = "",
             requiresApiKey = true,
             tier = ProviderTier.CLOUD_FAST,
-            badgeEn = "Instant 95%+ multi-step",
-            badgeAr = "موثوقية +95% متعددة الخطوات"
+            badgeEn = "Check account availability",
+            badgeAr = "تحقق من توفره لحسابك"
         ),
         ProviderPreset(
             id = "OLLAMA",
-            displayName = "Ollama (Local / LAN)",
-            displayNameAr = "Ollama (محلي / شبكة)",
+            displayName = "Ollama (Local / HTTPS LAN)",
+            displayNameAr = "Ollama (محلي / شبكة HTTPS)",
             inferenceSource = InferenceSource.OPENAI_COMPAT,
             baseUrl = "http://127.0.0.1:11434/v1",
-            defaultModel = "qwen3.5:4b",
+            defaultModel = "",
             requiresApiKey = false,
             tier = ProviderTier.LOCAL_LAN,
-            badgeEn = "Instant local/LAN server",
-            badgeAr = "سيرفر محلي سريع بدون مفتاح"
+            badgeEn = "Keyless loopback HTTP or HTTPS",
+            badgeAr = "HTTP محلي دون مفتاح أو HTTPS"
         ),
         ProviderPreset(
             id = "LOCAL_GGUF",
@@ -134,15 +134,6 @@ object ProviderCatalog {
         }
     }
 
-    fun applyPreset(settings: AppSettings, presetId: String) {
-        val preset = findById(presetId) ?: return
-        settings.providerPreset = preset.id
-        settings.inferenceSource = preset.inferenceSource
-        if (preset.inferenceSource == InferenceSource.OPENAI_COMPAT) {
-            settings.openAiApiBase = preset.baseUrl
-            settings.openAiApiModel = preset.defaultModel
-        }
-    }
 
     fun activeDisplayLabel(settings: AppSettings): String {
         return when (settings.inferenceSource) {
@@ -153,7 +144,7 @@ object ProviderCatalog {
             InferenceSource.LAN_BRIDGE -> "LAN Bridge"
             InferenceSource.OPENAI_COMPAT -> {
                 val preset = findById(inferPresetId(settings))
-                val model = settings.openAiApiModel.ifBlank { preset?.defaultModel ?: "Cloud" }
+                val model = settings.openAiApiModel.ifBlank { "Cloud" }
                 "${preset?.id ?: "API"} · $model"
             }
         }

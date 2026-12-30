@@ -639,11 +639,12 @@ class AgentLoopAndThemeTest {
         // Custom config
         settings.openAiApiBase = "https://openrouter.ai/api/v1"
         settings.openAiApiModel = "qwen/qwen-2.5-7b-instruct"
-        settings.openAiApiKey = "sk-or-v1-testkey"
+        // No AndroidKeyStore exists in this JVM fixture; new key writes must fail closed.
+        assertTrue(runCatching { settings.openAiApiKey = "synthetic-test-key" }.isFailure)
 
         assertEquals("https://openrouter.ai/api/v1", settings.openAiApiBase)
         assertEquals("qwen/qwen-2.5-7b-instruct", settings.openAiApiModel)
-        assertEquals("sk-or-v1-testkey", settings.openAiApiKey)
+        assertEquals("", settings.openAiApiKey)
 
         // Helper fromString
         assertEquals(InferenceSource.OPENAI_COMPAT, InferenceSource.fromString("OPENAI_COMPAT"))
