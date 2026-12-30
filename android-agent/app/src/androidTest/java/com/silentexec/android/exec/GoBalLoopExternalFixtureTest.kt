@@ -31,12 +31,122 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.*
 import org.junit.Test
+
+
+/** Test-only bounded native JSON contract for the imported AgentProtocol. */
+private object GoBalFixtureGrammar {
+    const val MAX_OUTPUT_TOKENS = 320
+    const val CONTEXT = 4096
+    // Qwen's pinned byte-level BPE has at most one token per input byte,
+    // plus special/BOS framing. JNI GetStringUTFChars uses modified UTF-8.
+    // Reserve full output and additional headroom before legacy splice.
+    const val MAX_PROMPT_BYTES = CONTEXT - MAX_OUTPUT_TOKENS - 64
+
+    // No opening-brace prefill: native grammar sampler starts at root and
+    // the native JSON completion scanner observes the generated opening brace.
+    // All four admitted tools and the safe protocol-level plan/terminal/map
+    // moves remain model-selected. No skill replay or hidden alternate action.
+    val grammar = """
+root ::= "{" ws "\"thought\"" colon str comma "\"at\"" colon str comma "\"step\"" colon step comma "\"outcome\"" colon str comma "\"action\"" colon move ws "}"
+move ::= "\"plan\"" args plan | "\"list_apps\"" args empty | "\"open_app\"" args launch | "\"get_screen_state\"" args empty | "\"click_node\"" args click | "\"done\"" args done | "\"fail\"" args reason | "\"hand_over\"" args reason | "\"note\"" args note | "\"explore\"" args explore | "\"close\"" args close
+args ::= comma "\"args\"" colon
+step ::= [0-7]
+plan ::= "{" ws "\"steps\"" colon str-list ws "}"
+str-list ::= "[" ws str (comma str){0,6} ws "]"
+empty ::= "{" ws "}"
+launch ::= "{" ws "\"package_id\"" colon str (comma "\"fresh\"" colon bool)? ws "}"
+click ::= "{" ws "\"node_id\"" colon str ws "}"
+done ::= "{" ws "\"ok\"" colon bool comma "\"summary\"" colon str ws "}"
+reason ::= "{" ws "\"reason\"" colon str ws "}"
+note ::= "{" ws (note-text (comma note-about)? (comma note-items)? | note-about (comma note-items)? | note-items)? ws "}"
+note-text ::= "\"text\"" colon str
+note-about ::= "\"about\"" colon str
+note-items ::= "\"items\"" colon "{" ws (str colon str (comma str colon str){0,6})? ws "}"
+explore ::= "{" ws "\"under\"" colon str comma "\"names\"" colon str-list ws "}"
+close ::= "{" ws "\"at\"" colon str comma "\"reason\"" colon str ws "}"
+bool ::= "true" | "false"
+colon ::= ws ":" ws
+comma ::= ws "," ws
+str ::= "\"" char* "\""
+char ::= [^"\\\x00-\x1f<>] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4})
+ws ::= [ \t\n\r]?
+""".trimIndent()
+
+    // Independent exact shape check on native output. No fallback parsing,
+    // repair, model text logging or synthetically selecting an action.
+    fun parse(raw: String): JsonObject? {
+        val clean = raw.trim()
+        if (clean.length > 4000) return null
+        val obj = runCatching { Json.parseToJsonElement(clean) as? JsonObject }.getOrNull() ?: return null
+        if (obj.keys != setOf("thought", "at", "step", "outcome", "action", "args")) return null
+        fun text(value: kotlinx.serialization.json.JsonElement?): String? =
+            (value as? JsonPrimitive)?.takeIf { it.isString && "<|" !in it.content && "|>" !in it.content }?.content
+        if (listOf("thought", "at", "outcome").any { text(obj[it]) == null }) return null
+        val step = (obj["step"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: return null
+        if (step !in 0..7) return null
+        val action = text(obj["action"]) ?: return null
+        val args = obj["args"] as? JsonObject ?: return null
+        fun hasStrings(vararg keys: String) =
+            args.keys == keys.toSet() && keys.all { text(args[it]) != null }
+        fun stringList(key: String): Boolean {
+            val list = args[key] as? JsonArray ?: return false
+            return list.size in 1..7 && list.all { !text(it).isNullOrBlank() }
+        }
+        fun bool(key: String) = (args[key] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull != null
+        val valid = when (action) {
+            "plan" -> args.keys == setOf("steps") && stringList("steps")
+            "list_apps", "get_screen_state" -> step in 1..7 && args.isEmpty()
+            "open_app" -> step in 1..7 && args.keys in listOf(setOf("package_id"), setOf("package_id", "fresh")) &&
+                !text(args["package_id"]).isNullOrBlank() && (!args.containsKey("fresh") || bool("fresh"))
+            "click_node" -> step in 1..7 && args.keys == setOf("node_id") && !text(args["node_id"]).isNullOrBlank()
+            "done" -> args.keys == setOf("ok", "summary") && bool("ok") && text(args["summary"]) != null
+            "fail", "hand_over" -> hasStrings("reason")
+            "note" -> args.keys.all { it in setOf("text", "about", "items") } &&
+                listOf("text", "about").all { !args.containsKey(it) || text(args[it]) != null } &&
+                (!args.containsKey("items") || (args["items"] as? JsonObject)?.let { items ->
+                    items.size <= 7 && items.all { (key, value) -> "<|" !in key && "|>" !in key && text(value) != null }
+                } == true)
+            "explore" -> args.keys == setOf("under", "names") && text(args["under"]) != null && stringList("names")
+            "close" -> hasStrings("at", "reason")
+            else -> false
+        }
+        return obj.takeIf { valid }
+    }
+
+    fun modifiedUtf8Bytes(value: String): Int = value.fold(0) { total, ch ->
+        total + when {
+            ch.code in 1..0x7f -> 1
+            ch.code <= 0x7ff -> 2
+            else -> 3
+        }
+    }
+
+    // The initial user message is also preserved as the pinned original goal
+    // in system. Historical user+assistant exchanges may be removed whole.
+    // Never shorten latest user/tool response or system; fail closed if they
+    // themselves exceed budget. Record only the exact admitted resulting prompt.
+    fun prompt(system: String, history: List<Pair<String, String>>, user: String): String? {
+        var kept = history
+        while (true) {
+            val result = PromptFormatter.buildMultiTurnChatMLPrompt(system, kept, user,
+                enableThinking = false, contextLimitTokens = CONTEXT, reserveOutputTokens = MAX_OUTPUT_TOKENS)
+            if (result.length <= 7500 && modifiedUtf8Bytes(result) <= MAX_PROMPT_BYTES) return result
+            if (kept.isEmpty()) return null
+            // GoBal history alternates user/assistant, ends in assistant.
+            if (kept.size < 2 || kept[0].first != "user" || kept[1].first != "assistant") return null
+            kept = kept.drop(2)
+        }
+    }
+}
 
 /**
  * Real emulator package-manager query, exact Activity launch and strict
@@ -48,10 +158,49 @@ import org.junit.Test
  * Start, actual user consent and durable checkpoint remain separate gates.
  */
 class GoBalLoopExternalFixtureTest {
+
+    private fun strictGoBalJsonContractAndPromptBound() {
+        fun move(action: String, args: String, step: Int = 1) =
+            """{"thought":"","at":"","step":$step,"outcome":"","action":"$action","args":$args}"""
+        val accepted = listOf(
+            move("plan", """{"steps":["One","Two"]}""", 0),
+            move("list_apps", "{}"),
+            move("open_app", """{"package_id":"example.app"}"""),
+            move("get_screen_state", "{}"),
+            move("click_node", """{"node_id":"g1n2"}"""),
+            move("done", """{"ok":true,"summary":"Verified"}"""),
+            move("fail", """{"reason":"Unavailable"}""", 0),
+            move("hand_over", """{"reason":"User approval needed"}""", 0)
+        )
+        assertTrue(accepted.all { GoBalFixtureGrammar.parse(it) != null })
+        val rejected = listOf(
+            move("plan", """{"steps":[]}""", 0),
+            move("click_node", """{"node_id":"g1n2","extra":"x"}"""),
+            move("click_node", """{"node_id":"g1n2"}""", 0),
+            move("click_node", """{"node_id":2}"""),
+            move("open_app", """{"package_id":"example.app","fresh":"true"}"""),
+            move("done", """{"ok":"true","summary":"No"}"""),
+            move("send_message", "{}"),
+            accepted.first() + accepted.last(),
+            "<think>untrusted</think>" + accepted.first()
+        )
+        assertTrue(rejected.all { GoBalFixtureGrammar.parse(it) == null })
+        val system = "Pinned instructions"
+        val latest = "latest offered row"
+        val prompt = checkNotNull(GoBalFixtureGrammar.prompt(system,
+            listOf("user" to "x".repeat(5000), "assistant" to "old response"), latest))
+        assertTrue(system in prompt && latest in prompt && "old response" !in prompt)
+        assertTrue(GoBalFixtureGrammar.modifiedUtf8Bytes(prompt) <= GoBalFixtureGrammar.MAX_PROMPT_BYTES)
+        assertTrue(!prompt.trimEnd().endsWith("{"))
+        assertNull(GoBalFixtureGrammar.prompt(system, emptyList(), "x".repeat(5000)))
+        assertEquals(11, GoBalFixtureGrammar.modifiedUtf8Bytes("a\u0000\u0627\uD83D\uDE00"))
+    }
+
     @Test fun importedGoBalModelLoopUsesRealVerifiedExternalApp() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val args = InstrumentationRegistry.getArguments()
         org.junit.Assume.assumeTrue("Explicit disposable emulator fixture only", args.getString("goBalAgentFixture") == "true")
+        strictGoBalJsonContractAndPromptBound()
         val context = inst.targetContext
         val testPackage = inst.context.packageName
         assertEquals("com.silentexec.android.debug", context.packageName)
@@ -149,8 +298,9 @@ class GoBalLoopExternalFixtureTest {
             val expected = LocalLauncherIdentity(testPackage, GenericBootstrapTargetActivity::class.java.name)
             val tools = GoBalProofTools(context, expected, goal, service, cancelled, ::focusedHost, ::mark)
             // Preserve the real test's exact local model bytes. No live API.
-            runtime.strictGbnfGrammar = false
+            runtime.strictGbnfGrammar = true
             assertTrue("Actual native local model failed to load", runtime.loadModel(model, threads = 2, nCtx = 4096))
+            assertEquals(GoBalFixtureGrammar.CONTEXT, runtime.nativeGetActiveCtx())
             mark("pinned_local_model_loaded")
             var turns = 0
             val brain = AgentBrain { messages ->
@@ -163,39 +313,32 @@ class GoBalLoopExternalFixtureTest {
                         "\nOriginal goal (must remain in scope): $goal"
                     val user = messages.lastOrNull()?.takeIf { it.role == "user" }?.text.orEmpty()
                     val history = messages.drop(1).dropLast(1).map { it.role to it.text }
-                    val prompt = PromptFormatter.buildMultiTurnChatMLPrompt(system, history, user,
-                        enableThinking = false, contextLimitTokens = 4096, reserveOutputTokens = 320)
-                    mark("brain_turn=$turns prompt_chars=${prompt.length} message_count=${messages.size}")
-                    if (prompt.length > 7500) {
+                    val prompt = GoBalFixtureGrammar.prompt(system, history, user)
+                    if (prompt == null || runtime.nativeGetActiveCtx() != GoBalFixtureGrammar.CONTEXT) {
                         mark("brain_turn=$turns rejected=prompt_budget")
                         ChatApiResult(ok = false, error = "Local prompt budget exceeded")
-                    }
-                    else withContext(Dispatchers.Default) {
+                    } else withContext(Dispatchers.Default) {
+                        mark("brain_turn=$turns prompt_chars=${prompt.length} message_count=${messages.size} prompt_bytes=${GoBalFixtureGrammar.modifiedUtf8Bytes(prompt)} grammar=true")
                         tools.recordModelVisibleRows(prompt)
-                        val generated = runtime.generateChatStreamCancellable(prompt, maxTokens = 320,
-                            temperature = 0.0f, onToken = {}, isCancelled = { cancelled.get() || job?.isActive == false })
+                        val generated = runtime.inferPlanOrActionJsonCancellable(
+                            userQuery = prompt, grammarText = GoBalFixtureGrammar.grammar,
+                            maxTokens = GoBalFixtureGrammar.MAX_OUTPUT_TOKENS,
+                            isCancelled = { cancelled.get() || job?.isActive == false }
+                        )
                         val raw = generated.getOrNull()
                         if (raw == null) {
                             mark("brain_turn=$turns rejected=generation_failed")
                             ChatApiResult(ok = false, error = "Local model generation failed")
-                        }
-                        else {
-                            val clean = PromptFormatter.stripThinkBlocks(raw).cleanContent.trim()
-                                .removeSuffix("<|im_end|>").trim()
-                            // Exact one JSON object, no tool calls hidden after
-                            // prose or a second object. Upstream parser then
-                            // interprets its own AgentMove protocol.
-                            val obj = runCatching { Json.parseToJsonElement(clean) as? JsonObject }.getOrNull()
-                            if (obj == null || clean.length > 4000) {
-                                mark("brain_turn=$turns rejected=invalid_json raw_chars=${raw.length} clean_chars=${clean.length}")
-                                ChatApiResult(ok = false, error = "Expected exactly one JSON object")
+                        } else {
+                            val obj = GoBalFixtureGrammar.parse(raw)
+                            if (obj == null) {
+                                mark("brain_turn=$turns rejected=invalid_json raw_chars=${raw.length} clean_chars=${raw.trim().length}")
+                                ChatApiResult(ok = false, error = "Expected exactly one protocol JSON object")
                             } else {
-                                // Only a fixed vocabulary; never emit model text, arguments or screen contents.
-                                val action = (obj["action"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                                val category = if (action in setOf("plan", "note", "explore", "close", "goto", "done", "fail",
-                                        "hand_over", "list_apps", "open_app", "get_screen_state", "click_node")) action else "other"
-                                mark("brain_turn=$turns action=$category raw_chars=${raw.length} clean_chars=${clean.length}")
-                                ChatApiResult(ok = true, content = obj.toString())
+                                // The exact validated native output, not repaired or reconstructed.
+                                val category = (obj["action"] as JsonPrimitive).content
+                                mark("brain_turn=$turns action=$category raw_chars=${raw.length} clean_chars=${raw.trim().length}")
+                                ChatApiResult(ok = true, content = raw.trim())
                             }
                         }
                     }
