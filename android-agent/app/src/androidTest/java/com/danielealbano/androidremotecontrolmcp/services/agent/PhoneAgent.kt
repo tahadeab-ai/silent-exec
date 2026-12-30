@@ -104,7 +104,7 @@ class PhoneAgent(
     private val compactAppendBoard: Boolean = false,
 ) {
     private val mapper = Mapper(tools, events)
-    private val planner = Planner(events, mapper)
+    private val planner = Planner(events, mapper, compactAppendHints = compactAppendBoard)
     private val transcript = AgentTranscript(planner.board)
     private val ending = TaskEnding(tools, events, planner.board)
     private val eyes = Eyes(tools, pause)

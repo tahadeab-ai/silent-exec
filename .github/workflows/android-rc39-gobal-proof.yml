@@ -125,6 +125,41 @@ jobs:
           emulator="$sdk_root/emulator/emulator"
           adb_bin="$sdk_root/platform-tools/adb"
           adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          # Guard exact 4-vCPU experiment on the standard public runner.
+          # nproc proves usable affinity; all cgroup v2 ancestor CPU quotas
+          # must also allow four CPUs. No fallback/oversubscription.
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          host_cpus = int(subprocess.check_output(["nproc"], text=True).strip())
+          if host_cpus < 4:
+              raise SystemExit("Four-CPU host affinity unavailable")
+          root = Path("/sys/fs/cgroup").resolve()
+          if not (root / "cgroup.controllers").is_file():
+              raise SystemExit("Cannot verify cgroup v2 CPU quota")
+          paths = [line.split(":", 2)[2] for line in Path("/proc/self/cgroup").read_text().splitlines()
+                   if line.startswith("0::")]
+          if len(paths) != 1:
+              raise SystemExit("Cannot verify exact process cgroup")
+          current = (root / paths[0].lstrip("/")).resolve()
+          if not current.is_dir() or (current != root and root not in current.parents):
+              raise SystemExit("Unexpected process cgroup path")
+          quotas = []
+          while True:
+              cpu_max = current / "cpu.max"
+              if cpu_max.is_file():
+                  quota, period = cpu_max.read_text().split()
+                  period = int(period)
+                  if period <= 0 or (quota != "max" and int(quota) < 4 * period):
+                      raise SystemExit("Four-CPU cgroup quota unavailable")
+                  if quota != "max":
+                      quotas.append(int(quota) / period)
+              if current == root:
+                  break
+              current = current.parent
+          minimum = f"{min(quotas):.3f}" if quotas else "unlimited"
+          print(f"GOBAL_CPU_PREFLIGHT host_nproc={host_cpus} cgroup_min_quota={minimum} requested_guest=4")
+          PY
           # Do not start the large-model diagnostic on an undersized host,
           # and check actual guest resources again before model download.
           host_available="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
@@ -142,7 +177,7 @@ jobs:
           printf 'QWEN_BOOT_PREFLIGHT guest_requested_memory_mb=%s partition_mb=8192\n' "$guest_memory_mb"
           "$adb_bin" start-server
           "$emulator" -accel-check
-          "$emulator" -avd silentexec_smoke -port 5554 -memory "$guest_memory_mb" -partition-size 8192 \
+          "$emulator" -avd silentexec_smoke -port 5554 -memory "$guest_memory_mb" -cores 4 -partition-size 8192 \
             -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on \
             > "$RUNNER_TEMP/exact-qwen-emulator.log" 2>&1 &
           pid=$!
@@ -165,6 +200,11 @@ jobs:
           test "$boot_done" = 1
           test "$guest_sdk" = 31
           test "$guest_qemu" = 1
+          guest_cpus="$(adb shell cat /proc/cpuinfo | awk '/^processor[[:space:]]*:/ {n++} END{print n+0}')"
+          guest_online="$(adb shell cat /sys/devices/system/cpu/online | tr -d '\r\n')"
+          test "$guest_cpus" = 4
+          [[ "$guest_online" == '0-3' || "$guest_online" == '0,1,2,3' ]]
+          printf 'GOBAL_CPU_PREFLIGHT guest_cpu_count=%s guest_online=%s requested_threads=4 expected_effective_threads=2\n' "$guest_cpus" "$guest_online"
           for attempt in $(seq 1 12); do
             if timeout 5 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable &&
                timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable &&

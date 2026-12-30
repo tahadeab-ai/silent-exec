@@ -1,4 +1,4 @@
-/* Derived from GoBal (79a256a615255cad87abc3f708f11bc2c51c0327); unchanged source. Original MIT license retained in docs/third-party/gobal-LICENSE.md. */
+/* Derived from GoBal (79a256a615255cad87abc3f708f11bc2c51c0327); default behavior retained; opt-in compact append-only movement hint. Original MIT license retained in docs/third-party/gobal-LICENSE.md. */
 package com.danielealbano.androidremotecontrolmcp.services.agent
 
 /**
@@ -116,7 +116,12 @@ internal class TaskBoard {
     fun rethinkAfter(
         finished: Int,
         outcome: String,
+        compactAppendHint: Boolean = false,
     ): String {
+        if (compactAppendHint) {
+            val said = if (outcome.isBlank()) "; report the result in outcome when advancing" else ""
+            return "Step ${finished} archived done$said. Before step $at, recheck the remaining plan against the screen; replan if needed."
+        }
         val said = if (outcome.isBlank()) " (say in outcome what a step achieved when you move on)" else ""
         return "Step $finished is archived as done$said. Before acting on step $at, think again: does the " +
             "rest of the plan still fit what you have seen? If not, reply with plan and the changed steps."
@@ -141,6 +146,7 @@ internal class TaskBoard {
 internal class Planner(
     private val events: AgentEvents,
     private val mapper: Mapper? = null,
+    private val compactAppendHints: Boolean = false,
 ) {
     val board =
         TaskBoard().also { board ->
@@ -267,7 +273,7 @@ internal class Planner(
         if (!board.moveTo(move.step, move.outcome)) return
         events.step(AgentStep("第${board.at}步：${board.steps[board.at - 1]}"))
         events.planned(board.items())
-        if (from in 1 until board.at) pending = board.rethinkAfter(from, move.outcome)
+        if (from in 1 until board.at) pending = board.rethinkAfter(from, move.outcome, compactAppendHints)
     }
 
     /** True when the model may not yet do something that [changesScreen]: there is no plan. */

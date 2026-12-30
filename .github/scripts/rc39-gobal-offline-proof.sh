@@ -338,15 +338,20 @@ fi
 # Actual imported-loop proof, one independent external synthetic target.
 # Separate from inert timing: real model choices and strict synthetic dispatch.
 phase_report="$RUNNER_TEMP/rc39-gobal-actual-native-phases.txt"
+# Recheck actual disposable guest immediately before instrumentation.
+guest_cpus="$(adb shell cat /proc/cpuinfo | awk '/^processor[[:space:]]*:/ {n++} END{print n+0}')"
+guest_online="$(adb shell cat /sys/devices/system/cpu/online | tr -d '\r\n')"
+test "$guest_cpus" = 4
+[[ "$guest_online" == '0-3' || "$guest_online" == '0,1,2,3' ]]
 timeout 15 "$adb_bin" -s emulator-5554 logcat -b main -c >/dev/null
 set +e
 timeout 420 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
-  -e goBalAgentFixture true -e goBalAgentCacheAppendFixture true -e genericAgentModelSha256 "$sha" \
+  -e goBalAgentFixture true -e goBalAgentCacheAppendFixture true -e goBalFourCpuFixture true -e genericAgentModelSha256 "$sha" \
   -e class "com.silentexec.android.exec.GoBalLoopExternalFixtureTest#importedGoBalModelLoopUsesRealVerifiedExternalApp" "$runner" \
   | tr -d '\r' | tee "$report"
 instrument_status=("${PIPESTATUS[@]}")
 timeout 15 "$adb_bin" -s emulator-5554 logcat -b main -d -v raw -s SilentExecLlama:I '*:S' 2>/dev/null \
-  | tr -d '\r' | awk '/^JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$/ || /^KV prefix reuse: [1-9][0-9]*\/[1-9][0-9]* tokens cached$/ || /^Agent fixture token admission: prompt_tokens=[1-9][0-9]* context=4096 reserve=192 max_tokens=128$/ || /^Agent fixture tokens rejected: prompt_tokens=[1-9][0-9]* context=4096 max_tokens=128$/' \
+  | tr -d '\r' | awk '/^JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$/ || /^KV prefix reuse: [1-9][0-9]*\/[1-9][0-9]* tokens cached$/ || /^Agent fixture token admission: prompt_tokens=[1-9][0-9]* context=4096 reserve=192 max_tokens=128$/ || /^Agent fixture tokens rejected: prompt_tokens=[1-9][0-9]* context=4096 max_tokens=128$/ || /^Model loaded successfully \(n_ctx=[0-9]+, n_batch=[0-9]+, n_threads=[0-9]+, requested_kv_mode=-?[0-9]+, effective_kv_mode=-?[0-9]+\)$/' \
     > "$phase_report"
 capture_status=("${PIPESTATUS[@]}")
 set -e
@@ -357,7 +362,7 @@ verify_offline_shell
 grep -Fx 'OK (1 test)' "$report"
 grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
 if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:|INSTRUMENTATION_STATUS: gobal_native_timing=' "$report"; then exit 1; fi
-for stage in host_self_tree_rejected pinned_local_model_loaded native_exact_token_boundaries_verified imported_gobal_model_loop_real_external_toggle_verified; do
+for stage in host_self_tree_rejected 'cpu_profile guest_available=4 requested_threads=4 expected_effective_threads=2' pinned_local_model_loaded native_exact_token_boundaries_verified imported_gobal_model_loop_real_external_toggle_verified; do
   test "$(grep -Fxc "INSTRUMENTATION_STATUS: gobal_agent_fixture=$stage" "$report")" = 1
   grep -Fx "INSTRUMENTATION_STATUS: gobal_agent_fixture=$stage" "$report"
 done
@@ -368,7 +373,7 @@ from pathlib import Path
 prefix = "INSTRUMENTATION_STATUS: gobal_agent_fixture="
 rows = [x[len(prefix):] for x in Path(sys.argv[1]).read_text().splitlines() if x.startswith(prefix)]
 prompts, replies, appends, generations = {}, {}, {}, {}
-actions, watchdog, outcomes, overflow_probes = [], [], [], []
+actions, watchdog, outcomes, overflow_probes, compact_counts = [], [], [], [], []
 def unique(table, key, value):
     if key in table:
         sys.exit("Duplicate Agent turn marker")
@@ -382,6 +387,7 @@ for row in rows:
     w = re.fullmatch(r"agent_watchdog_fired=false joined=true total_ms=(\d+)", row)
     o = re.fullmatch(r"outcome=DONE turns=(\d+) approvals=1 verified_actions=1 initial_unchecked=true final_evidence=true", row)
     probe = re.fullmatch(r"native_exact_overflow_probe tokens=(\d+) rejected_without_reply=true", row)
+    compaction = re.fullmatch(r"initial_prompt_compaction legacy_tokens=(\d+) compact_tokens=(\d+) saved_tokens=(\d+) legacy_chars=(\d+) compact_chars=(\d+)", row)
     if p:
         n, chars, messages, size = map(int, p.groups())
         if not (0 < chars <= 7500 and chars <= size <= min(22500, 3 * chars) and messages >= 2):
@@ -405,6 +411,8 @@ for row in rows:
         outcomes.append(int(o.group(1)))
     elif probe:
         overflow_probes.append(int(probe.group(1)))
+    elif compaction:
+        compact_counts.append(tuple(map(int, compaction.groups())))
     elif "rejected=" in row or row.startswith("brain_stop ") or row.startswith("fixture_denial="):
         sys.exit("Model or strict tool boundary rejected the attempted sequence")
 # Protocol success is not a scripted trajectory: check only necessary actual
@@ -413,6 +421,11 @@ if len(outcomes) != 1 or not 5 <= outcomes[0] <= 16 or len(watchdog) != 1 or not
     sys.exit("Missing exact completed bounded task")
 if len(overflow_probes) != 1 or overflow_probes[0] <= 3904:
     sys.exit("Missing exact native oversized-prompt rejection")
+if len(compact_counts) != 1:
+    sys.exit("Missing exact initial prompt token comparison")
+legacy, compact, saved, old_chars, new_chars = compact_counts[0]
+if not (legacy == 386 and saved == legacy - compact and saved >= 32 and 0 < new_chars < old_chars == 1642):
+    sys.exit("Initial prompt compaction did not match pinned baseline or material token reduction")
 n = outcomes[0]
 sequence = list(range(1, n + 1))
 if list(prompts) != sequence or list(replies) != sequence or list(generations) != sequence or list(appends) != sequence[1:]:
@@ -429,13 +442,17 @@ if sum(generations.values()) > 300000:
 # The latter occurs after the first real generation, before any valid second
 # turn. It has an entry+typed rejection only, no cache change/prefill phases.
 expected = ["entered", "prefill_started", "prefill_finished", "first_token_sampled", "json_closed", "loop_finished"]
-turns, hits, admissions, rejections = [], [], [], []
+turns, hits, admissions, rejections, loads = [], [], [], [], []
 current, current_hits, current_admissions, current_rejections = [], [], [], []
 def finish():
     turns.append(current.copy()); hits.append(current_hits.copy())
     admissions.append(current_admissions.copy()); rejections.append(current_rejections.copy())
 
 for line in Path(sys.argv[2]).read_text().splitlines():
+    loaded = re.fullmatch(r"Model loaded successfully \(n_ctx=(\d+), n_batch=(\d+), n_threads=(\d+), requested_kv_mode=-?\d+, effective_kv_mode=-?\d+\)", line)
+    if loaded:
+        loads.append(tuple(map(int, loaded.groups())))
+        continue
     stage = re.fullmatch(r"JSON timing: ([a-z_]+) elapsed_ms=(\d+)", line)
     admitted = re.fullmatch(r"Agent fixture token admission: prompt_tokens=(\d+) context=4096 reserve=192 max_tokens=128", line)
     denied = re.fullmatch(r"Agent fixture tokens rejected: prompt_tokens=(\d+) context=4096 max_tokens=128", line)
@@ -462,11 +479,13 @@ for line in Path(sys.argv[2]).read_text().splitlines():
         current_hits.append(tuple(map(int, hit.groups())))
 if current:
     finish()
+if loads != [(4096, 256, 2)]:
+    sys.exit("Expected one exact native load with effective two inference threads")
 if len(turns) != n + 1 or [x[0] for x in turns[1]] != ["entered"] or hits[1] or admissions[1] or rejections[1] != overflow_probes:
     sys.exit("Oversized native probe reached unexpected phase or emitted no typed rejection")
 for table in (turns, hits, admissions, rejections):
     del table[1]
-if any(rejections) or any(len(x) != 1 for x in admissions) or hits[0] or any(len(x) != 1 for x in hits[1:]):
+if any(rejections) or any(len(x) != 1 for x in admissions) or admissions[0] != [compact] or hits[0] or any(len(x) != 1 for x in hits[1:]):
     sys.exit("Missing exact tokenizer admission or unique native cache reuse")
 for k, turn in enumerate(turns, 1):
     if [name for name, _ in turn] != expected or any(a[1] > b[1] for a,b in zip(turn,turn[1:])):
@@ -485,6 +504,7 @@ for k, turn in enumerate(turns, 1):
     if k == 2 and cached * 10 < admissions[0][0] * 9:
         sys.exit("Rejected oversized probe did not preserve previous native prefix")
     print(f"GOBAL_ACTUAL_NATIVE call={k} prefill_ms={prefill} cached_tokens={cached} total_prompt_tokens={total}")
+print(f"GOBAL_ACTUAL_CPU effective_native_threads=2 compact_saved_tokens={saved}")
 print(f"GOBAL_ACTUAL_EXACT_TOKENS overflow_tokens={overflow_probes[0]} no_prefill=true preserved_prefix=true")
 print(f"GOBAL_ACTUAL_APPEND_ONLY verified_turns={n} total_ms={watchdog[0]} one_exact_synthetic_toggle=true")
 PY

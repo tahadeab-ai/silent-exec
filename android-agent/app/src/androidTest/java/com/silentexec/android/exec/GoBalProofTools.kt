@@ -55,11 +55,11 @@ internal class GoBalProofTools(
 
     override fun notReady(): String? = if (live()) null else "Screen control is unavailable"
     override fun specs(): List<ToolSpec> = listOf(
-        ToolSpec("list_apps", "List local installed app labels and exact package IDs."),
-        ToolSpec("open_app", "Open an explicitly allowed exact package from list_apps.",
+        ToolSpec("list_apps", "Installed app labels and exact package IDs."),
+        ToolSpec("open_app", "Open explicitly approved exact ID from list_apps.",
             mapOf("package_id" to "string*")),
-        ToolSpec("get_screen_state", "Read latest verified active external screen; node IDs are scoped to that frame."),
-        ToolSpec("click_node", "Click one offered node from the current verified frame.",
+        ToolSpec("get_screen_state", "Read current verified external screen; IDs scoped to frame."),
+        ToolSpec("click_node", "Click one offered current-frame node.",
             mapOf("node_id" to "string*"))
     )
     override fun appName(packageName: String): String =
@@ -150,7 +150,7 @@ internal class GoBalProofTools(
                 if (result !is GenericAgentBootstrap.Result.ReadyForPlanning)
                     return fail("App effect is unverified; review required")
                 launched = true
-                ToolReply("Exact approved app foreground verified. Read its screen.")
+                ToolReply("Exact approved app foreground verified.")
             }
             "get_screen_state" -> {
                 if (args.isNotEmpty()) return fail("No paginated or arbitrary screen read")
@@ -315,6 +315,6 @@ internal class GoBalProofTools(
             return fail("Action effect uncertain; stopped for review")
         }
         verifiedActions++
-        return ToolReply("Verified selected toggle changed state.")
+        return ToolReply("Selected toggle state change verified.")
     }
 }
