@@ -35,6 +35,7 @@ import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
+import com.silentexec.android.ui.theme.DesignTokens
 import java.io.DataInputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -225,7 +226,9 @@ class ProviderActivationUiTest {
                             "discovery_delta=${actual.discovery - baseline.discovery},exchange_done=${actual.exchangeDone}")
                 })
             }
-            data class SubmitWindow(val visible: Rect, val originX: Int, val originY: Int, val imeBottom: Int)
+            data class SubmitWindow(val visible: Rect, val originX: Int, val originY: Int, val imeBottom: Int,
+                val windowArea: Rect, val gestureLeft: Int, val gestureTop: Int,
+                val gestureRight: Int, val gestureBottom: Int)
             fun submitWindow(): SubmitWindow? {
                 var sample: SubmitWindow? = null
                 inst.runOnMainSync {
@@ -239,7 +242,9 @@ class ProviderActivationUiTest {
                     if (decor.isAttachedToWindow && launched.hasWindowFocus() &&
                         insets?.isVisible(type) == true && bottom > 0 &&
                         android.os.Build.VERSION.SDK_INT >= 30) {
-                        val area = Rect(launched.windowManager.currentWindowMetrics.bounds)
+                        val windowArea = Rect(launched.windowManager.currentWindowMetrics.bounds)
+                        val area = Rect(windowArea)
+                        val gestures = checkNotNull(insets).getInsets(WindowInsetsCompat.Type.systemGestures())
                         val visible = Rect().also { decor.getWindowVisibleDisplayFrame(it) }
                         val screen = IntArray(2).also { decor.getLocationOnScreen(it) }
                         val window = IntArray(2).also { decor.getLocationInWindow(it) }
@@ -248,31 +253,72 @@ class ProviderActivationUiTest {
                         area.bottom -= bottom
                         if (!area.isEmpty && visible.intersect(area) && !visible.isEmpty) {
                             sample = SubmitWindow(visible, screen[0] - window[0],
-                                screen[1] - window[1], bottom)
+                                screen[1] - window[1], bottom, windowArea, gestures.left, gestures.top, gestures.right, gestures.bottom)
                         }
                     }
                 }
                 return sample
             }
-            fun treeRootId(node: SemanticsNode): Int? {
+            fun treeRootNode(node: SemanticsNode): SemanticsNode? {
                 var current = node
                 repeat(64) {
-                    val parent = current.parent ?: return if (current.isRoot) current.id else null
+                    val parent = current.parent ?: return if (current.isRoot) current else null
                     current = parent
                 }
                 return null
             }
+            fun treeRootId(node: SemanticsNode): Int? = treeRootNode(node)?.id
             data class SubmitPin(
                 val nodeId: Int, val rootId: Int, val viewportId: Int,
-                val target: Rect, val viewport: Rect, val window: SubmitWindow
+                val target: Rect, val viewport: Rect, val window: SubmitWindow, val scrollValue: Float?, val maxScroll: Float?
             )
+            data class SubmitClipPin(
+                val nodeId: Int, val rootId: Int, val viewportId: Int,
+                val fullTarget: Rect, val clippedTarget: Rect, val viewport: Rect, val window: SubmitWindow,
+                val scrollValue: Float, val maxScroll: Float, val direction: Int, val hiddenPx: Int,
+                val x: Float, val fromY: Float, val toY: Float
+            )
+            data class SubmitIdentity(
+                val draftPreset: String, val draftBase: String, val draftModel: String, val draftKey: String,
+                val savedPreset: String, val savedBase: String, val savedModel: String, val receipt: String?
+            )
+            fun submitIdentity(): SubmitIdentity {
+                lateinit var identity: SubmitIdentity
+                inst.runOnMainSync {
+                    assertTrue("Provider identity observation lost owner",
+                        MainActivity.activeInstance === launched && !launched.isDestroyed)
+                    assertEquals(AgentTab.MODELS, vm.uiState.activeTab)
+                    identity = SubmitIdentity(vm.uiState.selectedPresetId, vm.uiState.apiBaseUrl,
+                        vm.uiState.apiModel, vm.uiState.apiKey, settings.providerPreset, settings.openAiApiBase,
+                        settings.openAiApiModel, prefs.getString(AppSettings.KEY_CLOUD_VERIFICATION_RECEIPT, null))
+                }
+                return identity
+            }
             fun clickProviderSubmitWithVisibleIme(tag: String, expectedPriorRequests: Int): SubmitState {
-                // Exactly one scroll to position the real control; never retry
-                // an input event or invoke the semantic OnClick callback.
+                // One semantic positioning scroll. If real geometry proves a
+                // vertically clipped target, allow one measured user swipe
+                // in the scroll viewport (never a retry of the submit touch).
                 val beforeScroll = submitState()
+                val identityBeforeScroll = submitIdentity()
+                assertTrue("Synthetic provider draft not exact before positioning",
+                    identityBeforeScroll.draftPreset == "OLLAMA" &&
+                        identityBeforeScroll.draftBase == "http://127.0.0.1:${socket.localPort}/v1" &&
+                        identityBeforeScroll.draftModel == (if (expectedPriorRequests == 1) "fixture-35" else "fixture-01"))
+                assertTrue("Synthetic provider key must be empty", identityBeforeScroll.draftKey.isEmpty())
+                fun assertSamePositioningState() {
+                    val current = submitState()
+                    assertTrue("Provider identity changed during positioning", submitIdentity() == identityBeforeScroll)
+                    assertTrue("Provider state or counters changed during positioning",
+                        current.accepted == beforeScroll.accepted && current.completed == beforeScroll.completed &&
+                            current.testing == beforeScroll.testing && current.message == beforeScroll.message &&
+                            current.canActivate == beforeScroll.canActivate && current.cloudActive == beforeScroll.cloudActive &&
+                            current.verified == beforeScroll.verified && current.draft == beforeScroll.draft &&
+                            current.discovery == beforeScroll.discovery)
+                }
                 reportSubmitState(tag, "before_scroll", beforeScroll, beforeScroll)
                 val reasons = linkedMapOf<String, Int>()
                 var geometry = "not_observed"
+                var latestClip: SubmitClipPin? = null
                 fun reject(reason: String): SubmitPin? {
                     reasons[reason] = (reasons[reason] ?: 0) + 1
                     return null
@@ -286,6 +332,7 @@ class ProviderActivationUiTest {
                     })
                 }
                 fun pin(): SubmitPin? {
+                    latestClip = null
                     check(compose.mainClock.autoAdvance)
                     compose.waitForIdle()
                     val before = submitWindow() ?: return reject("owned_visible_ime_window_missing")
@@ -300,7 +347,8 @@ class ProviderActivationUiTest {
                     if (node.config.getOrNull(SemanticsActions.OnClick)?.action == null ||
                         node.config.getOrNull(SemanticsProperties.Disabled) != null)
                         return reject("submit_not_actionable")
-                    val root = treeRootId(node) ?: return reject("submit_root_unavailable")
+                    val rootNode = treeRootNode(node) ?: return reject("submit_root_unavailable")
+                    val root = rootNode.id
                     if (treeRootId(viewport) != root || treeRootId(editor) != root)
                         return reject("foreign_compose_root")
                     val after = submitWindow() ?: return reject("ime_changed_during_sample")
@@ -308,7 +356,24 @@ class ProviderActivationUiTest {
                     val clipped = node.boundsInRoot
                     val inWindow = node.boundsInWindow
                     val origin = node.positionInRoot
+                    val windowOrigin = node.positionInWindow
                     val size = node.size
+                    val viewportBounds = viewport.boundsInWindow
+                    fun finite(value: Float): Boolean = value.isFinite() && kotlin.math.abs(value) <= 1_000_000f
+                    fun finiteRect(rect: androidx.compose.ui.geometry.Rect): Boolean =
+                        listOf(rect.left, rect.top, rect.right, rect.bottom).all(::finite)
+                    fun finitePoint(point: androidx.compose.ui.geometry.Offset): Boolean =
+                        finite(point.x) && finite(point.y)
+                    // Validate all float geometry, including viewport/root
+                    // origins and bounds, before any floor/ceil/int conversion.
+                    if (!finiteRect(clipped) || !finiteRect(inWindow) || !finiteRect(viewportBounds) ||
+                        !finiteRect(viewport.boundsInRoot) || !finiteRect(rootNode.boundsInRoot) ||
+                        !finiteRect(rootNode.boundsInWindow) || !finitePoint(origin) || !finitePoint(windowOrigin) ||
+                        !finitePoint(viewport.positionInRoot) || !finitePoint(viewport.positionInWindow) ||
+                        !finitePoint(rootNode.positionInRoot) || !finitePoint(rootNode.positionInWindow) ||
+                        !finite(after.originX.toFloat()) || !finite(after.originY.toFloat()) ||
+                        !finite(size.width.toFloat()) || !finite(size.height.toFloat()))
+                        return reject("nonfinite_or_extreme_geometry")
                     fun same(a: Float, b: Float) = kotlin.math.abs(a - b) <= 1f
                     fun screenRect(rect: androidx.compose.ui.geometry.Rect): Rect = Rect(
                         kotlin.math.floor(rect.left).toInt() + after.originX,
@@ -317,7 +382,7 @@ class ProviderActivationUiTest {
                         kotlin.math.ceil(rect.bottom).toInt() + after.originY
                     )
                     val target = screenRect(inWindow)
-                    val viewArea = screenRect(viewport.boundsInWindow)
+                    val viewArea = screenRect(viewportBounds)
                     geometry = "layout=${size.width}x${size.height}," +
                         "clipped=${clipped.width.toInt()}x${clipped.height.toInt()}," +
                         "target=${target.width()}x${target.height()},viewport=${viewArea.width()}x${viewArea.height()}," +
@@ -326,21 +391,119 @@ class ProviderActivationUiTest {
                     // entire button must be visible, not a center of a clipped
                     // fragment. Compare with the documented un-clipped layout
                     // (positionInRoot + size), and both window/viewport bounds.
-                    if (listOf(clipped.left, clipped.top, clipped.right, clipped.bottom,
-                            inWindow.left, inWindow.top, inWindow.right, inWindow.bottom).any { !it.isFinite() })
-                        return reject("nonfinite_geometry")
+                    val density = launched.resources.displayMetrics.density
+                    if (!finite(density) || density <= 0f) return reject("invalid_density")
+                    val minimum = kotlin.math.ceil(48f * density).toInt()
+                    val scroll = viewport.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)
+                    val scrollValue = scroll?.value()?.takeIf { it.isFinite() }
+                    val maxScroll = scroll?.maxValue()?.takeIf { it.isFinite() }
                     if (!same(clipped.left, origin.x) || !same(clipped.top, origin.y) ||
                         !same(clipped.width, size.width.toFloat()) || !same(clipped.height, size.height.toFloat()) ||
-                        !same(inWindow.width, size.width.toFloat()) || !same(inWindow.height, size.height.toFloat()))
+                        !same(inWindow.width, size.width.toFloat()) || !same(inWindow.height, size.height.toFloat())) {
+                        // Only a one-sided vertical clip with a fully fitting
+                        // layout and real scroll runway admits a user swipe.
+                        val hiddenTop = clipped.top - origin.y
+                        val hiddenBottom = origin.y + size.height - clipped.bottom
+                        val direction = when {
+                            hiddenTop > 1f && kotlin.math.abs(hiddenBottom) <= 1f -> 1
+                            hiddenBottom > 1f && kotlin.math.abs(hiddenTop) <= 1f -> -1
+                            else -> return reject("clip_not_single_vertical_edge")
+                        }
+                        if (!same(clipped.left, origin.x) || !same(clipped.width, size.width.toFloat()) ||
+                            !same(inWindow.width, size.width.toFloat()) ||
+                            size.width < minimum || size.height < minimum || target.isEmpty)
+                            return reject("clip_horizontal_or_small_layout")
+                        val visibleArea = Rect(viewArea)
+                        if (!visibleArea.intersect(after.visible) || !visibleArea.contains(target) ||
+                            size.height > visibleArea.height() || size.width > visibleArea.width())
+                            return reject("clip_unfit_or_outside_viewport")
+                        if (scroll == null || scrollValue == null || maxScroll == null ||
+                            maxScroll < 0f || scrollValue < 0f || scrollValue > maxScroll ||
+                            scroll.reverseScrolling ||
+                            viewport.config.getOrNull(SemanticsActions.ScrollBy)?.action == null)
+                            return reject("clip_no_measured_scroll_runway")
+                        val room = if (direction > 0) scrollValue else maxScroll - scrollValue
+                        if (!room.isFinite() || room <= 0f) return reject("clip_no_measured_scroll_runway")
+                        // The exact un-clipped window layout determines which
+                        // edge needs revealing. No guessed tap coordinates.
+                        val fullLayout = androidx.compose.ui.geometry.Rect(windowOrigin.x, windowOrigin.y,
+                            windowOrigin.x + size.width, windowOrigin.y + size.height)
+                        if (!finiteRect(fullLayout)) return reject("clip_nonfinite_full_position")
+                        val fullTarget = screenRect(fullLayout)
+                        val expectedClipped = Rect(fullTarget)
+                        if (!expectedClipped.intersect(visibleArea) || expectedClipped != target ||
+                            fullTarget.left != target.left || fullTarget.right != target.right ||
+                            fullTarget.height() > visibleArea.height() || fullTarget.width() > visibleArea.width())
+                            return reject("clip_not_exact_viewport_intersection")
+                        val hidden = kotlin.math.ceil(if (direction > 0) hiddenTop else hiddenBottom).toInt()
+                        if ((direction > 0 && fullTarget.top >= target.top) ||
+                            (direction < 0 && fullTarget.bottom <= target.bottom))
+                            return reject("clip_geometry_direction_mismatch")
+                        val padding = DesignTokens.ScreenHorizontalPadding.value * density
+                        val laneInset = padding * 0.5f
+                        val gestureMargin = 2f * density
+                        val leftLane = viewArea.left + laneInset
+                        val rightLane = viewArea.right - laneInset
+                        // Bounded slow swipe in outer LazyColumn content
+                        // padding, outside all card controls; no fling.
+                        val distance = maxOf(40f * density, hidden + 24f * density)
+                        if (distance > 96f * density) return reject("clip_scroll_distance_out_of_bound")
+                        val center = visibleArea.exactCenterY()
+                        val fromY = center - direction * distance / 2f
+                        val toY = center + direction * distance / 2f
+                        val margin = 16f * density
+                        if (!finite(fromY) || !finite(toY) ||
+                            minOf(fromY, toY) <= visibleArea.top + margin ||
+                            maxOf(fromY, toY) >= visibleArea.bottom - margin ||
+                            minOf(fromY, toY) <= after.windowArea.top + after.gestureTop + gestureMargin ||
+                            maxOf(fromY, toY) >= after.windowArea.bottom - after.gestureBottom - gestureMargin)
+                            return reject("clip_no_safe_vertical_gesture_span")
+                        // The source applies 16dp horizontal content padding
+                        // to all items. Also exclude any observed clickable,
+                        // long-clickable or editable semantics hit bounds
+                        // (conservatively expanded to minimum touch size).
+                        val interactive = compose.onAllNodes(
+                            androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick) or
+                                androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick) or
+                                androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.SetText)
+                        ).fetchSemanticsNodes()
+                        if (interactive.any { treeRootId(it) != root }) return reject("clip_foreign_interactive_root")
+                        val hitAreas = mutableListOf<Rect>()
+                        for (candidate in interactive) {
+                            val bounds = candidate.boundsInWindow
+                            if (!finiteRect(bounds)) return reject("clip_interactive_nonfinite_geometry")
+                            // A finite empty/clipped-out node has no visible hit
+                            // area. Never coerce nonfinite or extreme bounds.
+                            if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) continue
+                            val rect = screenRect(bounds)
+                            if (rect.isEmpty) return reject("clip_interactive_invalid_geometry")
+                            rect.inset(-maxOf(0, minimum - rect.width() + 1) / 2,
+                                -maxOf(0, minimum - rect.height() + 1) / 2)
+                            hitAreas.add(rect)
+                        }
+                        val yMin = kotlin.math.floor(minOf(fromY, toY)).toInt()
+                        val yMax = kotlin.math.ceil(maxOf(fromY, toY)).toInt()
+                        val x = listOf(leftLane, rightLane).firstOrNull { candidate ->
+                            finite(candidate) && candidate > visibleArea.left && candidate < visibleArea.right &&
+                                candidate > after.windowArea.left + after.gestureLeft + gestureMargin &&
+                                candidate < after.windowArea.right - after.gestureRight - gestureMargin &&
+                                hitAreas.none { hit ->
+                                    candidate >= hit.left && candidate <= hit.right &&
+                                        yMin <= hit.bottom && yMax >= hit.top
+                                }
+                        } ?: return reject("clip_no_safe_outer_scroll_lane")
+                        if (submitWindow() != after) return reject("clip_window_changed_after_lane_check")
+                        latestClip = SubmitClipPin(node.id, root, viewport.id, fullTarget, target,
+                            viewArea, after, scrollValue, maxScroll, direction, hidden, x, fromY, toY)
                         return reject("submit_layout_clipped")
-                    val minimum = kotlin.math.ceil(48f * launched.resources.displayMetrics.density).toInt()
+                    }
                     if (target.width() < minimum || target.height() < minimum)
                         return reject("submit_touch_target_too_small")
                     if (target.isEmpty || viewArea.isEmpty || !viewArea.contains(target))
                         return reject("outside_models_viewport")
                     if (!after.visible.contains(target))
                         return reject("outside_visible_window_above_ime")
-                    return SubmitPin(node.id, root, viewport.id, target, viewArea, after)
+                    return SubmitPin(node.id, root, viewport.id, target, viewArea, after, scrollValue, maxScroll)
                 }
                 try {
                     control(tag) // one semantic scroll, not a semantic click
@@ -349,7 +512,58 @@ class ProviderActivationUiTest {
                     reportGeometry()
                     throw failure
                 }
+                fun swipeMeasuredClip(clip: SubmitClipPin) {
+                    val pointer = arrayOf(MotionEvent.PointerProperties().apply {
+                        id = 0
+                        toolType = MotionEvent.TOOL_TYPE_FINGER
+                    })
+                    val down = SystemClock.uptimeMillis()
+                    fun deliver(action: Int, screenY: Float) {
+                        val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                            x = clip.x
+                            y = screenY
+                            pressure = 1f
+                            size = 1f
+                        })
+                        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                            1, pointer, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+                        try {
+                            assertEquals(InputDevice.SOURCE_TOUCHSCREEN, event.source)
+                            assertEquals(MotionEvent.TOOL_TYPE_FINGER, event.getToolType(0))
+                            assertTrue("Measured user scroll input not delivered", automation.injectInputEvent(event, true))
+                        } finally { event.recycle() }
+                    }
+                    var started = false
+                    var ended = false
+                    var lastY = clip.fromY
+                    try {
+                        deliver(MotionEvent.ACTION_DOWN, lastY)
+                        started = true
+                        for (step in 1..10) {
+                            SystemClock.sleep(40)
+                            lastY = clip.fromY + (clip.toY - clip.fromY) * step / 10f
+                            deliver(MotionEvent.ACTION_MOVE, lastY)
+                        }
+                        SystemClock.sleep(100)
+                        deliver(MotionEvent.ACTION_UP, clip.toY)
+                        ended = true
+                    } finally {
+                        // Close an interrupted pointer sequence, never a
+                        // second swipe or a repeated submission.
+                        if (started && !ended) runCatching { deliver(MotionEvent.ACTION_CANCEL, lastY) }
+                    }
+                    inst.sendStatus(2, Bundle().apply {
+                        putString("provider_fixture_submit_tag", tag)
+                        putString("provider_fixture_measured_scroll",
+                            "hidden_px=${clip.hiddenPx},direction=${clip.direction},distance_px=${kotlin.math.abs(clip.toY - clip.fromY).toInt()}")
+                    })
+                    phase("provider_submit_measured_scroll_delivered")
+                }
                 val deadline = SystemClock.uptimeMillis() + 8_000
+                var stableClip: SubmitClipPin? = null
+                var clipSince = 0L
+                var clipSamples = 0
+                var swiped: SubmitClipPin? = null
                 var stable: SubmitPin? = null
                 var stableSince = 0L
                 var samples = 0
@@ -358,6 +572,52 @@ class ProviderActivationUiTest {
                     while (chosen == null && SystemClock.uptimeMillis() < deadline) {
                         val current = pin()
                         val now = SystemClock.uptimeMillis()
+                        val clip = latestClip
+                        if (swiped == null && current == null && clip != null) {
+                            if (clip != stableClip) {
+                                stableClip = clip
+                                clipSince = now
+                                clipSamples = 1
+                            } else clipSamples++
+                            if (clipSamples >= 4 && now - clipSince >= 400 &&
+                                now + 600 < deadline) {
+                                // Revalidate the exact clipped target, scroll
+                                // range, window, and safe lane before one swipe.
+                                if (pin() == null && latestClip == clip &&
+                                    SystemClock.uptimeMillis() + 600 < deadline) {
+                                    assertSamePositioningState()
+                                    swipeMeasuredClip(clip)
+                                    swiped = clip
+                                    assertSamePositioningState()
+                                    stable = null
+                                    samples = 0
+                                    stableClip = null
+                                    continue
+                                } else {
+                                    reject("clip_pin_changed_before_swipe")
+                                    stableClip = null
+                                    clipSamples = 0
+                                }
+                            }
+                        } else {
+                            stableClip = null
+                            clipSamples = 0
+                        }
+                        if (current != null && swiped != null) {
+                            val prior = checkNotNull(swiped)
+                            val moved = (current.target.top - prior.fullTarget.top) * prior.direction
+                            val axisMoved = current.scrollValue?.let { (it - prior.scrollValue) * -prior.direction > 0f } == true
+                            if (current.nodeId != prior.nodeId || current.rootId != prior.rootId ||
+                                current.viewportId != prior.viewportId || current.window != prior.window ||
+                                current.viewport != prior.viewport || current.maxScroll != prior.maxScroll ||
+                                current.scrollValue == null || current.scrollValue < 0f || current.scrollValue > prior.maxScroll ||
+                                moved < maxOf(1, prior.hiddenPx - 1) || !axisMoved) {
+                                reject("clip_swipe_postcondition_not_verified")
+                                stable = null
+                                samples = 0
+                                continue
+                            }
+                        }
                         if (current == null || current != stable) {
                             if (current != null && stable != null) reject("submit_pin_changed")
                             stable = current
@@ -378,7 +638,16 @@ class ProviderActivationUiTest {
                 } finally {
                     reportGeometry()
                 }
-                val selected = checkNotNull(chosen) { "No fully visible stable provider submit target above real IME" }
+                val selected = checkNotNull(chosen) { "No fully visible stable provider submit target above real IME after bounded positioning" }
+                swiped?.let { prior ->
+                    inst.sendStatus(2, Bundle().apply {
+                        putString("provider_fixture_submit_tag", tag)
+                        putString("provider_fixture_measured_scroll_result",
+                            "revealed=true,movement_px=${(selected.target.top - prior.fullTarget.top) * prior.direction}")
+                    })
+                    phase("provider_submit_scroll_revealed_full_target")
+                }
+                assertSamePositioningState()
                 val baseline = submitState()
                 reportSubmitState(tag, "before_touch", beforeScroll, baseline)
                 assertEquals(expectedPriorRequests, baseline.accepted)
@@ -392,6 +661,7 @@ class ProviderActivationUiTest {
                     reportGeometry()
                     error("Provider submit target changed before the sole physical touch")
                 }
+                assertSamePositioningState()
                 assertTrue("Provider submit proof exceeded deadline", SystemClock.uptimeMillis() < deadline)
                 val pointer = arrayOf(MotionEvent.PointerProperties().apply {
                     id = 0
