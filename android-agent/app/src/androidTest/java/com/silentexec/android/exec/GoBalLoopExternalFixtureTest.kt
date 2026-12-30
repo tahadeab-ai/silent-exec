@@ -24,6 +24,7 @@ import com.danielealbano.androidremotecontrolmcp.services.agent.AgentMove
 import com.danielealbano.androidremotecontrolmcp.services.agent.AgentStep
 import com.danielealbano.androidremotecontrolmcp.services.agent.PhoneAgent
 import com.danielealbano.androidremotecontrolmcp.services.agent.RunStatus
+import com.danielealbano.androidremotecontrolmcp.services.agent.ToolSpec
 import com.danielealbano.androidremotecontrolmcp.services.chat.ChatApiResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,6 +41,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -413,4 +416,141 @@ class GoBalLoopExternalFixtureTest {
             }
         }
     }
+
+    /**
+     * One isolated, opt-in two-call native timing measurement. This is not
+     * the GoBal device proof: no PhoneAgent, GoBalProofTools, activity,
+     * Accessibility observation, application launch or action is used.
+     */
+    @Test fun compactNativeTwoCallTimingOnly() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val args = InstrumentationRegistry.getArguments()
+        org.junit.Assume.assumeTrue("Explicit disposable timing emulator only", args.getString("goBalNativeTimingFixture") == "true")
+        assertTrue(args.getString("goBalAgentFixture") != "true")
+        val context = inst.targetContext
+        assertEquals("com.silentexec.android.debug", context.packageName)
+        fun verifyIsolated() {
+            val connectivity = checkNotNull(context.getSystemService(android.net.ConnectivityManager::class.java))
+            assertNull("Timing fixture must be offline", connectivity.activeNetwork)
+            val accessibility = checkNotNull(context.getSystemService(AccessibilityManager::class.java))
+            assertTrue("Timing fixture requires no enabled Accessibility services",
+                accessibility.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).isEmpty())
+            assertNull("Timing fixture must never open the host UI", MainActivity.activeInstance)
+        }
+        fun mark(value: String) = inst.sendStatus(2, Bundle().apply { putString("gobal_native_timing", value) })
+        verifyIsolated()
+        strictGoBalJsonContractAndPromptBound()
+
+        val model = File(context.filesDir, "ci-qwen-chat-continuity.gguf").canonicalFile
+        assertEquals(context.filesDir.canonicalFile, model.parentFile)
+        val expectedHash = args.getString("genericAgentModelSha256").orEmpty()
+        assertEquals("aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223", expectedHash)
+        assertTrue("Pinned GGUF fixture missing", model.isFile)
+        assertEquals(1_280_835_840L, model.length())
+        val digest = MessageDigest.getInstance("SHA-256")
+        model.inputStream().buffered().use { input ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        assertEquals(expectedHash, digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) })
+        mark("pinned_model_identity_verified")
+
+        val runtime = OnDeviceLlamaEngine(context)
+        // Separate process/test selection and no UI owner; native cancel is
+        // process-wide, so never run this beside another model owner.
+        assertFalse("Unexpected existing native model owner", runtime.nativeIsLoaded())
+        var watchdogJoined = true
+        try {
+            runtime.strictGbnfGrammar = true
+            assertTrue("Pinned local timing model failed to load",
+                runtime.loadModel(model, threads = 2, nCtx = GoBalFixtureGrammar.CONTEXT))
+            assertEquals(GoBalFixtureGrammar.CONTEXT, runtime.nativeGetActiveCtx())
+            val generation = runtime.nativeGetLoadedModelGeneration(model.canonicalPath)
+            assertTrue("Exact timing model ownership not established", generation > 0)
+            mark("pinned_model_loaded context=4096 threads=2 max_tokens=128")
+
+            // Same compact prompt and exact tool descriptions as the actual
+            // proof's adapter, as inert strings only. No tool object exists.
+            val descriptions = AgentProtocol.describe(listOf(
+                ToolSpec("list_apps", "List local installed app labels and exact package IDs."),
+                ToolSpec("open_app", "Open an explicitly allowed exact package from list_apps.",
+                    mapOf("package_id" to "string*")),
+                ToolSpec("get_screen_state", "Read latest verified active external screen; node IDs are scoped to that frame."),
+                ToolSpec("click_node", "Click one offered node from the current verified frame.",
+                    mapOf("node_id" to "string*"))
+            ))
+            val goal = "In Moonlight Desk, enable focus mode."
+            val system = GoBalFixtureGrammar.systemPrompt(descriptions, goal)
+            val initial = "Request: $goal"
+            // The second turn truthfully contains no actual app/screen/tool
+            // result. It reuses the native first response solely as history.
+            val observation = "Timing only: no device action was executed. No app list or external screen was observed."
+            val finished = AtomicBoolean(false)
+            val fired = AtomicBoolean(false)
+            val watchdog = Executors.newSingleThreadScheduledExecutor()
+            watchdogJoined = false
+            val start = SystemClock.elapsedRealtime()
+            val deadline = start + 300_000L
+            val future = watchdog.schedule({
+                if (finished.compareAndSet(false, true)) {
+                    fired.set(true)
+                    // Existing lock-free native cancellation epoch; CPU
+                    // decode abort callback observes it while JNI is blocked.
+                    runtime.cancel()
+                }
+            }, 300, TimeUnit.SECONDS)
+
+            fun stopped(): Boolean = fired.get() || SystemClock.elapsedRealtime() >= deadline
+            fun assertOwner() {
+                assertEquals(GoBalFixtureGrammar.CONTEXT, runtime.nativeGetActiveCtx())
+                assertEquals(generation, runtime.nativeGetLoadedModelGeneration(model.canonicalPath))
+            }
+            fun call(number: Int, history: List<Pair<String, String>>, user: String): String {
+                assertTrue("Timing deadline reached before call", !stopped())
+                verifyIsolated()
+                assertOwner()
+                val prompt = checkNotNull(GoBalFixtureGrammar.prompt(system, history, user)) {
+                    "Timing prompt exceeds exact context budget"
+                }
+                assertTrue(GoBalFixtureGrammar.modifiedUtf8Bytes(prompt) <= GoBalFixtureGrammar.MAX_PROMPT_BYTES)
+                mark("call_start=$number prompt_chars=${prompt.length} prompt_bytes=${GoBalFixtureGrammar.modifiedUtf8Bytes(prompt)} context=4096 max_tokens=128")
+                val callStart = SystemClock.elapsedRealtime()
+                val result = runtime.inferPlanOrActionJsonCancellable(
+                    userQuery = prompt, grammarText = GoBalFixtureGrammar.grammar,
+                    maxTokens = GoBalFixtureGrammar.MAX_OUTPUT_TOKENS, isCancelled = ::stopped
+                )
+                val raw = result.getOrNull()
+                val valid = raw != null && GoBalFixtureGrammar.parse(raw) != null && !stopped()
+                mark("call_end=$number elapsed_ms=${SystemClock.elapsedRealtime() - callStart} generation_ok=${result.isSuccess} protocol_valid=$valid")
+                assertTrue("Timing call did not return a valid bounded protocol object", valid)
+                assertOwner()
+                verifyIsolated()
+                return checkNotNull(raw).trim()
+            }
+            try {
+                val first = call(1, emptyList(), initial)
+                // First model reply is never parsed into a device action or
+                // forwarded to GoBal. Only its validated JSON text is reused.
+                call(2, listOf("user" to initial, "assistant" to first), observation)
+                assertTrue("Both timing calls exceeded 300 seconds", !stopped())
+                mark("two_valid_calls_no_device_actions")
+            } finally {
+                // Finish/cancel the watchdog and prove termination before
+                // unloading the model, including any failure/timeout path.
+                finished.set(true)
+                future.cancel(false)
+                watchdog.shutdown()
+                watchdogJoined = watchdog.awaitTermination(10, TimeUnit.SECONDS)
+                mark("watchdog_fired=${fired.get()} joined=$watchdogJoined total_ms=${SystemClock.elapsedRealtime() - start}")
+                check(watchdogJoined) { "Timing watchdog did not join; leave model for disposable process cleanup" }
+            }
+        } finally {
+            if (watchdogJoined) runtime.unload()
+        }
+    }
+
 }

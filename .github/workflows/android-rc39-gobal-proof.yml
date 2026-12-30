@@ -1,4 +1,4 @@
-name: RC39 GoBal imported loop actual proof
+name: RC39 GoBal compact native phase timing
 
 on:
   push:
@@ -113,10 +113,11 @@ jobs:
           sha256sum "$apk" "$test_apk"
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
 
-      - name: Exercise the exact licensed Qwen quant in an offline disposable emulator
+      - name: Measure two native calls in an offline disposable emulator
         shell: bash
         env:
           SILENTEXEC_EXACT_QWEN_FIXTURE: '1'
+          SILENTEXEC_GOBAL_TIMING_ONLY: '1'
         run: |
           set -euo pipefail
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -224,4 +225,5 @@ jobs:
           # Quant card Apache-2.0 points to Qwen/Qwen3.5-2B LICENSE:
           # https://huggingface.co/Qwen/Qwen3.5-2B/blob/15852e8c16360a2fea060d615a32b45270f8a8fc/LICENSE
           # Only a transient verified model copy; never bundle, upload, or release.
+          # Diagnostic-only: select the bounded two-call fixture, never the real task.
           bash .github/scripts/rc39-gobal-offline-proof.sh

@@ -186,10 +186,113 @@ guest_sha="$(adb shell run-as "$app" sha256sum "$target" | tr -d '\r' | awk '{pr
 test "$guest_sha" = "$sha"
 printf 'QWEN_STAGE internal_guest_identity_verified\n'
 verify_offline_shell
+# Exactly one diagnostic or proof test. This branch measures native phases
+# only, never dispatches device actions or interprets a GoBal task outcome.
+if [[ "${SILENTEXEC_GOBAL_TIMING_ONLY:-0}" == 1 ]]; then
+  phase_report="$RUNNER_TEMP/rc39-gobal-native-phases.txt"
+  host_cpus="$(nproc 2>/dev/null || true)"
+  guest_cpus="$(adb shell cat /proc/cpuinfo 2>/dev/null | awk '/^processor[[:space:]]*:/ {n++} END{print n+0}' || true)"
+  [[ "$host_cpus" =~ ^[1-9][0-9]*$ ]] || host_cpus=unknown
+  [[ "$guest_cpus" =~ ^[1-9][0-9]*$ ]] || guest_cpus=unknown
+  printf 'GOBAL_NATIVE_RESOURCE host_cpu_count=%s guest_cpu_count=%s inference_threads=2\n' "$host_cpus" "$guest_cpus"
+  # Fresh, air-gapped disposable emulator only. Clear just its main log
+  # buffer before the one test, so matching prior samples cannot contaminate it.
+  timeout 15 "$adb_bin" -s emulator-5554 logcat -b main -c >/dev/null
+  set +e
+  timeout 420 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+    -e goBalNativeTimingFixture true -e genericAgentModelSha256 "$sha" \
+    -e class "com.silentexec.android.exec.GoBalLoopExternalFixtureTest#compactNativeTwoCallTimingOnly" "$runner" \
+    | tr -d '\r' | tee "$report"
+  instrument_status=("${PIPESTATUS[@]}")
+  # Collect even on test/host timeout BEFORE existing process cleanup. No raw
+  # logcat is stored, printed or uploaded; only anchored numeric native metadata.
+  timeout 15 "$adb_bin" -s emulator-5554 logcat -b main -d -v raw -s SilentExecLlama:I '*:S' 2>/dev/null \
+    | tr -d '\r' | awk '/^JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$/ || /^KV prefix reuse: [1-9][0-9]*\/[1-9][0-9]* tokens cached$/' \
+      > "$phase_report"
+  capture_status=("${PIPESTATUS[@]}")
+  set -e
+  printf 'GOBAL_NATIVE_CAPTURE instrument_exit=%s filter_exit=%s adb_logcat_exit=%s\n' "${instrument_status[0]}" "${capture_status[2]}" "${capture_status[0]}"
+  cat "$phase_report"
+  verify_offline_shell
+  [[ "${instrument_status[*]}" == "0 0 0" && "${capture_status[*]}" == "0 0 0" ]]
+  grep -Fx 'OK (1 test)' "$report"
+  grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+  if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then exit 1; fi
+  for stage in pinned_model_identity_verified 'pinned_model_loaded context=4096 threads=2 max_tokens=128' two_valid_calls_no_device_actions; do
+    test "$(grep -Fxc "INSTRUMENTATION_STATUS: gobal_native_timing=$stage" "$report")" = 1
+  done
+  # No false positive from the original functional proof or a partial native
+  # reply. Two independent, valid, non-action timing observations are required.
+  if grep -Fq 'INSTRUMENTATION_STATUS: gobal_agent_fixture=' "$report"; then exit 1; fi
+  python3 - "$report" "$phase_report" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+report = Path(sys.argv[1]).read_text().splitlines()
+phase_lines = Path(sys.argv[2]).read_text().splitlines()
+prefix = "INSTRUMENTATION_STATUS: gobal_native_timing="
+starts = []
+ends = []
+watchdogs = []
+for line in report:
+    if not line.startswith(prefix):
+        continue
+    value = line[len(prefix):]
+    start = re.fullmatch(r"call_start=([12]) prompt_chars=([0-9]+) prompt_bytes=([0-9]+) context=4096 max_tokens=128", value)
+    end = re.fullmatch(r"call_end=([12]) elapsed_ms=([0-9]+) generation_ok=true protocol_valid=true", value)
+    watchdog = re.fullmatch(r"watchdog_fired=false joined=true total_ms=([0-9]+)", value)
+    if start:
+        call, chars, size = map(int, start.groups())
+        if not (0 < chars <= 7500 and 0 < size <= 3712):
+            sys.exit("Native timing prompt exceeded the exact bounds")
+        starts.append(call)
+    elif end:
+        call, ms = map(int, end.groups())
+        if ms > 300000:
+            sys.exit("Native timing call exceeded the deadline")
+        ends.append(call)
+    elif watchdog:
+        watchdogs.append(int(watchdog.group(1)))
+if starts != [1, 2] or ends != [1, 2] or len(watchdogs) != 1 or watchdogs[0] > 300000:
+    sys.exit("Missing two exact bounded timing calls or joined watchdog")
+expected = ["entered", "prefill_started", "prefill_finished", "first_token_sampled", "json_closed", "loop_finished"]
+turns = []
+current = []
+for line in phase_lines:
+    stage = re.fullmatch(r"JSON timing: ([a-z_]+) elapsed_ms=([0-9]+)", line)
+    if stage:
+        name, elapsed = stage.group(1), int(stage.group(2))
+        if name == "entered":
+            if current:
+                turns.append(current)
+            current = []
+        current.append((name, elapsed))
+    else:
+        hit = re.fullmatch(r"KV prefix reuse: ([1-9][0-9]*)/([1-9][0-9]*) tokens cached", line)
+        if not hit or int(hit.group(1)) > int(hit.group(2)):
+            sys.exit("Unexpected filtered native phase record")
+if current:
+    turns.append(current)
+if len(turns) != 2:
+    sys.exit("Missing two complete independent native phase timings")
+for index, turn in enumerate(turns, 1):
+    if [name for name, _ in turn] != expected or any(a[1] > b[1] for a, b in zip(turn, turn[1:])):
+        sys.exit("Native phase order or monotonicity invalid")
+    times = dict(turn)
+    print(f"GOBAL_NATIVE_PHASE call={index} entry_to_prefill_ms={times['prefill_started']-times['entered']} "
+          f"prefill_ms={times['prefill_finished']-times['prefill_started']} "
+          f"sampler_and_first_token_ms={times['first_token_sampled']-times['prefill_finished']} "
+          f"remaining_generation_ms={times['json_closed']-times['first_token_sampled']}")
+print("GOBAL_NATIVE_TIMING_ONLY two_calls_verified_no_device_actions")
+PY
+  exit 0
+fi
+[[ "${SILENTEXEC_GOBAL_TIMING_ONLY:-0}" == 0 ]]
 # Actual imported-loop proof, one independent external synthetic target.
 timeout 1500 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
   -e goBalAgentFixture true -e genericAgentModelSha256 "$sha" \
-  -e class com.silentexec.android.exec.GoBalLoopExternalFixtureTest "$runner" \
+  -e class "com.silentexec.android.exec.GoBalLoopExternalFixtureTest#importedGoBalModelLoopUsesRealVerifiedExternalApp" "$runner" \
   | tr -d '\r' | tee "$report"
 verify_offline_shell
 grep -Fx 'OK (1 test)' "$report"
