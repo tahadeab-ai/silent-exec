@@ -33,6 +33,7 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -1886,7 +1887,8 @@ class AgentWorkspaceUiTest {
         val viewport: Rect? = null,
         val minTouchPx: Int = 0,
         val requiredCompactLabel: String? = null,
-        val pinnedWindowArea: Rect? = null
+        val pinnedWindowArea: Rect? = null,
+        val settledModalTouchFallback: Boolean = false
     )
     @Test
     fun separatedAgentWorkspacePreservesDraftAndDoesNotExecuteOnNavigation() {
@@ -2982,7 +2984,10 @@ class AgentWorkspaceUiTest {
         val current = checkNotNull(snapshot(inst, movementPin = movementPin)) {
             "No complete active owned window before tap"
         }
-        check(current.id == target.window) { "Refusing stale control in changed window" }
+        check(current.id == target.window &&
+            (target.pinnedWindowArea == null || current.area == target.pinnedWindowArea)) {
+            "Refusing stale control in changed window"
+        }
         val node = select(current, target.match, target.actionable) ?: error("Exact target disappeared before tap")
         target.requiredCompactLabel?.let { label ->
             check(ownsAgentViewport(inst, checkNotNull(fixtureActivity), checkNotNull(fixtureVm)) &&
@@ -3014,7 +3019,189 @@ class AgentWorkspaceUiTest {
                 "Agent window changed before tap"
             }
         }
-        tap(inst, node, sync)
+        touchMatchedControl(inst, target, current, node, movementPin, sync)
+    }
+
+    private fun activeSystemWindowBounds(inst: Instrumentation, window: ActiveWindow): Rect {
+        val info = inst.uiAutomation.windows.filter { it.id == window.id && it.isActive }.singleOrNull()
+            ?: error("No unique active Android window matches the complete owned snapshot")
+        return Rect().also(info::getBoundsInScreen).apply {
+            check(!isEmpty && contains(window.area)) { "Owned accessibility root outside its active Android window" }
+        }
+    }
+
+    /**
+     * Resolve the same fresh external action-bearing node to a unique real
+     * Compose click/edit target. A descendant label is accepted only when the
+     * immutable external snapshot proves it belongs to that action node.
+     * Coordinate matching uses window-relative Compose pixels and the actual
+     * active Android window's screen origin, not guessed display remapping.
+     */
+    private fun touchMatchedControl(
+        inst: Instrumentation,
+        target: Target,
+        window: ActiveWindow,
+        node: AccessibilityNodeInfo,
+        movementPin: AgentViewportPin?,
+        sync: Boolean
+    ) {
+        val activity = checkNotNull(fixtureActivity)
+        val vm = checkNotNull(fixtureVm)
+        val external = bounds(node)
+        val min = maxOf(target.minTouchPx, minimumTouchPx(inst))
+        val systemBounds = activeSystemWindowBounds(inst, window)
+        check(ownsActivity(inst) && systemBounds.contains(external) &&
+            external.width() >= min && external.height() >= min && node.isEnabled) {
+            "Invalid or undersized actual target before matched touch"
+        }
+        check(if (target.actionable)
+            node.isClickable && node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+            else node.isEditable) { "Expected actual clickable or editable target" }
+
+        check(window.nodes.size == window.captured.size)
+        val actionIndex = window.nodes.indexOfFirst { it === node }
+        check(actionIndex >= 0) { "Action node absent from the immutable external capture" }
+        fun belongsToAction(index: Int): Boolean {
+            var current = index
+            repeat(32) {
+                if (current == actionIndex) return true
+                val parent = window.captured[current].parentIndex
+                if (parent == -1) return false
+                check(parent in 0 until current)
+                current = parent
+            }
+            return false
+        }
+        val members = window.nodes.indices.filter {
+            belongsToAction(it) && target.match(window.nodes[it]) && fullyVisible(window, window.nodes[it])
+        }
+        check(members.isNotEmpty()) { "No exact external match inside its action target" }
+        val originalEntry = window.captured[actionIndex]
+        val stableTag = originalEntry.viewId?.substringAfterLast('/')?.takeIf { it.startsWith("silentexec_") }
+        val labels = (members + actionIndex).distinct().flatMap { index ->
+            listOfNotNull(window.captured[index].text, window.captured[index].description)
+        }.filter { it.isNotBlank() }.distinct()
+        check(stableTag != null || labels.isNotEmpty()) { "No exact identity for a root-mapped touch" }
+        val identity = if (stableTag != null) hasTestTag(stableTag)
+            else labels.map { hasText(it, substring = false) or hasContentDescription(it, substring = false) }
+                .reduce { a, b -> a or b }
+        val capability = if (target.actionable) hasClickAction() else hasSetTextAction()
+        val collection = composeRule.onAllNodes(identity and capability)
+        val candidates = collection.fetchSemanticsNodes()
+        fun geometryMatches(rect: androidx.compose.ui.geometry.Rect): Boolean {
+            // AccessibilityNodeInfo bounds are screen-relative. Compose's
+            // boundsInWindow are pixels relative to the actual window origin.
+            return kotlin.math.abs(rect.left + systemBounds.left - external.left) <= 2f &&
+                kotlin.math.abs(rect.top + systemBounds.top - external.top) <= 2f &&
+                kotlin.math.abs(rect.right + systemBounds.left - external.right) <= 2f &&
+                kotlin.math.abs(rect.bottom + systemBounds.top - external.bottom) <= 2f
+        }
+        val matched = candidates.indices.filter { geometryMatches(candidates[it].boundsInWindow) }
+        check(matched.size <= 1) { "Ambiguous Compose targets match the exact external action geometry" }
+        fun report(method: String) {
+            inst.sendStatus(2, Bundle().apply {
+                val category = when {
+                    target.settledModalTouchFallback -> "settled-modal"
+                    target.requiredCompactLabel != null -> "pinned-start"
+                    !target.actionable -> "editable"
+                    movementPin != null -> "scroll-control"
+                    else -> "owned-control"
+                }
+                putString("agent_fixture_touch", "touch_kind=$method,category=$category,window=${window.id}," +
+                    "active_bounds=$systemBounds,target_bounds=$external,density=${activity.resources.displayMetrics.density}," +
+                    "compose_candidates=${candidates.size},geometry_matches=${matched.size},sync_requested=$sync")
+            })
+        }
+        fun revalidateExternal() {
+            if (movementPin != null) check(ownsAgentViewport(inst, activity, vm))
+            val latest = checkNotNull(snapshot(inst, movementPin = movementPin)) { "No complete fresh owned window before touch" }
+            check(ownsActivity(inst) && latest.id == window.id && latest.area == window.area &&
+                activeSystemWindowBounds(inst, latest) == systemBounds) { "Actual window changed before matched touch" }
+            val fresh = select(latest, target.match, target.actionable) ?: error("Exact action disappeared before matched touch")
+            val index = latest.nodes.indexOfFirst { it === fresh }
+            check(index >= 0)
+            val freshEntry = latest.captured[index]
+            check(bounds(fresh) == external && fresh.isEnabled &&
+                freshEntry.viewId == originalEntry.viewId && freshEntry.text == originalEntry.text &&
+                freshEntry.description == originalEntry.description &&
+                (if (target.actionable)
+                    fresh.isClickable && fresh.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+                 else fresh.isEditable)) { "Exact action identity or geometry changed before matched touch" }
+            target.requiredCompactLabel?.let { label ->
+                check(ownsAgentViewport(inst, activity, vm) &&
+                    compactStartNode(latest, label, true, target.minTouchPx) === fresh)
+            }
+            target.viewport?.let { viewport ->
+                val scrollView = select(latest, { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }, false)
+                    ?: error("Pinned viewport disappeared before matched touch")
+                check(bounds(scrollView) == viewport && viewport.contains(external))
+            }
+        }
+        val index = matched.singleOrNull()
+        if (index != null) {
+            val semanticsId = candidates[index].id
+            val control = collection[index]
+            control.assertIsDisplayed().assertIsEnabled()
+            if (target.actionable) control.assertHasClickAction()
+            val visible = control.getBoundsInRoot()
+            check(visible == control.getUnclippedBoundsInRoot() &&
+                visible.right - visible.left >= 48.dp && visible.bottom - visible.top >= 48.dp) {
+                "Matched Compose target clipped or below 48dp"
+            }
+            val density = activity.resources.displayMetrics.density
+            check(kotlin.math.abs((visible.right - visible.left).value * density - external.width()) <= 2f &&
+                kotlin.math.abs((visible.bottom - visible.top).value * density - external.height()) <= 2f) {
+                "Matched Compose and Android touch dimensions disagree"
+            }
+            revalidateExternal()
+            val latest = control.fetchSemanticsNode()
+            check(latest.id == semanticsId && geometryMatches(latest.boundsInWindow) &&
+                control.getBoundsInRoot() == visible && control.getUnclippedBoundsInRoot() == visible) {
+                "Root-mapped Compose action changed immediately before physical touch"
+            }
+            report("root-mapped-touch")
+            control.performTouchInput { click() }
+            return
+        }
+
+        // Never guess a Compose target or use a raw fallback on the main page,
+        // on an ambiguous match, after any touch, or without a previously
+        // settled, distinct app-owned modal window. Native fallback is a
+        // genuine touchscreen finger event in verified actual screen bounds.
+        if (!target.settledModalTouchFallback || target.pinnedWindowArea == null ||
+            candidates.size > 1 || target.viewport != null ||
+            window.nodes.any { it.viewIdResourceName == "silentexec_agent_workspace_scroll" }) {
+            report("no-exact-compose-match")
+            error("No unique geometry-matched Compose touch target")
+        }
+        revalidateExternal()
+        check(activity.windowManager.currentWindowMetrics.bounds.contains(external)) {
+            "Settled modal target outside actual activity screen bounds"
+        }
+        report("verified-modal-touchscreen-fallback")
+        val down = SystemClock.uptimeMillis()
+        val property = MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        }
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val coordinates = MotionEvent.PointerCoords().apply {
+                x = external.exactCenterX()
+                y = external.exactCenterY()
+                pressure = if (action == MotionEvent.ACTION_DOWN) 1f else 0f
+                size = 1f
+            }
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1,
+                arrayOf(property), arrayOf(coordinates), 0, 0, 1f, 1f, 0, 0,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try {
+                check(event.source == android.view.InputDevice.SOURCE_TOUCHSCREEN &&
+                    event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER)
+                check(inst.uiAutomation.injectInputEvent(event, sync)) { "Modal touchscreen input not delivered" }
+            } finally {
+                event.recycle()
+            }
+        }
     }
 
     /**
@@ -3065,7 +3252,8 @@ class AgentWorkspaceUiTest {
                     select(latest, otherMatch, true)?.let { bounds(it) } == current.alternate) {
                     "Mode popup changed before tap"
                 }
-                click(inst, Target(current.id, current.choice, match, true, minTouchPx = minTouch))
+                click(inst, Target(current.id, current.choice, match, true, minTouchPx = minTouch,
+                    pinnedWindowArea = current.window, settledModalTouchFallback = true))
                 return
             }
             SystemClock.sleep(150)
@@ -3122,7 +3310,8 @@ class AgentWorkspaceUiTest {
             previous = current
             if (current != null && consecutive >= 4 && now - since >= 450) {
                 check(sample() == current && ownedHub()) { "Permission hub changed before skip tap" }
-                click(inst, Target(current.id, current.skipArea, match, true, minTouchPx = min))
+                click(inst, Target(current.id, current.skipArea, match, true, minTouchPx = min,
+                    pinnedWindowArea = current.area, settledModalTouchFallback = true))
                 return
             }
             SystemClock.sleep(150)
