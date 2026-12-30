@@ -15,8 +15,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
-import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -194,18 +195,80 @@ class ProviderActivationUiTest {
                 button.performClick()
             }
             fun assertProviderEditReleased(marker: String) {
-                try {
-                    compose.waitUntil(timeoutMillis = 8_000) {
-                        val ime = editIme()
-                        ime.known && !ime.visible && ime.bottom == 0 && ime.focused
-                    }
-                } catch (failure: Exception) {
-                    phase("provider_submit_ime_not_hidden")
-                    throw AssertionError("Provider submit did not close the previously visible IME", failure)
+                // Do not scroll back to the field after submission: scrolling
+                // mutates layout during the IME transition. Observe only, after
+                // the real request/activation has settled. A single zero inset
+                // can precede the final window/IME animation state.
+                val reasons = linkedMapOf<String, Int>()
+                fun count(reason: String) {
+                    reasons[reason] = (reasons[reason] ?: 0) + 1
                 }
-                control("provider_model_id").assertIsNotFocused()
-                val ime = editIme()
-                assertTrue("Provider submission left the IME visible", ime.known && !ime.visible && ime.bottom == 0 && ime.focused)
+                fun report() {
+                    inst.sendStatus(2, Bundle().apply {
+                        putString("provider_fixture_edit_release_stage", marker)
+                        putString("provider_fixture_edit_release_reason_counts",
+                            reasons.entries.joinToString(",") { "${it.key}=${it.value}" }.ifEmpty { "none=0" })
+                    })
+                }
+                fun hidden(ime: EditIme): Boolean {
+                    if (!ime.known) count("insets_unknown")
+                    if (ime.visible) count("ime_visible")
+                    if (ime.bottom != 0) count("ime_nonzero_inset")
+                    if (!ime.focused) count("window_unfocused")
+                    return ime.known && !ime.visible && ime.bottom == 0 && ime.focused
+                }
+                fun sample(): Int? {
+                    check(compose.mainClock.autoAdvance)
+                    compose.waitForIdle()
+                    val before = hidden(editIme())
+                    val nodes = compose.onAllNodes(androidx.compose.ui.test.hasTestTag("provider_model_id"))
+                        .fetchSemanticsNodes()
+                    val editor = nodes.singleOrNull()
+                    val focus = editor?.config?.getOrNull(SemanticsProperties.Focused)
+                    if (editor == null) count(if (nodes.isEmpty()) "editor_absent" else "editor_duplicate")
+                    else if (focus == null) count("editor_focus_unknown")
+                    else if (focus) count("editor_focused")
+                    // The frame and external insets must describe the same
+                    // settled observation, not opposite sides of a transition.
+                    val after = hidden(editIme())
+                    return if (before && after && editor != null && focus == false) editor.id else null
+                }
+                val deadline = SystemClock.uptimeMillis() + 8_000
+                var stableEditor: Int? = null
+                var stableSince = 0L
+                var samples = 0
+                var verified = false
+                try {
+                    while (!verified && SystemClock.uptimeMillis() < deadline) {
+                        val editor = sample()
+                        val now = SystemClock.uptimeMillis()
+                        if (editor == null || editor != stableEditor) {
+                            if (editor != null && stableEditor != null) count("editor_identity_changed")
+                            stableEditor = editor
+                            stableSince = now
+                            samples = if (editor == null) 0 else 1
+                        } else {
+                            samples++
+                        }
+                        if (editor != null && samples >= 4 && now - stableSince >= 400 &&
+                            SystemClock.uptimeMillis() < deadline) {
+                            val finalEditor = sample()
+                            if (finalEditor == editor && SystemClock.uptimeMillis() < deadline) verified = true
+                            else {
+                                count("final_sample_changed_or_late")
+                                stableEditor = null
+                                samples = 0
+                            }
+                        }
+                        if (!verified && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(100)
+                    }
+                } finally {
+                    report()
+                }
+                if (!verified) {
+                    phase("provider_submit_ime_not_hidden")
+                    error("Provider submission did not establish stable hidden IME and unfocused editor within the deadline")
+                }
                 phase(marker)
             }
             fun checkedFixtureProgress(): Int {
@@ -238,12 +301,12 @@ class ProviderActivationUiTest {
             assertEquals("fixture-35", vm.uiState.apiModel)
             focusProviderModelForSubmit("test_404_ime_visible_before_submit")
             clickProviderSubmitWithVisibleIme("provider_test")
-            assertProviderEditReleased("test_404_ime_hidden_focus_released")
             compose.waitUntil(timeoutMillis = 12_000) {
                 checkedFixtureProgress()
                 !vm.uiState.isTestingConnection && vm.uiState.connectionTestMessage != null
             }
             compose.waitUntil(timeoutMillis = 2_000) { checkedFixtureProgress() >= 2 }
+            assertProviderEditReleased("test_404_ime_hidden_focus_released")
             assertEquals(2, checkedFixtureProgress())
             assertTrue("Expected exact HTTP 404 result: ${vm.uiState.connectionTestMessage}",
                 vm.uiState.connectionTestMessage?.contains("HTTP 404") == true)
@@ -257,12 +320,12 @@ class ProviderActivationUiTest {
             control("provider_activate").assertIsNotEnabled()
             focusProviderModelForSubmit("test_sse_ime_visible_before_submit")
             clickProviderSubmitWithVisibleIme("provider_test")
-            assertProviderEditReleased("test_sse_ime_hidden_focus_released")
             compose.waitUntil(timeoutMillis = 12_000) {
                 checkedFixtureProgress()
                 !vm.uiState.isTestingConnection && vm.uiState.connectionTestMessage != null
             }
             compose.waitUntil(timeoutMillis = 2_000) { checkedFixtureProgress() >= 3 }
+            assertProviderEditReleased("test_sse_ime_hidden_focus_released")
             assertEquals(3, checkedFixtureProgress())
             assertTrue("Expected successful SSE verification: ${vm.uiState.connectionTestMessage}",
                 vm.uiState.canActivateProvider)
@@ -275,8 +338,8 @@ class ProviderActivationUiTest {
             // on a test-generated Back or external keyboard dismissal.
             focusProviderModelForSubmit("activate_ime_visible_before_submit")
             clickProviderSubmitWithVisibleIme("provider_activate")
-            assertProviderEditReleased("activate_ime_hidden_focus_released")
             compose.waitUntil(timeoutMillis = 12_000) { settings.inferenceSource == InferenceSource.OPENAI_COMPAT }
+            assertProviderEditReleased("activate_ime_hidden_focus_released")
             assertEquals("OLLAMA", settings.providerPreset)
             assertEquals("fixture-01", settings.openAiApiModel)
             assertEquals("http://127.0.0.1:${socket.localPort}/v1", settings.openAiApiBase)
