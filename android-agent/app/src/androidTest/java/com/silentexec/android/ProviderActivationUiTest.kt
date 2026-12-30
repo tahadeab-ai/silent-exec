@@ -3,9 +3,16 @@ package com.silentexec.android
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
+import android.graphics.Rect
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import android.accessibilityservice.AccessibilityServiceInfo
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowCompat
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -52,9 +59,11 @@ class ProviderActivationUiTest {
             AppSettings.KEY_OPENAI_API_MODEL, AppSettings.KEY_OPENAI_API_KEY,
             AppSettings.KEY_INFERENCE_SOURCE, AppSettings.KEY_ONBOARDING_READINESS_SHOWN,
             AppSettings.KEY_ACTIVE_MODEL_FILE, AppSettings.KEY_CLOUD_VERIFIED_PRESET,
-            AppSettings.KEY_CLOUD_VERIFICATION_RECEIPT
+            AppSettings.KEY_CLOUD_VERIFICATION_RECEIPT, AppSettings.KEY_MAX_OUTPUT_TOKENS
         )
         val saved = keys.associateWith { prefs.all[it] }
+        val automation = inst.uiAutomation
+        val oldAccessibilityFlags = automation.serviceInfo.flags
         val socket = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         val modelIds = (1..35).map { String.format(Locale.ROOT, "fixture-%02d", it) }
         check(modelIds.first() == "fixture-01" && modelIds.last() == "fixture-35")
@@ -92,12 +101,14 @@ class ProviderActivationUiTest {
                             check(first.startsWith("POST /v1/chat/completions "))
                             check(org.json.JSONObject(body).getString("model") == "fixture-35")
                             check(org.json.JSONObject(body).getBoolean("stream"))
+                            check(org.json.JSONObject(body).getInt("max_tokens") == 4096)
                             Triple("404 Not Found", "application/json", """{"error":{"message":"fixture-private-error"}}""")
                         }
                         else -> {
                             check(first.startsWith("POST /v1/chat/completions "))
                             check(org.json.JSONObject(body).getString("model") == "fixture-01")
                             check(org.json.JSONObject(body).getBoolean("stream"))
+                            check(org.json.JSONObject(body).getInt("max_tokens") == 4096)
                             Triple("200 OK", "text/event-stream",
                                 "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n")
                         }
@@ -117,6 +128,10 @@ class ProviderActivationUiTest {
         Thread(exchange, "provider-activation-test-fixture").apply { isDaemon = true; start() }
         var activity: MainActivity? = null
         try {
+            automation.serviceInfo = automation.serviceInfo.apply {
+                flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
             // Synthetic legacy config has no previously verified receipt.
             assertTrue(prefs.edit().remove(AppSettings.KEY_CLOUD_VERIFIED_PRESET).remove(AppSettings.KEY_CLOUD_VERIFICATION_RECEIPT).commit())
             settings.openAiApiBase = "https://fixture.invalid/v1"
@@ -126,6 +141,7 @@ class ProviderActivationUiTest {
             settings.inferenceSource = InferenceSource.OFFLINE
             settings.activeModelFile = ""
             settings.onboardingReadinessShown = true
+            assertTrue(prefs.edit().putInt(AppSettings.KEY_MAX_OUTPUT_TOKENS, 4096).commit())
             val launched = inst.startActivitySync(Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
             activity = launched
@@ -175,6 +191,8 @@ class ProviderActivationUiTest {
             assertTrue("Expected exact HTTP 404 result: ${vm.uiState.connectionTestMessage}",
                 vm.uiState.connectionTestMessage?.contains("HTTP 404") == true)
             assertFalse(vm.uiState.connectionTestMessage.orEmpty().contains("fixture-private-error"))
+            control("provider_test_status").assertIsDisplayed()
+            compose.onNodeWithText("Test output limit: 4096 tokens.", substring = true).assertIsDisplayed()
             control("provider_activate").assertIsNotEnabled()
             assertEquals(InferenceSource.OFFLINE, settings.inferenceSource)
 
@@ -189,6 +207,9 @@ class ProviderActivationUiTest {
             assertEquals(3, checkedFixtureProgress())
             assertTrue("Expected successful SSE verification: ${vm.uiState.connectionTestMessage}",
                 vm.uiState.canActivateProvider)
+            control("provider_test_status").assertIsDisplayed()
+            compose.onNodeWithText("Chat test passed at this limit.", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Test output limit: 4096 tokens.", substring = true).assertIsDisplayed()
             assertEquals(InferenceSource.OFFLINE, settings.inferenceSource)
             control("provider_activate").assertIsEnabled().performClick()
             compose.waitUntil(timeoutMillis = 12_000) { settings.inferenceSource == InferenceSource.OPENAI_COMPAT }
@@ -200,28 +221,201 @@ class ProviderActivationUiTest {
             inst.sendStatus(2, Bundle().apply { putString("provider_fixture_phase", "http_404_sse_activation_receipt_verified") })
             android.util.Log.i("ProviderActivationFixture", "PROVIDER_HTTP_DISCOVERY_35_404_DENIED_SSE_ACTIVATED_RECEIPT_VERIFIED")
 
-            // The app deliberately removes bottom navigation while the IME is
-            // visible. Dismiss it via the system IME controller, after
-            // observing its actual window inset, rather than a blind Back.
-            inst.runOnMainSync {
-                val decor = launched.window.decorView
-                val ime = ViewCompat.getRootWindowInsets(decor)
-                    ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-                if (ime > 0) {
-                    inst.sendStatus(2, Bundle().apply { putString("provider_fixture_phase", "ime_present_before_navigation") })
-                    android.util.Log.i("ProviderActivationFixture", "PROVIDER_IME_PRESENT_BEFORE_NAVIGATION")
-                    WindowCompat.getInsetsController(launched.window, decor).hide(WindowInsetsCompat.Type.ime())
+            // Compose removes navigation while keyboard insets are positive.
+            // A one-shot inset read or a briefly materialized semantics node
+            // is not a stable touch target: observe real state until settled.
+            val receiptBeforeNavigation = checkNotNull(prefs.getString(AppSettings.KEY_CLOUD_VERIFICATION_RECEIPT, null))
+            val draftRevisionBeforeNavigation = vm.uiState.providerDraftRevision
+            val discoveryRevisionBeforeNavigation = vm.uiState.providerDiscoveryRevision
+            data class ImeSample(val known: Boolean, val visible: Boolean, val bottom: Int, val focused: Boolean)
+            fun readIme(): ImeSample {
+                lateinit var sample: ImeSample
+                inst.runOnMainSync {
+                    assertTrue("Provider fixture lost its owning activity",
+                        MainActivity.activeInstance === launched && !launched.isDestroyed)
+                    assertEquals("Navigation must not leave Models before the explicit tap",
+                        AgentTab.MODELS, vm.uiState.activeTab)
+                    assertEquals(draftRevisionBeforeNavigation, vm.uiState.providerDraftRevision)
+                    assertEquals(discoveryRevisionBeforeNavigation, vm.uiState.providerDiscoveryRevision)
+                    assertTrue("Provider identity changed before explicit navigation",
+                        settings.inferenceSource == InferenceSource.OPENAI_COMPAT &&
+                            settings.providerPreset == "OLLAMA" && settings.openAiApiModel == "fixture-01" &&
+                            settings.openAiApiBase == "http://127.0.0.1:${socket.localPort}/v1" &&
+                            settings.hasVerifiedCloudConfig() && receiptBeforeNavigation ==
+                            prefs.getString(AppSettings.KEY_CLOUD_VERIFICATION_RECEIPT, null))
+                    val insets = ViewCompat.getRootWindowInsets(launched.window.decorView)
+                    val ime = WindowInsetsCompat.Type.ime()
+                    sample = ImeSample(insets != null, insets?.isVisible(ime) == true,
+                        insets?.getInsets(ime)?.bottom ?: 0, launched.hasWindowFocus())
+                }
+                return sample
+            }
+            fun phase(value: String) {
+                inst.sendStatus(2, Bundle().apply { putString("provider_fixture_phase", value) })
+            }
+            data class NavPin(
+                val windowId: Int, val packageName: String, val rootClass: String?,
+                val rootResource: String?, val window: Rect, val target: Rect
+            )
+            fun nodeBounds(node: AccessibilityNodeInfo) = Rect().also { node.getBoundsInScreen(it) }
+            fun liveNavPin(): NavPin? {
+                // External accessibility observations must follow actual
+                // Compose frame/layout settling (the test rule controls its clock).
+                check(compose.mainClock.autoAdvance)
+                compose.waitForIdle()
+                val ime = readIme()
+                if (!ime.known || ime.visible || ime.bottom != 0 || !ime.focused) return null
+                val root = automation.rootInActiveWindow ?: return null
+                val pkg = context.packageName
+                val id = root.windowId
+                if (root.packageName?.toString() != pkg || !root.refresh() ||
+                    root.windowId != id || root.packageName?.toString() != pkg) return null
+                val window = nodeBounds(root)
+                val rootClass = root.className?.toString()
+                val rootResource = root.viewIdResourceName
+                if (window.isEmpty) return null
+                fun rootMatches(candidate: AccessibilityNodeInfo?, refresh: Boolean): Boolean {
+                    if (candidate == null || candidate.windowId != id ||
+                        candidate.packageName?.toString() != pkg) return false
+                    if (refresh && !candidate.refresh()) return false
+                    return candidate.windowId == id && candidate.packageName?.toString() == pkg &&
+                        candidate.className?.toString() == rootClass &&
+                        candidate.viewIdResourceName == rootResource && nodeBounds(candidate) == window &&
+                        automation.windows.singleOrNull { it.id == id && it.isActive &&
+                            it.type == AccessibilityWindowInfo.TYPE_APPLICATION }?.root
+                            ?.packageName?.toString() == pkg
+                }
+                fun owned(node: AccessibilityNodeInfo): Boolean =
+                    node.windowId == id && node.packageName?.toString() == pkg
+                val minimumTouchPx = kotlin.math.ceil(48f * launched.resources.displayMetrics.density).toInt()
+                fun exactTarget(node: AccessibilityNodeInfo): Boolean {
+                    val bounds = nodeBounds(node)
+                    return owned(node) && node.viewIdResourceName == "silentexec_nav_chat" &&
+                        (node.text?.toString() == "Chat" || node.contentDescription?.toString() == "Chat") &&
+                        node.isVisibleToUser && node.isEnabled && node.isClickable &&
+                        node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } &&
+                        !bounds.isEmpty && window.contains(bounds) &&
+                        bounds.width() >= minimumTouchPx && bounds.height() >= minimumTouchPx
+                }
+                if (!rootMatches(root, refresh = false)) return null
+                val nodes = ArrayDeque<AccessibilityNodeInfo>()
+                nodes.add(root)
+                var visited = 0
+                val matches = mutableListOf<AccessibilityNodeInfo>()
+                while (nodes.isNotEmpty()) {
+                    if (visited++ >= 512) return null
+                    val node = nodes.removeFirst()
+                    // Reject the entire sample for incomplete/foreign trees,
+                    // not merely the offending child. Refresh all live nodes.
+                    if (!owned(node) || !node.refresh() || !owned(node)) return null
+                    if (visited == 1 && !rootMatches(node, refresh = false)) return null
+                    if (node.viewIdResourceName == "silentexec_nav_chat") {
+                        if (!exactTarget(node)) return null
+                        matches.add(node)
+                    }
+                    val childCount = node.childCount
+                    if (childCount > 512 - visited - nodes.size) return null
+                    for (i in 0 until childCount) {
+                        val child = node.getChild(i) ?: return null
+                        if (!owned(child)) return null
+                        nodes.add(child)
+                    }
+                }
+                val target = matches.singleOrNull() ?: return null
+                val bounds = nodeBounds(target)
+                if (!target.refresh() || !exactTarget(target) || nodeBounds(target) != bounds) return null
+                if (!rootMatches(automation.rootInActiveWindow, refresh = true)) return null
+                val finalIme = readIme()
+                if (!finalIme.known || finalIme.visible || finalIme.bottom != 0 || !finalIme.focused) return null
+                return NavPin(id, pkg, rootClass, rootResource, window, bounds)
+            }
+            val initialIme = readIme()
+            if (initialIme.visible && initialIme.bottom > 0) {
+                phase("ime_present_before_navigation")
+                android.util.Log.i("ProviderActivationFixture", "PROVIDER_IME_PRESENT_BEFORE_NAVIGATION")
+            } else {
+                phase("ime_zero_or_unknown_before_navigation")
+                android.util.Log.i("ProviderActivationFixture", "PROVIDER_IME_ZERO_OR_UNKNOWN_BEFORE_NAVIGATION")
+            }
+            var backSent = false
+            var stableBounds: NavPin? = null
+            var stableSince = 0L
+            var stableSamples = 0
+            var target: NavPin? = null
+            val deadline = SystemClock.uptimeMillis() + 12_000
+            while (target == null && SystemClock.uptimeMillis() < deadline) {
+                val ime = readIme()
+                if (ime.known && ime.visible && ime.bottom > 0 && ime.focused && !backSent) {
+                    // A delayed keyboard can arrive after activation. Send one
+                    // real Back only after a fresh visible, positive IME inset.
+                    val confirmed = readIme()
+                    if (confirmed.known && confirmed.visible && confirmed.bottom > 0 && confirmed.focused &&
+                        SystemClock.uptimeMillis() < deadline) {
+                        inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                        backSent = true
+                        phase("ime_visible_back_sent")
+                        readIme() // immediately reject any unintended tab change
+                    }
+                }
+                val fresh = readIme()
+                val bounds = if (fresh.known && !fresh.visible && fresh.bottom == 0 && fresh.focused)
+                    liveNavPin() else null
+                val now = SystemClock.uptimeMillis()
+                if (bounds == null || bounds != stableBounds) {
+                    stableBounds = bounds
+                    stableSince = now
+                    stableSamples = if (bounds == null) 0 else 1
                 } else {
-                    inst.sendStatus(2, Bundle().apply { putString("provider_fixture_phase", "ime_zero_or_unknown_before_navigation") })
-                    android.util.Log.i("ProviderActivationFixture", "PROVIDER_IME_ZERO_OR_UNKNOWN_BEFORE_NAVIGATION")
+                    stableSamples++
+                }
+                if (bounds != null && stableSamples >= 4 && now - stableSince >= 400) {
+                    // Reacquire once, without touching, immediately before
+                    // dispatch. A vanished/replaced target returns to polling.
+                    val finalIme = readIme()
+                    val finalBounds = if (finalIme.known && !finalIme.visible &&
+                        finalIme.bottom == 0 && finalIme.focused) liveNavPin() else null
+                    if (finalBounds == bounds) target = finalBounds
+                    else {
+                        stableBounds = null
+                        stableSamples = 0
+                    }
+                }
+                if (target == null) SystemClock.sleep(100)
+            }
+            val tapPin = checkNotNull(target) { "No stable owned Chat navigation target after IME settling" }
+            val tapBounds = tapPin.target
+            phase("nav_stable_owned_geometry")
+            val dispatchIme = readIme()
+            assertTrue("IME returned before the physical navigation input", dispatchIme.known &&
+                !dispatchIme.visible && dispatchIme.bottom == 0 && dispatchIme.focused)
+            assertEquals("Chat navigation moved before dispatch", tapPin, liveNavPin())
+            assertTrue(settings.hasVerifiedCloudConfig())
+            assertTrue("Navigation proof exceeded its bounded deadline", SystemClock.uptimeMillis() < deadline)
+            val pointer = arrayOf(MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            })
+            val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                x = tapBounds.exactCenterX()
+                y = tapBounds.exactCenterY()
+                pressure = 1f
+                size = 1f
+            })
+            val down = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    1, pointer, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+                try {
+                    assertEquals(InputDevice.SOURCE_TOUCHSCREEN, event.source)
+                    assertEquals(MotionEvent.TOOL_TYPE_FINGER, event.getToolType(0))
+                    assertTrue("Physical Chat navigation input was not delivered",
+                        automation.injectInputEvent(event, true))
+                } finally {
+                    event.recycle()
                 }
             }
-            compose.waitUntil(timeoutMillis = 12_000) {
-                compose.onAllNodes(androidx.compose.ui.test.hasTestTag("silentexec_nav_chat"))
-                    .fetchSemanticsNodes().isNotEmpty()
-            }
+            phase("nav_physical_touch_delivered")
             // The actual Chat switcher now restores the already verified exact stored config.
-            compose.onNodeWithTag("silentexec_nav_chat").assertIsDisplayed().performClick()
             compose.waitUntil(timeoutMillis = 12_000) { vm.uiState.activeTab == AgentTab.CHAT }
             compose.onNodeWithText("OLLAMA · fixture-01").performClick()
             compose.onNodeWithTag("engine_local_provider").performClick()
@@ -234,19 +428,27 @@ class ProviderActivationUiTest {
             assertTrue(settings.hasVerifiedCloudConfig())
             android.util.Log.i("ProviderActivationFixture", "PROVIDER_UI_DISCOVERY_35_404_DENIED_SSE_VERIFIED_ACTIVATED")
         } finally {
-            activity?.let { inst.runOnMainSync { it.finish() } }
-            socket.close()
-            exchange.cancel(true)
-            val restore = prefs.edit()
-            saved.forEach { (key, value) ->
-                when (value) {
-                    null -> restore.remove(key)
-                    is String -> restore.putString(key, value)
-                    is Boolean -> restore.putBoolean(key, value)
-                    else -> error("Unexpected stored preference type")
+            try {
+                activity?.let { inst.runOnMainSync { it.finish() } }
+            } finally {
+                try {
+                    socket.close()
+                    exchange.cancel(true)
+                    val restore = prefs.edit()
+                    saved.forEach { (key, value) ->
+                        when (value) {
+                            null -> restore.remove(key)
+                            is String -> restore.putString(key, value)
+                            is Boolean -> restore.putBoolean(key, value)
+                            is Int -> restore.putInt(key, value)
+                            else -> error("Unexpected stored preference type")
+                        }
+                    }
+                    assertTrue(restore.commit())
+                } finally {
+                    automation.serviceInfo = automation.serviceInfo.apply { flags = oldAccessibilityFlags }
                 }
             }
-            assertTrue(restore.commit())
         }
     }
     @Test fun androidKeyStoreRoundTripAndMissingReceiptDoesNotModifyLegacyStorage() {
