@@ -25,7 +25,8 @@ internal class GoBalProofTools(
     private val service: SilentExecAccessibilityService,
     private val cancelled: AtomicBoolean,
     private val hostFocused: () -> Boolean,
-    private val diagnostic: (String) -> Unit = {}
+    private val diagnostic: (String) -> Unit = {},
+    private val externallyStopped: () -> Boolean = { false }
 ) : AgentTools, AppGate {
     private val request = GenericBootstrapRequest(originalGoal, true, true, true,
         true, true, true)
@@ -41,6 +42,8 @@ internal class GoBalProofTools(
     var initialFocusUnchecked = false
         private set
     var finalCheckedEvidenceSeenByModel = false
+        private set
+    var finalCheckedEvidenceCurrent = false
         private set
     private var modelVisibleIds: Set<String> = emptySet()
     private var modelSawFixtureListing = false
@@ -87,7 +90,8 @@ internal class GoBalProofTools(
         return true
     }
 
-    private fun live() = !cancelled.get() && SilentExecAccessibilityService.get() === service
+    private fun stopped() = cancelled.get() || externallyStopped()
+    private fun live() = !stopped() && SilentExecAccessibilityService.get() === service
     // All fail() call sites in this test-only adapter use fixed, synthetic reason strings.
     private fun fail(message: String): ToolReply {
         diagnostic("fixture_denial=$message")
@@ -130,14 +134,14 @@ internal class GoBalProofTools(
                 val stamp = reviewed ?: return fail("Unreviewed fixture target")
                 launchAttempted = true
                 val driver = AndroidExplicitAppLaunchDriver.forGenericApplication(context, choice, stamp,
-                    hostOwnedAndFocused = hostFocused, cancelled = cancelled::get)
+                    hostOwnedAndFocused = hostFocused, cancelled = ::stopped)
                 var admitted = false
                 val result = GenericAgentBootstrap(choice, stamp, context.packageName).run(driver,
                     claimAdmission = { exact, goal ->
                         val allowed = !admitted && live() && exact == stamp && goal == originalGoal
                         if (allowed) admitted = true
                         allowed
-                    }, cancelled = cancelled::get, observeStrict = {
+                    }, cancelled = ::stopped, observeStrict = {
                         val detail = service.observeStrictGenericDetailed(originalGoal)
                         val ready = detail as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
                         if (ready != null) StrictGenericPlanningResult.Ready(ready.planningWindow)
@@ -238,18 +242,24 @@ internal class GoBalProofTools(
      * inference. A control dropped by history/context trimming is not
      * offered; a fresh guard-read cannot make a guessed ID actable.
      */
-    fun recordModelVisibleRows(prompt: String) {
+    fun recordModelVisibleRows(prompt: String, latestUser: String) {
+        // All older frames remain in the append-only prefix, but only rows
+        // from the latest actual GoBal message can admit an effect or done.
         val lines = prompt.lineSequence().map { it.removeSuffix("<|im_end|>") }.toSet()
-        val visible = lease?.planningWindow?.elements.orEmpty().filter { row(it) in lines }
+        val latestLines = latestUser.lineSequence().toSet()
+        val visible = lease?.planningWindow?.elements.orEmpty().filter {
+            row(it) in lines && row(it) in latestLines
+        }
         modelVisibleIds = visible.map { id(it.index) }.toSet()
-        if (verifiedActions == 1 && visible.any { it.label == "Focus mode" && checkedByIndex[it.index] == true })
-            finalCheckedEvidenceSeenByModel = true
+        finalCheckedEvidenceCurrent = verifiedActions == 1 &&
+            visible.any { it.label == "Focus mode" && checkedByIndex[it.index] == true }
+        if (finalCheckedEvidenceCurrent) finalCheckedEvidenceSeenByModel = true
         val selectedRow = catalog?.targets?.singleOrNull { it.identity == expected }
         val listing = selectedRow?.let { "${safeCell(it.displayedLabel)} | package_id=${it.identity.packageName}" }
         modelSawFixtureListing = listing != null && listed && lines.any {
             it == listing || it == "Result of list_apps: $listing"
         }
-        diagnostic("fixture_prompt visible_ids=${modelVisibleIds.size} listing_in_prompt=$modelSawFixtureListing final_evidence=$finalCheckedEvidenceSeenByModel")
+        diagnostic("fixture_prompt visible_ids=${modelVisibleIds.size} listing_in_prompt=$modelSawFixtureListing final_evidence=$finalCheckedEvidenceSeenByModel current_final_evidence=$finalCheckedEvidenceCurrent")
     }
 
     private fun sameRawFrame(a: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,
@@ -290,11 +300,11 @@ internal class GoBalProofTools(
         val driver = StrictGenericAndroidDirectDriver.create(service, ticket, before, originalGoal)
             ?: return fail("Exact full-tree binding denied")
         val attempt = StrictGenericDirectAttempt(ticket, driver)
-        val result = attempt.run(cancelled = cancelled::get, fence = StrictGenericDirectAttempt.AdmissionFence { claim ->
+        val result = attempt.run(cancelled = ::stopped, fence = StrictGenericDirectAttempt.AdmissionFence { claim ->
             if (actionAttempted || !live()) null else {
                 actionAttempted = true
                 claim(StrictGenericDirectAttempt.AdmissionState(live(),
-                    policyAndApprovalCurrent = true, checkpointCurrent = launched, cancelled = cancelled.get()))
+                    policyAndApprovalCurrent = true, checkpointCurrent = launched, cancelled = stopped()))
             }
         })
         if (result !is StrictGenericDirectAttempt.Result.Admitted ||

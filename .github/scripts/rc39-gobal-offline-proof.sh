@@ -336,15 +336,118 @@ PY
 fi
 [[ "${SILENTEXEC_GOBAL_TIMING_ONLY:-0}" == 0 ]]
 # Actual imported-loop proof, one independent external synthetic target.
-timeout 1500 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
-  -e goBalAgentFixture true -e genericAgentModelSha256 "$sha" \
+# Separate from inert timing: real model choices and strict synthetic dispatch.
+phase_report="$RUNNER_TEMP/rc39-gobal-actual-native-phases.txt"
+timeout 15 "$adb_bin" -s emulator-5554 logcat -b main -c >/dev/null
+set +e
+timeout 420 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+  -e goBalAgentFixture true -e goBalAgentCacheAppendFixture true -e genericAgentModelSha256 "$sha" \
   -e class "com.silentexec.android.exec.GoBalLoopExternalFixtureTest#importedGoBalModelLoopUsesRealVerifiedExternalApp" "$runner" \
   | tr -d '\r' | tee "$report"
+instrument_status=("${PIPESTATUS[@]}")
+timeout 15 "$adb_bin" -s emulator-5554 logcat -b main -d -v raw -s SilentExecLlama:I '*:S' 2>/dev/null \
+  | tr -d '\r' | awk '/^JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$/ || /^KV prefix reuse: [1-9][0-9]*\/[1-9][0-9]* tokens cached$/' \
+    > "$phase_report"
+capture_status=("${PIPESTATUS[@]}")
+set -e
+printf 'GOBAL_ACTUAL_NATIVE_CAPTURE instrument_exit=%s filter_exit=%s adb_logcat_exit=%s\n' "${instrument_status[0]}" "${capture_status[2]}" "${capture_status[0]}"
+cat "$phase_report"
 verify_offline_shell
+[[ "${instrument_status[*]}" == "0 0 0" && "${capture_status[*]}" == "0 0 0" ]]
 grep -Fx 'OK (1 test)' "$report"
 grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
-if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then exit 1; fi
+if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:|INSTRUMENTATION_STATUS: gobal_native_timing=' "$report"; then exit 1; fi
 for stage in host_self_tree_rejected pinned_local_model_loaded imported_gobal_model_loop_real_external_toggle_verified; do
   test "$(grep -Fxc "INSTRUMENTATION_STATUS: gobal_agent_fixture=$stage" "$report")" = 1
   grep -Fx "INSTRUMENTATION_STATUS: gobal_agent_fixture=$stage" "$report"
 done
+python3 - "$report" "$phase_report" <<'PY'
+import re, sys
+from pathlib import Path
+
+prefix = "INSTRUMENTATION_STATUS: gobal_agent_fixture="
+rows = [x[len(prefix):] for x in Path(sys.argv[1]).read_text().splitlines() if x.startswith(prefix)]
+prompts, replies, appends, generations = {}, {}, {}, {}
+actions, watchdog, outcomes = [], [], []
+def unique(table, key, value):
+    if key in table:
+        sys.exit("Duplicate Agent turn marker")
+    table[key] = value
+
+for row in rows:
+    p = re.fullmatch(r"brain_turn=(\d+) prompt_chars=(\d+) message_count=(\d+) prompt_bytes=(\d+) context=4096 max_tokens=128 grammar=compact", row)
+    a = re.fullmatch(r"append_turn=(\d+) previous_prompt_chars=(\d+) previous_raw_chars=(\d+) prefix_chars=(\d+) prompt_chars=(\d+)", row)
+    r = re.fullmatch(r"brain_turn=(\d+) action=([a-z_]+) raw_chars=(\d+) clean_chars=(\d+)", row)
+    g = re.fullmatch(r"brain_turn=(\d+) generation_ms=(\d+) generation_ok=true", row)
+    w = re.fullmatch(r"agent_watchdog_fired=false joined=true total_ms=(\d+)", row)
+    o = re.fullmatch(r"outcome=DONE turns=(\d+) approvals=1 verified_actions=1 initial_unchecked=true final_evidence=true", row)
+    if p:
+        n, chars, messages, size = map(int, p.groups())
+        if not (0 < chars <= 7500 and 0 < size <= 3712 and messages >= 2):
+            sys.exit("Agent prompt exceeded exact bounds")
+        unique(prompts, n, chars)
+    elif a:
+        n, prev, raw, pre, chars = map(int, a.groups())
+        unique(appends, n, (prev, raw, pre, chars))
+    elif r:
+        n, action, raw, clean = r.groups()
+        if not 0 < int(clean) <= int(raw):
+            sys.exit("Invalid native reply counts")
+        unique(replies, int(n), int(raw))
+        actions.append(action)
+    elif g:
+        n, ms = map(int, g.groups())
+        unique(generations, n, ms)
+    elif w:
+        watchdog.append(int(w.group(1)))
+    elif o:
+        outcomes.append(int(o.group(1)))
+    elif "rejected=" in row or row.startswith("brain_stop ") or row.startswith("fixture_denial="):
+        sys.exit("Model or strict tool boundary rejected the attempted sequence")
+# Protocol success is not a scripted trajectory: check only necessary actual
+# task outcomes and one physical effect. Additional genuine read/plan calls may occur.
+if len(outcomes) != 1 or not 5 <= outcomes[0] <= 16 or len(watchdog) != 1 or not 0 < watchdog[0] <= 300000:
+    sys.exit("Missing exact completed bounded task")
+n = outcomes[0]
+sequence = list(range(1, n + 1))
+if list(prompts) != sequence or list(replies) != sequence or list(generations) != sequence or list(appends) != sequence[1:]:
+    sys.exit("Agent turn continuity or exact append proof missing")
+for k in sequence[1:]:
+    prev, raw, pre, chars = appends[k]
+    if (prev, raw, chars) != (prompts[k-1], replies[k-1], prompts[k]) or pre != prev + raw or chars <= pre:
+        sys.exit("Exact append-only counts disagree")
+if actions.count("click_node") != 1 or actions.count("open_app") != 1 or actions[-1] != "done" or "plan" not in actions or "list_apps" not in actions:
+    sys.exit("Missing necessary model-driven choices")
+if sum(generations.values()) > 300000:
+    sys.exit("Native cumulative generation exceeded absolute bound")
+# Verify actual native calls independently of instrumentation markers.
+expected = ["entered", "prefill_started", "prefill_finished", "first_token_sampled", "json_closed", "loop_finished"]
+turns, hits, current, current_hits = [], [], [], []
+for line in Path(sys.argv[2]).read_text().splitlines():
+    stage = re.fullmatch(r"JSON timing: ([a-z_]+) elapsed_ms=(\d+)", line)
+    if stage:
+        name, elapsed = stage.group(1), int(stage.group(2))
+        if name == "entered" and current:
+            turns.append(current); hits.append(current_hits)
+            current, current_hits = [], []
+        current.append((name, elapsed))
+    else:
+        hit = re.fullmatch(r"KV prefix reuse: ([1-9]\d*)/([1-9]\d*) tokens cached", line)
+        if not hit or not current or current[-1][0] != "entered" or int(hit.group(1)) > int(hit.group(2)):
+            sys.exit("Invalid native cache phase")
+        current_hits.append(tuple(map(int, hit.groups())))
+if current:
+    turns.append(current); hits.append(current_hits)
+if len(turns) != n or hits[0] or any(len(x) != 1 for x in hits[1:]):
+    sys.exit("Missing unique native cache reuse after cold turn")
+for k, turn in enumerate(turns, 1):
+    if [name for name, _ in turn] != expected or any(a[1] > b[1] for a,b in zip(turn,turn[1:])):
+        sys.exit("Native phase order or monotonicity invalid")
+    phase = dict(turn)
+    prefill = phase["prefill_finished"] - phase["prefill_started"]
+    cached, total = hits[k-1][0] if k > 1 else (0, 0)
+    if k > 1 and cached * 2 < total:
+        sys.exit("Warm Agent turn did not materially reuse prefix tokens")
+    print(f"GOBAL_ACTUAL_NATIVE call={k} prefill_ms={prefill} cached_tokens={cached} total_prompt_tokens={total}")
+print(f"GOBAL_ACTUAL_APPEND_ONLY verified_turns={n} total_ms={watchdog[0]} one_exact_synthetic_toggle=true")
+PY

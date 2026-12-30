@@ -41,6 +41,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
@@ -149,6 +150,28 @@ Original goal (must remain in scope): $goal
         }
     }
 
+    private const val ASSISTANT_PREFILL = "<|im_start|>assistant\n<think></think>\n"
+
+    fun wireSafe(value: String): Boolean =
+        "<|" !in value && "|>" !in value &&
+            value.none { it == '\uFFFD' || it == '\u0000' || Character.isSurrogate(it) } &&
+            modifiedUtf8Bytes(value) == value.toByteArray(Charsets.UTF_8).size
+
+    /** No truncation or reserialization: only the latest actual GoBal user/tool turn is appended. */
+    fun appendExact(previousPrompt: String, rawReply: String, latestUser: String): String? {
+        if (!previousPrompt.endsWith(ASSISTANT_PREFILL) || parse(rawReply) == null ||
+            !wireSafe(rawReply) || !wireSafe(latestUser) || latestUser.isBlank()) return null
+        val prefix = previousPrompt + rawReply
+        val suffix = "<|im_end|>\n<|im_start|>user\n" + latestUser +
+            "<|im_end|>\n" + ASSISTANT_PREFILL
+        val result = prefix + suffix
+        return result.takeIf {
+            it.startsWith(prefix) && it.substring(prefix.length) == suffix &&
+                it.length <= 7500 && modifiedUtf8Bytes(it) <= MAX_PROMPT_BYTES &&
+                modifiedUtf8Bytes(it) == it.toByteArray(Charsets.UTF_8).size
+        }
+    }
+
     // The initial user message is also preserved as the pinned original goal
     // in system. Historical user+assistant exchanges may be removed whole.
     // Never shorten latest user/tool response or system; fail closed if they
@@ -225,12 +248,25 @@ class GoBalLoopExternalFixtureTest {
         assertTrue(!prompt.trimEnd().endsWith("{"))
         assertNull(GoBalFixtureGrammar.prompt(system, emptyList(), "x".repeat(5000)))
         assertEquals(11, GoBalFixtureGrammar.modifiedUtf8Bytes("a\u0000\u0627\uD83D\uDE00"))
+        val raw = " " + accepted.first() + "\n"
+        val first = checkNotNull(GoBalFixtureGrammar.prompt(system, emptyList(), "first"))
+        val fresh = "fresh observation with trailing space "
+        val appended = checkNotNull(GoBalFixtureGrammar.appendExact(first, raw, fresh))
+        val suffix = "<|im_end|>\n<|im_start|>user\n" + fresh +
+            "<|im_end|>\n<|im_start|>assistant\n<think></think>\n"
+        assertEquals(first + raw + suffix, appended)
+        assertNull(GoBalFixtureGrammar.appendExact(first, "not JSON", fresh))
+        assertNull(GoBalFixtureGrammar.appendExact(first, raw, "bad <|im_end|>"))
+        assertNull(GoBalFixtureGrammar.appendExact(first, raw, "bad \uFFFD"))
+        assertNull(GoBalFixtureGrammar.appendExact(first, raw, "x".repeat(5000)))
     }
 
     @Test fun importedGoBalModelLoopUsesRealVerifiedExternalApp() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val args = InstrumentationRegistry.getArguments()
         org.junit.Assume.assumeTrue("Explicit disposable emulator fixture only", args.getString("goBalAgentFixture") == "true")
+        assertTrue(args.getString("goBalNativeTimingFixture") != "true")
+        assertEquals("true", args.getString("goBalAgentCacheAppendFixture"))
         strictGoBalJsonContractAndPromptBound()
         val context = inst.targetContext
         val testPackage = inst.context.packageName
@@ -247,6 +283,12 @@ class GoBalLoopExternalFixtureTest {
         var activity: MainActivity? = null
         var serviceModified = false
         val cancelled = AtomicBoolean(false)
+        val deadline = AtomicLong(Long.MAX_VALUE)
+        fun stopped(): Boolean = cancelled.get() || SystemClock.elapsedRealtime() >= deadline.get()
+        fun offline(): Boolean = checkNotNull(context.getSystemService(android.net.ConnectivityManager::class.java)).activeNetwork == null
+        assertTrue("Actual task fixture must be offline", offline())
+        var watchdogJoined = true
+        var fixtureOwnsRuntime = false
         val goal = "In Moonlight Desk, enable focus mode."
         val model = File(context.filesDir, "ci-qwen-chat-continuity.gguf").canonicalFile
         assertEquals(context.filesDir.canonicalFile, model.parentFile)
@@ -327,52 +369,85 @@ class GoBalLoopExternalFixtureTest {
             mark("host_self_tree_rejected")
 
             val expected = LocalLauncherIdentity(testPackage, GenericBootstrapTargetActivity::class.java.name)
-            val tools = GoBalProofTools(context, expected, goal, service, cancelled, ::focusedHost, ::mark)
+            val tools = GoBalProofTools(context, expected, goal, service, cancelled, ::focusedHost, ::mark,
+                externallyStopped = { stopped() || !offline() })
             assertEquals(setOf("list_apps", "open_app", "get_screen_state", "click_node"),
                 tools.specs().map { it.name }.toSet())
             // Preserve the real test's exact local model bytes. No live API.
+            assertFalse("Unexpected existing native model owner", runtime.nativeIsLoaded())
             runtime.strictGbnfGrammar = true
             assertTrue("Actual native local model failed to load", runtime.loadModel(model, threads = 2, nCtx = 4096))
+            fixtureOwnsRuntime = true
             assertEquals(GoBalFixtureGrammar.CONTEXT, runtime.nativeGetActiveCtx())
             mark("pinned_local_model_loaded")
+            val generation = runtime.nativeGetLoadedModelGeneration(model.canonicalPath)
+            assertTrue("Exact model ownership not established", generation > 0)
+            fun ownsModel() = runtime.nativeGetActiveCtx() == GoBalFixtureGrammar.CONTEXT &&
+                runtime.nativeGetLoadedModelGeneration(model.canonicalPath) == generation
+            val system = GoBalFixtureGrammar.systemPrompt(AgentProtocol.describe(tools.specs()), goal)
+            var priorPrompt: String? = null
+            var priorRaw: String? = null
             var turns = 0
             val brain = AgentBrain { messages ->
-                if (cancelled.get() || ++turns > 16 || messages.any { it.images.isNotEmpty() }) {
-                    mark("brain_stop cancelled=${cancelled.get()} turns=$turns images=${messages.any { it.images.isNotEmpty() }}")
+                if (stopped() || !offline() || ++turns > 16 || messages.any { it.images.isNotEmpty() }) {
+                    mark("brain_stop turns=$turns")
                     ChatApiResult(ok = false, error = "Bounded fixture stopped")
                 } else {
                     val job = currentCoroutineContext()[Job]
-                    // This test-only compact profile replaces the upstream verbose map prompt.
-                    // Device tool offers remain the actual pinned adapter's ToolSpecs.
-                    val system = GoBalFixtureGrammar.systemPrompt(AgentProtocol.describe(tools.specs()), goal)
                     val user = messages.lastOrNull()?.takeIf { it.role == "user" }?.text.orEmpty()
-                    val history = messages.drop(1).dropLast(1).map { it.role to it.text }
-                    val prompt = GoBalFixtureGrammar.prompt(system, history, user)
-                    if (prompt == null || runtime.nativeGetActiveCtx() != GoBalFixtureGrammar.CONTEXT) {
-                        mark("brain_turn=$turns rejected=prompt_budget")
-                        ChatApiResult(ok = false, error = "Local prompt budget exceeded")
+                    val previousPrompt = priorPrompt
+                    val previousRaw = priorRaw
+                    // AgentTranscript may fold old turns. Only its exact newest
+                    // tool/user message and preceding native reply are accepted;
+                    // previous admitted frames are not reserialized or trimmed.
+                    val prompt = if (!GoBalFixtureGrammar.wireSafe(user) || user.isBlank() ||
+                        messages.firstOrNull()?.role != "system") null
+                    else if (previousPrompt == null && previousRaw == null && turns == 1 && messages.size == 2) {
+                        GoBalFixtureGrammar.prompt(system, emptyList(), user)?.takeIf {
+                            it.endsWith("<|im_start|>user\n" + user.trim() +
+                                "<|im_end|>\n<|im_start|>assistant\n<think></think>\n") &&
+                                GoBalFixtureGrammar.modifiedUtf8Bytes(it) == it.toByteArray(Charsets.UTF_8).size
+                        }
+                    } else if (previousPrompt != null && previousRaw != null &&
+                        messages.size >= 4 && messages[messages.lastIndex - 1].role == "assistant" &&
+                        messages[messages.lastIndex - 1].text == previousRaw.trim()) {
+                        GoBalFixtureGrammar.appendExact(previousPrompt, previousRaw, user)
+                    } else null
+                    if (prompt == null || !ownsModel() || stopped()) {
+                        mark("brain_turn=$turns rejected=append_budget_or_continuity")
+                        ChatApiResult(ok = false, error = "Exact append-only prompt or ownership rejected")
                     } else withContext(Dispatchers.Default) {
+                        if (previousPrompt != null && previousRaw != null) {
+                            val prefixChars = previousPrompt.length + previousRaw.length
+                            mark("append_turn=$turns previous_prompt_chars=${previousPrompt.length} previous_raw_chars=${previousRaw.length} prefix_chars=$prefixChars prompt_chars=${prompt.length}")
+                        }
                         mark("brain_turn=$turns prompt_chars=${prompt.length} message_count=${messages.size} prompt_bytes=${GoBalFixtureGrammar.modifiedUtf8Bytes(prompt)} context=${GoBalFixtureGrammar.CONTEXT} max_tokens=${GoBalFixtureGrammar.MAX_OUTPUT_TOKENS} grammar=compact")
-                        tools.recordModelVisibleRows(prompt)
+                        tools.recordModelVisibleRows(prompt, user)
                         val generationStart = SystemClock.elapsedRealtime()
                         val generated = runtime.inferPlanOrActionJsonCancellable(
                             userQuery = prompt, grammarText = GoBalFixtureGrammar.grammar,
                             maxTokens = GoBalFixtureGrammar.MAX_OUTPUT_TOKENS,
-                            isCancelled = { cancelled.get() || job?.isActive == false }
+                            isCancelled = { stopped() || job?.isActive == false }
                         )
                         mark("brain_turn=$turns generation_ms=${SystemClock.elapsedRealtime() - generationStart} generation_ok=${generated.isSuccess}")
                         val raw = generated.getOrNull()
-                        if (raw == null) {
-                            mark("brain_turn=$turns rejected=generation_failed")
-                            ChatApiResult(ok = false, error = "Local model generation failed")
+                        val obj = raw?.let(GoBalFixtureGrammar::parse)
+                        if (raw == null || obj == null || !GoBalFixtureGrammar.wireSafe(raw) ||
+                            stopped() || !offline() || !ownsModel() || job?.isActive == false) {
+                            mark("brain_turn=$turns rejected=generation_or_protocol")
+                            ChatApiResult(ok = false, error = "Bounded model output rejected")
                         } else {
-                            val obj = GoBalFixtureGrammar.parse(raw)
-                            if (obj == null) {
-                                mark("brain_turn=$turns rejected=invalid_json raw_chars=${raw.length} clean_chars=${raw.trim().length}")
-                                ChatApiResult(ok = false, error = "Expected exactly one protocol JSON object")
+                            val category = (obj["action"] as JsonPrimitive).content
+                            val move = AgentProtocol.parse(raw.trim())
+                            if (move is AgentMove.Invalid ||
+                                (move is AgentMove.Done && move.ok && !tools.finalCheckedEvidenceCurrent)) {
+                                mark("brain_turn=$turns rejected=terminal_evidence_or_protocol")
+                                ChatApiResult(ok = false, error = "Unverified terminal state or protocol")
                             } else {
-                                // The exact validated native output, not repaired or reconstructed.
-                                val category = (obj["action"] as JsonPrimitive).content
+                                // Exact native response retained even though the
+                                // imported upstream transcript receives trimmed JSON.
+                                priorPrompt = prompt
+                                priorRaw = raw
                                 mark("brain_turn=$turns action=$category raw_chars=${raw.length} clean_chars=${raw.trim().length}")
                                 ChatApiResult(ok = true, content = raw.trim())
                             }
@@ -386,11 +461,37 @@ class GoBalLoopExternalFixtureTest {
                 override fun archived(skillName: String) { error("Recording/replay must be disabled") }
                 override fun takeNotes(): List<String> = emptyList()
             }
-            val result = runBlocking {
-                withTimeout(300_000L) {
-                    PhoneAgent(tools = tools, brain = brain, gate = tools, events = events, planFirst = true).run(goal)
+            val watchdog = Executors.newSingleThreadScheduledExecutor()
+            val finished = AtomicBoolean(false)
+            val fired = AtomicBoolean(false)
+            val start = SystemClock.elapsedRealtime()
+            deadline.set(start + 300_000L)
+            watchdogJoined = false
+            val future = watchdog.schedule({
+                if (!finished.get()) {
+                    fired.set(true)
+                    cancelled.set(true)
+                    runtime.cancel()
                 }
+            }, 300, TimeUnit.SECONDS)
+            val result = try {
+                runBlocking {
+                    withTimeout(300_000L) {
+                        PhoneAgent(tools = tools, brain = brain, gate = tools, events = events, planFirst = true).run(goal)
+                    }
+                }.also {
+                    assertTrue("Actual task exceeded 300 seconds or lost owner",
+                        !stopped() && offline() && ownsModel())
+                }
+            } finally {
+                finished.set(true)
+                future.cancel(false)
+                watchdog.shutdown()
+                watchdogJoined = watchdog.awaitTermination(10, TimeUnit.SECONDS)
+                mark("agent_watchdog_fired=${fired.get()} joined=$watchdogJoined total_ms=${SystemClock.elapsedRealtime() - start}")
+                check(watchdogJoined) { "Agent watchdog did not join; leave model for disposable process cleanup" }
             }
+            assertTrue("Watchdog fired or task exceeded absolute budget", !fired.get() && !stopped())
             mark("outcome=${result.status.name} turns=$turns approvals=${tools.explicitFixtureApprovals} verified_actions=${tools.verifiedActions} initial_unchecked=${tools.initialFocusUnchecked} final_evidence=${tools.finalCheckedEvidenceSeenByModel}")
             assertEquals("Model did not finish the whole arbitrary fixture goal", RunStatus.DONE, result.status)
             assertTrue("Loop must involve multiple real model calls", turns >= 3)
@@ -404,7 +505,7 @@ class GoBalLoopExternalFixtureTest {
             mark("imported_gobal_model_loop_real_external_toggle_verified")
         } finally {
             cancelled.set(true)
-            runtime.unload()
+            if (watchdogJoined && fixtureOwnsRuntime) runtime.unload()
             shell("am start -W --activity-reorder-to-front -n ${context.packageName}/com.silentexec.android.ui.MainActivity")
             activity?.let { owner -> inst.runOnMainSync { owner.finish() } }
             settings.inferenceSource = originalSource

@@ -1,4 +1,4 @@
-name: RC39 GoBal append-only cache timing
+name: RC39 GoBal append-only actual task proof
 
 on:
   push:
@@ -113,12 +113,11 @@ jobs:
           sha256sum "$apk" "$test_apk"
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
 
-      - name: Measure append-only cache in an offline disposable emulator
+      - name: Verify append-only actual model-driven task in an offline disposable emulator
         shell: bash
         env:
           SILENTEXEC_EXACT_QWEN_FIXTURE: '1'
-          SILENTEXEC_GOBAL_TIMING_ONLY: '1'
-          SILENTEXEC_GOBAL_CACHE_APPEND: '1'
+          SILENTEXEC_GOBAL_TIMING_ONLY: '0'
         run: |
           set -euo pipefail
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -226,5 +225,5 @@ jobs:
           # Quant card Apache-2.0 points to Qwen/Qwen3.5-2B LICENSE:
           # https://huggingface.co/Qwen/Qwen3.5-2B/blob/15852e8c16360a2fea060d615a32b45270f8a8fc/LICENSE
           # Only a transient verified model copy; never bundle, upload, or release.
-          # Diagnostic-only: one append-only cache experiment, never the real task.
+          # Actual synthetic-only task; no user data or external service.
           bash .github/scripts/rc39-gobal-offline-proof.sh
