@@ -2245,12 +2245,14 @@ class AgentWorkspaceUiTest {
                             exact(it, preview) || exact(it, start) ||
                             exact(it, if (ar) "إعدادات المهمة" else "Task controls"))
                     }
-                    captureRc39UiEvidence(inst, language, dark, compact, "synthetic-running-stop") { window ->
-                        val stopLabel = if (ar) "إيقاف مهمة الوكيل" else "Stop agent task"
-                        window.nodes.any {
-                            fullyVisible(window, it) && exact(it, stopLabel) && it.isEnabled &&
-                                it.isClickable && it.actionList.any { a -> a.id == AccessibilityNodeInfo.ACTION_CLICK }
-                        } && window.nodes.any { fullyVisible(window, it) && exact(it, fixtureGoal) } &&
+                    val stopLabel = if (ar) "إيقاف مهمة الوكيل" else "Stop agent task"
+                    captureRc39UiEvidence(inst, language, dark, compact, "synthetic-running-stop",
+                        criticalGeometry = { window ->
+                            runningEvidenceGeometry(window, stopLabel, fixtureGoal, minimumTouchPx(inst)) {
+                                statusMatches(it, interactiveStatus)
+                            }
+                        }) { window ->
+                        window.nodes.any { fullyVisible(window, it) && exact(it, fixtureGoal) } &&
                             window.nodes.any { fullyVisible(window, it) && statusMatches(it, interactiveStatus) }
                     }
                     tapTab(inst, "chat")
@@ -3676,6 +3678,51 @@ class AgentWorkspaceUiTest {
         return result
     }
 
+    // The visible Stop text can be a descendant of the actionable TextButton.
+    // Use the same complete-tree action resolution as the later real Stop tap;
+    // additionally prove the exact captured label belongs to that control.
+    private fun runningEvidenceGeometry(
+        window: ActiveWindow,
+        stopLabel: String,
+        goal: String,
+        minTouchPx: Int,
+        statusMatch: (AccessibilityNodeInfo) -> Boolean
+    ): List<Rect>? {
+        val stop = select(window, { exact(it, stopLabel) }, actionable = true) ?: return null
+        val stopArea = bounds(stop)
+        if (stopArea.width() < minTouchPx || stopArea.height() < minTouchPx) return null
+        val stopIndex = window.nodes.indexOfFirst { it === stop }.takeIf { it >= 0 } ?: return null
+        val capturedStop = window.captured[stopIndex]
+        if (!capturedStop.visible || capturedStop.area != stopArea.agentCapturedBounds()) return null
+        val stopLabels = window.captured.indices.filter { index ->
+            val entry = window.captured[index]
+            entry.visible && (entry.text == stopLabel || entry.description == stopLabel) &&
+                fullyVisible(window, window.nodes[index]) && exact(window.nodes[index], stopLabel) &&
+                entry.area == bounds(window.nodes[index]).agentCapturedBounds() &&
+                capturedStop.area.contains(entry.area)
+        }.filter { index ->
+            var current = index
+            repeat(32) {
+                if (current == stopIndex) return@filter true
+                val parent = window.captured[current].parentIndex
+                if (parent !in 0 until current) return@filter false
+                current = parent
+            }
+            false
+        }
+        if (stopLabels.isEmpty()) return null
+        val mission = select(window, { exact(it, goal) }, actionable = false) ?: return null
+        val status = select(window, statusMatch, actionable = false) ?: return null
+        val critical = listOf(stop) + stopLabels.map { window.nodes[it] } + listOf(mission, status)
+        if (mission === stop || status === stop || mission === status) return null
+        return critical.map { node ->
+            val index = window.nodes.indexOfFirst { it === node }.takeIf { it >= 0 } ?: return null
+            val area = bounds(node)
+            if (!fullyVisible(window, node) || window.captured[index].area != area.agentCapturedBounds()) return null
+            area
+        }
+    }
+
     /**
      * Opt-in evidence only for the isolated debug emulator. A real bitmap is
      * retained only between complete, matching owned-window snapshots whose
@@ -3687,6 +3734,7 @@ class AgentWorkspaceUiTest {
         dark: Boolean,
         compact: Boolean,
         stage: String,
+        criticalGeometry: ((ActiveWindow) -> List<Rect>?)? = null,
         verify: (ActiveWindow) -> Boolean
     ) {
         if (InstrumentationRegistry.getArguments().getString("captureRc39UiEvidence") != "true") return
@@ -3699,33 +3747,67 @@ class AgentWorkspaceUiTest {
         val fontScale = Math.round(activity.resources.configuration.fontScale * 100)
         val name = "rc39-agent-$language-${if (dark) "dark" else "light"}-" +
             "${if (compact) "compact" else "tall"}-fs$fontScale-$stage.png"
+        val failures = linkedMapOf<String, Int>()
+        fun rejected(reason: String) {
+            failures[reason] = (failures[reason] ?: 0) + 1
+        }
         repeat(8) {
             val before = snapshot(inst)
-            if (before == null || !ownsAgentViewport(inst, activity, vm) || !verify(before)) {
+            var beforeGeometry: List<Rect>? = null
+            val reason = when {
+                before == null -> "before_missing"
+                !ownsAgentViewport(inst, activity, vm) -> "before_ownership"
+                !verify(before) -> "before_stage"
+                else -> {
+                    beforeGeometry = if (criticalGeometry == null) emptyList() else criticalGeometry(before)
+                    if (beforeGeometry == null) "before_critical_geometry" else null
+                }
+            }
+            if (reason != null) {
+                rejected(reason)
                 SystemClock.sleep(150)
                 return@repeat
             }
+            checkNotNull(before)
             val bitmap = inst.uiAutomation.takeScreenshot()
             if (bitmap == null) {
+                rejected("bitmap_missing")
                 SystemClock.sleep(150)
                 return@repeat
             }
             try {
                 val after = snapshot(inst)
-                if (after != null && before.id == after.id && before.area == after.area &&
-                    ownsAgentViewport(inst, activity, vm) && verify(after)) {
+                val afterReason = when {
+                    after == null -> "after_missing"
+                    before.id != after.id || before.area != after.area ||
+                        before.packageName != after.packageName -> "after_identity"
+                    !ownsAgentViewport(inst, activity, vm) -> "after_ownership"
+                    !verify(after) -> "after_stage"
+                    else -> {
+                        val afterGeometry = if (criticalGeometry == null) emptyList() else criticalGeometry(after)
+                        when {
+                            afterGeometry == null -> "after_critical_geometry"
+                            beforeGeometry != afterGeometry -> "critical_geometry_changed"
+                            else -> null
+                        }
+                    }
+                }
+                if (afterReason == null) {
                     assertOffline(inst)
                     File(inst.targetContext.filesDir, name).outputStream().use {
                         check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) { "PNG write failed" }
                     }
                     return
                 }
+                rejected(afterReason)
             } finally {
                 bitmap.recycle()
             }
             SystemClock.sleep(150)
         }
-        error("Could not capture verified RC39 Agent evidence: $stage")
+        val diagnostic = "$stage,failures=$failures"
+        inst.sendStatus(2, Bundle().apply { putString("agent_evidence_observation", diagnostic) })
+        error("Could not capture verified RC39 Agent evidence: $diagnostic")
     }
 
     private fun marker(inst: Instrumentation, language: String, dark: Boolean, phase: String) {
