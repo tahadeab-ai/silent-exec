@@ -1,11 +1,11 @@
 package com.silentexec.android.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -54,6 +54,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -134,9 +135,7 @@ fun SettingsScreen(
     val navigate: (SettingsPage) -> Unit = { target -> selectedPageName = target.name }
     BackHandler(enabled = page != SettingsPage.INDEX, onBack = back)
 
-    Column(
-        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-    ) {
+    SettingsCanvas(modifier) {
         SettingsPageHeader(page = page, ar = ar, onBack = back)
         // Starting a new category always starts at its first row; the toolbar is
         // pinned and remains reachable even at 200% font scale.
@@ -782,6 +781,18 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+/** Pair the canvas with its semantic foreground even when hosted outside Scaffold. */
+@Composable
+private fun SettingsCanvas(modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground
+    ) {
+        Column(Modifier.fillMaxSize(), content = content)
     }
 }
 

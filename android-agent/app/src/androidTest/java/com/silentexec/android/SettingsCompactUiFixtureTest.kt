@@ -4,6 +4,7 @@ import android.app.Instrumentation
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
@@ -11,6 +12,12 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.ui.Modifier
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.os.LocaleListCompat
@@ -20,8 +27,10 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.SkillManifest
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.ui.MainActivity
+import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import com.silentexec.android.ui.components.PermissionsHubSheet
+import com.silentexec.android.ui.components.CompactNavigationBar
 import com.silentexec.android.ui.components.SkillsManagerSheet
 import com.silentexec.android.ui.screens.SettingsScreen
 import com.silentexec.android.ui.theme.SilentExecTheme
@@ -83,33 +92,47 @@ class SettingsCompactUiFixtureTest {
                 state.bridgeToken = "synthetic-settings-token"
                 activity.setContent {
                     SilentExecTheme(if (dark) ThemeMode.DARK else ThemeMode.LIGHT, arabic) {
-                        SettingsScreen(
-                            state = state,
-                            onSetLanguage = {},
-                            onSetTheme = { state.themeMode = it; themeChanges.incrementAndGet() },
-                            onSetExecutionMode = { state.executionMode = it; modeChanges.incrementAndGet() },
-                            onSetExecutionEngine = {},
-                            onSetThinkingMode = {},
-                            onSetSafeMode = {},
-                            onSetFastRouterEnabled = { state.fastRouterEnabled = it },
-                            contextWindowSize = requestedContext.value,
-                            onSetContextWindow = { requestedContext.value = it; contextChanges.incrementAndGet() },
-                            observedLocalContextSize = 4096,
-                            onRefreshDiagnostics = { refreshed.incrementAndGet() },
-                            onCopyDiagnosticReport = { copied.incrementAndGet() },
-                            onRequestShizuku = {},
-                            onSaveBridgeConfig = { bridgeSaves.incrementAndGet() },
-                            onOpenAccessibilitySettings = { directAccessRequests.incrementAndGet() },
-                            onOpenOverlaySettings = {},
-                            onOpenPermissionsHub = {
-                                permissionsOpened.incrementAndGet()
-                                hubOpen.value = true
-                            },
-                            onOpenSkillsManager = { skillOpenings.incrementAndGet() },
-                            onCheckForUpdate = { updateChecks.incrementAndGet() },
-                            onInstallUpdate = {},
-                            onCancelUpdate = { cleanupRetries.incrementAndGet() }
-                        )
+                        // Match the idle production Scaffold, including real bottom navigation
+                        // and its edge-to-edge inset contract. Callbacks remain synthetic.
+                        Scaffold(
+                            modifier = Modifier.imePadding(),
+                            bottomBar = {
+                                CompactNavigationBar(
+                                    activeTab = AgentTab.SETTINGS,
+                                    isArabic = arabic,
+                                    onSelect = {}
+                                )
+                            }
+                        ) { innerPadding ->
+                            SettingsScreen(
+                                state = state,
+                                onSetLanguage = {},
+                                onSetTheme = { state.themeMode = it; themeChanges.incrementAndGet() },
+                                onSetExecutionMode = { state.executionMode = it; modeChanges.incrementAndGet() },
+                                onSetExecutionEngine = {},
+                                onSetThinkingMode = {},
+                                onSetSafeMode = {},
+                                onSetFastRouterEnabled = { state.fastRouterEnabled = it },
+                                contextWindowSize = requestedContext.value,
+                                onSetContextWindow = { requestedContext.value = it; contextChanges.incrementAndGet() },
+                                observedLocalContextSize = 4096,
+                                onRefreshDiagnostics = { refreshed.incrementAndGet() },
+                                onCopyDiagnosticReport = { copied.incrementAndGet() },
+                                onRequestShizuku = {},
+                                onSaveBridgeConfig = { bridgeSaves.incrementAndGet() },
+                                onOpenAccessibilitySettings = { directAccessRequests.incrementAndGet() },
+                                onOpenOverlaySettings = {},
+                                onOpenPermissionsHub = {
+                                    permissionsOpened.incrementAndGet()
+                                    hubOpen.value = true
+                                },
+                                onOpenSkillsManager = { skillOpenings.incrementAndGet() },
+                                onCheckForUpdate = { updateChecks.incrementAndGet() },
+                                onInstallUpdate = {},
+                                onCancelUpdate = { cleanupRetries.incrementAndGet() },
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                        }
                         if (hubOpen.value) {
                             PermissionsHubSheet(
                                 state = state,
@@ -159,6 +182,7 @@ class SettingsCompactUiFixtureTest {
             clickTarget(inst, pkg, text.advanced, density, direction = 1)
             clickTarget(inst, pkg, text.experimental, density, direction = 1)
             awaitLabel(inst, pkg, text.grammar, direction = 1)
+            assertReadableSettingsTitle(inst, activity, pkg, text.experimental, dark)
             screenshot(inst, "settings-advanced", arabic, dark)
             backOnePage()
 
@@ -167,8 +191,11 @@ class SettingsCompactUiFixtureTest {
             awaitCondition(inst, "Refresh callback exactly once") { refreshed.get() == 1 }
             clickTarget(inst, pkg, text.copy, density, direction = 1)
             awaitCondition(inst, "Copy callback exactly once") { copied.get() == 1 }
+            assertReadableSettingsTitle(inst, activity, pkg, text.diagnostics, dark)
             screenshot(inst, "settings-diagnostics", arabic, dark)
-            awaitLabel(inst, pkg, if (arabic) "لوحة قياس الأداء (4 مقاييس)" else "4-Metric Performance Dashboard", direction = 1)
+            val performanceTitle = if (arabic) "لوحة قياس الأداء (4 مقاييس)" else "4-Metric Performance Dashboard"
+            awaitLabel(inst, pkg, performanceTitle, direction = 1)
+            assertReadableSettingsTitle(inst, activity, pkg, performanceTitle, dark)
             backOnePage() // Diagnostics -> Advanced
 
             clickTarget(inst, pkg, if (arabic) "جسر الحاسوب" else "Desktop bridge", density, direction = 1)
@@ -205,6 +232,7 @@ class SettingsCompactUiFixtureTest {
             clickTarget(inst, pkg, text.permissions, density, direction = -1)
             awaitCondition(inst, "Permission sheet opened exactly once") { permissionsOpened.get() == 1 }
             awaitLabel(inst, pkg, text.permissionHelp, direction = 1)
+            assertReadablePermissionStatusBar(inst, activity, dark)
             screenshot(inst, "settings-permissions", arabic, dark)
             clickTarget(inst, pkg, text.dismiss, density, direction = -1)
             awaitCondition(inst, "Permission dismiss callback and closed sheet") {
@@ -396,6 +424,67 @@ class SettingsCompactUiFixtureTest {
         try {
             File(inst.targetContext.filesDir, "$stem-${if (arabic) "ar" else "en"}-${if (dark) "dark" else "light"}.png")
                 .outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally { bitmap.recycle() }
+    }
+
+    // Real rendered pixels, not just a semantics label or theoretical palette.
+    private fun statusInset(activity: MainActivity): Int =
+        checkNotNull(ViewCompat.getRootWindowInsets(activity.window.decorView))
+            .getInsets(WindowInsetsCompat.Type.statusBars()).top
+
+    private fun relativeLuminance(pixel: Int): Double {
+        fun linear(channel: Int): Double {
+            val s = channel / 255.0
+            return if (s <= 0.04045) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(Color.red(pixel)) + 0.7152 * linear(Color.green(pixel)) +
+            0.0722 * linear(Color.blue(pixel))
+    }
+
+    private fun assertPixelContrast(bitmap: Bitmap, area: Rect, dark: Boolean, message: String) {
+        val crop = Rect(area)
+        assertTrue("$message: nonempty screenshot region", crop.intersect(0, 0, bitmap.width, bitmap.height))
+        val pixels = IntArray(crop.width() * crop.height())
+        bitmap.getPixels(pixels, 0, crop.width(), crop.left, crop.top, crop.width(), crop.height())
+        // The flat background is the most frequent pixel in these isolated
+        // title/status regions. Check actual foreground polarity and >=4.5:1
+        // contrast; antialiased edge pixels alone cannot satisfy this.
+        val backdrop = pixels.asIterable().groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+            ?: error("$message: missing background")
+        val bg = relativeLuminance(backdrop)
+        assertTrue("$message: theme background polarity", if (dark) bg < 0.5 else bg > 0.3)
+        val distinctInk = pixels.count { pixel ->
+            val fg = relativeLuminance(pixel)
+            val contrast = (maxOf(bg, fg) + 0.05) / (minOf(bg, fg) + 0.05)
+            contrast >= 4.5 && (if (dark) fg > bg else fg < bg)
+        }
+        assertTrue("$message: actual readable foreground pixels ($distinctInk)", distinctInk >= 12)
+    }
+
+    private fun assertReadableSettingsTitle(
+        inst: Instrumentation, activity: MainActivity, pkg: String, label: String, dark: Boolean
+    ) {
+        inst.waitForIdleSync()
+        val title = awaitLabel(inst, pkg, label)
+        val area = bounds(title)
+        val top = statusInset(activity)
+        assertTrue("$label: must not overlap the status bar ($area, inset=$top)", area.top >= top)
+        val bitmap = checkNotNull(inst.uiAutomation.takeScreenshot())
+        try { assertPixelContrast(bitmap, area, dark, label) } finally { bitmap.recycle() }
+    }
+
+    private fun assertReadablePermissionStatusBar(inst: Instrumentation, activity: MainActivity, dark: Boolean) {
+        inst.waitForIdleSync()
+        // Let the sheet's actual dialog appear and finish its transition.
+        SystemClock.sleep(400)
+        val top = statusInset(activity)
+        assertTrue("Visible status bar inset", top > 0)
+        val bitmap = checkNotNull(inst.uiAutomation.takeScreenshot())
+        try {
+            // Actual status-bar glyphs, excluding app content below its inset.
+            // The sheet scrims the activity background, so use the actual
+            // sampled backdrop rather than comparing to a hard-coded color.
+            assertPixelContrast(bitmap, Rect(0, 0, bitmap.width, top), dark, "Permission status bar")
         } finally { bitmap.recycle() }
     }
 
