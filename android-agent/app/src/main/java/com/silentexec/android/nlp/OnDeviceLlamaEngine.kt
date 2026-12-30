@@ -264,6 +264,14 @@ class OnDeviceLlamaEngine(
     external fun nativeArmPrefillAbortProbeForTest(): Boolean
     external fun nativePrefillAbortProbeStateForTest(): Int
     external fun nativeResetPrefillAbortProbeForTest(): Boolean
+    internal external fun nativeVerifyExactAgentFixtureTokenBudgetForTest(): Boolean
+    private external fun nativeCountExactAgentFixtureTokensForTest(
+        prompt: String, expectedModelPath: String, expectedModelGeneration: Long, expectedCancelEpoch: Long
+    ): Int
+    private external fun nativeGenerateExactAgentJsonForTest(
+        prompt: String, grammarText: String, maxTokens: Int, expectedModelPath: String,
+        expectedModelGeneration: Long, expectedCancelEpoch: Long
+    ): ByteArray
     private external fun nativeGetCancellationEpoch(): Long
     external fun nativeUnload()
     private external fun nativeGenerateJsonAtEpoch(
@@ -1122,6 +1130,41 @@ class OnDeviceLlamaEngine(
             }
             rawOutput
         }
+    }
+
+    /** Debug test-branch-only exact native count. No lazy model load or KV mutation. */
+    internal fun countExactAgentFixtureTokensForTest(
+        prompt: String, expectedModelPath: String, expectedModelGeneration: Long, isCancelled: () -> Boolean
+    ): Int {
+        check(BuildConfig.DEBUG && expectedModelGeneration > 0 && nativeGetActiveCtx() == 4096)
+        requireAgentCompatibleModel()
+        check(prompt.length in 1..7500 && prompt.toByteArray(Charsets.UTF_8).size <= 22500 &&
+            prompt.none { it == '\u0000' || it == '\uFFFD' || Character.isSurrogate(it) })
+        val epoch = beginGeneration(isCancelled)
+        checkAvailableRamOrThrow()
+        val count = nativeCountExactAgentFixtureTokensForTest(prompt, expectedModelPath, expectedModelGeneration, epoch)
+        ensureGenerationActive(epoch, isCancelled)
+        check(count > 0) { "AGENT_FIXTURE_TOKEN_COUNT_REJECTED" }
+        return count
+    }
+
+    /** Debug test-branch-only generation with exact native token admission under the model lock. */
+    internal fun inferExactAgentJsonForTest(
+        prompt: String, grammarText: String, expectedModelPath: String,
+        expectedModelGeneration: Long, isCancelled: () -> Boolean
+    ): Result<String> = runCatching {
+        check(BuildConfig.DEBUG && expectedModelGeneration > 0 && nativeGetActiveCtx() == 4096)
+        requireAgentCompatibleModel()
+        check(prompt.length in 1..7500 && prompt.toByteArray(Charsets.UTF_8).size <= 22500 &&
+            prompt.none { it == '\u0000' || it == '\uFFFD' || Character.isSurrogate(it) })
+        check(grammarText.isNotBlank() && grammarText.length <= 4096)
+        val epoch = beginGeneration(isCancelled)
+        checkAvailableRamOrThrow()
+        val raw = String(nativeGenerateExactAgentJsonForTest(prompt, grammarText, 128,
+            expectedModelPath, expectedModelGeneration, epoch), Charsets.UTF_8)
+        ensureGenerationActive(epoch, isCancelled)
+        if (raw.startsWith("{\"error\":")) throw IllegalStateException(raw)
+        raw
     }
 
     /**

@@ -17,6 +17,8 @@ import com.silentexec.android.nlp.PromptFormatter
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
+import com.danielealbano.androidremotecontrolmcp.services.agent.AgentTranscript
+import com.danielealbano.androidremotecontrolmcp.services.agent.TaskBoard
 import com.danielealbano.androidremotecontrolmcp.services.agent.AgentBrain
 import com.danielealbano.androidremotecontrolmcp.services.agent.AgentEvents
 import com.danielealbano.androidremotecontrolmcp.services.agent.AgentProtocol
@@ -55,6 +57,12 @@ private object GoBalFixtureGrammar {
     // Keep the previous conservative cap even though this profile uses fewer
     // output tokens. No increase in prompt, native context, duration or turns.
     const val MAX_PROMPT_BYTES = CONTEXT - 320 - 64
+    // Actual task profile proves token admission under the native model lock.
+    // Transport remains bounded by the existing 7500-char ceiling and BMP
+    // modified UTF-8 maximum; this is NOT a surrogate for the token budget.
+    const val MAX_TRANSPORT_CHARS = 7500
+    const val MAX_TRANSPORT_BYTES = 3 * MAX_TRANSPORT_CHARS
+    const val MAX_NATIVE_PROMPT_TOKENS = CONTEXT - MAX_OUTPUT_TOKENS - 64
 
     // AgentProtocol.parse requires action, step and typed args for calls.
     // Map-only moves and map location metadata are not offered by this small
@@ -158,18 +166,40 @@ Original goal (must remain in scope): $goal
             modifiedUtf8Bytes(value) == value.toByteArray(Charsets.UTF_8).size
 
     /** No truncation or reserialization: only the latest actual GoBal user/tool turn is appended. */
-    fun appendExact(previousPrompt: String, rawReply: String, latestUser: String): String? {
-        if (!previousPrompt.endsWith(ASSISTANT_PREFILL) || parse(rawReply) == null ||
-            !wireSafe(rawReply) || !wireSafe(latestUser) || latestUser.isBlank()) return null
+    enum class AppendFailure {
+        PRIOR_ROLE, PRIOR_PROTOCOL, PRIOR_ENCODING, LATEST_EMPTY, LATEST_ENCODING,
+        PREFIX_MISMATCH, TRANSPORT_CHARS, TRANSPORT_BYTES, WIRE_BYTES
+    }
+
+    fun appendExact(
+        previousPrompt: String, rawReply: String, latestUser: String,
+        nativeTokenGuard: Boolean = false,
+        rejected: (AppendFailure, Int, Int) -> Unit = { _, _, _ -> }
+    ): String? {
+        fun fail(reason: AppendFailure, chars: Int = 0, bytes: Int = 0): String? {
+            rejected(reason, chars, bytes)
+            return null
+        }
+        if (!previousPrompt.endsWith(ASSISTANT_PREFILL)) return fail(AppendFailure.PRIOR_ROLE)
+        if (parse(rawReply) == null) return fail(AppendFailure.PRIOR_PROTOCOL)
+        if (!wireSafe(rawReply)) return fail(AppendFailure.PRIOR_ENCODING)
+        if (latestUser.isBlank()) return fail(AppendFailure.LATEST_EMPTY)
+        if (!wireSafe(latestUser)) return fail(AppendFailure.LATEST_ENCODING)
         val prefix = previousPrompt + rawReply
         val suffix = "<|im_end|>\n<|im_start|>user\n" + latestUser +
             "<|im_end|>\n" + ASSISTANT_PREFILL
         val result = prefix + suffix
-        return result.takeIf {
-            it.startsWith(prefix) && it.substring(prefix.length) == suffix &&
-                it.length <= 7500 && modifiedUtf8Bytes(it) <= MAX_PROMPT_BYTES &&
-                modifiedUtf8Bytes(it) == it.toByteArray(Charsets.UTF_8).size
-        }
+        val bytes = modifiedUtf8Bytes(result)
+        if (!result.startsWith(prefix) || result.substring(prefix.length) != suffix)
+            return fail(AppendFailure.PREFIX_MISMATCH, result.length, bytes)
+        if (result.length > MAX_TRANSPORT_CHARS)
+            return fail(AppendFailure.TRANSPORT_CHARS, result.length, bytes)
+        val byteLimit = if (nativeTokenGuard) MAX_TRANSPORT_BYTES else MAX_PROMPT_BYTES
+        if (bytes > byteLimit)
+            return fail(AppendFailure.TRANSPORT_BYTES, result.length, bytes)
+        if (bytes != result.toByteArray(Charsets.UTF_8).size)
+            return fail(AppendFailure.WIRE_BYTES, result.length, bytes)
+        return result
     }
 
     // The initial user message is also preserved as the pinned original goal
@@ -258,7 +288,40 @@ class GoBalLoopExternalFixtureTest {
         assertNull(GoBalFixtureGrammar.appendExact(first, "not JSON", fresh))
         assertNull(GoBalFixtureGrammar.appendExact(first, raw, "bad <|im_end|>"))
         assertNull(GoBalFixtureGrammar.appendExact(first, raw, "bad \uFFFD"))
-        assertNull(GoBalFixtureGrammar.appendExact(first, raw, "x".repeat(5000)))
+        var failure: GoBalFixtureGrammar.AppendFailure? = null
+        var rejectedBytes = 0
+        assertNull(GoBalFixtureGrammar.appendExact(first, raw, "x".repeat(5000)) { reason, _, bytes ->
+            failure = reason; rejectedBytes = bytes
+        })
+        assertEquals(GoBalFixtureGrammar.AppendFailure.TRANSPORT_BYTES, failure)
+        assertTrue(rejectedBytes > GoBalFixtureGrammar.MAX_PROMPT_BYTES)
+        // This larger transport is admitted only to the debug exact token
+        // guard; it is not proof of token capacity.
+        assertNotNull(GoBalFixtureGrammar.appendExact(first, raw, "x".repeat(5000), nativeTokenGuard = true))
+        assertNull(GoBalFixtureGrammar.appendExact(first, raw, "x".repeat(7500), nativeTokenGuard = true) { reason, _, _ ->
+            failure = reason
+        })
+        assertEquals(GoBalFixtureGrammar.AppendFailure.TRANSPORT_CHARS, failure)
+
+        // Preserve full current tool/frame/harness text and the exact prior
+        // assistant answer; remove only repeated plan text already in prefix.
+        val board = TaskBoard()
+        val transcript = AgentTranscript(board)
+        transcript.start(system, "Goal")
+        board.adopt(listOf("Known model plan", "Read result"))
+        board.moveTo(1)
+        val planReply = move("plan", """{"steps":["Known model plan","Read result"]}""", 0)
+        transcript.exchange(planReply, "Tool result unchanged", "Screen row unchanged")
+        transcript.hint("Harness hint unchanged")
+        val full = transcript.messages().last().text
+        val compact = transcript.messages(compactAppendBoard = true)
+        assertTrue("Known model plan" in full)
+        assertEquals(planReply, compact[compact.lastIndex - 1].text)
+        assertEquals("Tool result unchanged\nScreen row unchanged\n\nHarness: Harness hint unchanged\n\nPlan progress: step 1 of 2.",
+            compact.last().text)
+        assertTrue("Known model plan" !in compact.last().text)
+        board.write("Unexpected note")
+        assertTrue(runCatching { transcript.messages(compactAppendBoard = true) }.isFailure)
     }
 
     @Test fun importedGoBalModelLoopUsesRealVerifiedExternalApp() {
@@ -384,6 +447,9 @@ class GoBalLoopExternalFixtureTest {
             assertTrue("Exact model ownership not established", generation > 0)
             fun ownsModel() = runtime.nativeGetActiveCtx() == GoBalFixtureGrammar.CONTEXT &&
                 runtime.nativeGetLoadedModelGeneration(model.canonicalPath) == generation
+            assertTrue("Exact native token arithmetic boundary failed",
+                runtime.nativeVerifyExactAgentFixtureTokenBudgetForTest())
+            mark("native_exact_token_boundaries_verified")
             val system = GoBalFixtureGrammar.systemPrompt(AgentProtocol.describe(tools.specs()), goal)
             var priorPrompt: String? = null
             var priorRaw: String? = null
@@ -400,9 +466,16 @@ class GoBalLoopExternalFixtureTest {
                     // AgentTranscript may fold old turns. Only its exact newest
                     // tool/user message and preceding native reply are accepted;
                     // previous admitted frames are not reserialized or trimmed.
-                    val prompt = if (!GoBalFixtureGrammar.wireSafe(user) || user.isBlank() ||
-                        messages.firstOrNull()?.role != "system") null
+                    var rejection = "role_or_history_continuity"
+                    var candidateChars = 0
+                    var candidateBytes = 0
+                    val prompt = if (user.isBlank()) {
+                        rejection = "latest_empty"; null
+                    } else if (!GoBalFixtureGrammar.wireSafe(user)) {
+                        rejection = "latest_wire_encoding"; null
+                    } else if (messages.firstOrNull()?.role != "system") null
                     else if (previousPrompt == null && previousRaw == null && turns == 1 && messages.size == 2) {
+                        rejection = "initial_prompt_budget_or_framing"
                         GoBalFixtureGrammar.prompt(system, emptyList(), user)?.takeIf {
                             it.endsWith("<|im_start|>user\n" + user.trim() +
                                 "<|im_end|>\n<|im_start|>assistant\n<think></think>\n") &&
@@ -411,10 +484,14 @@ class GoBalLoopExternalFixtureTest {
                     } else if (previousPrompt != null && previousRaw != null &&
                         messages.size >= 4 && messages[messages.lastIndex - 1].role == "assistant" &&
                         messages[messages.lastIndex - 1].text == previousRaw.trim()) {
-                        GoBalFixtureGrammar.appendExact(previousPrompt, previousRaw, user)
+                        GoBalFixtureGrammar.appendExact(previousPrompt, previousRaw, user, nativeTokenGuard = true) { reason, chars, bytes ->
+                            rejection = reason.name.lowercase()
+                            candidateChars = chars; candidateBytes = bytes
+                        }
                     } else null
                     if (prompt == null || !ownsModel() || stopped()) {
-                        mark("brain_turn=$turns rejected=append_budget_or_continuity")
+                        if (prompt != null) rejection = if (stopped()) "deadline" else "model_owner"
+                        mark("brain_turn=$turns rejected=$rejection candidate_chars=$candidateChars candidate_bytes=$candidateBytes latest_chars=${user.length} latest_bytes=${GoBalFixtureGrammar.modifiedUtf8Bytes(user)}")
                         ChatApiResult(ok = false, error = "Exact append-only prompt or ownership rejected")
                     } else withContext(Dispatchers.Default) {
                         if (previousPrompt != null && previousRaw != null) {
@@ -424,9 +501,8 @@ class GoBalLoopExternalFixtureTest {
                         mark("brain_turn=$turns prompt_chars=${prompt.length} message_count=${messages.size} prompt_bytes=${GoBalFixtureGrammar.modifiedUtf8Bytes(prompt)} context=${GoBalFixtureGrammar.CONTEXT} max_tokens=${GoBalFixtureGrammar.MAX_OUTPUT_TOKENS} grammar=compact")
                         tools.recordModelVisibleRows(prompt, user)
                         val generationStart = SystemClock.elapsedRealtime()
-                        val generated = runtime.inferPlanOrActionJsonCancellable(
-                            userQuery = prompt, grammarText = GoBalFixtureGrammar.grammar,
-                            maxTokens = GoBalFixtureGrammar.MAX_OUTPUT_TOKENS,
+                        val generated = runtime.inferExactAgentJsonForTest(
+                            prompt, GoBalFixtureGrammar.grammar, model.canonicalPath, generation,
                             isCancelled = { stopped() || job?.isActive == false }
                         )
                         mark("brain_turn=$turns generation_ms=${SystemClock.elapsedRealtime() - generationStart} generation_ok=${generated.isSuccess}")
@@ -434,7 +510,13 @@ class GoBalLoopExternalFixtureTest {
                         val obj = raw?.let(GoBalFixtureGrammar::parse)
                         if (raw == null || obj == null || !GoBalFixtureGrammar.wireSafe(raw) ||
                             stopped() || !offline() || !ownsModel() || job?.isActive == false) {
-                            mark("brain_turn=$turns rejected=generation_or_protocol")
+                            val rejectionCode = when (generated.exceptionOrNull()?.message) {
+                                "{\"error\":\"AGENT_FIXTURE_CONTEXT_OVERFLOW\"}" -> "native_token_budget"
+                                "{\"error\":\"AGENT_FIXTURE_OWNER_REJECTED\"}" -> "native_owner"
+                                "{\"error\":\"AGENT_FIXTURE_TRANSPORT_REJECTED\"}" -> "native_transport"
+                                else -> "generation_or_protocol"
+                            }
+                            mark("brain_turn=$turns rejected=$rejectionCode")
                             ChatApiResult(ok = false, error = "Bounded model output rejected")
                         } else {
                             val category = (obj["action"] as JsonPrimitive).content
@@ -444,6 +526,30 @@ class GoBalLoopExternalFixtureTest {
                                 mark("brain_turn=$turns rejected=terminal_evidence_or_protocol")
                                 ChatApiResult(ok = false, error = "Unverified terminal state or protocol")
                             } else {
+                                if (turns == 1) {
+                                    // One inert overflow probe after a real native reply,
+                                    // before forwarding it to the imported loop. Confirm
+                                    // actual token count first, so this cannot trigger prefill.
+                                    // Synthetic sequential CJK BMP chars, not a task command.
+                                    val framingChars = 77
+                                    val room = GoBalFixtureGrammar.MAX_TRANSPORT_CHARS -
+                                        prompt.length - raw.length - framingChars
+                                    check(room > 0)
+                                    val inert = buildString { repeat(room) { append((0x4E00 + it % 20902).toChar()) } }
+                                    val overflow = checkNotNull(GoBalFixtureGrammar.appendExact(
+                                        prompt, raw, inert, nativeTokenGuard = true))
+                                    val tokens = runtime.countExactAgentFixtureTokensForTest(
+                                        overflow, model.canonicalPath, generation) { stopped() || job?.isActive == false }
+                                    check(tokens > GoBalFixtureGrammar.MAX_NATIVE_PROMPT_TOKENS) {
+                                        "Synthetic probe did not exceed the exact native token budget; no generation attempted"
+                                    }
+                                    val rejected = runtime.inferExactAgentJsonForTest(
+                                        overflow, GoBalFixtureGrammar.grammar, model.canonicalPath, generation) { stopped() || job?.isActive == false }
+                                    check(rejected.isFailure &&
+                                        rejected.exceptionOrNull()?.message == "{\"error\":\"AGENT_FIXTURE_CONTEXT_OVERFLOW\"}" &&
+                                        ownsModel() && !stopped())
+                                    mark("native_exact_overflow_probe tokens=$tokens rejected_without_reply=true")
+                                }
                                 // Exact native response retained even though the
                                 // imported upstream transcript receives trimmed JSON.
                                 priorPrompt = prompt
@@ -477,7 +583,8 @@ class GoBalLoopExternalFixtureTest {
             val result = try {
                 runBlocking {
                     withTimeout(300_000L) {
-                        PhoneAgent(tools = tools, brain = brain, gate = tools, events = events, planFirst = true).run(goal)
+                        PhoneAgent(tools = tools, brain = brain, gate = tools, events = events, planFirst = true,
+                            compactAppendBoard = true).run(goal)
                     }
                 }.also {
                     assertTrue("Actual task exceeded 300 seconds or lost owner",

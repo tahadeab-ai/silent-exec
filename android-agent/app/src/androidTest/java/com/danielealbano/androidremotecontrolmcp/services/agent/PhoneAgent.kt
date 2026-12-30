@@ -99,6 +99,9 @@ class PhoneAgent(
      * script stands in for the model.
      */
     private val planFirst: Boolean = false,
+    // Test-only append-only profile retains every original plan/outcome
+    // in the exact native prefix. Full upstream rendering remains default.
+    private val compactAppendBoard: Boolean = false,
 ) {
     private val mapper = Mapper(tools, events)
     private val planner = Planner(events, mapper)
@@ -144,7 +147,7 @@ class PhoneAgent(
     /** One exchange with the model; null to go on, or how the task ended. */
     private suspend fun step(): AgentOutcome? {
         planner.brief(transcript)
-        val answer = brain.reply(transcript.messages())
+        val answer = brain.reply(transcript.messages(compactAppendBoard = compactAppendBoard))
         val move = if (answer.ok) AgentProtocol.parse(answer.content) else null
         if (answer.ok) mapper.at(placeIn(answer.content), eyes.screen.allText)
         return when (move) {
@@ -476,7 +479,7 @@ internal class AgentTranscript(
         notes += turns.size to "Harness: $text"
     }
 
-    fun messages(): List<ChatMessage> {
+    fun messages(compactAppendBoard: Boolean = false): List<ChatMessage> {
         val firstKept = (turns.size - KEPT_TURNS).coerceAtLeast(0)
         val opening = "Request: $goal" + folded(firstKept) + (0..firstKept).joinToString("") { notesAt(it) }
         val out = mutableListOf(ChatMessage("system", system), ChatMessage("user", opening))
@@ -487,7 +490,13 @@ internal class AgentTranscript(
             out += ChatMessage("assistant", turn.reply)
             out += ChatMessage("user", turn.observation + shown + notesAt(index + 1))
         }
-        val pinned = board.render()
+        val pinned = if (compactAppendBoard) {
+            // This profile offers no note/map/replay tools. Never omit those
+            // if they unexpectedly appear. The model's exact original plan
+            // and step outcomes already remain in the append-only prefix.
+            check(!board.hasNotes && board.map().isBlank()) { "COMPACT_APPEND_BOARD_UNSUPPORTED" }
+            if (board.planned) "Plan progress: step ${board.at} of ${board.steps.size}." else ""
+        } else board.render()
         if (pinned.isNotEmpty()) {
             val last = out.last()
             out[out.lastIndex] = ChatMessage(last.role, last.text + "\n\n" + pinned)

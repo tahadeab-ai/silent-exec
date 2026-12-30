@@ -536,7 +536,21 @@ static std::string extract_complete_utf8_prefix(std::string& pending) {
     return ready;
 }
 
-enum class PromptOverflowPolicy { LEGACY_MIDDLE_SPLICE, REJECT_CHAT_OVERFLOW };
+enum class PromptOverflowPolicy {
+    LEGACY_MIDDLE_SPLICE, REJECT_CHAT_OVERFLOW,
+#ifndef NDEBUG
+    REJECT_EXACT_AGENT_FIXTURE_OVERFLOW,
+#endif
+};
+
+#ifndef NDEBUG
+// This test-branch-only profile binds the actual tokenizer count to a fixed
+// debug Agent context. It never changes production Agent/Chat policies.
+static bool exact_agent_fixture_tokens_fit(uint32_t ctx, int max_tokens, int prompt_tokens) {
+    return ctx == 4096 && max_tokens == 128 && prompt_tokens > 0 &&
+           prompt_tokens <= static_cast<int>(ctx) - max_tokens - 64;
+}
+#endif
 
 static std::string run_generation_locked(
     JNIEnv* env,
@@ -616,6 +630,16 @@ static std::string run_generation_locked(
             return "{\"error\":\"CHAT_CONTEXT_OVERFLOW\"}";
         }
 
+#ifndef NDEBUG
+        if (overflow_policy == PromptOverflowPolicy::REJECT_EXACT_AGENT_FIXTURE_OVERFLOW) {
+            if (cancelled()) return "{\"error\":\"Generation cancelled\"}";
+            if (!exact_agent_fixture_tokens_fit(n_ctx, max_tokens, n_tokens)) {
+                LOGI("Agent fixture tokens rejected: prompt_tokens=%d context=%u max_tokens=%d", n_tokens, n_ctx, max_tokens);
+                return "{\"error\":\"AGENT_FIXTURE_CONTEXT_OVERFLOW\"}";
+            }
+            LOGI("Agent fixture token admission: prompt_tokens=%d context=%u reserve=192 max_tokens=%d", n_tokens, n_ctx, max_tokens);
+        }
+#endif
         std::vector<llama_token> prompt_tokens(static_cast<size_t>(n_tokens));
         if (llama_tokenize(
                 g_vocab,
@@ -1049,6 +1073,88 @@ Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateJsonAtEpoch(
     std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens, expected_cancel_epoch, true, nullptr);
     return to_jbyte_array(env, result);
 }
+
+#ifndef NDEBUG
+JNIEXPORT jboolean JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeVerifyExactAgentFixtureTokenBudgetForTest(
+    JNIEnv*, jobject
+) {
+    return exact_agent_fixture_tokens_fit(4096, 128, 3904) &&
+           exact_agent_fixture_tokens_fit(4096, 128, 1) &&
+           !exact_agent_fixture_tokens_fit(4096, 128, 3905) &&
+           !exact_agent_fixture_tokens_fit(4096, 128, 0) &&
+           !exact_agent_fixture_tokens_fit(4096, 127, 3904) &&
+           !exact_agent_fixture_tokens_fit(8192, 128, 3904) ? JNI_TRUE : JNI_FALSE;
+}
+
+// Read-only count solely for the synthetic overflow probe. The actual
+// generation rechecks the tokenizer count under the same model lock.
+JNIEXPORT jint JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeCountExactAgentFixtureTokensForTest(
+    JNIEnv* env, jobject /* this */, jstring prompt, jstring expected_model_path,
+    jlong expected_model_generation, jlong expected_cancel_epoch
+) {
+    if (env == nullptr || prompt == nullptr || expected_model_path == nullptr ||
+        expected_model_generation <= 0 || env->GetStringLength(prompt) > 7500 ||
+        env->GetStringUTFLength(prompt) > 22500) return 0;
+    const char* chars = env->GetStringUTFChars(prompt, nullptr);
+    if (chars == nullptr) return 0;
+    std::string prompt_text(chars);
+    env->ReleaseStringUTFChars(prompt, chars);
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
+    if (g_cancel_epoch.load() != static_cast<uint64_t>(expected_cancel_epoch)) return 0;
+    const char* path = env->GetStringUTFChars(expected_model_path, nullptr);
+    if (path == nullptr) return 0;
+    const bool matches = g_model != nullptr && g_ctx != nullptr && g_vocab != nullptr &&
+                         g_loaded_model_path == path && g_loaded_model_generation == expected_model_generation &&
+                         !g_loaded_ara_reason && llama_n_ctx(g_ctx) == 4096;
+    env->ReleaseStringUTFChars(expected_model_path, path);
+    if (!matches) return 0;
+    const int count = -llama_tokenize(g_vocab, prompt_text.c_str(),
+        static_cast<int32_t>(prompt_text.length()), nullptr, 0, true, true);
+    return g_cancel_epoch.load() == static_cast<uint64_t>(expected_cancel_epoch) && count > 0 ? count : 0;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateExactAgentJsonForTest(
+    JNIEnv* env, jobject /* this */, jstring prompt, jstring grammar_text, jint max_tokens,
+    jstring expected_model_path, jlong expected_model_generation, jlong expected_cancel_epoch
+) {
+    if (env == nullptr) return nullptr;
+    // Bounded UTF-16 and modified-UTF-8 transport, not a token-budget guess.
+    // Kotlin also rejects NUL, surrogate pairs and delimiter injection.
+    if (prompt == nullptr || grammar_text == nullptr || expected_model_path == nullptr ||
+        max_tokens != 128 || expected_model_generation <= 0 ||
+        env->GetStringLength(prompt) > 7500 || env->GetStringUTFLength(prompt) > 22500 ||
+        env->GetStringLength(grammar_text) <= 0 || env->GetStringLength(grammar_text) > 4096 ||
+        env->GetStringUTFLength(grammar_text) > 12288) {
+        return to_jbyte_array(env, "{\"error\":\"AGENT_FIXTURE_TRANSPORT_REJECTED\"}");
+    }
+    const char* prompt_str = env->GetStringUTFChars(prompt, nullptr);
+    if (prompt_str == nullptr) return nullptr;
+    std::string prompt_text(prompt_str);
+    env->ReleaseStringUTFChars(prompt, prompt_str);
+    const char* grammar_chars = env->GetStringUTFChars(grammar_text, nullptr);
+    if (grammar_chars == nullptr) return nullptr;
+    std::string grammar_str(grammar_chars);
+    env->ReleaseStringUTFChars(grammar_text, grammar_chars);
+
+    // Same lock owns exact load identity, true tokenization and generation.
+    // No gap between budget check and dispatch into native prefill.
+    std::lock_guard<std::mutex> lock(g_llama_mutex);
+    const char* path = env->GetStringUTFChars(expected_model_path, nullptr);
+    if (path == nullptr) return nullptr;
+    const bool matches = g_model != nullptr && g_ctx != nullptr && g_vocab != nullptr &&
+                         g_loaded_model_path == path && g_loaded_model_generation == expected_model_generation &&
+                         !g_loaded_ara_reason && llama_n_ctx(g_ctx) == 4096;
+    env->ReleaseStringUTFChars(expected_model_path, path);
+    if (!matches) return to_jbyte_array(env, "{\"error\":\"AGENT_FIXTURE_OWNER_REJECTED\"}");
+    std::string result = run_generation_locked(env, prompt_text, grammar_str, max_tokens,
+        expected_cancel_epoch, true, nullptr, -1.0f,
+        PromptOverflowPolicy::REJECT_EXACT_AGENT_FIXTURE_OVERFLOW);
+    return to_jbyte_array(env, result);
+}
+#endif
 
 JNIEXPORT jbyteArray JNICALL
 Java_com_silentexec_android_nlp_OnDeviceLlamaEngine_nativeGenerateStreamAtEpoch(
