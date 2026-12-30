@@ -105,6 +105,7 @@ jobs:
           test -n "$test_apk"
           printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
       - name: Verify initial activity on a fresh offline emulator
+        id: ui_proof
         env:
           RUN_LOCAL_MODEL_FIXTURE: 'false'
           RUN_LARGER_LOCAL_MODEL_FIXTURE: 'false'
@@ -286,6 +287,12 @@ jobs:
               echo "RC39_AGENT_MATRIX_PASS $shape $theme bilingual"
             done
           done
+          # All four Agent cohorts, their exact bilingual markers, and all
+          # 40 expected PNGs have passed. This output never marks Chat/Settings
+          # or the complete suite as accepted.
+          test "$(find "$evidence" -type f -name 'rc39-agent-*.png' | wc -l | tr -d '[:space:]')" = 40
+          verify_offline_once
+          printf 'agent_matrix_verified=true\n' >> "$GITHUB_OUTPUT"
           set_viewport 480x960 1.0
           out="$RUNNER_TEMP/thinking.txt"
           run_fixture "$out" 1 -e class com.silentexec.android.ChatThinkingComposerFixtureTest
@@ -319,6 +326,14 @@ jobs:
             done
           done
           verify_offline_once
+      - name: Upload independently verified Agent matrix review evidence
+        if: always() && steps.ui_proof.outputs.agent_matrix_verified == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rc39-verified-agent-matrix-evidence
+          path: ${{ runner.temp }}/rc39-ui-evidence/agent-*/*.png
+          if-no-files-found: error
+          retention-days: 1
       - name: Verified combined workspace acceptance
         run: echo 'Actual bilingual Agent, Chat, Settings navigation and compact/large-text fixture assertions passed.'
       - name: Upload synthetic UI review evidence only

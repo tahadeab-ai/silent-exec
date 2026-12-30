@@ -8,12 +8,16 @@ import android.net.ConnectivityManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -84,9 +88,14 @@ class ChatThinkingComposerFixtureTest {
                     val on = if (ar) "طلب التفكير مفعّل" else "Thinking requested"
                     fun toggle(expectedBefore: String, expectedAfter: Boolean) {
                         val node = awaitControl(inst, activity, expectedBefore, true)
-                        val root = checkNotNull(automation.rootInActiveWindow)
-                        check(root.windowId == node.windowId && root.packageName?.toString() == ctx.packageName)
-                        tapOnce(inst, Rect().also(node::getBoundsInScreen))
+                        rootMatchedTouch(inst, activity, vm, node, hasTestTag("silentexec_chat_thinking"),
+                            "thinking-toggle") {
+                            findControls(inst)?.singleOrNull()?.takeIf {
+                                it.isEnabled && it.isChecked == !expectedAfter &&
+                                    it.stateDescription?.toString() == expectedBefore &&
+                                    it.isClickable && it.actionList.any { a -> a.id == AccessibilityNodeInfo.ACTION_CLICK }
+                            }
+                        }
                         waitState(inst, "Setting did not persist") {
                             vm.uiState.thinkingModeEnabled == expectedAfter &&
                                 settings.thinkingModeEnabled == expectedAfter
@@ -108,7 +117,7 @@ class ChatThinkingComposerFixtureTest {
                     awaitControl(inst, activity, off, true)
                     inst.sendStatus(2, Bundle().apply { putString("chat_thinking", "$lang:toggle-setting-only") })
                     // Real IME must not hide or clip the new thinking control.
-                    focusDraft(inst, draft)
+                    focusDraft(inst, activity, vm, draft)
                     waitState(inst, "Keyboard did not become visible") { imeVisible(activity) }
                     awaitControl(inst, activity, off, true)
                     val keyTime = SystemClock.uptimeMillis()
@@ -219,42 +228,46 @@ class ChatThinkingComposerFixtureTest {
         androidx.core.view.ViewCompat.getRootWindowInsets(activity.window.decorView)
             ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
 
-    private fun focusDraft(inst: Instrumentation, draft: String) {
+    private fun findDraftEditor(inst: Instrumentation, draft: String): AccessibilityNodeInfo? {
         val pkg = inst.targetContext.packageName
+        val root = inst.uiAutomation.rootInActiveWindow ?: return null
+        val id = root.windowId
+        if (root.packageName?.toString() != pkg) return null
+        val area = Rect().also(root::getBoundsInScreen)
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        val out = mutableListOf<AccessibilityNodeInfo>()
+        var scanned = 0
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val n = queue.removeFirst()
+            check(++scanned <= 512)
+            if (n.windowId != id || n.packageName?.toString() != pkg) return null
+            if (n.isEditable && n.text?.toString() == draft) {
+                if (!n.refresh() || n.windowId != id || n.packageName?.toString() != pkg) return null
+                val r = Rect().also(n::getBoundsInScreen)
+                if (n.isEditable && n.isVisibleToUser && n.isEnabled && n.text?.toString() == draft &&
+                    !r.isEmpty && area.contains(r) &&
+                    n.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) out.add(n)
+            }
+            for (i in 0 until n.childCount) queue.add(n.getChild(i) ?: return null)
+        }
+        val latest = inst.uiAutomation.rootInActiveWindow ?: return null
+        if (latest.windowId != id || latest.packageName?.toString() != pkg ||
+            Rect().also(latest::getBoundsInScreen) != area) return null
+        check(out.size <= 1) { "Ambiguous owned draft editor" }
+        return out.singleOrNull()
+    }
+
+    private fun focusDraft(inst: Instrumentation, activity: MainActivity, vm: SilentExecSessionViewModel, draft: String) {
         val deadline = SystemClock.uptimeMillis() + 10_000
         while (SystemClock.uptimeMillis() < deadline) {
             composeRule.waitForIdle()
-            val root = inst.uiAutomation.rootInActiveWindow
-            if (root != null && root.packageName?.toString() == pkg) {
-                val queue = ArrayDeque<AccessibilityNodeInfo>()
-                val out = mutableListOf<AccessibilityNodeInfo>()
-                val id = root.windowId
-                var complete = true
-                var scanned = 0
-                queue.add(root)
-                while (queue.isNotEmpty()) {
-                    val n = queue.removeFirst()
-                    check(++scanned <= 512)
-                    if (n.windowId != id || n.packageName?.toString() != pkg) { complete = false; break }
-                    if (n.isEditable && n.isVisibleToUser && n.isEnabled && n.text?.toString() == draft &&
-                        n.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) out.add(n)
-                    for (i in 0 until n.childCount) {
-                        val child = n.getChild(i)
-                        if (child == null) complete = false else queue.add(child)
-                    }
-                }
-                if (complete) {
-                    check(out.size <= 1) { "Ambiguous owned draft editor" }
-                    if (out.size == 1) {
-                        val latest = checkNotNull(inst.uiAutomation.rootInActiveWindow)
-                        check(latest.windowId == id && latest.packageName?.toString() == pkg)
-                        val area = Rect().also(root::getBoundsInScreen)
-                        val target = Rect().also(out.single()::getBoundsInScreen)
-                        check(!target.isEmpty && area.contains(target)) { "Editor is clipped" }
-                        tapOnce(inst, target)
-                        return
-                    }
-                }
+            val node = findDraftEditor(inst, draft)
+            if (node != null) {
+                rootMatchedTouch(inst, activity, vm, node,
+                    hasSetTextAction() and hasText(draft, substring = false, ignoreCase = false),
+                    "draft-focus") { findDraftEditor(inst, draft) }
+                return
             }
             SystemClock.sleep(100)
         }
@@ -331,17 +344,72 @@ class ChatThinkingComposerFixtureTest {
             "owner=$ownerState; observations=${observed.joinToString(" | ")}; live=$live")
     }
 
-    /** One physical action only; never loop on an uncertain dispatched input. */
-    private fun tapOnce(inst: Instrumentation, target: Rect) {
+    /**
+     * Accessibility establishes an exact, owned external target; Compose
+     * maps a single physical touch to the actual root instead of injecting
+     * ambiguous raw screen coordinates. Never retry an uncertain dispatch.
+     */
+    private fun rootMatchedTouch(
+        inst: Instrumentation,
+        activity: MainActivity,
+        vm: SilentExecSessionViewModel,
+        original: AccessibilityNodeInfo,
+        matcher: SemanticsMatcher,
+        category: String,
+        revalidate: () -> AccessibilityNodeInfo?
+    ) {
+        val pkg = inst.targetContext.packageName
+        val id = original.windowId
+        val target = Rect().also(original::getBoundsInScreen)
+        val density = activity.resources.displayMetrics.density
+        val minimum = kotlin.math.ceil(48.0 * density).toInt()
         check(!target.isEmpty)
-        val down = SystemClock.uptimeMillis()
-        for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
-            val event = android.view.MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
-                target.exactCenterX(), target.exactCenterY(), 0)
-            try {
-                check(inst.uiAutomation.injectInputEvent(event, true)) { "Fixture touch was not delivered" }
-            } finally { event.recycle() }
+        if (category == "thinking-toggle") check(target.width() >= minimum && target.height() >= minimum)
+        fun ownedWindow(): Rect {
+            inst.runOnMainSync {
+                check(MainActivity.activeInstance === activity && !activity.isDestroyed && !activity.isFinishing &&
+                    vm.uiState.activeTab == AgentTab.CHAT && !vm.chatState.isAgentMode) {
+                    "Chat owner changed before physical touch"
+                }
+            }
+            val root = checkNotNull(inst.uiAutomation.rootInActiveWindow)
+            check(root.windowId == id && root.packageName?.toString() == pkg)
+            val window = checkNotNull(inst.uiAutomation.windows.singleOrNull { it.id == id && it.isActive }) {
+                "Exact active Chat window not available"
+            }
+            val area = Rect().also(window::getBoundsInScreen)
+            check(area.contains(Rect().also(root::getBoundsInScreen)) && area.contains(target))
+            return area
         }
+        composeRule.waitForIdle()
+        val windowArea = ownedWindow()
+        val collection = composeRule.onAllNodes(matcher)
+        check(collection.fetchSemanticsNodes().size == 1) { "Exact rendered Chat target not unique" }
+        val control = collection[0]
+        control.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        val visible = control.getBoundsInRoot()
+        check(visible == control.getUnclippedBoundsInRoot() &&
+            visible.right > visible.left && visible.bottom > visible.top)
+        if (category == "thinking-toggle") {
+            check(visible.right - visible.left >= 48.dp && visible.bottom - visible.top >= 48.dp)
+        }
+        val local = control.fetchSemanticsNode().boundsInWindow
+        fun near(a: Float, b: Int): Boolean = kotlin.math.abs(a - b.toFloat()) <= 2f
+        check(near(local.left + windowArea.left, target.left) &&
+            near(local.top + windowArea.top, target.top) &&
+            near(local.right + windowArea.left, target.right) &&
+            near(local.bottom + windowArea.top, target.bottom)) {
+            "Displayed Chat touch geometry differs from owned external target"
+        }
+        val latest = checkNotNull(revalidate()) { "Exact Chat target no longer available" }
+        check(latest.windowId == id && latest.packageName?.toString() == pkg &&
+            latest.isVisibleToUser && latest.isEnabled &&
+            latest.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } &&
+            Rect().also(latest::getBoundsInScreen) == target && ownedWindow() == windowArea)
+        inst.sendStatus(2, Bundle().apply {
+            putString("chat_thinking_touch", "root-mapped-touch,category=$category,window=$id,bounds=$target,density=$density")
+        })
+        control.performTouchInput { click() }
     }
 
     /** A complete owned tree is mandatory for visibility or absence. */
