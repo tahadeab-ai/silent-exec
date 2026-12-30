@@ -263,12 +263,41 @@ class CloudApiCompletionCancellationTest {
         val plan = """{"steps":[{"action":"ui_back"},{"action":"ui_home"}]}"""
         assertEquals(plan, completion(Transport(FakeConnection(200,
             response("[]", JsonPrimitive(plan).toString(), "stop")))).getOrThrow())
+        // Optional ordinary prose is legal with one function call, but must
+        // never become planner input, a second action, or a completion proof.
+        for (narrative in listOf(
+            "I will tap the requested control.",
+            "سأفتح التطبيق الآن، ثم أتحقق من النتيجة.",
+            "fixture-private-narrative: The current screen is ready.\nI will continue."
+        )) {
+            val wire = response("[$call]", JsonPrimitive(narrative).toString())
+            val one = Transport(FakeConnection(200, wire))
+            assertEquals(args, completion(one).getOrThrow())
+            assertEquals(args, CloudApiClient.extractResponseContent(wire))
+            assertEquals(1, one.endpoints.size)
+        }
         val malformed = listOf(
             response("[$call,$call]"),
             // Even apparently valid content may not rescue an ambiguous batch.
             response("[$call,$call]", JsonPrimitive(args).toString()),
             response("[$call,$call]", JsonPrimitive("fixture-private-ambiguous").toString()),
             response("[$call]", JsonPrimitive(args).toString()),
+            // Conflicting or malformed secondary protocol is not narrative.
+            response("[$call]", JsonPrimitive("Next: $plan").toString()),
+            response("[$call]", JsonPrimitive("""{"action":"tap","id":2}""").toString()),
+            response("[$call]", JsonPrimitive("""Before {"action":"ui_home"} after""").toString()),
+            response("[$call]", JsonPrimitive("fixture-private-ambiguous ```json\n$plan\n```").toString()),
+            response("[$call]", JsonPrimitive("<think>hidden</think>$plan").toString()),
+            response("[$call]", JsonPrimitive("<tool_call><function=ui_home></function></tool_call>").toString()),
+            response("[$call]", JsonPrimitive("<|im_end|>$plan").toString()),
+            response("[$call]", JsonPrimitive("Action: tap").toString()),
+            response("[$call]", JsonPrimitive("tap (#2)").toString()),
+            response("[$call]", JsonPrimitive("action=ui_home").toString()),
+            response("[$call]", """{"action":"ui_home"}"""),
+            response("[$call]", """["fixture-private-ambiguous"]"""),
+            """{"choices":[{"message":{"content":"I will continue.","refusal":"fixture-private-ambiguous","tool_calls":[$call]}}]}""",
+            response("[$call]", JsonPrimitive("partial { action: ui_home").toString()),
+            response("[$call]", JsonPrimitive("\\u007baction:ui_home\\u007d").toString()),
             response("{}", JsonPrimitive(args).toString()),
             response("[]"),
             response("[$call]", finish = "length"),

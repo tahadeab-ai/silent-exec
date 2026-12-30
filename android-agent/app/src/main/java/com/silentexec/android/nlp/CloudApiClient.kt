@@ -387,7 +387,8 @@ class CloudApiClient(
             val content = (contentValue as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
             if (contentValue != null && contentValue != kotlinx.serialization.json.JsonNull && content == null) invalid()
             if (!calls.isNullOrEmpty()) {
-                if (!allowTools || calls.size != 1 || reason == "length" || !content.isNullOrBlank()) invalid()
+                if (!allowTools || calls.size != 1 || reason == "length" || !isOptionalToolNarrative(content) ||
+                    message["refusal"]?.let { it != kotlinx.serialization.json.JsonNull } == true) invalid()
                 val call = calls.single() as? JsonObject ?: invalid()
                 val type = (call["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 if (type != "function") invalid()
@@ -422,6 +423,25 @@ class CloudApiClient(
             }
             if (reason == "tool_calls") invalid()
             return content?.takeIf { it.isNotBlank() } ?: invalid()
+        }
+
+        /**
+         * Some compatible providers supply prose as well as a function call.
+         * Only the validated function arguments may reach the planner. Admit
+         * ordinary narrative, but reject code-shaped text rather than trying
+         * to interpret it or choose between competing proposals. Delimiters
+         * cover the downstream JSON/array/XML/think/template/fence grammars,
+         * including malformed and escaped alternatives; assignment and call
+         * notation is deliberately not treated as prose.
+         */
+        private fun isOptionalToolNarrative(content: String?): Boolean {
+            if (content.isNullOrBlank()) return true
+            if (content.any { it in "{}[]<>`\\()=" ||
+                    (it.isISOControl() && it !in "\n\r\t") }) return false
+            return !Regex(
+                """\b(?:action|actions|batch|steps|tool_calls|function_call|arguments|target|args)\s*:""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(content)
         }
 
         /**
