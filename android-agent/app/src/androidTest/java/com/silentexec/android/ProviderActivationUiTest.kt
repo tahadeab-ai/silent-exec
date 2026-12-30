@@ -56,7 +56,8 @@ class ProviderActivationUiTest {
         )
         val saved = keys.associateWith { prefs.all[it] }
         val socket = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
-        val modelIds = (1..35).map { "fixture-%02d".format(it) }
+        val modelIds = (1..35).map { String.format(Locale.ROOT, "fixture-%02d", it) }
+        check(modelIds.first() == "fixture-01" && modelIds.last() == "fixture-35")
         val discovered = """{"data":[${modelIds.joinToString(",") { """{"id":"$it"}""" }}]}"""
         val completedRequests = AtomicInteger()
         val exchange = FutureTask(Callable {

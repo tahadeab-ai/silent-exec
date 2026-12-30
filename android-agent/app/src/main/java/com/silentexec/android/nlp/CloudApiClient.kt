@@ -74,7 +74,8 @@ class CloudApiClient(
                     model = model,
                     systemPrompt = systemPrompt,
                     userPrompt = userPrompt,
-                    useToolCalling = withTools
+                    useToolCalling = withTools,
+                    disableParallelTools = supportsParallelToolControl(endpoint)
                 )
                 conn.doOutput = true
 
@@ -356,22 +357,121 @@ class CloudApiClient(
             runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
                 ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
 
+        // One cloud response must not dispatch a batch based on the same
+        // device observation. Do not pick the first tool or fall back to
+        // message.content if a nonempty tool batch was returned.
         private fun parseCompletionText(responseText: String, allowTools: Boolean): String {
+            fun invalid(): Nothing = throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
             val root = parseProviderJson(responseText)
-            if (root.containsKey("error")) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
-            val choices = root["choices"] as? JsonArray ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
-            val first = choices.firstOrNull() as? JsonObject ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
-            val message = first["message"] as? JsonObject ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
-            val reason = (first["finish_reason"] as? JsonPrimitive)?.contentOrNull
-            if (reason != null && reason !in setOf("stop", "length", "tool_calls")) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
-            if (allowTools) {
-                val calls = message["tool_calls"] as? JsonArray
-                val function = (calls?.singleOrNull() as? JsonObject)?.get("function") as? JsonObject
-                val args = (function?.get("arguments") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-                if (!args.isNullOrBlank()) return args
+            // JSON's map representation hides duplicate decoded names; apply
+            // the same unique-key boundary to the response envelope before
+            // selecting a choice, tool list or plain content.
+            if (!hasUniqueJsonKeys(responseText) || root.containsKey("error")) invalid()
+            val choices = root["choices"] as? JsonArray ?: invalid()
+            val first = choices.singleOrNull() as? JsonObject ?: invalid()
+            val message = first["message"] as? JsonObject ?: invalid()
+            val reason = when (val value = first["finish_reason"]) {
+                null, kotlinx.serialization.json.JsonNull -> null
+                is JsonPrimitive -> value.takeIf { it.isString }?.content ?: invalid()
+                else -> invalid()
             }
-            val content = (message["content"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-            return content?.takeIf { it.isNotBlank() } ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+            if (reason != null && reason !in setOf("stop", "length", "tool_calls")) invalid()
+            // The legacy function_call envelope was never requested.
+            if (message["function_call"]?.let { it != kotlinx.serialization.json.JsonNull } == true) invalid()
+            val calls = when (val value = message["tool_calls"]) {
+                null, kotlinx.serialization.json.JsonNull -> null
+                is JsonArray -> value
+                else -> invalid()
+            }
+            val contentValue = message["content"]
+            val content = (contentValue as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+            if (contentValue != null && contentValue != kotlinx.serialization.json.JsonNull && content == null) invalid()
+            if (!calls.isNullOrEmpty()) {
+                if (!allowTools || calls.size != 1 || reason == "length" || !content.isNullOrBlank()) invalid()
+                val call = calls.single() as? JsonObject ?: invalid()
+                val type = (call["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                if (type != "function") invalid()
+                val function = call["function"] as? JsonObject ?: invalid()
+                val name = (function["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                if (name != "execute_device_action") invalid()
+                val args = (function["arguments"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                    ?.takeIf { it.isNotBlank() } ?: invalid()
+                // Tool arguments must be exactly one object, not a second
+                // protocol, concatenated proposals or a queued multi-step plan.
+                val parsed = parseProviderJson(args)
+                val action = (parsed["action"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                if (action == null || action !in DEVICE_ACTION_NAMES ||
+                    parsed.keys.any { it in setOf("actions", "batch", "steps") } ||
+                    !hasUniqueJsonKeys(args)) invalid()
+
+                // PromptFormatter is intentionally tolerant for plain local
+                // model output: it strips thinking/template markers globally
+                // and deduplicates keys. A strict cloud function must not
+                // become a different JSON object at that downstream boundary.
+                val normalizedJson = runCatching { PromptFormatter.extractActionJson(args) }
+                    .getOrNull() ?: invalid()
+                if (parseProviderJson(normalizedJson) != parsed) invalid()
+                val direct = runCatching {
+                    PromptFormatter.normalizeCommand(com.silentexec.android.core.ActionJson.fromLlmJson(args))
+                }.getOrNull() ?: invalid()
+                val downstream = (runCatching { PromptFormatter.parsePlanOrSingleAction(args) }
+                    .getOrNull() as? PlanOrAction.Action)?.actionCommand ?: invalid()
+                if (downstream != direct || downstream.action.wireName != action ||
+                    downstream.actions != null || downstream.batch != null) invalid()
+                return args
+            }
+            if (reason == "tool_calls") invalid()
+            return content?.takeIf { it.isNotBlank() } ?: invalid()
+        }
+
+        /**
+         * json.parseToJsonElement has already verified the entire JSON
+         * syntax. Its object map nevertheless collapses duplicate keys. Scan
+         * only string-key positions in that valid input, keeping a separate
+         * decoded-name set for each container, so escaped aliases such as
+         * action and act\u0069on cannot be silently collapsed.
+         */
+        private fun hasUniqueJsonKeys(source: String): Boolean = runCatching {
+            val containers = ArrayDeque<MutableSet<String>>()
+            var pos = 0
+            while (pos < source.length) {
+                when (source[pos]) {
+                    '{', '[' -> { containers.addLast(mutableSetOf()); pos++ }
+                    '}', ']' -> { containers.removeLast(); pos++ }
+                    '"' -> {
+                        val start = pos++
+                        while (pos < source.length) {
+                            val ch = source[pos++]
+                            if (ch == '\\') pos++ else if (ch == '"') break
+                        }
+                        var next = pos
+                        while (next < source.length && source[next].isWhitespace()) next++
+                        if (next < source.length && source[next] == ':') {
+                            val key = (json.parseToJsonElement(source.substring(start, pos)) as? JsonPrimitive)
+                                ?.takeIf { it.isString }?.content ?: error("Invalid JSON key")
+                            check(containers.last().add(key)) { "Duplicate JSON key" }
+                        }
+                    }
+                    else -> pos++
+                }
+            }
+            containers.isEmpty()
+        }.getOrDefault(false)
+
+        // Documented Chat Completions parameter on these exact public routes.
+        // Custom/loopback, Gemini compatibility, and Ollama must not receive
+        // an unverified field. The response gate above applies to every route,
+        // including models/providers that ignore the optional request control.
+        private fun supportsParallelToolControl(endpoint: String): Boolean {
+            val uri = runCatching { URI(endpoint) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("https", ignoreCase = true) || uri.port !in setOf(-1, 443) ||
+                uri.userInfo != null || uri.rawQuery != null || uri.fragment != null) return false
+            return when (uri.host?.lowercase(java.util.Locale.ROOT)) {
+                "api.openai.com" -> uri.rawPath == "/v1/chat/completions"
+                "api.groq.com" -> uri.rawPath == "/openai/v1/chat/completions"
+                "openrouter.ai" -> uri.rawPath == "/api/v1/chat/completions"
+                else -> false
+            }
         }
 
         private fun BufferedReader.readBoundedText(limit: Int): String {
@@ -407,7 +507,8 @@ class CloudApiClient(
             model: String,
             systemPrompt: String,
             userPrompt: String,
-            useToolCalling: Boolean
+            useToolCalling: Boolean,
+            disableParallelTools: Boolean = false
         ): JsonObject {
             val messages = buildJsonArray {
                 add(buildJsonObject {
@@ -427,6 +528,7 @@ class CloudApiClient(
                 if (useToolCalling) {
                     put("tools", buildDeviceActionTools())
                     put("tool_choice", "auto")
+                    if (disableParallelTools) put("parallel_tool_calls", false)
                 } else {
                     put("response_format", buildJsonObject {
                         put("type", "json_object")
@@ -435,13 +537,17 @@ class CloudApiClient(
             }
         }
 
+        // The request and response must agree on the exact single-action wire
+        // vocabulary. In particular, lenient decoder aliases and batch_actions
+        // are not tools offered by this transport.
+        private val DEVICE_ACTION_NAMES = listOf(
+            "ui_click", "ui_type", "ui_scroll", "open_android_app", "open_url",
+            "ui_back", "ui_home", "set_volume", "create_note", "copy_to_clipboard",
+            "web_fetch", "read_file", "write_file", "memory_save",
+            "delete_file", "reply", "done"
+        )
+
         fun buildDeviceActionTools(): JsonArray {
-            val actionEnum = listOf(
-                "ui_click", "ui_type", "ui_scroll", "open_android_app", "open_url",
-                "ui_back", "ui_home", "set_volume", "create_note", "copy_to_clipboard",
-                "web_fetch", "read_file", "write_file", "memory_save",
-                "delete_file", "reply", "done"
-            )
             val parameters = buildJsonObject {
                 put("type", "object")
                 put("properties", buildJsonObject {
@@ -451,7 +557,7 @@ class CloudApiClient(
                     })
                     put("action", buildJsonObject {
                         put("type", "string")
-                        put("enum", buildJsonArray { actionEnum.forEach { add(JsonPrimitive(it)) } })
+                        put("enum", buildJsonArray { DEVICE_ACTION_NAMES.forEach { add(JsonPrimitive(it)) } })
                     })
                     put("target", buildJsonObject {
                         put("type", "string")
@@ -485,37 +591,17 @@ class CloudApiClient(
                     put("type", "function")
                     put("function", buildJsonObject {
                         put("name", "execute_device_action")
-                        put("description", "Execute a single Android accessibility or system action on the device.")
+                        put("description", "Propose one Android accessibility or system action per response. Never request parallel device actions.")
                         put("parameters", parameters)
                     })
                 })
             }
         }
 
-        fun extractResponseContent(responseText: String): String {
-            val root = runCatching { json.parseToJsonElement(responseText).jsonObject }.getOrNull()
-                ?: return responseText
-            val choices = root["choices"]?.jsonArray ?: return responseText
-            if (choices.isEmpty()) return responseText
-
-            val first = choices[0].jsonObject
-            val message = first["message"]?.jsonObject ?: return responseText
-
-            val toolCalls = runCatching { message["tool_calls"]?.jsonArray }.getOrNull()
-            if (toolCalls != null && toolCalls.isNotEmpty()) {
-                val fn = toolCalls[0].jsonObject["function"]?.jsonObject
-                val argsStr = fn?.get("arguments")?.jsonPrimitive?.contentOrNull
-                if (!argsStr.isNullOrBlank()) {
-                    return argsStr
-                }
-            }
-
-            val content = runCatching { message["content"]?.jsonPrimitive?.contentOrNull }.getOrNull()
-            if (!content.isNullOrBlank()) {
-                return content
-            }
-            return responseText
-        }
+        // Keep the compatibility helper subject to the same single-response
+        // safety boundary; callers must not recover by selecting tool_calls[0].
+        fun extractResponseContent(responseText: String): String =
+            parseCompletionText(responseText, allowTools = true)
 
         fun extractStreamDelta(payload: String): String? {
             val root = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return null

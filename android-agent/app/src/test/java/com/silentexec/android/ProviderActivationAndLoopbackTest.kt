@@ -19,6 +19,10 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -111,7 +115,7 @@ class ProviderActivationAndLoopbackTest {
 
     @Test fun discoversAllReturnedModelsBut404DoesNotVerifyListedModel() {
         withServer(2) { server, base ->
-            val modelIds = (1..35).map { "fixture-%02d".format(it) }
+            val modelIds = fixtureModelIds()
             server.createContext("/v1/models") { exchange ->
                 assertEquals("GET", exchange.requestMethod)
                 exchange.reply(200, """{"data":[${modelIds.joinToString(",") { """{"id":"$it"}""" }}]}""")
@@ -134,6 +138,102 @@ class ProviderActivationAndLoopbackTest {
             assertFalse(providerErrorMessage(error, false).contains("fixture-private-server-text"))
             assertFalse(providerErrorMessage(error, true).contains("fixture-private-server-text"))
             assertEquals(1, posts.get())
+        }
+    }
+
+    private fun fixtureModelIds(): List<String> =
+        (1..35).map { String.format(Locale.ROOT, "fixture-%02d", it) }
+
+    @Test fun fixtureIdentifiersAreAsciiEvenUnderArabicDefaultLocale() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG-u-nu-arab"))
+            assertEquals("ar", Locale.getDefault().language)
+            val ids = fixtureModelIds()
+            assertEquals(35, ids.size)
+            assertEquals("fixture-01", ids.first())
+            assertEquals("fixture-35", ids.last())
+            assertTrue(ids.all { Regex("fixture-[0-9]{2}").matches(it) })
+        } finally {
+            Locale.setDefault(previous)
+        }
+    }
+
+    @Test fun boundedVerificationAllowsVisibleCompletionButRejectsExhaustedReasoning() {
+        withServer(3) { server, base ->
+            val posts = AtomicInteger()
+            val exhausted = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"fixture-private-reasoning\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n"
+            val complete = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"fixture-private-reasoning\"},\"finish_reason\":null}]}\n\n" +
+                "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":null}]}\n\n" +
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            server.createContext("/v1/chat/completions") { exchange ->
+                assertEquals("POST", exchange.requestMethod)
+                assertNull(exchange.requestHeaders["authorization"])
+                val body = Json.parseToJsonElement(exchange.requestBody).jsonObject
+                assertEquals("true", body.getValue("stream").jsonPrimitive.content)
+                assertEquals("fixture-thinking", body.getValue("model").jsonPrimitive.content)
+                val limit = body.getValue("max_tokens").jsonPrimitive.int
+                when (posts.getAndIncrement()) {
+                    0 -> {
+                        assertEquals(512, limit)
+                        exchange.reply(200, exhausted, "text/event-stream")
+                    }
+                    1 -> {
+                        assertEquals(2048, limit)
+                        exchange.reply(200, complete, "text/event-stream")
+                    }
+                    2 -> {
+                        assertEquals(2048, limit)
+                        exchange.reply(200, exhausted, "text/event-stream")
+                    }
+                    else -> error("Unexpected verification retry")
+                }
+            }
+            val state = AgentUiState().apply {
+                apiBaseUrl = base
+                apiModel = "fixture-thinking"
+                apiKey = ""
+            }
+            val client = CloudApiClient(state.apiBaseUrl, state.apiModel, state.apiKey)
+            fun assertExhausted(result: Result<*>) {
+                val error = result.exceptionOrNull() as ProviderFailure
+                assertEquals(ProviderFailureKind.INVALID_RESPONSE, error.kind)
+                for (ar in listOf(false, true)) {
+                    val safe = providerErrorMessage(error, ar)
+                    assertFalse(safe.contains("fixture-private-reasoning"))
+                    assertTrue(safe.contains(if (ar) "حد رموز الإخراج" else "output token limit"))
+                }
+            }
+            // Model/provider behavior is synthetic. Exercise the old limit on
+            // the real production SSE path, then the corrected verifier once.
+            val oldTicket = checkNotNull(state.beginProviderTest())
+            val oldBudget = client.generateChatStream(
+                messages = listOf("user" to "Reply briefly with OK."),
+                systemPrompt = "This is a connection test.",
+                temperature = 0.0f,
+                maxTokens = 512,
+                onToken = {},
+                requireStreamingProtocol = true
+            )
+            assertExhausted(oldBudget)
+            assertTrue(state.completeProviderTest(oldTicket, oldBudget.isSuccess))
+            assertFalse(state.canActivateProvider)
+
+            val validTicket = checkNotNull(state.beginProviderTest())
+            val valid = client.verifyChatStream()
+            assertTrue(valid.isSuccess)
+            assertTrue(state.completeProviderTest(validTicket, valid.isSuccess))
+            assertTrue(state.canActivateProvider)
+
+            // The larger but still bounded verification can also exhaust its
+            // budget. It must revoke the previous ticket, never activate.
+            val finalTicket = checkNotNull(state.beginProviderTest())
+            assertFalse(state.canActivateProvider)
+            val stillExhausted = client.verifyChatStream()
+            assertExhausted(stillExhausted)
+            assertTrue(state.completeProviderTest(finalTicket, stillExhausted.isSuccess))
+            assertFalse(state.canActivateProvider)
+            assertEquals(3, posts.get())
         }
     }
 

@@ -54,7 +54,7 @@ internal fun providerErrorMessage(error: Throwable, ar: Boolean): String {
         ProviderFailureKind.TIMEOUT -> if (ar) "انتهت مهلة الاتصال بالمزود." else "Provider request timed out."
         ProviderFailureKind.SECURITY -> if (ar) "تعذر التحقق من الاتصال الآمن." else "Could not verify the secure connection."
         ProviderFailureKind.INVALID_CONFIG -> if (ar) "أدخل رابط HTTPS ونموذجًا ومفتاحًا عند الحاجة. HTTP المحلي دون مفتاح فقط." else "Enter a valid HTTPS URL, model and required key. Only keyless loopback HTTP is allowed."
-        ProviderFailureKind.INVALID_RESPONSE -> if (ar) "لم يُرجع المزود رد محادثة مكتملًا وصحيحًا." else "Provider did not return a complete, valid chat response."
+        ProviderFailureKind.INVALID_RESPONSE -> if (ar) "لم يُرجع المزود رد محادثة مكتملًا وصحيحًا؛ ربما بلغ حد رموز الإخراج." else "Provider did not return a complete, valid chat response; it may have reached the output token limit."
         ProviderFailureKind.CANCELLED -> if (ar) "أُلغي الاختبار." else "Request cancelled."
         ProviderFailureKind.UNKNOWN -> if (ar) "تعذر إكمال طلب المزود." else "Could not complete the provider request."
     }
@@ -68,7 +68,9 @@ internal fun CloudApiClient.verifyChatStream(isCancelled: () -> Boolean = { fals
         messages = listOf("user" to "Reply briefly with OK."),
         systemPrompt = "This is a connection test.",
         temperature = 0.0f,
-        maxTokens = 512,
+        // Match the bounded production Chat default. Reasoning can consume the
+        // completion budget before visible text; never retry or accept truncation.
+        maxTokens = 2048,
         onToken = {},
         isCancelled = isCancelled,
         requireStreamingProtocol = true
