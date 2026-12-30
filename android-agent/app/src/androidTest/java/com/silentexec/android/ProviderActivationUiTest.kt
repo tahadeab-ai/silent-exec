@@ -2,6 +2,11 @@ package com.silentexec.android
 
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -191,9 +196,32 @@ class ProviderActivationUiTest {
             assertEquals("http://127.0.0.1:${socket.localPort}/v1", settings.openAiApiBase)
             assertTrue(settings.hasVerifiedCloudConfig())
             assertEquals(3, exchange.get(8, TimeUnit.SECONDS))
+            inst.sendStatus(2, Bundle().apply { putString("provider_fixture_phase", "http_404_sse_activation_receipt_verified") })
+            android.util.Log.i("ProviderActivationFixture", "PROVIDER_HTTP_DISCOVERY_35_404_DENIED_SSE_ACTIVATED_RECEIPT_VERIFIED")
 
+            // The app deliberately removes bottom navigation while the IME is
+            // visible. Dismiss it via the system IME controller, after
+            // observing its actual window inset, rather than a blind Back.
+            inst.runOnMainSync {
+                val decor = launched.window.decorView
+                val ime = ViewCompat.getRootWindowInsets(decor)
+                    ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+                if (ime > 0) {
+                    inst.sendStatus(2, Bundle().apply { putString("provider_fixture_phase", "ime_present_before_navigation") })
+                    android.util.Log.i("ProviderActivationFixture", "PROVIDER_IME_PRESENT_BEFORE_NAVIGATION")
+                    WindowCompat.getInsetsController(launched.window, decor).hide(WindowInsetsCompat.Type.ime())
+                } else {
+                    inst.sendStatus(2, Bundle().apply { putString("provider_fixture_phase", "ime_zero_or_unknown_before_navigation") })
+                    android.util.Log.i("ProviderActivationFixture", "PROVIDER_IME_ZERO_OR_UNKNOWN_BEFORE_NAVIGATION")
+                }
+            }
+            compose.waitUntil(timeoutMillis = 12_000) {
+                compose.onAllNodes(androidx.compose.ui.test.hasTestTag("silentexec_nav_chat"))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
             // The actual Chat switcher now restores the already verified exact stored config.
-            compose.onNodeWithTag("silentexec_nav_chat").performClick()
+            compose.onNodeWithTag("silentexec_nav_chat").assertIsDisplayed().performClick()
+            compose.waitUntil(timeoutMillis = 12_000) { vm.uiState.activeTab == AgentTab.CHAT }
             compose.onNodeWithText("OLLAMA · fixture-01").performClick()
             compose.onNodeWithTag("engine_local_provider").performClick()
             compose.waitUntil(timeoutMillis = 12_000) { settings.inferenceSource == InferenceSource.OFFLINE }
@@ -202,6 +230,7 @@ class ProviderActivationUiTest {
             compose.waitUntil(timeoutMillis = 12_000) { settings.inferenceSource == InferenceSource.OPENAI_COMPAT }
             assertEquals("OLLAMA", settings.providerPreset)
             assertEquals("fixture-01", settings.openAiApiModel)
+            assertTrue(settings.hasVerifiedCloudConfig())
             android.util.Log.i("ProviderActivationFixture", "PROVIDER_UI_DISCOVERY_35_404_DENIED_SSE_VERIFIED_ACTIVATED")
         } finally {
             activity?.let { inst.runOnMainSync { it.finish() } }
