@@ -24,7 +24,8 @@ internal class GoBalProofTools(
     private val originalGoal: String,
     private val service: SilentExecAccessibilityService,
     private val cancelled: AtomicBoolean,
-    private val hostFocused: () -> Boolean
+    private val hostFocused: () -> Boolean,
+    private val diagnostic: (String) -> Unit = {}
 ) : AgentTools, AppGate {
     private val request = GenericBootstrapRequest(originalGoal, true, true, true,
         true, true, true)
@@ -71,19 +72,27 @@ internal class GoBalProofTools(
 
     override suspend fun ask(packageName: String): Boolean {
         if (!live() || !listed || !modelSawFixtureListing || packageName != expected.packageName || !hostFocused() ||
-            selected != null || launchAttempted) return false
-        val current = catalog ?: return false
-        val row = current.targets.singleOrNull { it.identity == expected } ?: return false
-        val choice = current.select(row.id, request, hostFocused(), explicitUserChoice = true) ?: return false
-        val stamp = AndroidExplicitAppLaunchDriver.captureGenericReviewStamp(context, choice) ?: return false
+            selected != null || launchAttempted) {
+            diagnostic("fixture_approval_denied listed=$listed listing_in_prompt=$modelSawFixtureListing exact_package=${packageName == expected.packageName} already_selected=${selected != null} launch_attempted=$launchAttempted")
+            return false
+        }
+        val current = catalog ?: run { diagnostic("fixture_approval_denied=no_catalog"); return false }
+        val row = current.targets.singleOrNull { it.identity == expected } ?: run { diagnostic("fixture_approval_denied=target_missing"); return false }
+        val choice = current.select(row.id, request, hostFocused(), explicitUserChoice = true) ?: run { diagnostic("fixture_approval_denied=choice_rejected"); return false }
+        val stamp = AndroidExplicitAppLaunchDriver.captureGenericReviewStamp(context, choice) ?: run { diagnostic("fixture_approval_denied=stamp_unavailable"); return false }
         selected = choice
         reviewed = stamp
         explicitFixtureApprovals++
+        diagnostic("fixture_approval_verified")
         return true
     }
 
     private fun live() = !cancelled.get() && SilentExecAccessibilityService.get() === service
-    private fun fail(message: String) = ToolReply(message, isError = true)
+    // All fail() call sites in this test-only adapter use fixed, synthetic reason strings.
+    private fun fail(message: String): ToolReply {
+        diagnostic("fixture_denial=$message")
+        return ToolReply(message, isError = true)
+    }
     private fun JsonObject.exactString(key: String): String? =
         (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
     private fun safeCell(text: String): String = text
@@ -91,6 +100,8 @@ internal class GoBalProofTools(
         .replace("<|", "< ").replace("|>", " >")
 
     override suspend fun call(tool: String, args: JsonObject): ToolReply {
+        val category = if (tool in setOf("task_begin", "task_status", "task_end", "list_apps", "open_app", "get_screen_state", "click_node")) tool else "other"
+        diagnostic("fixture_tool=$category")
         if (!live()) return fail("Stopped or screen service disconnected")
         return when (tool) {
             // Pure in-memory lifecycle acknowledgements. No recording,
@@ -238,6 +249,7 @@ internal class GoBalProofTools(
         modelSawFixtureListing = listing != null && listed && lines.any {
             it == listing || it == "Result of list_apps: $listing"
         }
+        diagnostic("fixture_prompt visible_ids=${modelVisibleIds.size} listing_in_prompt=$modelSawFixtureListing final_evidence=$finalCheckedEvidenceSeenByModel")
     }
 
     private fun sameRawFrame(a: StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>,

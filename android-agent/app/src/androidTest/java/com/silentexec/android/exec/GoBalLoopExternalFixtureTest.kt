@@ -31,6 +31,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
@@ -146,7 +147,7 @@ class GoBalLoopExternalFixtureTest {
             mark("host_self_tree_rejected")
 
             val expected = LocalLauncherIdentity(testPackage, GenericBootstrapTargetActivity::class.java.name)
-            val tools = GoBalProofTools(context, expected, goal, service, cancelled, ::focusedHost)
+            val tools = GoBalProofTools(context, expected, goal, service, cancelled, ::focusedHost, ::mark)
             // Preserve the real test's exact local model bytes. No live API.
             runtime.strictGbnfGrammar = false
             assertTrue("Actual native local model failed to load", runtime.loadModel(model, threads = 2, nCtx = 4096))
@@ -154,6 +155,7 @@ class GoBalLoopExternalFixtureTest {
             var turns = 0
             val brain = AgentBrain { messages ->
                 if (cancelled.get() || ++turns > 16 || messages.any { it.images.isNotEmpty() }) {
+                    mark("brain_stop cancelled=${cancelled.get()} turns=$turns images=${messages.any { it.images.isNotEmpty() }}")
                     ChatApiResult(ok = false, error = "Bounded fixture stopped")
                 } else {
                     val job = currentCoroutineContext()[Job]
@@ -163,13 +165,20 @@ class GoBalLoopExternalFixtureTest {
                     val history = messages.drop(1).dropLast(1).map { it.role to it.text }
                     val prompt = PromptFormatter.buildMultiTurnChatMLPrompt(system, history, user,
                         enableThinking = false, contextLimitTokens = 4096, reserveOutputTokens = 320)
-                    if (prompt.length > 7500) ChatApiResult(ok = false, error = "Local prompt budget exceeded")
+                    mark("brain_turn=$turns prompt_chars=${prompt.length} message_count=${messages.size}")
+                    if (prompt.length > 7500) {
+                        mark("brain_turn=$turns rejected=prompt_budget")
+                        ChatApiResult(ok = false, error = "Local prompt budget exceeded")
+                    }
                     else withContext(Dispatchers.Default) {
                         tools.recordModelVisibleRows(prompt)
                         val generated = runtime.generateChatStreamCancellable(prompt, maxTokens = 320,
                             temperature = 0.0f, onToken = {}, isCancelled = { cancelled.get() || job?.isActive == false })
                         val raw = generated.getOrNull()
-                        if (raw == null) ChatApiResult(ok = false, error = "Local model generation failed")
+                        if (raw == null) {
+                            mark("brain_turn=$turns rejected=generation_failed")
+                            ChatApiResult(ok = false, error = "Local model generation failed")
+                        }
                         else {
                             val clean = PromptFormatter.stripThinkBlocks(raw).cleanContent.trim()
                                 .removeSuffix("<|im_end|>").trim()
@@ -177,16 +186,24 @@ class GoBalLoopExternalFixtureTest {
                             // prose or a second object. Upstream parser then
                             // interprets its own AgentMove protocol.
                             val obj = runCatching { Json.parseToJsonElement(clean) as? JsonObject }.getOrNull()
-                            if (obj == null || clean.length > 4000)
+                            if (obj == null || clean.length > 4000) {
+                                mark("brain_turn=$turns rejected=invalid_json raw_chars=${raw.length} clean_chars=${clean.length}")
                                 ChatApiResult(ok = false, error = "Expected exactly one JSON object")
-                            else ChatApiResult(ok = true, content = obj.toString())
+                            } else {
+                                // Only a fixed vocabulary; never emit model text, arguments or screen contents.
+                                val action = (obj["action"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                val category = if (action in setOf("plan", "note", "explore", "close", "goto", "done", "fail",
+                                        "hand_over", "list_apps", "open_app", "get_screen_state", "click_node")) action else "other"
+                                mark("brain_turn=$turns action=$category raw_chars=${raw.length} clean_chars=${clean.length}")
+                                ChatApiResult(ok = true, content = obj.toString())
+                            }
                         }
                     }
                 }
             }
             val events = object : AgentEvents {
-                override fun step(step: AgentStep) { /* no screen text in CI logs */ }
-                override fun waitingForApproval(waiting: Boolean) { }
+                override fun step(step: AgentStep) { mark("agent_step_ok=${step.ok}") }
+                override fun waitingForApproval(waiting: Boolean) { mark("fixture_waiting_approval=$waiting") }
                 override fun archived(skillName: String) { error("Recording/replay must be disabled") }
                 override fun takeNotes(): List<String> = emptyList()
             }
@@ -195,6 +212,7 @@ class GoBalLoopExternalFixtureTest {
                     PhoneAgent(tools = tools, brain = brain, gate = tools, events = events, planFirst = true).run(goal)
                 }
             }
+            mark("outcome=${result.status.name} turns=$turns approvals=${tools.explicitFixtureApprovals} verified_actions=${tools.verifiedActions} initial_unchecked=${tools.initialFocusUnchecked} final_evidence=${tools.finalCheckedEvidenceSeenByModel}")
             assertEquals("Model did not finish the whole arbitrary fixture goal", RunStatus.DONE, result.status)
             assertTrue("Loop must involve multiple real model calls", turns >= 3)
             assertEquals(1, tools.explicitFixtureApprovals)
