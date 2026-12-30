@@ -6,7 +6,6 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.graphics.Rect
 import android.view.InputDevice
-import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -15,6 +14,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -153,6 +154,60 @@ class ProviderActivationUiTest {
                 vm.uiState.isArabic = false
             }
             fun control(tag: String) = compose.onNodeWithTag(tag).performScrollTo()
+            fun phase(value: String) {
+                inst.sendStatus(2, Bundle().apply { putString("provider_fixture_phase", value) })
+            }
+            data class EditIme(val known: Boolean, val visible: Boolean, val bottom: Int, val focused: Boolean)
+            fun editIme(): EditIme {
+                lateinit var sample: EditIme
+                inst.runOnMainSync {
+                    assertTrue("Provider editor lost its owning activity",
+                        MainActivity.activeInstance === launched && !launched.isDestroyed)
+                    assertEquals(AgentTab.MODELS, vm.uiState.activeTab)
+                    val insets = ViewCompat.getRootWindowInsets(launched.window.decorView)
+                    val type = WindowInsetsCompat.Type.ime()
+                    sample = EditIme(insets != null, insets?.isVisible(type) == true,
+                        insets?.getInsets(type)?.bottom ?: 0, launched.hasWindowFocus())
+                }
+                return sample
+            }
+            fun focusProviderModelForSubmit(marker: String) {
+                control("provider_model_id").assertIsDisplayed().performClick()
+                compose.onNodeWithTag("provider_model_id").assertIsFocused()
+                try {
+                    compose.waitUntil(timeoutMillis = 8_000) {
+                        val ime = editIme()
+                        ime.known && ime.visible && ime.bottom > 0 && ime.focused
+                    }
+                } catch (failure: Exception) {
+                    phase("fixture_visible_ime_not_established")
+                    throw AssertionError("Fixture could not establish a real focused, visible IME", failure)
+                }
+                phase(marker)
+            }
+            fun clickProviderSubmitWithVisibleIme(tag: String) {
+                val button = control(tag).assertIsDisplayed().assertIsEnabled()
+                compose.onNodeWithTag("provider_model_id").assertIsFocused()
+                val ime = editIme()
+                assertTrue("Fixture requires a real visible IME at provider submission",
+                    ime.known && ime.visible && ime.bottom > 0 && ime.focused)
+                button.performClick()
+            }
+            fun assertProviderEditReleased(marker: String) {
+                try {
+                    compose.waitUntil(timeoutMillis = 8_000) {
+                        val ime = editIme()
+                        ime.known && !ime.visible && ime.bottom == 0 && ime.focused
+                    }
+                } catch (failure: Exception) {
+                    phase("provider_submit_ime_not_hidden")
+                    throw AssertionError("Provider submit did not close the previously visible IME", failure)
+                }
+                control("provider_model_id").assertIsNotFocused()
+                val ime = editIme()
+                assertTrue("Provider submission left the IME visible", ime.known && !ime.visible && ime.bottom == 0 && ime.focused)
+                phase(marker)
+            }
             fun checkedFixtureProgress(): Int {
                 // Surface failed request assertions as their own failure rather
                 // than hiding them in a UI waitUntil timeout.
@@ -181,7 +236,9 @@ class ProviderActivationUiTest {
             compose.onNodeWithTag("provider_model_search").performTextInput("fixture-35")
             compose.onNodeWithTag("provider_model_option_fixture-35").performClick()
             assertEquals("fixture-35", vm.uiState.apiModel)
-            control("provider_test").assertIsEnabled().performClick()
+            focusProviderModelForSubmit("test_404_ime_visible_before_submit")
+            clickProviderSubmitWithVisibleIme("provider_test")
+            assertProviderEditReleased("test_404_ime_hidden_focus_released")
             compose.waitUntil(timeoutMillis = 12_000) {
                 checkedFixtureProgress()
                 !vm.uiState.isTestingConnection && vm.uiState.connectionTestMessage != null
@@ -198,7 +255,9 @@ class ProviderActivationUiTest {
 
             control("provider_model_id").performTextReplacement("fixture-01")
             control("provider_activate").assertIsNotEnabled()
-            control("provider_test").performClick()
+            focusProviderModelForSubmit("test_sse_ime_visible_before_submit")
+            clickProviderSubmitWithVisibleIme("provider_test")
+            assertProviderEditReleased("test_sse_ime_hidden_focus_released")
             compose.waitUntil(timeoutMillis = 12_000) {
                 checkedFixtureProgress()
                 !vm.uiState.isTestingConnection && vm.uiState.connectionTestMessage != null
@@ -211,7 +270,12 @@ class ProviderActivationUiTest {
             compose.onNodeWithText("Chat test passed at this limit.", substring = true).assertIsDisplayed()
             compose.onNodeWithText("Test output limit: 4096 tokens.", substring = true).assertIsDisplayed()
             assertEquals(InferenceSource.OFFLINE, settings.inferenceSource)
-            control("provider_activate").assertIsEnabled().performClick()
+            // Focus the exact verified model field without editing it. A
+            // successful Activate must release editing focus itself, not rely
+            // on a test-generated Back or external keyboard dismissal.
+            focusProviderModelForSubmit("activate_ime_visible_before_submit")
+            clickProviderSubmitWithVisibleIme("provider_activate")
+            assertProviderEditReleased("activate_ime_hidden_focus_released")
             compose.waitUntil(timeoutMillis = 12_000) { settings.inferenceSource == InferenceSource.OPENAI_COMPAT }
             assertEquals("OLLAMA", settings.providerPreset)
             assertEquals("fixture-01", settings.openAiApiModel)
@@ -250,30 +314,55 @@ class ProviderActivationUiTest {
                 }
                 return sample
             }
-            fun phase(value: String) {
-                inst.sendStatus(2, Bundle().apply { putString("provider_fixture_phase", value) })
-            }
             data class NavPin(
                 val windowId: Int, val packageName: String, val rootClass: String?,
                 val rootResource: String?, val window: Rect, val target: Rect
             )
             fun nodeBounds(node: AccessibilityNodeInfo) = Rect().also { node.getBoundsInScreen(it) }
+            // Fixed capability/geometry categories only. Never log node
+            // text, provider fields, prompt, receipt, or response content.
+            val reasonCounts = linkedMapOf<String, Int>()
+            fun reject(reason: String): NavPin? {
+                reasonCounts[reason] = (reasonCounts[reason] ?: 0) + 1
+                return null
+            }
+            fun reportNavReasons() {
+                inst.sendStatus(2, Bundle().apply {
+                    putString("provider_fixture_nav_reason_counts",
+                        reasonCounts.entries.joinToString(",") { "${it.key}=${it.value}" }.ifEmpty { "none=0" })
+                })
+            }
+            fun imeReason(sample: ImeSample): String = when {
+                !sample.known -> "ime_unknown"
+                sample.visible || sample.bottom > 0 -> "ime_visible_or_inset"
+                !sample.focused -> "window_unfocused"
+                else -> "ime_hidden"
+            }
+            fun rejectReopenedIme(sample: ImeSample) {
+                if (sample.known && (sample.visible || sample.bottom > 0)) {
+                    reject("ime_reopened_after_submit")
+                    reportNavReasons()
+                    error("Provider submission did not keep the IME closed")
+                }
+            }
             fun liveNavPin(): NavPin? {
                 // External accessibility observations must follow actual
                 // Compose frame/layout settling (the test rule controls its clock).
                 check(compose.mainClock.autoAdvance)
                 compose.waitForIdle()
                 val ime = readIme()
-                if (!ime.known || ime.visible || ime.bottom != 0 || !ime.focused) return null
-                val root = automation.rootInActiveWindow ?: return null
+                rejectReopenedIme(ime)
+                if (!ime.known || ime.visible || ime.bottom != 0 || !ime.focused) return reject(imeReason(ime))
+                val root = automation.rootInActiveWindow ?: return reject("no_active_root")
                 val pkg = context.packageName
                 val id = root.windowId
-                if (root.packageName?.toString() != pkg || !root.refresh() ||
-                    root.windowId != id || root.packageName?.toString() != pkg) return null
+                if (root.packageName?.toString() != pkg) return reject("foreign_root")
+                if (!root.refresh()) return reject("root_refresh")
+                if (root.windowId != id || root.packageName?.toString() != pkg) return reject("root_identity_changed")
                 val window = nodeBounds(root)
                 val rootClass = root.className?.toString()
                 val rootResource = root.viewIdResourceName
-                if (window.isEmpty) return null
+                if (window.isEmpty) return reject("root_bounds")
                 fun rootMatches(candidate: AccessibilityNodeInfo?, refresh: Boolean): Boolean {
                     if (candidate == null || candidate.windowId != id ||
                         candidate.packageName?.toString() != pkg) return false
@@ -297,36 +386,44 @@ class ProviderActivationUiTest {
                         !bounds.isEmpty && window.contains(bounds) &&
                         bounds.width() >= minimumTouchPx && bounds.height() >= minimumTouchPx
                 }
-                if (!rootMatches(root, refresh = false)) return null
+                if (!rootMatches(root, refresh = false)) return reject("initial_root_identity")
                 val nodes = ArrayDeque<AccessibilityNodeInfo>()
                 nodes.add(root)
                 var visited = 0
                 val matches = mutableListOf<AccessibilityNodeInfo>()
                 while (nodes.isNotEmpty()) {
-                    if (visited++ >= 512) return null
+                    if (visited++ >= 512) return reject("node_cap")
                     val node = nodes.removeFirst()
                     // Reject the entire sample for incomplete/foreign trees,
                     // not merely the offending child. Refresh all live nodes.
-                    if (!owned(node) || !node.refresh() || !owned(node)) return null
-                    if (visited == 1 && !rootMatches(node, refresh = false)) return null
+                    if (!owned(node)) return reject("foreign_node")
+                    if (!node.refresh()) return reject("node_refresh")
+                    if (!owned(node)) return reject("node_identity_changed")
+                    if (visited == 1 && !rootMatches(node, refresh = false)) return reject("root_changed_in_tree")
                     if (node.viewIdResourceName == "silentexec_nav_chat") {
-                        if (!exactTarget(node)) return null
+                        if (node.text?.toString() != "Chat" && node.contentDescription?.toString() != "Chat")
+                            return reject("nav_label")
+                        if (!node.isVisibleToUser || !node.isEnabled || !node.isClickable ||
+                            node.actionList.none { it.id == AccessibilityNodeInfo.ACTION_CLICK })
+                            return reject("nav_actionability")
+                        if (!exactTarget(node)) return reject("nav_bounds")
                         matches.add(node)
                     }
                     val childCount = node.childCount
-                    if (childCount > 512 - visited - nodes.size) return null
+                    if (childCount > 512 - visited - nodes.size) return reject("child_cap")
                     for (i in 0 until childCount) {
-                        val child = node.getChild(i) ?: return null
-                        if (!owned(child)) return null
+                        val child = node.getChild(i) ?: return reject("missing_child")
+                        if (!owned(child)) return reject("foreign_child")
                         nodes.add(child)
                     }
                 }
-                val target = matches.singleOrNull() ?: return null
+                val target = matches.singleOrNull() ?: return reject(if (matches.isEmpty()) "nav_absent" else "nav_duplicate")
                 val bounds = nodeBounds(target)
-                if (!target.refresh() || !exactTarget(target) || nodeBounds(target) != bounds) return null
-                if (!rootMatches(automation.rootInActiveWindow, refresh = true)) return null
+                if (!target.refresh() || !exactTarget(target) || nodeBounds(target) != bounds) return reject("nav_refresh")
+                if (!rootMatches(automation.rootInActiveWindow, refresh = true)) return reject("final_root_identity")
                 val finalIme = readIme()
-                if (!finalIme.known || finalIme.visible || finalIme.bottom != 0 || !finalIme.focused) return null
+                rejectReopenedIme(finalIme)
+                if (!finalIme.known || finalIme.visible || finalIme.bottom != 0 || !finalIme.focused) return reject(imeReason(finalIme))
                 return NavPin(id, pkg, rootClass, rootResource, window, bounds)
             }
             val initialIme = readIme()
@@ -337,31 +434,22 @@ class ProviderActivationUiTest {
                 phase("ime_zero_or_unknown_before_navigation")
                 android.util.Log.i("ProviderActivationFixture", "PROVIDER_IME_ZERO_OR_UNKNOWN_BEFORE_NAVIGATION")
             }
-            var backSent = false
+            rejectReopenedIme(initialIme)
             var stableBounds: NavPin? = null
             var stableSince = 0L
             var stableSamples = 0
             var target: NavPin? = null
             val deadline = SystemClock.uptimeMillis() + 12_000
             while (target == null && SystemClock.uptimeMillis() < deadline) {
-                val ime = readIme()
-                if (ime.known && ime.visible && ime.bottom > 0 && ime.focused && !backSent) {
-                    // A delayed keyboard can arrive after activation. Send one
-                    // real Back only after a fresh visible, positive IME inset.
-                    val confirmed = readIme()
-                    if (confirmed.known && confirmed.visible && confirmed.bottom > 0 && confirmed.focused &&
-                        SystemClock.uptimeMillis() < deadline) {
-                        inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-                        backSent = true
-                        phase("ime_visible_back_sent")
-                        readIme() // immediately reject any unintended tab change
-                    }
-                }
+                // Do not hide a reappearing keyboard in this product UX test.
+                // The explicit provider button must release focus itself.
                 val fresh = readIme()
+                rejectReopenedIme(fresh)
                 val bounds = if (fresh.known && !fresh.visible && fresh.bottom == 0 && fresh.focused)
-                    liveNavPin() else null
+                    liveNavPin() else reject(imeReason(fresh))
                 val now = SystemClock.uptimeMillis()
                 if (bounds == null || bounds != stableBounds) {
+                    if (bounds != null && stableBounds != null) reject("pin_changed")
                     stableBounds = bounds
                     stableSince = now
                     stableSamples = if (bounds == null) 0 else 1
@@ -372,23 +460,32 @@ class ProviderActivationUiTest {
                     // Reacquire once, without touching, immediately before
                     // dispatch. A vanished/replaced target returns to polling.
                     val finalIme = readIme()
+                    rejectReopenedIme(finalIme)
                     val finalBounds = if (finalIme.known && !finalIme.visible &&
-                        finalIme.bottom == 0 && finalIme.focused) liveNavPin() else null
+                        finalIme.bottom == 0 && finalIme.focused) liveNavPin() else reject(imeReason(finalIme))
                     if (finalBounds == bounds) target = finalBounds
                     else {
+                        reject("pin_final_changed")
                         stableBounds = null
                         stableSamples = 0
                     }
                 }
                 if (target == null) SystemClock.sleep(100)
             }
+            reportNavReasons()
             val tapPin = checkNotNull(target) { "No stable owned Chat navigation target after IME settling" }
             val tapBounds = tapPin.target
             phase("nav_stable_owned_geometry")
             val dispatchIme = readIme()
+            rejectReopenedIme(dispatchIme)
             assertTrue("IME returned before the physical navigation input", dispatchIme.known &&
                 !dispatchIme.visible && dispatchIme.bottom == 0 && dispatchIme.focused)
-            assertEquals("Chat navigation moved before dispatch", tapPin, liveNavPin())
+            val dispatchPin = liveNavPin()
+            if (dispatchPin != tapPin) {
+                reject("pin_dispatch_changed")
+                reportNavReasons()
+            }
+            assertEquals("Chat navigation moved before dispatch", tapPin, dispatchPin)
             assertTrue(settings.hasVerifiedCloudConfig())
             assertTrue("Navigation proof exceeded its bounded deadline", SystemClock.uptimeMillis() < deadline)
             val pointer = arrayOf(MotionEvent.PointerProperties().apply {

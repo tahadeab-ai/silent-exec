@@ -55,9 +55,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -95,7 +98,7 @@ private enum class ModelRuntimeFilterTab(val labelEn: String, val labelAr: Strin
     CLOUD_LAN("Cloud & LAN", "سحابي / LAN")
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun ModelsProvidersScreen(
     state: AgentUiState,
@@ -117,6 +120,15 @@ fun ModelsProvidersScreen(
     val selectedPreset = ProviderCatalog.findById(state.selectedPresetId)
     val validCloudPreset = selectedPreset != null && selectedPreset.tier != com.silentexec.android.nlp.ProviderTier.LOCAL_GGUF
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    // Test/Activate explicitly submit the provider form. Release editing
+    // focus as part of that user action so navigation can return when the
+    // keyboard closes; normal draft editing and all callbacks stay unchanged.
+    fun finishProviderEditing() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
 
     val localModelPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -617,7 +629,10 @@ fun ModelsProvidersScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Button(
-                            onClick = onSaveCloudConfig,
+                            onClick = {
+                                finishProviderEditing()
+                                onSaveCloudConfig()
+                            },
                             enabled = state.canActivateProvider,
                             shape = DesignTokens.PrimaryButtonShape,
                             modifier = Modifier.testTag("provider_activate").heightIn(min = DesignTokens.MinimumTouchTarget)
@@ -625,7 +640,10 @@ fun ModelsProvidersScreen(
                             Text(if (ar) "حفظ وتفعيل" else "Save & Activate")
                         }
                         OutlinedButton(
-                            onClick = onTestConnection,
+                            onClick = {
+                                finishProviderEditing()
+                                onTestConnection()
+                            },
                             enabled = !state.isTestingConnection && validCloudPreset && state.apiModel.isNotBlank() && state.apiBaseUrl.isNotBlank() && (selectedPreset?.requiresApiKey != true || state.apiKey.isNotBlank()),
                             shape = DesignTokens.PrimaryButtonShape,
                             modifier = Modifier.testTag("provider_test").heightIn(min = DesignTokens.MinimumTouchTarget)
