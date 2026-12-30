@@ -26,6 +26,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -1972,12 +1974,14 @@ class AgentWorkspaceUiTest {
                     }
                     awaitPresent(inst, "initial-chat-history", chatText) { it.text?.toString() == chatText }
                     tapTab(inst, "agent")
-                    val agentHeader = if (ar) "وكيل SilentExec" else "SilentExec Agent"
-                    awaitPresent(inst, "agent-header", agentHeader) { exact(it, agentHeader) }
                     waitState(inst, "Agent destination must require explicit draft choice") {
                         vm.uiState.activeTab == AgentTab.AGENT && vm.chatState.requiresComposerModeReview &&
                         !vm.chatState.isAgentMode && vm.chatState.composerText == draft
                     }
+                    val agentHeader = if (ar) "وكيل SilentExec" else "SilentExec Agent"
+                    // The preceding physical navigation and refreshed route proof
+                    // distinguish an absent Agent header from an unreached route.
+                    awaitPresent(inst, "agent-header", agentHeader) { exact(it, agentHeader) }
                     assertAbsent(inst, "Ordinary chat history displayed in Agent") { it.text?.toString() == chatText }
                     assertIdle(inst, vm, draft)
                     val start = if (ar) "بدء المهمة" else "Start task"
@@ -3136,8 +3140,108 @@ class AgentWorkspaceUiTest {
         click(inst, awaitTarget(inst, { exact(it, label) }, actionable = true, scroll = scroll))
     }
 
+    /**
+     * This fixture crosses Chat/Agent routes using a real Compose touch on the
+     * unique rendered tab, bracketed by complete, independently refreshed
+     * Android accessibility snapshots. Unlike the old raw UiAutomation center
+     * injection, Compose's test touch is mapped from the owning view's root.
+     * It still exercises touch hit-testing, never a semantic performClick,
+     * route assignment, or callback invocation. The core smoke independently
+     * exercises physical ADB tab taps and their selected-state postconditions.
+     */
     private fun tapTab(inst: Instrumentation, id: String) {
-        click(inst, awaitTarget(inst, { it.viewIdResourceName == "silentexec_nav_$id" }, actionable = true, scroll = false))
+        val activity = checkNotNull(fixtureActivity)
+        val vm = checkNotNull(fixtureVm)
+        val expected = when (id) {
+            "agent" -> AgentTab.AGENT
+            "chat" -> AgentTab.CHAT
+            else -> error("Unexpected Agent fixture tab")
+        }
+        val prior = if (expected == AgentTab.AGENT) AgentTab.CHAT else AgentTab.AGENT
+        val tag = "silentexec_nav_$id"
+        val priorTag = if (prior == AgentTab.CHAT) "silentexec_nav_chat" else "silentexec_nav_agent"
+        inst.runOnMainSync { assertEquals("Initial fixture route", prior, vm.uiState.activeTab) }
+        fun matchingTab(window: ActiveWindow, expectedTag: String, selected: Boolean): AccessibilityNodeInfo? {
+            val node = select(window, {
+                it.viewIdResourceName == expectedTag && it.isSelected == selected
+            }, actionable = !selected) ?: return null
+            val rect = bounds(node)
+            val min = minimumTouchPx(inst)
+            if (node.viewIdResourceName != expectedTag || node.isSelected != selected ||
+                !fullyVisible(window, node) || !node.isEnabled ||
+                (!selected && (!node.isClickable || !node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })) ||
+                rect.width() < min || rect.height() < min) return null
+            return node
+        }
+        val target = awaitTarget(inst, {
+            it.viewIdResourceName == tag && !it.isSelected
+        }, actionable = true, scroll = false)
+        val before = checkNotNull(snapshot(inst)) { "No complete owned tab window before touch" }
+        check(before.id == target.window && ownsActivity(inst))
+        val external = checkNotNull(matchingTab(before, tag, selected = false)) { "Unselected destination tab missing" }
+        checkNotNull(matchingTab(before, priorTag, selected = true)) { "Selected origin tab missing" }
+        val externalRect = bounds(external)
+        check(externalRect == target.area) { "Tab moved before touch" }
+
+        // Independent real Compose node, same unique tag and geometry, no
+        // clipped or undersized target. A touch uses its root-mapped position.
+        check(composeRule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().size == 1)
+        val control = composeRule.onNodeWithTag(tag, useUnmergedTree = true)
+        control.assertIsDisplayed().assertIsEnabled().assertHasClickAction().assertIsNotSelected()
+        val rect = control.getBoundsInRoot()
+        check(rect == control.getUnclippedBoundsInRoot() &&
+            rect.right - rect.left >= 48.dp && rect.bottom - rect.top >= 48.dp) {
+            "Tab Compose bounds clipped or below 48dp"
+        }
+        val density = activity.resources.displayMetrics.density
+        check(kotlin.math.abs((rect.right - rect.left).value * density - externalRect.width()) <= 2f &&
+            kotlin.math.abs((rect.bottom - rect.top).value * density - externalRect.height()) <= 2f) {
+            "Compose and Android tab dimensions disagree"
+        }
+        val fresh = checkNotNull(snapshot(inst))
+        check(ownsActivity(inst) && fresh.id == before.id && fresh.area == before.area &&
+            matchingTab(fresh, tag, selected = false)?.let(::bounds) == externalRect &&
+            matchingTab(fresh, priorTag, selected = true) != null) {
+            "Owned tab route or geometry changed immediately before touch"
+        }
+        inst.runOnMainSync { assertEquals(prior, vm.uiState.activeTab) }
+        control.performTouchInput { click() }
+
+        fun report(phase: String) {
+            var actual = ""
+            var heightDp = 0
+            var review = false
+            inst.runOnMainSync {
+                actual = vm.uiState.activeTab.name
+                heightDp = activity.resources.configuration.screenHeightDp
+                review = vm.chatState.requiresComposerModeReview
+            }
+            inst.sendStatus(2, Bundle().apply {
+                putString("agent_navigation_touch",
+                    "$phase,from=${prior.name},to=${expected.name},actual=$actual," +
+                        "height_dp=$heightDp,ime_visible=${keyboardTop(inst, activity) != null},review=$review," +
+                        "tab_px=${externalRect.width()}x${externalRect.height()}")
+            })
+        }
+        try {
+            waitState(inst, "Physical tab touch must change the actual route") { vm.uiState.activeTab == expected }
+            val deadline = SystemClock.uptimeMillis() + 12_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                val after = snapshot(inst)
+                if (after != null && after.id == before.id && after.area == before.area && ownsActivity(inst) &&
+                    matchingTab(after, tag, selected = true) != null &&
+                    matchingTab(after, priorTag, selected = false) != null) {
+                    composeRule.onNodeWithTag(tag, useUnmergedTree = true).assertIsSelected()
+                    report("refreshed-selected")
+                    return
+                }
+                SystemClock.sleep(100)
+            }
+            error("Missing refreshed selected route after physical tab touch")
+        } catch (failure: Throwable) {
+            report("failed")
+            throw failure
+        }
     }
 
     private fun bounds(node: AccessibilityNodeInfo): Rect = Rect().also(node::getBoundsInScreen)
