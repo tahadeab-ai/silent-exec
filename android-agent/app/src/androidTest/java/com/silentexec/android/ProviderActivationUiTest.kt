@@ -22,6 +22,8 @@ import com.silentexec.android.ui.SilentExecSessionViewModel
 import java.io.DataInputStream
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.Callable
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -51,6 +53,7 @@ class ProviderActivationUiTest {
         val socket = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         val modelIds = (1..35).map { "fixture-%02d".format(it) }
         val discovered = """{"data":[${modelIds.joinToString(",") { """{"id":"$it"}""" }}]}"""
+        val completedRequests = AtomicInteger()
         val exchange = FutureTask(Callable {
             socket.soTimeout = 90_000
             val requests = mutableListOf<String>()
@@ -61,19 +64,18 @@ class ProviderActivationUiTest {
                     @Suppress("DEPRECATION")
                     fun line() = input.readLine() ?: error("Unexpected HTTP EOF")
                     val first = line()
-                    var length = 0
+                    val headers = linkedMapOf<String, String>()
                     while (true) {
                         val header = line()
                         if (header.isEmpty()) break
-                        check(!header.startsWith("Authorization:", ignoreCase = true))
-                        if (header.startsWith("Content-Length:", ignoreCase = true)) {
-                            length = header.substringAfter(':').trim().toInt()
-                        }
+                        check(headers.size < 128 && header.length <= 8192)
+                        val colon = header.indexOf(':')
+                        check(colon > 0)
+                        val name = header.substring(0, colon).lowercase(Locale.ROOT)
+                        check(name != "authorization")
+                        check(headers.put(name, header.substring(colon + 1).trim()) == null)
                     }
-                    check(length in 0..65536)
-                    val bytes = ByteArray(length)
-                    input.readFully(bytes)
-                    val body = bytes.toString(Charsets.UTF_8)
+                    val body = input.readFixtureBody(headers).toString(Charsets.UTF_8)
                     requests.add("$first\n$body")
                     val (status, mime, response) = when (step) {
                         0 -> {
@@ -101,6 +103,7 @@ class ProviderActivationUiTest {
                         write(payload)
                         flush()
                     }
+                    completedRequests.incrementAndGet()
                 }
             }
             requests.size
@@ -128,6 +131,12 @@ class ProviderActivationUiTest {
                 vm.uiState.isArabic = false
             }
             fun control(tag: String) = compose.onNodeWithTag(tag).performScrollTo()
+            fun checkedFixtureProgress(): Int {
+                // Surface failed request assertions as their own failure rather
+                // than hiding them in a UI waitUntil timeout.
+                if (exchange.isDone) exchange.get(0, TimeUnit.MILLISECONDS)
+                return completedRequests.get()
+            }
             // Open the real Chat header switcher. It must not activate a legacy draft.
             compose.onNodeWithText("Local GGUF").performClick()
             compose.onNodeWithTag("engine_cloud_provider").performClick()
@@ -143,15 +152,22 @@ class ProviderActivationUiTest {
             control("provider_activate").assertIsNotEnabled()
             control("provider_discover").assertIsEnabled().performClick()
             compose.waitUntil(timeoutMillis = 12_000) {
+                checkedFixtureProgress()
                 compose.onAllNodes(androidx.compose.ui.test.hasTestTag("provider_model_search"))
                     .fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithTag("provider_model_search").performTextInput("fixture-35")
             compose.onNodeWithTag("provider_model_option_fixture-35").performClick()
+            assertEquals("fixture-35", vm.uiState.apiModel)
             control("provider_test").assertIsEnabled().performClick()
             compose.waitUntil(timeoutMillis = 12_000) {
-                !vm.uiState.isTestingConnection && vm.uiState.connectionTestMessage?.contains("HTTP 404") == true
+                checkedFixtureProgress()
+                !vm.uiState.isTestingConnection && vm.uiState.connectionTestMessage != null
             }
+            compose.waitUntil(timeoutMillis = 2_000) { checkedFixtureProgress() >= 2 }
+            assertEquals(2, checkedFixtureProgress())
+            assertTrue("Expected exact HTTP 404 result: ${vm.uiState.connectionTestMessage}",
+                vm.uiState.connectionTestMessage?.contains("HTTP 404") == true)
             assertFalse(vm.uiState.connectionTestMessage.orEmpty().contains("fixture-private-error"))
             control("provider_activate").assertIsNotEnabled()
             assertEquals(InferenceSource.OFFLINE, settings.inferenceSource)
@@ -159,7 +175,14 @@ class ProviderActivationUiTest {
             control("provider_model_id").performTextReplacement("fixture-01")
             control("provider_activate").assertIsNotEnabled()
             control("provider_test").performClick()
-            compose.waitUntil(timeoutMillis = 12_000) { vm.uiState.canActivateProvider }
+            compose.waitUntil(timeoutMillis = 12_000) {
+                checkedFixtureProgress()
+                !vm.uiState.isTestingConnection && vm.uiState.connectionTestMessage != null
+            }
+            compose.waitUntil(timeoutMillis = 2_000) { checkedFixtureProgress() >= 3 }
+            assertEquals(3, checkedFixtureProgress())
+            assertTrue("Expected successful SSE verification: ${vm.uiState.connectionTestMessage}",
+                vm.uiState.canActivateProvider)
             assertEquals(InferenceSource.OFFLINE, settings.inferenceSource)
             control("provider_activate").assertIsEnabled().performClick()
             compose.waitUntil(timeoutMillis = 12_000) { settings.inferenceSource == InferenceSource.OPENAI_COMPAT }
@@ -254,4 +277,33 @@ class ProviderActivationUiTest {
         }
     }
 
+    // Read only the bounded HTTP/1.1 framing used by these synthetic requests.
+    // Android and host HTTP stacks may choose either fixed-length or chunked bodies.
+    @Suppress("DEPRECATION")
+    private fun DataInputStream.readFixtureBody(headers: Map<String, String>): ByteArray {
+        val limit = 65_536
+        val lengthHeader = headers["content-length"]
+        val encoding = headers["transfer-encoding"]
+        if (encoding == null) {
+            val length = lengthHeader?.toInt() ?: 0
+            check(length in 0..limit)
+            return ByteArray(length).also { readFully(it) }
+        }
+        check(encoding.equals("chunked", ignoreCase = true) && lengthHeader == null)
+        val output = java.io.ByteArrayOutputStream()
+        while (true) {
+            val line = checkNotNull(readLine()) { "Missing chunk framing" }
+            val size = line.substringBefore(';').trim().toInt(16)
+            check(size in 0..(limit - output.size()))
+            if (size == 0) {
+                // Trailers are not expected from the fixture client.
+                check(readLine() == "") { "Unexpected chunk trailer" }
+                return output.toByteArray()
+            }
+            val bytes = ByteArray(size)
+            readFully(bytes)
+            output.write(bytes)
+            check(readLine() == "") { "Missing chunk terminator" }
+        }
+    }
 }
