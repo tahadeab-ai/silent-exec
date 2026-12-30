@@ -808,11 +808,41 @@ class ProviderActivationUiTest {
                 fun exactTarget(node: AccessibilityNodeInfo): Boolean {
                     val bounds = nodeBounds(node)
                     return owned(node) && node.viewIdResourceName == "silentexec_nav_chat" &&
-                        (node.text?.toString() == "Chat" || node.contentDescription?.toString() == "Chat") &&
                         node.isVisibleToUser && node.isEnabled && node.isClickable &&
                         node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } &&
                         !bounds.isEmpty && window.contains(bounds) &&
                         bounds.width() >= minimumTouchPx && bounds.height() >= minimumTouchPx
+                }
+                // Android accessibility may expose a Compose tab's visible Text on a
+                // descendant rather than its tagged selectable container. Require the
+                // full exact label inside that same live target, never an ID alone.
+                fun exactVisibleLabel(target: AccessibilityNodeInfo): Boolean {
+                    val bounds = nodeBounds(target)
+                    val pending = ArrayDeque<AccessibilityNodeInfo>()
+                    pending.add(target)
+                    var count = 0
+                    var found = false
+                    while (pending.isNotEmpty()) {
+                        if (++count > 64) return false
+                        val node = pending.removeFirst()
+                        if (!owned(node) || !node.refresh() || !owned(node)) return false
+                        if (count > 1 && (node.isClickable ||
+                                node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })) return false
+                        val nodeRect = nodeBounds(node)
+                        if (node.isVisibleToUser && node.isEnabled &&
+                            !nodeRect.isEmpty && bounds.contains(nodeRect) &&
+                            (node.text?.toString() == "Chat" || node.contentDescription?.toString() == "Chat")) {
+                            found = true
+                        }
+                        val children = node.childCount
+                        if (children > 64 - count - pending.size) return false
+                        for (i in 0 until children) {
+                            val child = node.getChild(i) ?: return false
+                            if (!owned(child)) return false
+                            pending.add(child)
+                        }
+                    }
+                    return found && owned(target) && exactTarget(target) && nodeBounds(target) == bounds
                 }
                 if (!rootMatches(root, refresh = false)) return reject("initial_root_identity")
                 val nodes = ArrayDeque<AccessibilityNodeInfo>()
@@ -829,8 +859,7 @@ class ProviderActivationUiTest {
                     if (!owned(node)) return reject("node_identity_changed")
                     if (visited == 1 && !rootMatches(node, refresh = false)) return reject("root_changed_in_tree")
                     if (node.viewIdResourceName == "silentexec_nav_chat") {
-                        if (node.text?.toString() != "Chat" && node.contentDescription?.toString() != "Chat")
-                            return reject("nav_label")
+                        if (!exactVisibleLabel(node)) return reject("nav_label_subtree")
                         if (!node.isVisibleToUser || !node.isEnabled || !node.isClickable ||
                             node.actionList.none { it.id == AccessibilityNodeInfo.ACTION_CLICK })
                             return reject("nav_actionability")
@@ -847,7 +876,8 @@ class ProviderActivationUiTest {
                 }
                 val target = matches.singleOrNull() ?: return reject(if (matches.isEmpty()) "nav_absent" else "nav_duplicate")
                 val bounds = nodeBounds(target)
-                if (!target.refresh() || !exactTarget(target) || nodeBounds(target) != bounds) return reject("nav_refresh")
+                if (!target.refresh() || !exactTarget(target) || !exactVisibleLabel(target) ||
+                    nodeBounds(target) != bounds) return reject("nav_refresh")
                 if (!rootMatches(automation.rootInActiveWindow, refresh = true)) return reject("final_root_identity")
                 val finalIme = readIme()
                 rejectReopenedIme(finalIme)
