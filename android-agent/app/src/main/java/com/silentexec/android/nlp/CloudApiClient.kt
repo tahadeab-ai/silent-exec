@@ -1,6 +1,7 @@
 package com.silentexec.android.nlp
 
 import java.io.OutputStreamWriter
+import java.io.BufferedReader
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -56,7 +57,7 @@ class CloudApiClient(
 
         requireActive()
         val endpoint = buildChatCompletionsUrl(baseUrl)
-        // A null result indicates only the existing HTTP 400..422 tool-calling
+        // A null result indicates only HTTP 400 or 422 tool-calling
         // compatibility fallback, never a successful or cancelled completion.
         fun attempt(withTools: Boolean): String? {
             requireActive()
@@ -80,7 +81,7 @@ class CloudApiClient(
                 // Opening the output stream can initiate the POST. Recheck
                 // after local setup as well as before opening the connection.
                 requireActive()
-                OutputStreamWriter(conn.outputStream).use { writer ->
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
                     requireActive()
                     writer.write(body.toString())
                     writer.flush()
@@ -90,15 +91,15 @@ class CloudApiClient(
                 val responseCode = conn.responseCode
                 requireActive()
                 if (responseCode !in 200..299) {
-                    val errorBody = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
                     requireActive()
-                    if (withTools && responseCode in 400..422) return null
-                    throw IllegalStateException("Cloud API error HTTP $responseCode: $errorBody")
+                    // A missing model, invalid key or quota is not a tool-schema mismatch.
+                    if (withTools && responseCode in setOf(400, 422)) return null
+                    throw providerHttpFailure(responseCode)
                 }
 
-                val responseText = conn.inputStream.bufferedReader().use { it.readText() }
+                val responseText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readBoundedText(MAX_JSON_CHARS) }
                 requireActive()
-                val content = extractResponseContent(responseText)
+                val content = parseCompletionText(responseText, allowTools = withTools)
                 requireActive()
                 return content
             } finally {
@@ -112,7 +113,7 @@ class CloudApiClient(
         val result = first ?: checkNotNull(attempt(withTools = false))
         requireActive()
         result
-    }
+    }.safeProviderResult()
 
     /**
      * Streams chat completion tokens via OpenAI-compatible SSE (`stream: true`).
@@ -125,95 +126,137 @@ class CloudApiClient(
         maxTokens: Int = 2048,
         imageDataUrls: List<String> = emptyList(),
         onToken: (String) -> Unit,
+        requireStreamingProtocol: Boolean = false,
         isCancelled: () -> Boolean = { false }
     ): Result<String> = runCatching {
+        fun requireActive() {
+            if (Thread.currentThread().isInterrupted || isCancelled()) throw CancellationException("Cloud request cancelled")
+        }
+
+        requireActive()
         val endpoint = buildChatCompletionsUrl(baseUrl)
         val conn = openProviderConnection(endpoint)
-        conn.requestMethod = "POST"
-        conn.connectTimeout = connectTimeoutMs
-        conn.readTimeout = 60_000
-
-        conn.setRequestProperty("Content-Type", "application/json")
-        conn.setRequestProperty("Accept", "text/event-stream")
-
-        if (apiKey.isNotBlank()) {
-            conn.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
-        }
-
-        val body = buildStreamingChatBody(messages, systemPrompt, temperature, maxTokens, imageDataUrls)
-
-        conn.doOutput = true
-        OutputStreamWriter(conn.outputStream).use { writer ->
-            writer.write(body.toString())
-            writer.flush()
-        }
-
-        val responseCode = conn.responseCode
-        if (responseCode !in 200..299) {
-            val errorBody = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
-            throw IllegalStateException("Cloud API error HTTP $responseCode: $errorBody")
-        }
-
-        val fullText = StringBuilder()
-        val reader = conn.inputStream.bufferedReader()
-        reader.useLines { lines ->
-            for (rawLine in lines) {
-                if (isCancelled()) {
-                    conn.disconnect()
-                    break
-                }
-                val line = rawLine.trim()
-                if (line.isEmpty() || line.startsWith(":")) continue
-                if (line == "data: [DONE]" || line == "data:[DONE]") break
-                if (line.startsWith("data:")) {
-                    val payload = line.removePrefix("data:").trim()
-                    val delta = extractStreamDelta(payload)
-                    if (!delta.isNullOrEmpty()) {
-                        fullText.append(delta)
-                        onToken(delta)
-                    }
-                } else if (line.startsWith("{")) {
-                    // Non-SSE fallback JSON response
-                    val fallback = extractResponseContent(line)
-                    if (fallback.isNotEmpty()) {
-                        fullText.append(fallback)
-                        onToken(fallback)
-                    }
-                    break
-                }
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = connectTimeoutMs
+            conn.readTimeout = 60_000
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "text/event-stream")
+            if (apiKey.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+            val body = buildStreamingChatBody(messages, systemPrompt, temperature, maxTokens, imageDataUrls)
+            conn.doOutput = true
+            requireActive()
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                requireActive()
+                writer.write(body.toString())
+                writer.flush()
             }
-        }
-        fullText.toString()
-    }
+            requireActive()
+            val code = conn.responseCode
+            requireActive()
+            if (code !in 200..299) throw providerHttpFailure(code)
 
-    /**
-     * Discovers available model IDs from an OpenAI-compatible `/v1/models` endpoint
-     * (works with OpenAI, Groq, OpenRouter, Gemini OpenAI-compat, Ollama, and LM Studio).
-     */
+            val fullText = StringBuilder()
+            var completed = false
+            var eventData = StringBuilder()
+            var seenData = false
+            var totalChars = 0
+
+            fun appendText(value: String) {
+                requireActive()
+                if (value.length > MAX_RESPONSE_CHARS - fullText.length) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                fullText.append(value)
+                onToken(value)
+            }
+
+            fun consumeEvent() {
+                if (eventData.isEmpty()) return
+                val payload = eventData.toString()
+                eventData = StringBuilder()
+                if (payload == "[DONE]") {
+                    completed = true
+                    return
+                }
+                val root = parseProviderJson(payload)
+                if (root.containsKey("error")) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                val choices = root["choices"] as? JsonArray ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                if (choices.isEmpty()) return // usage-only frame
+                val choice = choices[0] as? JsonObject ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                val delta = choice["delta"] as? JsonObject
+                val message = choice["message"] as? JsonObject
+                val content = (delta?.get("content") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                    ?: (message?.get("content") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                if (!content.isNullOrEmpty()) appendText(content)
+                val reason = (choice["finish_reason"] as? JsonPrimitive)?.contentOrNull
+                if (reason == "length" && requireStreamingProtocol) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                if (reason == "stop" || reason == "length") completed = true
+                else if (reason != null && reason != "null") throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+            }
+
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                while (true) {
+                    requireActive()
+                    val line = reader.readBoundedLine(MAX_SSE_LINE_CHARS) ?: break
+                    totalChars += line.length + 1
+                    if (totalChars > MAX_RESPONSE_CHARS) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                    if (line.isEmpty()) {
+                        consumeEvent()
+                        if (completed) break
+                    } else if (line.startsWith("data:")) {
+                        seenData = true
+                        val chunk = line.substringAfter("data:").removePrefix(" ")
+                        // Accommodate compatible servers omitting a blank SSE separator.
+                        // Complete valid data frames can be consumed before a subsequent frame.
+                        if (eventData.isNotEmpty() && (eventData.toString() == "[DONE]" ||
+                                runCatching { json.parseToJsonElement(eventData.toString()) }.getOrNull() is JsonObject)) {
+                            consumeEvent()
+                            if (completed) break
+                        }
+                        if (eventData.isNotEmpty()) eventData.append('\n')
+                        if (chunk.length > MAX_SSE_LINE_CHARS - eventData.length) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                        eventData.append(chunk)
+                    } else if (!seenData && line.trimStart().startsWith("{")) {
+                        // Some compatible local servers return one normal JSON document.
+                        val remaining = reader.readBoundedText(MAX_JSON_CHARS - line.length)
+                        appendText(parseCompletionText(line + "\n" + remaining, allowTools = false))
+                        completed = true
+                        break
+                    }
+                }
+                if (!completed) consumeEvent()
+            }
+            requireActive()
+            if (!completed || fullText.isBlank() || (requireStreamingProtocol && !seenData)) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+            fullText.toString()
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }.safeProviderResult()
+
+    /** Model discovery is informational. A listed model still needs an actual chat test. */
     fun fetchModels(): Result<List<String>> = runCatching {
-        val trimmed = baseUrl.trim().trimEnd('/')
-        val endpoint = if (trimmed.endsWith("/models")) trimmed else "$trimmed/models"
-        val conn = openProviderConnection(endpoint).apply {
-            requestMethod = "GET"
-            connectTimeout = connectTimeoutMs
-            readTimeout = 10_000
-            setRequestProperty("Accept", "application/json")
-            if (apiKey.isNotBlank()) {
-                setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
-            }
+        val endpoint = buildModelsUrl(baseUrl)
+        val conn = openProviderConnection(endpoint)
+        try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = connectTimeoutMs
+            conn.readTimeout = 10_000
+            conn.setRequestProperty("Accept", "application/json")
+            if (apiKey.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+            val code = conn.responseCode
+            if (code !in 200..299) throw providerHttpFailure(code)
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readBoundedText(MAX_JSON_CHARS) }
+            val root = parseProviderJson(body)
+            val data = root["data"] as? JsonArray ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+            if (data.size > MAX_DISCOVERED_MODELS) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+            data.mapNotNull { item ->
+                ((item as? JsonObject)?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                    ?.takeIf { it.isNotBlank() && it.length <= 512 && it.none { char -> char.isISOControl() } }
+            }.distinct().sorted()
+        } finally {
+            runCatching { conn.disconnect() }
         }
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
-            throw IllegalStateException("HTTP $code from /models: $err")
-        }
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
-        val root = json.parseToJsonElement(body).jsonObject
-        val data = root["data"]?.jsonArray ?: return@runCatching emptyList()
-        data.mapNotNull { item ->
-            runCatching { item.jsonObject["id"]?.jsonPrimitive?.contentOrNull }.getOrNull()
-        }.distinct()
-    }
+    }.safeProviderResult()
 
     /** Builds exactly the payload sent by the streaming request, without opening a connection. */
     internal fun buildStreamingChatBody(
@@ -279,7 +322,7 @@ class CloudApiClient(
     companion object {
         internal fun validateProviderEndpoint(endpoint: String, hasApiKey: Boolean): URL {
             val parsed = runCatching { URI(endpoint) }.getOrNull()
-            require(parsed != null && parsed.host != null && parsed.userInfo == null && parsed.fragment == null) {
+            require(parsed != null && parsed.host != null && parsed.userInfo == null && parsed.fragment == null && parsed.rawQuery == null) {
                 "Enter a valid provider URL without embedded credentials or a fragment"
             }
             val host = parsed.host.lowercase().removeSurrounding("[", "]")
@@ -295,9 +338,70 @@ class CloudApiClient(
         private val json = Json { ignoreUnknownKeys = true }
 
         fun buildChatCompletionsUrl(baseUrl: String): String {
-            val clean = baseUrl.trim().trimEnd('/')
+            val clean = baseUrl.trim().trimEnd('/').removeSuffix("/models")
             return if (clean.endsWith("/chat/completions")) clean else "$clean/chat/completions"
         }
+
+        internal fun buildModelsUrl(baseUrl: String): String {
+            val clean = baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions")
+            return if (clean.endsWith("/models")) clean else "$clean/models"
+        }
+
+        private const val MAX_JSON_CHARS = 2 * 1024 * 1024
+        private const val MAX_RESPONSE_CHARS = 4 * 1024 * 1024
+        private const val MAX_SSE_LINE_CHARS = 512 * 1024
+        private const val MAX_DISCOVERED_MODELS = 20_000
+
+        private fun parseProviderJson(text: String): JsonObject =
+            runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+                ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+
+        private fun parseCompletionText(responseText: String, allowTools: Boolean): String {
+            val root = parseProviderJson(responseText)
+            if (root.containsKey("error")) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+            val choices = root["choices"] as? JsonArray ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+            val first = choices.firstOrNull() as? JsonObject ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+            val message = first["message"] as? JsonObject ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+            val reason = (first["finish_reason"] as? JsonPrimitive)?.contentOrNull
+            if (reason != null && reason !in setOf("stop", "length", "tool_calls")) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+            if (allowTools) {
+                val calls = message["tool_calls"] as? JsonArray
+                val function = (calls?.singleOrNull() as? JsonObject)?.get("function") as? JsonObject
+                val args = (function?.get("arguments") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+                if (!args.isNullOrBlank()) return args
+            }
+            val content = (message["content"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+            return content?.takeIf { it.isNotBlank() } ?: throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+        }
+
+        private fun BufferedReader.readBoundedText(limit: Int): String {
+            if (limit < 0) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+            val result = StringBuilder()
+            val chunk = CharArray(4096)
+            while (true) {
+                val count = read(chunk)
+                if (count < 0) break
+                if (count > limit - result.length) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                result.append(chunk, 0, count)
+            }
+            return result.toString()
+        }
+
+        private fun BufferedReader.readBoundedLine(limit: Int): String? {
+            val result = StringBuilder()
+            while (true) {
+                val code = read()
+                if (code == -1) return if (result.isEmpty()) null else result.toString()
+                if (code == '\n'.code) return result.toString().removeSuffix("\r")
+                if (result.length >= limit) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                result.append(code.toChar())
+            }
+        }
+
+        private fun <T> Result<T>.safeProviderResult(): Result<T> = fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { if (it is CancellationException) Result.failure(it) else Result.failure(providerFailure(it)) }
+        )
 
         fun buildRequestBody(
             model: String,

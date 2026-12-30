@@ -108,12 +108,12 @@ class CloudApiCompletionCancellationTest {
     }
 
     @Test fun expiryDuringCompatibilityErrorOrCleanupNeverStartsSecondPost() {
-        for (whenExpired in listOf("status", "body", "cleanup")) {
+        for (whenExpired in listOf("status", "cleanup")) {
             var cancelled = false
             val first = FakeConnection(
                 400,
                 onResponse = { if (whenExpired == "status") cancelled = true },
-                onErrorBody = { if (whenExpired == "body") cancelled = true },
+                onErrorBody = { error("Error bodies must not be read into diagnostics") },
                 onDisconnect = { if (whenExpired == "cleanup") cancelled = true }
             )
             val second = FakeConnection(200, successfulJson)

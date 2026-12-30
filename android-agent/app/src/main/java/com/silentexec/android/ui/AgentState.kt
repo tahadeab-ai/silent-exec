@@ -130,13 +130,83 @@ class AgentUiState {
     var executionMode by mutableStateOf(ExecutionMode.SILENT)
     var fastRouterEnabled by mutableStateOf(true)
 
-    var selectedPresetId by mutableStateOf("GEMINI")
-    var activeProviderLabel by mutableStateOf("GEMINI · gemini-2.5-flash")
-    var apiBaseUrl by mutableStateOf("https://generativelanguage.googleapis.com/v1beta/openai")
-    var apiModel by mutableStateOf("gemini-2.5-flash")
-    var apiKey by mutableStateOf("")
+    var activeProviderLabel by mutableStateOf("Local GGUF")
     var connectionTestMessage by mutableStateOf<String?>(null)
     var isTestingConnection by mutableStateOf(false)
+        private set
+    internal var storedCloudVerified by mutableStateOf(false)
+    internal var storedCloudModel by mutableStateOf("")
+    internal var providerDraftRevision by mutableStateOf(0L)
+        private set
+    internal var providerDiscoveryRevision by mutableStateOf(0L)
+        private set
+    private var verifiedProviderRevision by mutableStateOf<Long?>(null)
+    internal val canActivateProvider: Boolean
+        get() = !isTestingConnection && verifiedProviderRevision == providerDraftRevision
+
+    private var presetDraft by mutableStateOf("GEMINI")
+    private var baseDraft by mutableStateOf("https://generativelanguage.googleapis.com/v1beta/openai")
+    private var modelDraft by mutableStateOf("")
+    private var keyDraft by mutableStateOf("")
+
+    var selectedPresetId: String
+        get() = presetDraft
+        set(value) {
+            if (presetDraft == value) return
+            presetDraft = value
+            keyDraft = "" // Never carry credentials into another provider.
+            invalidateProviderDraft(discoveryChanged = true)
+        }
+    var apiBaseUrl: String
+        get() = baseDraft
+        set(value) {
+            if (baseDraft == value) return
+            baseDraft = value
+            keyDraft = "" // Re-enter explicitly for a different endpoint.
+            invalidateProviderDraft(discoveryChanged = true)
+        }
+    var apiModel: String
+        get() = modelDraft
+        set(value) {
+            if (modelDraft == value) return
+            modelDraft = value
+            invalidateProviderDraft(discoveryChanged = false)
+        }
+    var apiKey: String
+        get() = keyDraft
+        set(value) {
+            if (keyDraft == value) return
+            keyDraft = value
+            invalidateProviderDraft(discoveryChanged = true)
+        }
+
+    private fun invalidateProviderDraft(discoveryChanged: Boolean) {
+        providerDraftRevision++
+        if (discoveryChanged) providerDiscoveryRevision++
+        verifiedProviderRevision = null
+        connectionTestMessage = null
+    }
+
+    internal data class ProviderTestTicket internal constructor(val sequence: Long, val revision: Long)
+    private var providerTestSequence = 0L
+    private var activeProviderTest: ProviderTestTicket? = null
+
+    internal fun beginProviderTest(): ProviderTestTicket? {
+        if (isTestingConnection) return null
+        verifiedProviderRevision = null
+        connectionTestMessage = null
+        isTestingConnection = true
+        return ProviderTestTicket(++providerTestSequence, providerDraftRevision).also { activeProviderTest = it }
+    }
+
+    internal fun completeProviderTest(ticket: ProviderTestTicket, success: Boolean): Boolean {
+        if (activeProviderTest != ticket) return false
+        activeProviderTest = null
+        isTestingConnection = false
+        if (ticket.revision != providerDraftRevision) return false
+        verifiedProviderRevision = if (success) ticket.revision else null
+        return true
+    }
 
     var accessibilityEnabled by mutableStateOf(false)
     var shizukuAuthorized by mutableStateOf(false)

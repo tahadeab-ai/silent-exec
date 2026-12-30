@@ -209,15 +209,76 @@ class AppSettings(
 
     var openAiApiBase: String
         get() = prefs.getString(KEY_OPENAI_API_BASE, DEFAULT_OPENAI_API_BASE) ?: DEFAULT_OPENAI_API_BASE
-        set(value) = prefs.edit().putString(KEY_OPENAI_API_BASE, value).apply()
+        set(value) {
+            synchronized(modelSelectionLock) {
+                if (openAiApiBase != value) {
+                    prefs.edit().putString(KEY_OPENAI_API_BASE, value).invalidateCloudVerification().apply()
+                    modelSelectionRevision++
+                }
+            }
+        }
 
     var openAiApiModel: String
         get() = prefs.getString(KEY_OPENAI_API_MODEL, DEFAULT_OPENAI_API_MODEL) ?: DEFAULT_OPENAI_API_MODEL
-        set(value) = prefs.edit().putString(KEY_OPENAI_API_MODEL, value).apply()
+        set(value) {
+            synchronized(modelSelectionLock) {
+                if (openAiApiModel != value) {
+                    prefs.edit().putString(KEY_OPENAI_API_MODEL, value).invalidateCloudVerification().apply()
+                    modelSelectionRevision++
+                }
+            }
+        }
 
     var openAiApiKey: String
         get() = ApiKeyCrypto.decrypt(prefs.getString(KEY_OPENAI_API_KEY, "") ?: "")
-        set(value) = prefs.edit().putString(KEY_OPENAI_API_KEY, ApiKeyCrypto.encrypt(value)).apply()
+        set(value) {
+            val encrypted = ApiKeyCrypto.encrypt(value) // Failure never writes plaintext or clears a previous key.
+            synchronized(modelSelectionLock) {
+                prefs.edit().putString(KEY_OPENAI_API_KEY, encrypted).invalidateCloudVerification().apply()
+                modelSelectionRevision++
+            }
+        }
+
+    private fun SharedPreferences.Editor.invalidateCloudVerification(): SharedPreferences.Editor =
+        remove(KEY_CLOUD_VERIFIED_PRESET).remove(KEY_CLOUD_VERIFICATION_RECEIPT)
+
+    /** Hash binds the exact persisted ciphertext and configuration, not the plaintext API key. */
+    private fun cloudVerificationReceipt(preset: String, base: String, model: String, encrypted: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        listOf("silentexec-provider-receipt-v1", preset, base, model, encrypted).forEach { part ->
+            val bytes = part.toByteArray(Charsets.UTF_8)
+            digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array())
+            digest.update(bytes)
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+
+    private fun verifiedCloudPresetLocked(): String? {
+        val preset = prefs.getString(KEY_CLOUD_VERIFIED_PRESET, null) ?: return null
+        val receipt = prefs.getString(KEY_CLOUD_VERIFICATION_RECEIPT, null) ?: return null
+        val base = openAiApiBase
+        val model = openAiApiModel
+        val encrypted = prefs.getString(KEY_OPENAI_API_KEY, "") ?: return null
+        if (preset.isBlank() || base.isBlank() || model.isBlank() ||
+            receipt != cloudVerificationReceipt(preset, base, model, encrypted)) return null
+        // A protected key that cannot be recovered is not a verified usable config.
+        if (encrypted.isNotEmpty() && openAiApiKey.isBlank()) return null
+        return preset
+    }
+
+    internal fun hasVerifiedCloudConfig(): Boolean =
+        synchronized(modelSelectionLock) { verifiedCloudPresetLocked() != null }
+
+    /** Restore an already-tested exact stored configuration. Never restores an unverified legacy draft. */
+    internal fun activateVerifiedCloudConfig(): Boolean = synchronized(modelSelectionLock) {
+        val preset = verifiedCloudPresetLocked() ?: return@synchronized false
+        prefs.edit()
+            .putString(KEY_PROVIDER_PRESET, preset)
+            .putString(KEY_INFERENCE_SOURCE, InferenceSource.OPENAI_COMPAT.name)
+            .apply()
+        modelSelectionRevision++
+        true
+    }
 
     var providerPreset: String
         get() = prefs.getString(KEY_PROVIDER_PRESET, "") ?: ""
@@ -226,6 +287,28 @@ class AppSettings(
             prefs.edit().putString(KEY_PROVIDER_PRESET, value).apply()
             if (changed) modelSelectionRevision++
             Unit
+        }
+
+    /** Publish the verified draft in one preference transaction, only after secure encryption. */
+    internal fun saveVerifiedCloudConfig(preset: String, base: String, model: String, key: String): Result<Unit> =
+        runCatching {
+            require(preset.isNotBlank() && base.isNotBlank() && model.isNotBlank())
+            val encryptedKey = ApiKeyCrypto.encryptStrict(key)
+            val receipt = cloudVerificationReceipt(preset, base, model, encryptedKey)
+            synchronized(modelSelectionLock) {
+                prefs.edit()
+                    .putString(KEY_PROVIDER_PRESET, preset)
+                    .putString(KEY_OPENAI_API_BASE, base)
+                    .putString(KEY_OPENAI_API_MODEL, model)
+                    .putString(KEY_OPENAI_API_KEY, encryptedKey)
+                    .putString(KEY_CLOUD_VERIFIED_PRESET, preset)
+                    .putString(KEY_CLOUD_VERIFICATION_RECEIPT, receipt)
+                    .putString(KEY_INFERENCE_SOURCE, InferenceSource.OPENAI_COMPAT.name)
+                    .apply()
+                // Even same-preset edits change the runtime configuration.
+                modelSelectionRevision++
+                Unit
+            }
         }
 
     /** Process-local identity only; never includes provider credentials. */
@@ -320,6 +403,8 @@ class AppSettings(
         const val KEY_OPENAI_API_MODEL = "setting_openai_api_model"
         const val KEY_OPENAI_API_KEY = "setting_openai_api_key"
         const val KEY_PROVIDER_PRESET = "setting_provider_preset"
+        internal const val KEY_CLOUD_VERIFIED_PRESET = "setting_cloud_verified_preset"
+        internal const val KEY_CLOUD_VERIFICATION_RECEIPT = "setting_cloud_verification_receipt"
         const val KEY_EXECUTION_ENGINE = "setting_execution_engine"
         const val KEY_THINKING_MODE = "setting_thinking_mode"
         const val KEY_SAFE_MODE = "setting_safe_mode"
@@ -369,8 +454,8 @@ private object ApiKeyCrypto {
         0x65, 0x63, 0x4B, 0x65, 0x79, 0x56, 0x31, 0x21
     )
 
-    private fun getOrCreateKey(): javax.crypto.SecretKey {
-        return runCatching {
+    @Synchronized
+    private fun getOrCreateAndroidKey(): javax.crypto.SecretKey {
             val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             val existing = ks.getKey(KEYSTORE_ALIAS, null) as? javax.crypto.SecretKey
             if (existing != null) return existing
@@ -388,22 +473,23 @@ private object ApiKeyCrypto {
                 .setKeySize(256)
                 .build()
             gen.init(spec)
-            gen.generateKey()
-        }.getOrElse {
-            javax.crypto.spec.SecretKeySpec(fallbackKeyBytes, "AES")
-        }
+            return gen.generateKey()
     }
 
-    fun encrypt(plain: String): String {
+    // Legacy read compatibility only. New verified configurations must use AndroidKeyStore.
+    private fun getOrCreateKey(): javax.crypto.SecretKey = runCatching { getOrCreateAndroidKey() }
+        .getOrElse { javax.crypto.spec.SecretKeySpec(fallbackKeyBytes, "AES") }
+
+    fun encrypt(plain: String): String = encryptStrict(plain)
+
+    fun encryptStrict(plain: String): String {
         if (plain.isEmpty()) return ""
-        return runCatching {
-            val cipher = javax.crypto.Cipher.getInstance(TRANSFORMATION)
-            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, getOrCreateKey())
-            val iv = cipher.iv
-            val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-            val enc = java.util.Base64.getEncoder()
-            "$PREFIX${enc.encodeToString(iv)}:${enc.encodeToString(ct)}"
-        }.getOrElse { plain }
+        val cipher = javax.crypto.Cipher.getInstance(TRANSFORMATION)
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, getOrCreateAndroidKey())
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val enc = java.util.Base64.getEncoder()
+        return "$PREFIX${enc.encodeToString(iv)}:${enc.encodeToString(ct)}"
     }
 
     fun decrypt(stored: String): String {
