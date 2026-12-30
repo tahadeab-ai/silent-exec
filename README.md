@@ -89,7 +89,7 @@ Get-FileHash .\silent-exec-android-arm64.apk -Algorithm SHA256
 1. Install `silent-exec-android-arm64.apk` on an Android 8.0+ (`arm64-v8a`, `minSdk = 26`) device.
 2. In the **Models** tab, download a local GGUF / LiteRT-LM model (e.g., `Qwen3.5-2B-Q4_K_M.gguf`) for offline inference, or configure an optional Cloud/LAN HTTPS endpoint.
 3. Start in **Chat**; it does not require screen control or Accessibility Service.
-4. In the downloadable v6.8.4 RC1, use the inline **Switch to Agent mode** control in the Chat composer for supported screen tasks. The separate **Agent** tab and its draft-destination review are available in the later merged-source workspace, not this APK. Explicitly enable **Accessibility Service** (and optionally **Shizuku**) in Android Settings. Approve sensitive actions when prompted, and use **Stop** to cancel.
+4. In the downloadable v6.8.4 RC1, tap the inline **Chat** control (**محادثة** in Arabic) in the composer to switch it to Agent mode (accessibility label: **Switch to Agent mode**) for supported screen tasks. The separate **Agent** tab and its draft-destination review are available in the later merged-source workspace, not this APK. Explicitly enable **Accessibility Service** (and optionally **Shizuku**) in Android Settings. Approve sensitive actions when prompted, and use **Stop** to cancel.
 5. Microphone access is optional and separate, used only for voice drafts and Voice Mode.
 
 ---
