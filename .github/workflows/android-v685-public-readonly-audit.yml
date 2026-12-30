@@ -1,0 +1,92 @@
+name: Android v6.8.5 RC1 public verification
+on:
+  push:
+    branches: [test/android-v685-public-readonly-audit]
+permissions:
+  contents: read
+jobs:
+  verify-public:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2cb6713e814c5ca3997e2e3ddafdf2998fabfff6
+          persist-credentials: false
+      - name: Verify downloaded public bytes and release identity
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=tahadeab-ai/silent-exec
+          tag=v6.8.5-android-rc1
+          source=2cb6713e814c5ca3997e2e3ddafdf2998fabfff6
+          test "$(git rev-parse HEAD)" = "$source"
+          test "$(gh api --method GET "repos/$repo/git/ref/tags/$tag" --jq '.object | select(.type=="commit") | .sha')" = "$source"
+          test "$(gh api --method GET "repos/$repo/releases/latest" --jq 'select(.tag_name=="v6.7.0-android" and .draft==false and .prerelease==false) | .id')" = 474275691
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          gh api --method GET "repos/$repo/releases/tags/$tag" > "$work/before.json"
+          python3 - "$work/before.json" <<'PY'
+          import json, pathlib, sys
+          r=json.loads(pathlib.Path(sys.argv[1]).read_text())
+          assert r["id"]==503909482 and r["tag_name"]=="v6.8.5-android-rc1" and r["draft"] is False and r["prerelease"] is True
+          assert r["published_at"]=="2026-12-30T12:38:23Z"
+          assert "Source commit: 2cb6713e814c5ca3997e2e3ddafdf2998fabfff6" in r["body"]
+          receipt={
+              "android-verification.json": (971613680,350,"9342685315c59e99f6e2d427819e05797ed1e4fc9e1a5d492c57c3e8a8678850"),
+              "release.json": (971613676,590,"7cb0a44808455c1756f2c886bcf31be20560a221791cd758f10387702ac5b42c"),
+              "SHA256SUMS.txt": (971613681,96,"931ca122f918310ee3ee6b9860c4e5ebd0146d7641ea540d8b907047fbf6361f"),
+              "silent-exec-android-arm64.apk": (971613678,52230568,"08645247cc8cf101a5b939cbc9d090f190a33b454f3f7c16b6f29e982d8ffeb9"),
+          }
+          assert len(r["assets"])==4 and {a["name"] for a in r["assets"]}==set(receipt)
+          assert len({a["id"] for a in r["assets"]})==4
+          for a in r["assets"]:
+              asset_id, size, digest = receipt[a["name"]]
+              assert (a["id"],a["size"],a["digest"]) == (asset_id,size,"sha256:"+digest)
+              assert a["state"]=="uploaded" and 0<a["size"]<=512*1024*1024
+              assert a["browser_download_url"]=="https://github.com/tahadeab-ai/silent-exec/releases/download/v6.8.5-android-rc1/"+a["name"]
+              assert isinstance(a.get("digest"),str) and len(a["digest"])==71 and a["digest"].startswith("sha256:")
+          PY
+          for file in silent-exec-android-arm64.apk SHA256SUMS.txt android-verification.json release.json; do
+            size="$(jq -er --arg n "$file" '.assets[] | select(.name==$n) | .size' "$work/before.json")"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-redirs 5 --max-time 180 --max-filesize "$size" -o "$work/$file" "https://github.com/$repo/releases/download/$tag/$file"
+            test "$(stat -c %s "$work/$file")" = "$size"
+          done
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?}}"
+          apksigner="$sdk/build-tools/37.0.0/apksigner"
+          apkanalyzer="$(find "$sdk/cmdline-tools" -name apkanalyzer -type f | sort -V | tail -1)"
+          test -x "$apksigner" && test -x "$apkanalyzer"
+          python3 android-agent/tools/verify_release_apk.py "$work/silent-exec-android-arm64.apk" --apksigner "$apksigner" --apkanalyzer "$apkanalyzer" --expected-version-name 6.8.5 --expected-version-code 39 > "$work/actual.json"
+          python3 - "$work" > "$work/receipt.json" <<'PY'
+          import hashlib, json, pathlib, sys
+          p=pathlib.Path(sys.argv[1])
+          data=json.loads((p/"actual.json").read_text())
+          report=json.loads((p/"android-verification.json").read_text())
+          assert data==report and data["signer_sha256"]=="440ee7e95d6a0d83ab05346261adf69c057c27561f60fed5b919edae8b38cd49"
+          sha=data["apk_sha256"]
+          assert sha=="08645247cc8cf101a5b939cbc9d090f190a33b454f3f7c16b6f29e982d8ffeb9"
+          assert data["application_id"]=="com.silentexec.android" and data["abi"]=="arm64-v8a"
+          assert data["version_code"]==39 and data["version_name"]=="6.8.5"
+          assert (p/"silent-exec-android-arm64.apk").stat().st_size==52230568
+          assert (p/"SHA256SUMS.txt").read_text()==sha+"  silent-exec-android-arm64.apk\n"
+          release=json.loads((p/"release.json").read_text())
+          expected={"schemaVersion":1,"applicationId":"com.silentexec.android","tag":"v6.8.5-android-rc1","apkFilename":"silent-exec-android-arm64.apk","versionCode":39,"versionName":"6.8.5","apkUrl":"https://github.com/tahadeab-ai/silent-exec/releases/download/v6.8.5-android-rc1/silent-exec-android-arm64.apk","sha256":sha,"sizeBytes":(p/"silent-exec-android-arm64.apk").stat().st_size,"signerSha256":data["signer_sha256"],"changelog":"SilentExec Android 6.8.5. See the verified release notes."}
+          assert release==expected
+          before=json.loads((p/"before.json").read_text())
+          for asset in before["assets"]:
+              f=p/asset["name"]
+              with f.open("rb") as stream:
+                  digest=hashlib.file_digest(stream,"sha256").hexdigest()
+              assert asset["digest"]=="sha256:"+digest and asset["size"]==f.stat().st_size
+          print(json.dumps({"release_id":before["id"],"sha256":sha,"sizeBytes":expected["sizeBytes"],"verification":data},sort_keys=True))
+          PY
+          gh api --method GET "repos/$repo/releases/tags/$tag" > "$work/after.json"
+          jq -S '{id,tag_name,draft,prerelease,published_at,body,assets:[.assets[]|{id,name,size,digest,state,browser_download_url}]}' "$work/before.json" > "$work/before.canonical"
+          jq -S '{id,tag_name,draft,prerelease,published_at,body,assets:[.assets[]|{id,name,size,digest,state,browser_download_url}]}' "$work/after.json" > "$work/after.canonical"
+          cmp "$work/before.canonical" "$work/after.canonical"
+          test "$(gh api --method GET "repos/$repo/git/ref/tags/$tag" --jq '.object | select(.type=="commit") | .sha')" = "$source"
+          test "$(gh api --method GET "repos/$repo/releases/latest" --jq 'select(.tag_name=="v6.7.0-android" and .draft==false and .prerelease==false) | .id')" = 474275691
+          cat "$work/receipt.json"
+          echo "PUBLIC_RC1_VERIFIED v6.8.5-android-rc1 2cb6713e814c5ca3997e2e3ddafdf2998fabfff6"
