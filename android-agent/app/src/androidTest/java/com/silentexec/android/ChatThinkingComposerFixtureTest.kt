@@ -393,19 +393,64 @@ class ChatThinkingComposerFixtureTest {
         if (category == "thinking-toggle") {
             check(visible.right - visible.left >= 48.dp && visible.bottom - visible.top >= 48.dp)
         }
-        val local = control.fetchSemanticsNode().boundsInWindow
+        val semantic = control.fetchSemanticsNode()
+        val local = semantic.boundsInWindow
+        val rootLayout = semantic.boundsInRoot
+        // Accessibility reports adjusted touch bounds while boundsInWindow is
+        // the actual layout. Only an exact editable draft may use the former.
+        val rootTouch = semantic.touchBoundsInRoot
+        val screenOffsetX = local.left - rootLayout.left + windowArea.left
+        val screenOffsetY = local.top - rootLayout.top + windowArea.top
+        val rendered = local.translate(windowArea.left.toFloat(), windowArea.top.toFloat())
+        val expanded = rootTouch.translate(screenOffsetX, screenOffsetY)
         fun near(a: Float, b: Int): Boolean = kotlin.math.abs(a - b.toFloat()) <= 2f
-        check(near(local.left + windowArea.left, target.left) &&
-            near(local.top + windowArea.top, target.top) &&
-            near(local.right + windowArea.left, target.right) &&
-            near(local.bottom + windowArea.top, target.bottom)) {
-            "Displayed Chat touch geometry differs from owned external target"
+        val exact = near(rendered.left, target.left) && near(rendered.top, target.top) &&
+            near(rendered.right, target.right) && near(rendered.bottom, target.bottom)
+        // Accept only an external editor rectangle between the full layout and
+        // Compose's actual minimum-target-expanded bounds. A center tap must
+        // be strictly inside both, not just inside the expanded hit region.
+        val containsLayout = target.left <= rendered.left + 2f &&
+            target.top <= rendered.top + 2f && target.right >= rendered.right - 2f &&
+            target.bottom >= rendered.bottom - 2f
+        val insideTouch = target.left >= expanded.left - 2f &&
+            target.top >= expanded.top - 2f && target.right <= expanded.right + 2f &&
+            target.bottom <= expanded.bottom + 2f
+        val center = rendered.center
+        val safeCenter = center.x > target.left + 2f && center.x < target.right - 2f &&
+            center.y > target.top + 2f && center.y < target.bottom - 2f &&
+            center.x > rendered.left + 2f && center.x < rendered.right - 2f &&
+            center.y > rendered.top + 2f && center.y < rendered.bottom - 2f
+        val screenPosition = semantic.positionOnScreen
+        val mappingConsistent = kotlin.math.abs(screenPosition.x - rendered.left) <= 2f &&
+            kotlin.math.abs(screenPosition.y - rendered.top) <= 2f
+        val consistentMinimum = rendered.width > 0f && rendered.height > 0f &&
+            kotlin.math.abs(local.width - rootLayout.width) <= 2f &&
+            kotlin.math.abs(local.height - rootLayout.height) <= 2f &&
+            expanded.width <= maxOf(rendered.width, minimum.toFloat()) + 2f &&
+            expanded.height <= maxOf(rendered.height, minimum.toFloat()) + 2f &&
+            kotlin.math.abs(expanded.center.x - center.x) <= 2f &&
+            kotlin.math.abs(expanded.center.y - center.y) <= 2f
+        val draftExpansion = category == "draft-focus" && original.isEditable &&
+            hasSetTextAction().matches(semantic) && containsLayout && insideTouch &&
+            safeCenter && consistentMinimum
+        val geometry = "category=$category,external=$target,layout=$rendered,touch=$expanded,window=$windowArea,screenPosition=$screenPosition,minPx=$minimum"
+        check(if (category == "draft-focus") mappingConsistent && safeCenter && (exact || draftExpansion) else exact) {
+            "Displayed Chat touch geometry differs from owned external target: $geometry"
         }
         val latest = checkNotNull(revalidate()) { "Exact Chat target no longer available" }
         check(latest.windowId == id && latest.packageName?.toString() == pkg &&
             latest.isVisibleToUser && latest.isEnabled &&
             latest.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } &&
             Rect().also(latest::getBoundsInScreen) == target && ownedWindow() == windowArea)
+        if (category == "draft-focus") check(latest.isEditable && latest == original)
+        val fresh = collection.fetchSemanticsNodes().singleOrNull()
+        check(fresh != null && fresh.id == semantic.id &&
+            fresh.boundsInWindow == local && fresh.boundsInRoot == rootLayout &&
+            fresh.touchBoundsInRoot == rootTouch && fresh.positionOnScreen == screenPosition &&
+            control.getBoundsInRoot() == visible && control.getUnclippedBoundsInRoot() == visible) {
+            "Rendered Chat target moved before physical touch: $geometry"
+        }
+        control.assertIsDisplayed().assertIsEnabled().assertHasClickAction()
         inst.sendStatus(2, Bundle().apply {
             putString("chat_thinking_touch", "root-mapped-touch,category=$category,window=$id,bounds=$target,density=$density")
         })
