@@ -18,6 +18,10 @@ import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import com.danielealbano.androidremotecontrolmcp.services.agent.AgentTranscript
+import com.danielealbano.androidremotecontrolmcp.services.agent.AgentTools
+import com.danielealbano.androidremotecontrolmcp.services.agent.AppGate
+import com.danielealbano.androidremotecontrolmcp.services.agent.ToolReply
+import com.danielealbano.androidremotecontrolmcp.services.agent.PlanProgressFence
 import com.danielealbano.androidremotecontrolmcp.services.agent.TaskBoard
 import com.danielealbano.androidremotecontrolmcp.services.agent.AgentBrain
 import com.danielealbano.androidremotecontrolmcp.services.agent.AgentEvents
@@ -360,6 +364,126 @@ class GoBalLoopExternalFixtureTest {
         assertTrue(runCatching { transcript.messages(compactAppendBoard = true) }.isFailure)
     }
 
+    /**
+     * Isolated loop regression, not model/device evidence: scripted replies
+     * and a synthetic frame verify plan-only transitions and the bounded
+     * no-progress stop. The actual test below still uses native model output.
+     */
+    private fun planProgressRegression() = runBlocking {
+        val fence = PlanProgressFence()
+        assertEquals(PlanProgressFence.Decision.ADOPT, fence.propose(listOf("A"), emptyList()))
+        assertEquals(PlanProgressFence.Decision.DUPLICATE, fence.propose(listOf(" A "), listOf("A")))
+        assertEquals(PlanProgressFence.Decision.ADOPT, fence.propose(listOf("B"), listOf("A")))
+        assertEquals(PlanProgressFence.Decision.STOP, fence.propose(listOf("B"), listOf("B")))
+        fence.progressObserved()
+        assertEquals(PlanProgressFence.Decision.DUPLICATE, fence.propose(listOf("B"), listOf("B")))
+        assertEquals(1, fence.proposals)
+
+        val frame = "--- window:1 type:APPLICATION pkg:fixture.synthetic title:fixture layer:0 focused:true ---\n" +
+            "node_id\tclass\ttext\tdesc\tres_id\tbounds\tflags\n" +
+            "g1n1\tcontrol\tSynthetic state\t-\t-\t-\tcheckable,checked"
+        class FakeTools(
+            private val disappearAfterFirstRead: Boolean = false,
+            private val churnFrameIdentity: Boolean = false
+        ) : AgentTools, AppGate {
+            var reads = 0
+            override fun notReady(): String? = null
+            override fun specs() = listOf(ToolSpec("get_screen_state", "Read synthetic regression frame"))
+            override fun appName(packageName: String) = packageName
+            override fun skills() = emptyList<String>()
+            override fun skillApps(nameOrRequest: String) = emptyList<String>()
+            override fun settled(packageName: String): Boolean? = packageName == "fixture.synthetic"
+            override suspend fun ask(packageName: String): Boolean = error("No fake approval expected")
+            override suspend fun call(tool: String, args: JsonObject): ToolReply = when (tool) {
+                "task_begin", "task_end" -> ToolReply("Regression lifecycle only")
+                "get_screen_state" -> {
+                    reads++
+                    if (disappearAfterFirstRead && reads > 1) ToolReply("Synthetic frame unavailable", isError = true)
+                    else ToolReply(if (churnFrameIdentity) frame.replace("window:1", "window:$reads") else frame)
+                }
+                else -> error("Regression must not dispatch effects")
+            }
+        }
+        class FakeEvents : AgentEvents {
+            val plans = mutableListOf<Triple<String, Int, Boolean>>()
+            override fun step(step: AgentStep) = Unit
+            override fun waitingForApproval(waiting: Boolean) = error("No fake approval expected")
+            override fun archived(skillName: String) = error("No archive expected")
+            override fun takeNotes() = emptyList<String>()
+            override fun planFence(decision: String, proposals: Int, freshScreen: Boolean) {
+                plans += Triple(decision, proposals, freshScreen)
+            }
+        }
+        fun plan(text: String) = """{"action":"plan","step":0,"args":{"steps":["$text"]}}"""
+        val read = """{"action":"get_screen_state","step":1,"args":{}}"""
+        val done = """{"action":"done","step":1,"args":{"ok":true,"summary":"Fake regression only"}}"""
+        val tools = FakeTools()
+        val events = FakeEvents()
+        val replies = listOf(plan("Read state"), read, plan("Read state"), plan("Review state"), plan("Review state"), done)
+        var calls = 0
+        val brain = AgentBrain { messages ->
+            val latest = messages.last().text
+            when (calls) {
+                2 -> assertTrue(frame in latest)
+                3 -> assertTrue(frame in latest && "Plan unchanged" in latest && "Plan progress: step 1 of 1." in latest)
+                4 -> assertTrue(frame in latest && "Plan updated" in latest)
+                5 -> assertTrue(frame in latest && "Plan unchanged" in latest)
+            }
+            check(calls < replies.size)
+            ChatApiResult(ok = true, content = replies[calls++])
+        }
+        val result = PhoneAgent(tools, brain, tools, events, pause = {}, planFirst = true,
+            compactAppendBoard = true, guardPlanProgress = true).run("Synthetic loop regression only")
+        assertEquals(RunStatus.DONE, result.status)
+        assertEquals(replies.size, calls)
+        assertEquals(4, tools.reads) // initial read + fresh read for each plan-only transition
+        assertEquals(listOf(
+            Triple("ADOPT", 1, false), Triple("DUPLICATE", 1, true),
+            Triple("ADOPT", 2, true), Triple("DUPLICATE", 3, true)
+        ), events.plans)
+
+        val stuckTools = FakeTools()
+        val stuckEvents = FakeEvents()
+        var stuckCalls = 0
+        val stuckBrain = AgentBrain {
+            stuckCalls++
+            ChatApiResult(ok = true, content = plan("Repeated plan"))
+        }
+        val stuck = PhoneAgent(stuckTools, stuckBrain, stuckTools, stuckEvents, pause = {}, planFirst = true,
+            compactAppendBoard = true, guardPlanProgress = true).run("Synthetic no-progress regression only")
+        assertEquals(RunStatus.FAILED, stuck.status)
+        assertEquals(4, stuckCalls)
+        assertEquals(0, stuckTools.reads)
+        assertEquals(Triple("STOP", 4, false), stuckEvents.plans.last())
+
+        val lostTools = FakeTools(disappearAfterFirstRead = true)
+        val lostEvents = FakeEvents()
+        val lostReplies = listOf(plan("Read state"), read, plan("Review state"))
+        var lostCalls = 0
+        val lost = PhoneAgent(lostTools, AgentBrain {
+            check(lostCalls < lostReplies.size) { "Stale screen must not receive another model turn" }
+            ChatApiResult(ok = true, content = lostReplies[lostCalls++])
+        }, lostTools, lostEvents, pause = {}, planFirst = true, compactAppendBoard = true,
+            guardPlanProgress = true).run("Synthetic lost-frame regression only")
+        assertEquals(RunStatus.FAILED, lost.status)
+        assertEquals(3, lostCalls)
+        assertEquals(2, lostTools.reads)
+        assertEquals(listOf(Triple("ADOPT", 1, false)), lostEvents.plans)
+
+        val churnTools = FakeTools(churnFrameIdentity = true)
+        val churnEvents = FakeEvents()
+        var churnCalls = 0
+        val churn = PhoneAgent(churnTools, AgentBrain {
+            val reply = if (churnCalls++ == 1) read else plan("Repeated plan")
+            ChatApiResult(ok = true, content = reply)
+        }, churnTools, churnEvents, pause = {}, planFirst = true, compactAppendBoard = true,
+            guardPlanProgress = true).run("Synthetic frame-churn regression only")
+        assertEquals(RunStatus.FAILED, churn.status)
+        assertEquals(6, churnCalls)
+        assertEquals(5, churnTools.reads)
+        assertEquals(Triple("STOP", 4, true), churnEvents.plans.last())
+    }
+
     @Test fun importedGoBalModelLoopUsesRealVerifiedExternalApp() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val args = InstrumentationRegistry.getArguments()
@@ -400,6 +524,8 @@ class GoBalLoopExternalFixtureTest {
         val originalEnabled = shell("settings get secure accessibility_enabled")
         assertTrue(originalEnabled in listOf("", "null", "0", "1"))
         fun mark(value: String) = inst.sendStatus(2, Bundle().apply { putString("gobal_agent_fixture", value) })
+        planProgressRegression()
+        mark("plan_progress_regression_verified_no_device")
         fun await(label: String, timeout: Long = 20_000, condition: () -> Boolean) {
             val deadline = SystemClock.uptimeMillis() + timeout
             while (SystemClock.uptimeMillis() < deadline) {
@@ -656,6 +782,9 @@ class GoBalLoopExternalFixtureTest {
                 override fun waitingForApproval(waiting: Boolean) { mark("fixture_waiting_approval=$waiting") }
                 override fun archived(skillName: String) { error("Recording/replay must be disabled") }
                 override fun takeNotes(): List<String> = emptyList()
+                override fun planFence(decision: String, proposals: Int, freshScreen: Boolean) {
+                    mark("plan_fence decision=$decision proposals=$proposals fresh_screen=$freshScreen")
+                }
             }
             val watchdog = Executors.newSingleThreadScheduledExecutor()
             val finished = AtomicBoolean(false)
@@ -675,7 +804,7 @@ class GoBalLoopExternalFixtureTest {
                     withTimeout(300_000L) {
                         val observedCatalog = tools.initialReadOnlyCatalog()
                         PhoneAgent(tools = tools, brain = brain, gate = tools, events = events, planFirst = true,
-                            compactAppendBoard = true, initialReadOnlyObservation = observedCatalog).run(goal)
+                            compactAppendBoard = true, initialReadOnlyObservation = observedCatalog, guardPlanProgress = true).run(goal)
                     }
                 }.also {
                     assertTrue("Actual task exceeded 300 seconds or lost owner",

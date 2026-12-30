@@ -362,7 +362,7 @@ verify_offline_shell
 grep -Fx 'OK (1 test)' "$report"
 grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
 if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:|INSTRUMENTATION_STATUS: gobal_native_timing=' "$report"; then exit 1; fi
-for stage in host_self_tree_rejected 'cpu_profile guest_available=4 requested_threads=4 expected_effective_threads=2' pinned_local_model_loaded native_exact_token_boundaries_verified 'passive_catalog_visible_initial=true' 'native_exact_divergent_probe rejected_without_prefill=true' 'native_exact_role_probe rejected_without_prefill=true' imported_gobal_model_loop_real_external_toggle_verified; do
+for stage in plan_progress_regression_verified_no_device host_self_tree_rejected 'cpu_profile guest_available=4 requested_threads=4 expected_effective_threads=2' pinned_local_model_loaded native_exact_token_boundaries_verified 'passive_catalog_visible_initial=true' 'native_exact_divergent_probe rejected_without_prefill=true' 'native_exact_role_probe rejected_without_prefill=true' imported_gobal_model_loop_real_external_toggle_verified; do
   test "$(grep -Fxc "INSTRUMENTATION_STATUS: gobal_agent_fixture=$stage" "$report")" = 1
   grep -Fx "INSTRUMENTATION_STATUS: gobal_agent_fixture=$stage" "$report"
 done
@@ -373,7 +373,7 @@ from pathlib import Path
 prefix = "INSTRUMENTATION_STATUS: gobal_agent_fixture="
 rows = [x[len(prefix):] for x in Path(sys.argv[1]).read_text().splitlines() if x.startswith(prefix)]
 prompts, replies, appends, generations = {}, {}, {}, {}
-actions, watchdog, outcomes, overflow_probes, compact_counts, passive_catalogs = [], [], [], [], [], []
+actions, watchdog, outcomes, overflow_probes, compact_counts, passive_catalogs, plan_fences = [], [], [], [], [], [], []
 def unique(table, key, value):
     if key in table:
         sys.exit("Duplicate Agent turn marker")
@@ -389,6 +389,7 @@ for row in rows:
     probe = re.fullmatch(r"native_exact_overflow_probe tokens=(\d+) rejected_without_reply=true", row)
     compaction = re.fullmatch(r"initial_prompt_compaction historical_tokens=(\d+) same_catalog_legacy_tokens=(\d+) compact_tokens=(\d+) saved_tokens=(\d+) historical_chars=(\d+) legacy_chars=(\d+) compact_chars=(\d+)", row)
     passive = re.fullmatch(r"passive_catalog_observed rows=([12]) approved=false launched=false", row)
+    plan_fence = re.fullmatch(r"plan_fence decision=(ADOPT|DUPLICATE|STOP) proposals=(\d+) fresh_screen=(true|false)", row)
     if p:
         n, chars, messages, size = map(int, p.groups())
         if not (0 < chars <= 7500 and chars <= size <= min(22500, 3 * chars) and messages >= 2):
@@ -416,6 +417,11 @@ for row in rows:
         compact_counts.append(tuple(map(int, compaction.groups())))
     elif passive:
         passive_catalogs.append(int(passive.group(1)))
+    elif plan_fence:
+        decision, proposed, fresh = plan_fence.groups()
+        if decision == "STOP" or not 1 <= int(proposed) <= 3 or ("open_app" in actions and fresh != "true"):
+            sys.exit("Plan-only transition exceeded no-progress bound or lost current screen")
+        plan_fences.append((decision, int(proposed), fresh))
     elif "rejected=" in row or row.startswith("brain_stop ") or row.startswith("fixture_denial=") or row.startswith("fixture_gate_refused="):
         sys.exit("Model or strict tool boundary rejected the attempted sequence")
 # Protocol success is not a scripted trajectory: check only necessary actual
@@ -443,6 +449,8 @@ for k in sequence[1:]:
 if (actions.count("click_node") != 1 or actions.count("open_app") != 1 or actions[-1] != "done"
         or "plan" not in actions or actions.index("plan") > actions.index("open_app")):
     sys.exit("Missing necessary model-driven choices")
+if len(plan_fences) != actions.count("plan") or not plan_fences or plan_fences[0] != ("ADOPT", 1, "false"):
+    sys.exit("Missing bounded actual plan transition evidence")
 if sum(generations.values()) > 300000:
     sys.exit("Native cumulative generation exceeded absolute bound")
 # Verify each actual native call and the inert rejected oversized probe.

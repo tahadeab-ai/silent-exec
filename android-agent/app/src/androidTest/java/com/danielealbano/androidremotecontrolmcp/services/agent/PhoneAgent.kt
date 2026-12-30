@@ -73,6 +73,9 @@ interface AgentEvents {
 
     /** Sentences the user added since the last call ("补充"); each is handed out once. */
     fun takeNotes(): List<String>
+
+    /** Fixed diagnostic for the opt-in no-progress plan fence; no raw screen or plan text. */
+    fun planFence(decision: String, proposals: Int, freshScreen: Boolean) = Unit
 }
 
 /** How a task ended and what to tell the user. */
@@ -105,6 +108,8 @@ class PhoneAgent(
     // Test-only passive initial observation; never merged into the user goal
     // used by TASK_BEGIN, approval or any action argument.
     private val initialReadOnlyObservation: String = "",
+    // Opt-in test branch; default imported loop behavior remains unchanged.
+    private val guardPlanProgress: Boolean = false,
 ) {
     private val mapper = Mapper(tools, events)
     private val planner = Planner(events, mapper, compactAppendHints = compactAppendBoard)
@@ -118,6 +123,9 @@ class PhoneAgent(
     /** The tools offered to the model: the ones for operating apps, not files, camera or settings. */
     private val offered: List<ToolSpec> by lazy { tools.specs().filter { it.name in OFFERED } }
     private var badReplies = 0
+    private val planProgress = PlanProgressFence()
+    private var lastVerifiedPlanFrame: String? = null
+    private var requiresCurrentPlanFrame = false
 
     /** Exchanges with the model so far, and the one whose reply last could not be used. */
     private var taken = 0
@@ -171,7 +179,8 @@ class PhoneAgent(
             }
 
             is AgentMove.Plan -> {
-                told(answer.content, planner.adopt(move))
+                if (guardPlanProgress) replan(answer.content, move)
+                else told(answer.content, planner.adopt(move))
             }
 
             is AgentMove.Explore -> {
@@ -195,6 +204,59 @@ class PhoneAgent(
                 act(answer.content, move)
             }
         }
+    }
+
+    /** Only complete fresh external frames can update this no-progress fence. */
+    private fun completePlanFrame(frame: String?): Boolean {
+        if (frame == null || frame.length > SCREEN_CHARS) return false
+        val parsed = ScreenText.parse(frame)
+        return parsed.packageName.isNotBlank() && parsed.packageName == eyes.screen.packageName &&
+            parsed.controls().isNotEmpty() && parsed.nextCursor.isBlank() && eyes.screen.nextCursor.isBlank()
+    }
+
+    private fun retainPlanFrame(frame: String?, countProgress: Boolean = true) {
+        if (!guardPlanProgress || !completePlanFrame(frame)) return
+        // Compare exact full raw frame, including control flags/checked state.
+        // A changed frame is new evidence, not proof the requested goal is done.
+        if (countProgress && frame != lastVerifiedPlanFrame) planProgress.progressObserved()
+        lastVerifiedPlanFrame = frame
+        requiresCurrentPlanFrame = true
+    }
+
+    /**
+     * Planning does not change the screen. If an external frame was already
+     * observed, reacquire it through the real observer and guard before
+     * giving the model another turn. Never promote stale historical rows.
+     */
+    private suspend fun replan(reply: String, move: AgentMove.Plan): AgentOutcome? {
+        val hadPlan = planner.board.planned
+        val fresh = if (requiresCurrentPlanFrame || lastVerifiedPlanFrame != null || eyes.screen.packageName.isNotBlank()) {
+            val observed = eyes.look()
+            val halt = blockers.screen(eyes.screen)
+            if (halt != null) return ending.halted(halt)
+            val frame = blockers.freshScreen() ?: observed
+            if (!completePlanFrame(frame))
+                return ending.end(RunStatus.FAILED, "Current verified screen unavailable; review before retry.")
+            // Reading again as part of a plan-only turn supplies evidence,
+            // but cannot reset its own loop fence (volatile node IDs/time
+            // must not buy unlimited repeated planning).
+            retainPlanFrame(frame, countProgress = false)
+            frame
+        } else null
+
+        val decision = planProgress.propose(move.steps, planner.board.steps)
+        events.planFence(decision.name, planProgress.proposals, fresh != null)
+        if (decision == PlanProgressFence.Decision.STOP)
+            return ending.end(RunStatus.FAILED, "Repeated plans without new verified evidence; stopped for review.")
+
+        if (decision == PlanProgressFence.Decision.DUPLICATE) {
+            // Do not reset the board's current step or archive outcomes again.
+            events.step(AgentStep("Unchanged plan not adopted", ok = false))
+            return told(reply, "Plan unchanged; no device action taken. Use the latest verified evidence to choose a necessary action or done only if the whole request is proved. Otherwise fail or hand_over. Do not repeat this plan.", fresh)
+        }
+        val adopted = planner.adopt(move)
+        if (!hadPlan && fresh == null) return told(reply, adopted)
+        return told(reply, "Plan updated; no device action taken. Review the fresh evidence. If the whole request is proved, choose done; otherwise perform a necessary current action (step 1 of the changed plan), or fail/hand_over if unavailable. Do not replan unchanged.", fresh)
     }
 
     /** The model is answered with [words] (and [screen], when there is one to show) and the task goes on. */
@@ -295,7 +357,16 @@ class PhoneAgent(
         val said = if (isScreen) "Screen:" else "Result of ${move.tool}: ${result.text.take(RESULT_CHARS)}"
         val observation = said + ended
         val halt = blockers.screen(eyes.screen)
-        transcript.exchange(reply, observation, (blockers.freshScreen() ?: after)?.take(SCREEN_CHARS))
+        val latest = blockers.freshScreen() ?: after
+        if (halt == null && !result.isError) {
+            if (guardPlanProgress && move.tool in CHANGES_SCREEN) requiresCurrentPlanFrame = true
+            retainPlanFrame(latest)
+        }
+        val evidenceHint = if (guardPlanProgress && halt == null && !result.isError && completePlanFrame(latest)) {
+            val prefix = if (move.tool in CHANGES_SCREEN) "Tool reported success. " else ""
+            "\n" + prefix + "Compare this fresh screen with the whole goal: done only if all proved; otherwise next necessary action."
+        } else ""
+        transcript.exchange(reply, observation + evidenceHint, latest?.take(SCREEN_CHARS))
         return halt?.let { ending.halted(it) }
     }
 
@@ -338,6 +409,27 @@ class PhoneAgent(
 
         /** Everything the model may call. */
         val OFFERED: Set<String> = CHANGES_SCREEN + READS
+    }
+}
+
+/** Pure bounded plan-only no-progress fence, independent of any task goal. */
+internal class PlanProgressFence {
+    enum class Decision { ADOPT, DUPLICATE, STOP }
+    var proposals: Int = 0
+        private set
+
+    fun progressObserved() { proposals = 0 }
+
+    fun propose(next: List<String>, current: List<String>): Decision {
+        proposals++
+        if (proposals > MAX_WITHOUT_NEW_FRAME) return Decision.STOP
+        fun normalized(plan: List<String>) = plan.map { it.trim().replace(Regex("\\s+"), " ") }
+        return if (current.isNotEmpty() && normalized(next) == normalized(current))
+            Decision.DUPLICATE else Decision.ADOPT
+    }
+
+    private companion object {
+        const val MAX_WITHOUT_NEW_FRAME = 3
     }
 }
 
