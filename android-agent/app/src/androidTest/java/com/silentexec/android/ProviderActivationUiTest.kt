@@ -16,7 +16,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -70,12 +72,14 @@ class ProviderActivationUiTest {
         val modelIds = (1..35).map { String.format(Locale.ROOT, "fixture-%02d", it) }
         check(modelIds.first() == "fixture-01" && modelIds.last() == "fixture-35")
         val discovered = """{"data":[${modelIds.joinToString(",") { """{"id":"$it"}""" }}]}"""
+        val acceptedRequests = AtomicInteger()
         val completedRequests = AtomicInteger()
         val exchange = FutureTask(Callable {
             socket.soTimeout = 90_000
             val requests = mutableListOf<String>()
             repeat(3) { step ->
                 socket.accept().use { connection ->
+                    acceptedRequests.incrementAndGet()
                     connection.soTimeout = 5000
                     val input = DataInputStream(connection.getInputStream().buffered())
                     @Suppress("DEPRECATION")
@@ -186,13 +190,232 @@ class ProviderActivationUiTest {
                 }
                 phase(marker)
             }
-            fun clickProviderSubmitWithVisibleIme(tag: String) {
-                val button = control(tag).assertIsDisplayed().assertIsEnabled()
-                compose.onNodeWithTag("provider_model_id").assertIsFocused()
-                val ime = editIme()
-                assertTrue("Fixture requires a real visible IME at provider submission",
-                    ime.known && ime.visible && ime.bottom > 0 && ime.focused)
-                button.performClick()
+            data class SubmitState(
+                val accepted: Int, val completed: Int, val testing: Boolean, val message: Boolean,
+                val canActivate: Boolean, val cloudActive: Boolean, val verified: Boolean,
+                val draft: Long, val discovery: Long, val exchangeDone: Boolean
+            )
+            fun submitState(): SubmitState {
+                lateinit var sample: SubmitState
+                inst.runOnMainSync {
+                    assertTrue("Provider submit lost its owning activity",
+                        MainActivity.activeInstance === launched && !launched.isDestroyed)
+                    assertEquals(AgentTab.MODELS, vm.uiState.activeTab)
+                    sample = SubmitState(acceptedRequests.get(), completedRequests.get(),
+                        vm.uiState.isTestingConnection, vm.uiState.connectionTestMessage != null,
+                        vm.uiState.canActivateProvider, settings.inferenceSource == InferenceSource.OPENAI_COMPAT,
+                        settings.hasVerifiedCloudConfig(), vm.uiState.providerDraftRevision,
+                        vm.uiState.providerDiscoveryRevision, exchange.isDone)
+                }
+                return sample
+            }
+            fun reportSubmitState(tag: String, phaseName: String, baseline: SubmitState, actual: SubmitState) {
+                // Only fixture-owned booleans/counts/revision deltas. Never
+                // print a model ID, field value, receipt, prompt or raw response.
+                inst.sendStatus(2, Bundle().apply {
+                    putString("provider_fixture_submit_tag", tag)
+                    putString("provider_fixture_submit_state_phase", phaseName)
+                    putString("provider_fixture_submit_state",
+                        "accepted=${actual.accepted},completed=${actual.completed}," +
+                            "accepted_delta=${actual.accepted - baseline.accepted}," +
+                            "completed_delta=${actual.completed - baseline.completed}," +
+                            "testing=${actual.testing},message_present=${actual.message}," +
+                            "can_activate=${actual.canActivate},cloud_active=${actual.cloudActive}," +
+                            "verified=${actual.verified},draft_delta=${actual.draft - baseline.draft}," +
+                            "discovery_delta=${actual.discovery - baseline.discovery},exchange_done=${actual.exchangeDone}")
+                })
+            }
+            data class SubmitWindow(val visible: Rect, val originX: Int, val originY: Int, val imeBottom: Int)
+            fun submitWindow(): SubmitWindow? {
+                var sample: SubmitWindow? = null
+                inst.runOnMainSync {
+                    assertTrue("Provider submit lost its owning activity",
+                        MainActivity.activeInstance === launched && !launched.isDestroyed)
+                    assertEquals(AgentTab.MODELS, vm.uiState.activeTab)
+                    val decor = launched.window.decorView
+                    val insets = ViewCompat.getRootWindowInsets(decor)
+                    val type = WindowInsetsCompat.Type.ime()
+                    val bottom = insets?.getInsets(type)?.bottom ?: 0
+                    if (decor.isAttachedToWindow && launched.hasWindowFocus() &&
+                        insets?.isVisible(type) == true && bottom > 0 &&
+                        android.os.Build.VERSION.SDK_INT >= 30) {
+                        val area = Rect(launched.windowManager.currentWindowMetrics.bounds)
+                        val visible = Rect().also { decor.getWindowVisibleDisplayFrame(it) }
+                        val screen = IntArray(2).also { decor.getLocationOnScreen(it) }
+                        val window = IntArray(2).also { decor.getLocationInWindow(it) }
+                        // Intersect the real visible frame with the window area
+                        // above the observed IME. Coordinates are screen pixels.
+                        area.bottom -= bottom
+                        if (!area.isEmpty && visible.intersect(area) && !visible.isEmpty) {
+                            sample = SubmitWindow(visible, screen[0] - window[0],
+                                screen[1] - window[1], bottom)
+                        }
+                    }
+                }
+                return sample
+            }
+            fun treeRootId(node: SemanticsNode): Int? {
+                var current = node
+                repeat(64) {
+                    val parent = current.parent ?: return if (current.isRoot) current.id else null
+                    current = parent
+                }
+                return null
+            }
+            data class SubmitPin(
+                val nodeId: Int, val rootId: Int, val viewportId: Int,
+                val target: Rect, val viewport: Rect, val window: SubmitWindow
+            )
+            fun clickProviderSubmitWithVisibleIme(tag: String, expectedPriorRequests: Int): SubmitState {
+                // Exactly one scroll to position the real control; never retry
+                // an input event or invoke the semantic OnClick callback.
+                val beforeScroll = submitState()
+                reportSubmitState(tag, "before_scroll", beforeScroll, beforeScroll)
+                val reasons = linkedMapOf<String, Int>()
+                var geometry = "not_observed"
+                fun reject(reason: String): SubmitPin? {
+                    reasons[reason] = (reasons[reason] ?: 0) + 1
+                    return null
+                }
+                fun reportGeometry() {
+                    inst.sendStatus(2, Bundle().apply {
+                        putString("provider_fixture_submit_tag", tag)
+                        putString("provider_fixture_submit_geometry", geometry)
+                        putString("provider_fixture_submit_geometry_reasons",
+                            reasons.entries.joinToString(",") { "${it.key}=${it.value}" }.ifEmpty { "none=0" })
+                    })
+                }
+                fun pin(): SubmitPin? {
+                    check(compose.mainClock.autoAdvance)
+                    compose.waitForIdle()
+                    val before = submitWindow() ?: return reject("owned_visible_ime_window_missing")
+                    val targets = compose.onAllNodes(androidx.compose.ui.test.hasTestTag(tag)).fetchSemanticsNodes()
+                    val node = targets.singleOrNull() ?: return reject("submit_absent_or_duplicate")
+                    val editors = compose.onAllNodes(androidx.compose.ui.test.hasTestTag("provider_model_id")).fetchSemanticsNodes()
+                    val editor = editors.singleOrNull() ?: return reject("editor_absent_or_duplicate")
+                    if (editor.config.getOrNull(SemanticsProperties.Focused) != true)
+                        return reject("editor_not_focused")
+                    val viewports = compose.onAllNodes(androidx.compose.ui.test.hasTestTag("models_screen_list")).fetchSemanticsNodes()
+                    val viewport = viewports.singleOrNull() ?: return reject("viewport_absent_or_duplicate")
+                    if (node.config.getOrNull(SemanticsActions.OnClick)?.action == null ||
+                        node.config.getOrNull(SemanticsProperties.Disabled) != null)
+                        return reject("submit_not_actionable")
+                    val root = treeRootId(node) ?: return reject("submit_root_unavailable")
+                    if (treeRootId(viewport) != root || treeRootId(editor) != root)
+                        return reject("foreign_compose_root")
+                    val after = submitWindow() ?: return reject("ime_changed_during_sample")
+                    if (before != after) return reject("window_geometry_changed")
+                    val clipped = node.boundsInRoot
+                    val inWindow = node.boundsInWindow
+                    val origin = node.positionInRoot
+                    val size = node.size
+                    fun same(a: Float, b: Float) = kotlin.math.abs(a - b) <= 1f
+                    fun screenRect(rect: androidx.compose.ui.geometry.Rect): Rect = Rect(
+                        kotlin.math.floor(rect.left).toInt() + after.originX,
+                        kotlin.math.floor(rect.top).toInt() + after.originY,
+                        kotlin.math.ceil(rect.right).toInt() + after.originX,
+                        kotlin.math.ceil(rect.bottom).toInt() + after.originY
+                    )
+                    val target = screenRect(inWindow)
+                    val viewArea = screenRect(viewport.boundsInWindow)
+                    geometry = "layout=${size.width}x${size.height}," +
+                        "clipped=${clipped.width.toInt()}x${clipped.height.toInt()}," +
+                        "target=${target.width()}x${target.height()},viewport=${viewArea.width()}x${viewArea.height()}," +
+                        "visible_window=${after.visible.width()}x${after.visible.height()},ime_bottom=${after.imeBottom}"
+                    // Clipped bounds alone are not the full actual layout. The
+                    // entire button must be visible, not a center of a clipped
+                    // fragment. Compare with the documented un-clipped layout
+                    // (positionInRoot + size), and both window/viewport bounds.
+                    if (listOf(clipped.left, clipped.top, clipped.right, clipped.bottom,
+                            inWindow.left, inWindow.top, inWindow.right, inWindow.bottom).any { !it.isFinite() })
+                        return reject("nonfinite_geometry")
+                    if (!same(clipped.left, origin.x) || !same(clipped.top, origin.y) ||
+                        !same(clipped.width, size.width.toFloat()) || !same(clipped.height, size.height.toFloat()) ||
+                        !same(inWindow.width, size.width.toFloat()) || !same(inWindow.height, size.height.toFloat()))
+                        return reject("submit_layout_clipped")
+                    val minimum = kotlin.math.ceil(48f * launched.resources.displayMetrics.density).toInt()
+                    if (target.width() < minimum || target.height() < minimum)
+                        return reject("submit_touch_target_too_small")
+                    if (target.isEmpty || viewArea.isEmpty || !viewArea.contains(target))
+                        return reject("outside_models_viewport")
+                    if (!after.visible.contains(target))
+                        return reject("outside_visible_window_above_ime")
+                    return SubmitPin(node.id, root, viewport.id, target, viewArea, after)
+                }
+                try {
+                    control(tag) // one semantic scroll, not a semantic click
+                } catch (failure: Throwable) {
+                    reject("submit_scroll_failed")
+                    reportGeometry()
+                    throw failure
+                }
+                val deadline = SystemClock.uptimeMillis() + 8_000
+                var stable: SubmitPin? = null
+                var stableSince = 0L
+                var samples = 0
+                var chosen: SubmitPin? = null
+                try {
+                    while (chosen == null && SystemClock.uptimeMillis() < deadline) {
+                        val current = pin()
+                        val now = SystemClock.uptimeMillis()
+                        if (current == null || current != stable) {
+                            if (current != null && stable != null) reject("submit_pin_changed")
+                            stable = current
+                            stableSince = now
+                            samples = if (current == null) 0 else 1
+                        } else samples++
+                        if (current != null && samples >= 4 && now - stableSince >= 400 &&
+                            SystemClock.uptimeMillis() < deadline) {
+                            if (pin() == current) chosen = current
+                            else {
+                                reject("submit_final_pin_changed")
+                                stable = null
+                                samples = 0
+                            }
+                        }
+                        if (chosen == null) SystemClock.sleep(100)
+                    }
+                } finally {
+                    reportGeometry()
+                }
+                val selected = checkNotNull(chosen) { "No fully visible stable provider submit target above real IME" }
+                val baseline = submitState()
+                reportSubmitState(tag, "before_touch", beforeScroll, baseline)
+                assertEquals(expectedPriorRequests, baseline.accepted)
+                assertEquals(expectedPriorRequests, baseline.completed)
+                assertFalse("A provider test is already running", baseline.testing)
+                assertEquals("Provider draft changed while preparing touch", beforeScroll.draft, baseline.draft)
+                assertEquals("Provider discovery changed while preparing touch", beforeScroll.discovery, baseline.discovery)
+                val dispatchPin = pin()
+                if (dispatchPin != selected) {
+                    reject("submit_dispatch_pin_changed")
+                    reportGeometry()
+                    error("Provider submit target changed before the sole physical touch")
+                }
+                assertTrue("Provider submit proof exceeded deadline", SystemClock.uptimeMillis() < deadline)
+                val pointer = arrayOf(MotionEvent.PointerProperties().apply {
+                    id = 0
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                })
+                val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                    x = selected.target.exactCenterX()
+                    y = selected.target.exactCenterY()
+                    pressure = 1f
+                    size = 1f
+                })
+                val down = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                        1, pointer, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+                    try {
+                        assertEquals(InputDevice.SOURCE_TOUCHSCREEN, event.source)
+                        assertEquals(MotionEvent.TOOL_TYPE_FINGER, event.getToolType(0))
+                        assertTrue("Physical provider submit input was not delivered", automation.injectInputEvent(event, true))
+                    } finally { event.recycle() }
+                }
+                phase("provider_submit_physical_touch_delivered")
+                reportSubmitState(tag, "immediately_after_touch", baseline, submitState())
+                return baseline
             }
             fun assertProviderEditReleased(marker: String) {
                 // Do not scroll back to the field after submission: scrolling
@@ -277,6 +500,24 @@ class ProviderActivationUiTest {
                 if (exchange.isDone) exchange.get(0, TimeUnit.MILLISECONDS)
                 return completedRequests.get()
             }
+            fun awaitTestCallback(baseline: SubmitState, expectedRequests: Int) {
+                try {
+                    compose.waitUntil(timeoutMillis = 12_000) {
+                        checkedFixtureProgress()
+                        !vm.uiState.isTestingConnection && vm.uiState.connectionTestMessage != null
+                    }
+                    compose.waitUntil(timeoutMillis = 2_000) { checkedFixtureProgress() >= expectedRequests }
+                } finally {
+                    reportSubmitState("provider_test", "callback_wait_end", baseline, submitState())
+                }
+            }
+            fun awaitActivationCallback(baseline: SubmitState) {
+                try {
+                    compose.waitUntil(timeoutMillis = 12_000) { settings.inferenceSource == InferenceSource.OPENAI_COMPAT }
+                } finally {
+                    reportSubmitState("provider_activate", "callback_wait_end", baseline, submitState())
+                }
+            }
             // Open the real Chat header switcher. It must not activate a legacy draft.
             compose.onNodeWithText("Local GGUF").performClick()
             compose.onNodeWithTag("engine_cloud_provider").performClick()
@@ -300,12 +541,8 @@ class ProviderActivationUiTest {
             compose.onNodeWithTag("provider_model_option_fixture-35").performClick()
             assertEquals("fixture-35", vm.uiState.apiModel)
             focusProviderModelForSubmit("test_404_ime_visible_before_submit")
-            clickProviderSubmitWithVisibleIme("provider_test")
-            compose.waitUntil(timeoutMillis = 12_000) {
-                checkedFixtureProgress()
-                !vm.uiState.isTestingConnection && vm.uiState.connectionTestMessage != null
-            }
-            compose.waitUntil(timeoutMillis = 2_000) { checkedFixtureProgress() >= 2 }
+            val unavailableSubmit = clickProviderSubmitWithVisibleIme("provider_test", expectedPriorRequests = 1)
+            awaitTestCallback(unavailableSubmit, expectedRequests = 2)
             assertProviderEditReleased("test_404_ime_hidden_focus_released")
             assertEquals(2, checkedFixtureProgress())
             assertTrue("Expected exact HTTP 404 result: ${vm.uiState.connectionTestMessage}",
@@ -319,12 +556,8 @@ class ProviderActivationUiTest {
             control("provider_model_id").performTextReplacement("fixture-01")
             control("provider_activate").assertIsNotEnabled()
             focusProviderModelForSubmit("test_sse_ime_visible_before_submit")
-            clickProviderSubmitWithVisibleIme("provider_test")
-            compose.waitUntil(timeoutMillis = 12_000) {
-                checkedFixtureProgress()
-                !vm.uiState.isTestingConnection && vm.uiState.connectionTestMessage != null
-            }
-            compose.waitUntil(timeoutMillis = 2_000) { checkedFixtureProgress() >= 3 }
+            val availableSubmit = clickProviderSubmitWithVisibleIme("provider_test", expectedPriorRequests = 2)
+            awaitTestCallback(availableSubmit, expectedRequests = 3)
             assertProviderEditReleased("test_sse_ime_hidden_focus_released")
             assertEquals(3, checkedFixtureProgress())
             assertTrue("Expected successful SSE verification: ${vm.uiState.connectionTestMessage}",
@@ -337,8 +570,8 @@ class ProviderActivationUiTest {
             // successful Activate must release editing focus itself, not rely
             // on a test-generated Back or external keyboard dismissal.
             focusProviderModelForSubmit("activate_ime_visible_before_submit")
-            clickProviderSubmitWithVisibleIme("provider_activate")
-            compose.waitUntil(timeoutMillis = 12_000) { settings.inferenceSource == InferenceSource.OPENAI_COMPAT }
+            val activationSubmit = clickProviderSubmitWithVisibleIme("provider_activate", expectedPriorRequests = 3)
+            awaitActivationCallback(activationSubmit)
             assertProviderEditReleased("activate_ime_hidden_focus_released")
             assertEquals("OLLAMA", settings.providerPreset)
             assertEquals("fixture-01", settings.openAiApiModel)
