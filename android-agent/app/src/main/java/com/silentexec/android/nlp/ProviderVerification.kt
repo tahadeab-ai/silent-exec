@@ -1,5 +1,6 @@
 package com.silentexec.android.nlp
 
+import com.silentexec.android.core.AppSettings
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -61,16 +62,26 @@ internal fun providerErrorMessage(error: Throwable, ar: Boolean): String {
     return failure.httpStatus?.let { "$message (HTTP $it)" } ?: message
 }
 
+/** One explicit test must remain bounded even when normal Chat is unlimited. */
+internal fun providerVerificationOutputLimit(configuredMaxTokens: Int): Int = when {
+    configuredMaxTokens == 0 -> 8192
+    configuredMaxTokens < 0 -> AppSettings.DEFAULT_MAX_OUTPUT_TOKENS
+    else -> configuredMaxTokens.coerceAtMost(8192)
+}
+
 /** Verifies the exact production Chat SSE path, with synthetic input only. */
-internal fun CloudApiClient.verifyChatStream(isCancelled: () -> Boolean = { false }): Result<Unit> {
+internal fun CloudApiClient.verifyChatStream(
+    configuredMaxTokens: Int = AppSettings.DEFAULT_MAX_OUTPUT_TOKENS,
+    isCancelled: () -> Boolean = { false }
+): Result<Unit> {
     if (model.isBlank()) return Result.failure(ProviderFailure(ProviderFailureKind.INVALID_CONFIG))
     return generateChatStream(
         messages = listOf("user" to "Reply briefly with OK."),
         systemPrompt = "This is a connection test.",
         temperature = 0.0f,
-        // Match the bounded production Chat default. Reasoning can consume the
-        // completion budget before visible text; never retry or accept truncation.
-        maxTokens = 2048,
+        // Test once at the captured Chat preference (bounded even for
+        // unlimited Chat). Reasoning exhaustion never grants a receipt.
+        maxTokens = providerVerificationOutputLimit(configuredMaxTokens),
         onToken = {},
         isCancelled = isCancelled,
         requireStreamingProtocol = true

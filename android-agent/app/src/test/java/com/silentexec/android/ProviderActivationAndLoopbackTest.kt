@@ -4,6 +4,7 @@ import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.ProviderFailure
 import com.silentexec.android.nlp.ProviderFailureKind
 import com.silentexec.android.nlp.providerErrorMessage
+import com.silentexec.android.nlp.providerVerificationOutputLimit
 import com.silentexec.android.nlp.verifyChatStream
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.core.AppSettings
@@ -21,6 +22,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
@@ -234,6 +236,58 @@ class ProviderActivationAndLoopbackTest {
             assertTrue(state.completeProviderTest(finalTicket, stillExhausted.isSuccess))
             assertFalse(state.canActivateProvider)
             assertEquals(3, posts.get())
+        }
+    }
+
+    @Test fun verificationUsesSelectedChatLimitOnceAndCapsUnlimited() {
+        // Synthetic provider behavior only. Every request goes through the
+        // real HTTP/SSE verifier; no automatic retries or reasoning switches.
+        val selections = listOf(512, 1024, 2048, 4096, 8192, 0, 16384, -1, 8192)
+        val expected = listOf(512, 1024, 2048, 4096, 8192, 8192, 8192, 2048, 8192)
+        val successes = listOf(false, true, false, true, true, true, true, false, false)
+        assertEquals(expected, selections.map(::providerVerificationOutputLimit))
+        withServer(selections.size) { server, base ->
+            val posts = AtomicInteger()
+            val exhausted = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"fixture-private-budget\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n"
+            val complete = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":null}]}\n\n" +
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            server.createContext("/v1/chat/completions") { exchange ->
+                val i = posts.getAndIncrement()
+                assertTrue("Unexpected retry", i in selections.indices)
+                assertEquals("POST", exchange.requestMethod)
+                assertNull(exchange.requestHeaders["authorization"])
+                val body = Json.parseToJsonElement(exchange.requestBody).jsonObject
+                assertEquals("true", body.getValue("stream").jsonPrimitive.content)
+                assertEquals("fixture-budget", body.getValue("model").jsonPrimitive.content)
+                assertEquals(expected[i], body.getValue("max_tokens").jsonPrimitive.int)
+                val messages = body.getValue("messages").jsonArray
+                assertEquals(2, messages.size)
+                assertEquals("This is a connection test.", messages[0].jsonObject.getValue("content").jsonPrimitive.content)
+                assertEquals("Reply briefly with OK.", messages[1].jsonObject.getValue("content").jsonPrimitive.content)
+                assertFalse(body.containsKey("reasoning_effort"))
+                assertFalse(body.containsKey("thinking"))
+                exchange.reply(200, if (successes[i]) complete else exhausted, "text/event-stream")
+            }
+            val state = AgentUiState().apply {
+                apiBaseUrl = base
+                apiModel = "fixture-budget"
+                apiKey = ""
+            }
+            val client = CloudApiClient(state.apiBaseUrl, state.apiModel, state.apiKey)
+            for (i in selections.indices) {
+                val ticket = checkNotNull(state.beginProviderTest())
+                assertFalse(state.canActivateProvider)
+                val result = client.verifyChatStream(configuredMaxTokens = selections[i])
+                assertEquals(successes[i], result.isSuccess)
+                if (!successes[i]) {
+                    val failure = result.exceptionOrNull() as ProviderFailure
+                    assertEquals(ProviderFailureKind.INVALID_RESPONSE, failure.kind)
+                    assertFalse(failure.message.orEmpty().contains("fixture-private-budget"))
+                }
+                assertTrue(state.completeProviderTest(ticket, result.isSuccess))
+                assertEquals(successes[i], state.canActivateProvider)
+                assertEquals(i + 1, posts.get())
+            }
         }
     }
 

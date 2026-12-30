@@ -124,6 +124,7 @@ import com.silentexec.android.nlp.CloudApiClient
 import com.silentexec.android.nlp.ProviderFailure
 import com.silentexec.android.nlp.ProviderFailureKind
 import com.silentexec.android.nlp.providerErrorMessage
+import com.silentexec.android.nlp.providerVerificationOutputLimit
 import com.silentexec.android.nlp.verifyChatStream
 import com.silentexec.android.nlp.KvCacheQuant
 import com.silentexec.android.nlp.LiteRtLmRuntime
@@ -2224,6 +2225,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun testCloudConnection() {
         val revision = uiState.beginProviderTest() ?: return
+        // Capture on the UI thread: a later settings edit does not change an
+        // already dispatched request or what the connection receipt proves.
+        val configuredMaxTokens = settings.maxOutputTokens
+        val testBudget = providerVerificationOutputLimit(configuredMaxTokens)
+        fun testBudgetNotice(ar: Boolean): String = if (ar) {
+            if (configuredMaxTokens == 0) "اختبار محدود بـ $testBudget رمز إخراج (المحادثة غير محدودة)."
+            else "حد إخراج الاختبار: $testBudget رمز."
+        } else {
+            if (configuredMaxTokens == 0) "Test capped at $testBudget output tokens (Chat is unlimited)."
+            else "Test output limit: $testBudget tokens."
+        }
         val preset = ProviderCatalog.findById(uiState.selectedPresetId)
         val client = CloudApiClient(
             baseUrl = uiState.apiBaseUrl.trim(),
@@ -2240,17 +2252,18 @@ class MainActivity : AppCompatActivity() {
             uiState.connectionTestMessage = providerErrorMessage(ProviderFailure(ProviderFailureKind.INVALID_CONFIG), uiState.isArabic)
             return
         }
+        uiState.connectionTestMessage = testBudgetNotice(uiState.isArabic)
         lifecycleScope.launch {
             var finished = false
             try {
                 val res = withContext(Dispatchers.IO) {
-                    client.verifyChatStream(isCancelled = { !isActive })
+                    client.verifyChatStream(configuredMaxTokens, isCancelled = { !isActive })
                 }
                 if (uiState.completeProviderTest(revision, res.isSuccess)) {
                     uiState.connectionTestMessage = res.fold(
-                        onSuccess = { if (uiState.isArabic) "نجح اختبار المحادثة. يمكنك التفعيل الآن." else "Chat test passed. You can activate now." },
+                        onSuccess = { if (uiState.isArabic) "نجح اختبار المحادثة بهذا الحد. يمكنك التفعيل الآن." else "Chat test passed at this limit. You can activate now." },
                         onFailure = { providerErrorMessage(it, uiState.isArabic) }
-                    )
+                    ) + "\n" + testBudgetNotice(uiState.isArabic)
                 }
                 finished = true
             } finally {
