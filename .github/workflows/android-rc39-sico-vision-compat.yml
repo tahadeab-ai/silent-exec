@@ -1,0 +1,36 @@
+name: RC39 isolated Sico vision compatibility
+
+on:
+  push:
+    branches: [test/android-rc39-sico-vision-compat-20261230]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rc39-sico-vision-compat-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpu-compat:
+    if: github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/test/android-rc39-sico-vision-compat-20261230'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout isolated diagnostic source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Checkout exact existing upstream libllama revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 1579b02545274244eb159d204218d8dfab37baf0
+          path: .sico-upstream
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+      - name: Run bounded CPU-only synthetic screenshot compatibility
+        shell: bash
+        run: bash .github/scripts/rc39-sico-vision-compat.sh
