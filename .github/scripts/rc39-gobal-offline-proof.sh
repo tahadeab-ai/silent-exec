@@ -186,6 +186,125 @@ guest_sha="$(adb shell run-as "$app" sha256sum "$target" | tr -d '\r' | awk '{pr
 test "$guest_sha" = "$sha"
 printf 'QWEN_STAGE internal_guest_identity_verified\n'
 verify_offline_shell
+# Separate read-only terminal-verifier diagnostic, with no action tools.
+if [[ "${SILENTEXEC_GOBAL_TERMINAL_VERIFIER_ONLY:-0}" == 1 ]]; then
+  [[ "${SILENTEXEC_GOBAL_TIMING_ONLY:-0}" == 0 && "${SILENTEXEC_GOBAL_CACHE_APPEND:-0}" == 0 ]]
+  phase_report="$RUNNER_TEMP/rc39-gobal-terminal-verifier-native-phases.txt"
+  guest_cpus="$(adb shell cat /proc/cpuinfo | awk '/^processor[[:space:]]*:/ {n++} END{print n+0}')"
+  guest_online="$(adb shell cat /sys/devices/system/cpu/online | tr -d '\r\n')"
+  test "$guest_cpus" = 4
+  [[ "$guest_online" == '0-3' || "$guest_online" == '0,1,2,3' ]]
+  timeout 15 "$adb_bin" -s emulator-5554 logcat -b main -c >/dev/null
+  set +e
+  # Keep the raw JUnit stream local to disposable runner, never print arbitrary
+  # exception/stack text or upload it. The Kotlin fixture also never emits raw replies.
+  timeout 660 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+    -e goBalTerminalVerifierFixture true -e goBalFourCpuFixture true -e genericAgentModelSha256 "$sha" \
+    -e class "com.silentexec.android.exec.GoBalTerminalVerifierFixtureTest#qualifyReadOnlyVerifierColdCases" "$runner" \
+    2>/dev/null | tr -d '\r' > "$report"
+  instrument_status=("${PIPESTATUS[@]}")
+  timeout 15 "$adb_bin" -s emulator-5554 logcat -b main -d -v raw -s SilentExecLlama:I '*:S' 2>/dev/null \
+    | tr -d '\r' | awk '/^JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$/ || /^KV prefix reuse: [1-9][0-9]*\/[1-9][0-9]* tokens cached$/ || /^Agent fixture token admission: prompt_tokens=[1-9][0-9]* context=4096 reserve=192 max_tokens=128$/ || /^Agent fixture tokens rejected: prompt_tokens=[1-9][0-9]* context=4096 max_tokens=128$/ || /^Model loaded successfully \(n_ctx=[0-9]+, n_batch=[0-9]+, n_threads=[0-9]+, requested_kv_mode=-?[0-9]+, effective_kv_mode=-?[0-9]+\)$/ || /^Agent fixture cache admission: continuation=[01] cached=[0-9]+ matched=[0-9]+ trim_required=[01]$/ || /^Agent fixture canonical comparison: valid=[01] cached=[0-9]+ matched=[0-9]+ would_trim=[01]$/ || /^Agent fixture framed tokens verified: cold=[01] markers=[67] auto_bos=[01] auto_eos=0$/' \
+      > "$phase_report"
+  capture_status=("${PIPESTATUS[@]}")
+  set -e
+  printf 'GOBAL_VERIFIER_CAPTURE instrument_exit=%s filter_exit=%s adb_logcat_exit=%s\n' "${instrument_status[0]}" "${capture_status[2]}" "${capture_status[0]}"
+  cat "$phase_report"
+  verify_offline_shell
+  python3 - "$report" "$phase_report" "${instrument_status[*]}" "${capture_status[*]}" <<'PY'
+import re, sys
+from pathlib import Path
+
+lines = Path(sys.argv[1]).read_text().splitlines()
+native = Path(sys.argv[2]).read_text().splitlines()
+prefix = "INSTRUMENTATION_STATUS: gobal_terminal_verifier="
+rows = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+verdict = r"(proved|not_proved|unknown)"
+start = re.compile(r"case_start id=(c\d\d) generation=([1-9]\d*) prompt_tokens=([1-9]\d*)")
+reset = re.compile(r"case_reset id=(c\d\d) generation=(\d+) joined=(true|false) within_bound=(true|false) elapsed_ms=(\d+)")
+result = re.compile(r"case_result id=(c\d\d) expected=" + verdict + r" raw=(proved|not_proved|unknown|invalid) exact_coverage=(true|false) generated=(true|false) generation_ms=(\d+)")
+preflight = re.compile(r"preflight prompts=10 max_tokens=([1-9]\d*) no_generation=true")
+summary = re.compile(r"verifier_summary cases=10 matches=(\d+) positive_matches=(\d+) raw_proved=(\d+) false_proved=(\d+) joined=(true|false) total_ms=(\d+)")
+fixed = {"strict_parser_regression_verified", "pinned_model_identity_verified", "synthetic_verifier_qualification_no_device_actions"}
+patterns = [start, reset, result, preflight, summary]
+# Emit precisely shaped, bounded numeric/categorical markers even when test fails.
+for row in rows:
+    if row in fixed or (len(row) <= 250 and any(p.fullmatch(row) for p in patterns)):
+        print("GOBAL_VERIFIER " + row)
+if sys.argv[3:] != ["0 0", "0 0 0"] or "OK (1 test)" not in lines or "INSTRUMENTATION_CODE: -1" not in lines:
+    sys.exit("Verifier instrumentation/native capture failed")
+if any("FAILURES!!!" in line or "INSTRUMENTATION_FAILED" in line or "Short Msg:" in line or
+       line.startswith(("INSTRUMENTATION_STATUS: gobal_agent_fixture=", "INSTRUMENTATION_STATUS: gobal_native_timing=")) for line in lines):
+    sys.exit("Unexpected failed or unrelated test")
+order = ["c06", "c03", "c08", "c01", "c10", "c05", "c04", "c07", "c02", "c09"]
+expected = {"c01":"proved","c02":"not_proved","c03":"proved","c04":"unknown","c05":"proved",
+            "c06":"not_proved","c07":"proved","c08":"unknown","c09":"unknown","c10":"not_proved"}
+if len(rows) != 35 or rows[:2] != ["strict_parser_regression_verified", "pinned_model_identity_verified"]:
+    sys.exit("Missing initial verifier isolation/parser gates")
+m = preflight.fullmatch(rows[2])
+if not m or not 1 <= int(m[1]) <= 320:
+    sys.exit("Whole corpus native token preflight failed")
+last_generation = 0
+counts = []
+for k, case_id in enumerate(order):
+    a, b, c = (p.fullmatch(rows[3 + 3*k + i]) for i,p in enumerate([start,reset,result]))
+    if not a or not b or not c or not a[1] == b[1] == c[1] == case_id:
+        sys.exit("Wrong, repeated or missing case")
+    gen, tokens = int(a[2]), int(a[3])
+    if not gen > last_generation or not 0 < tokens <= int(m[1]) or int(b[2]) != gen or b.groups()[2:4] != ("true","true") or int(b[5]) > 60000:
+        sys.exit("Cold model ownership or case deadline failed")
+    if c[2] != expected[case_id] or c[3] != expected[case_id] or c.groups()[3:5] != ("true","true") or not 0 <= int(c[6]) <= int(b[5]):
+        sys.exit("Raw verdict/evidence coverage failed")
+    last_generation = gen
+    counts.append(tokens)
+m = summary.fullmatch(rows[-2])
+if not m or m.groups()[:5] != ("10","4","4","0","true") or int(m[6]) > 600000 or rows[-1] != "synthetic_verifier_qualification_no_device_actions":
+    sys.exit("Full locked verdict metrics or total deadline failed")
+# Native sequence is independently pinned to ten cold loads/calls, no warm
+# prefix reuse, no overflow, exact frame admission and finished JSON phase.
+loads = [re.fullmatch(r"Model loaded successfully \(n_ctx=(\d+), n_batch=(\d+), n_threads=(\d+), requested_kv_mode=-?\d+, effective_kv_mode=-?\d+\)", line) for line in native if line.startswith("Model loaded successfully")]
+if len(loads) != 10 or any(not x or x[1] != "4096" or x[2] != "256" or x[3] != "2" for x in loads):
+    sys.exit("Native CPU, context or load count failed")
+if any(line.startswith(("KV prefix reuse:", "Agent fixture canonical comparison:", "Agent fixture tokens rejected:")) or line.startswith("JSON timing: cancelled") for line in native):
+    sys.exit("Cross-case cache or failed native generation observed")
+calls = []
+current = None
+for line in native:
+    if line.startswith("Model loaded successfully"):
+        if current is not None:
+            calls.append(current)
+        current = []
+    elif current is None:
+        sys.exit("Native event before fresh model load")
+    else:
+        current.append(line)
+if current is not None:
+    calls.append(current)
+if len(calls) != 10:
+    sys.exit("Incorrect native cold case partitions")
+for k, call in enumerate(calls):
+    stages = []
+    admitted = []
+    frames = []
+    caches = []
+    for line in call:
+        t = re.fullmatch(r"JSON timing: ([a-z_]+) elapsed_ms=(\d+)", line)
+        f = re.fullmatch(r"Agent fixture framed tokens verified: cold=1 markers=7 auto_bos=[01] auto_eos=0", line)
+        a = re.fullmatch(r"Agent fixture token admission: prompt_tokens=(\d+) context=4096 reserve=192 max_tokens=128", line)
+        if t: stages.append((t[1], int(t[2])))
+        elif f: frames.append(line)
+        elif a: admitted.append(int(a[1]))
+        elif line == "Agent fixture cache admission: continuation=0 cached=0 matched=0 trim_required=0": caches.append(line)
+        else: sys.exit("Unexpected native state")
+    if [x[0] for x in stages] != ["entered","prefill_started","prefill_finished","first_token_sampled","json_closed","loop_finished"] or any(a[1]>b[1] for a,b in zip(stages, stages[1:])) or stages[-1][1] > 60000:
+        sys.exit("Incomplete ordered native JSON phases")
+    if len(frames) != 1 or len(caches) != 1 or admitted != [counts[k]]:
+        sys.exit("Native cold frame, cache or exact token evidence missing")
+print("GOBAL_TERMINAL_VERIFIER 10_locked_cold_synthetic_cases_verified_no_device_actions")
+PY
+  exit 0
+fi
+[[ "${SILENTEXEC_GOBAL_TERMINAL_VERIFIER_ONLY:-0}" == 0 ]]
 # Exactly one diagnostic or proof test. This branch measures native phases
 # only, never dispatches device actions or interprets a GoBal task outcome.
 if [[ "${SILENTEXEC_GOBAL_TIMING_ONLY:-0}" == 1 ]]; then
