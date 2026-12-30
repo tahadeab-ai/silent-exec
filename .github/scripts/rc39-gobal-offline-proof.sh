@@ -190,6 +190,10 @@ verify_offline_shell
 # only, never dispatches device actions or interprets a GoBal task outcome.
 if [[ "${SILENTEXEC_GOBAL_TIMING_ONLY:-0}" == 1 ]]; then
   phase_report="$RUNNER_TEMP/rc39-gobal-native-phases.txt"
+  cache_append="${SILENTEXEC_GOBAL_CACHE_APPEND:-0}"
+  [[ "$cache_append" == 0 || "$cache_append" == 1 ]]
+  cache_arg=false
+  if [[ "$cache_append" == 1 ]]; then cache_arg=true; fi
   host_cpus="$(nproc 2>/dev/null || true)"
   guest_cpus="$(adb shell cat /proc/cpuinfo 2>/dev/null | awk '/^processor[[:space:]]*:/ {n++} END{print n+0}' || true)"
   [[ "$host_cpus" =~ ^[1-9][0-9]*$ ]] || host_cpus=unknown
@@ -200,7 +204,7 @@ if [[ "${SILENTEXEC_GOBAL_TIMING_ONLY:-0}" == 1 ]]; then
   timeout 15 "$adb_bin" -s emulator-5554 logcat -b main -c >/dev/null
   set +e
   timeout 420 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
-    -e goBalNativeTimingFixture true -e genericAgentModelSha256 "$sha" \
+    -e goBalNativeTimingFixture true -e goBalNativeCacheAppendFixture "$cache_arg" -e genericAgentModelSha256 "$sha" \
     -e class "com.silentexec.android.exec.GoBalLoopExternalFixtureTest#compactNativeTwoCallTimingOnly" "$runner" \
     | tr -d '\r' | tee "$report"
   instrument_status=("${PIPESTATUS[@]}")
@@ -224,17 +228,20 @@ if [[ "${SILENTEXEC_GOBAL_TIMING_ONLY:-0}" == 1 ]]; then
   # No false positive from the original functional proof or a partial native
   # reply. Two independent, valid, non-action timing observations are required.
   if grep -Fq 'INSTRUMENTATION_STATUS: gobal_agent_fixture=' "$report"; then exit 1; fi
-  python3 - "$report" "$phase_report" <<'PY'
+  python3 - "$report" "$phase_report" "$cache_append" <<'PY'
 import re
 import sys
 from pathlib import Path
 
 report = Path(sys.argv[1]).read_text().splitlines()
 phase_lines = Path(sys.argv[2]).read_text().splitlines()
+append_only = sys.argv[3] == "1"
 prefix = "INSTRUMENTATION_STATUS: gobal_native_timing="
 starts = []
 ends = []
 watchdogs = []
+start_chars = {}
+append_prefix = []
 for line in report:
     if not line.startswith(prefix):
         continue
@@ -242,11 +249,13 @@ for line in report:
     start = re.fullmatch(r"call_start=([12]) prompt_chars=([0-9]+) prompt_bytes=([0-9]+) context=4096 max_tokens=128", value)
     end = re.fullmatch(r"call_end=([12]) elapsed_ms=([0-9]+) generation_ok=true protocol_valid=true", value)
     watchdog = re.fullmatch(r"watchdog_fired=false joined=true total_ms=([0-9]+)", value)
+    appended = re.fullmatch(r"append_only_prefix first_prompt_chars=([0-9]+) raw_reply_chars=([0-9]+) prefix_chars=([0-9]+) next_prompt_chars=([0-9]+)", value)
     if start:
         call, chars, size = map(int, start.groups())
         if not (0 < chars <= 7500 and 0 < size <= 3712):
             sys.exit("Native timing prompt exceeded the exact bounds")
         starts.append(call)
+        start_chars[call] = chars
     elif end:
         call, ms = map(int, end.groups())
         if ms > 300000:
@@ -254,11 +263,23 @@ for line in report:
         ends.append(call)
     elif watchdog:
         watchdogs.append(int(watchdog.group(1)))
+    elif appended:
+        append_prefix.append(tuple(map(int, appended.groups())))
 if starts != [1, 2] or ends != [1, 2] or len(watchdogs) != 1 or watchdogs[0] > 300000:
     sys.exit("Missing two exact bounded timing calls or joined watchdog")
+if append_only:
+    if len(append_prefix) != 1:
+        sys.exit("Missing exact append-only prefix proof")
+    first, raw, prefix_chars, next_chars = append_prefix[0]
+    if not (first == start_chars[1] and raw > 0 and prefix_chars == first + raw and next_chars == start_chars[2] and next_chars > prefix_chars):
+        sys.exit("Append-only boundary counts disagree")
+elif append_prefix:
+    sys.exit("Unexpected append-only timing marker in baseline mode")
 expected = ["entered", "prefill_started", "prefill_finished", "first_token_sampled", "json_closed", "loop_finished"]
 turns = []
 current = []
+cache_hits = []
+current_hits = []
 for line in phase_lines:
     stage = re.fullmatch(r"JSON timing: ([a-z_]+) elapsed_ms=([0-9]+)", line)
     if stage:
@@ -266,14 +287,18 @@ for line in phase_lines:
         if name == "entered":
             if current:
                 turns.append(current)
+                cache_hits.append(current_hits)
             current = []
+            current_hits = []
         current.append((name, elapsed))
     else:
         hit = re.fullmatch(r"KV prefix reuse: ([1-9][0-9]*)/([1-9][0-9]*) tokens cached", line)
-        if not hit or int(hit.group(1)) > int(hit.group(2)):
-            sys.exit("Unexpected filtered native phase record")
+        if not hit or int(hit.group(1)) > int(hit.group(2)) or not current or current[-1][0] != "entered":
+            sys.exit("Unexpected filtered native cache phase record")
+        current_hits.append((int(hit.group(1)), int(hit.group(2))))
 if current:
     turns.append(current)
+    cache_hits.append(current_hits)
 if len(turns) != 2:
     sys.exit("Missing two complete independent native phase timings")
 for index, turn in enumerate(turns, 1):
@@ -284,7 +309,28 @@ for index, turn in enumerate(turns, 1):
           f"prefill_ms={times['prefill_finished']-times['prefill_started']} "
           f"sampler_and_first_token_ms={times['first_token_sampled']-times['prefill_finished']} "
           f"remaining_generation_ms={times['json_closed']-times['first_token_sampled']}")
-print("GOBAL_NATIVE_TIMING_ONLY two_calls_verified_no_device_actions")
+if append_only:
+    cold_times = dict(turns[0])
+    warm_times = dict(turns[1])
+    cold_prefill = cold_times["prefill_finished"] - cold_times["prefill_started"]
+    warm_prefill = warm_times["prefill_finished"] - warm_times["prefill_started"]
+    # Prior exact non-append timing run 52825284403: 100929/125437ms.
+    print(f"GOBAL_NATIVE_CACHE_COMPARISON prior_cold_ms=100929 prior_warm_ms=125437 "
+          f"current_cold_ms={cold_prefill} current_warm_ms={warm_prefill} "
+          f"warm_vs_prior_percent={100.0*warm_prefill/125437:.2f}")
+    if cache_hits[0] or len(cache_hits[1]) != 1:
+        print(f"GOBAL_NATIVE_CACHE call1_positive_records={len(cache_hits[0])} call2_positive_records={len(cache_hits[1])}")
+        sys.exit("No unique positive native cache reuse proven for call two")
+    reused, total = cache_hits[1][0]
+    print(f"GOBAL_NATIVE_CACHE call=2 reused_tokens={reused} total_prompt_tokens={total} "
+          f"cached_percent={100.0*reused/total:.2f} warm_vs_cold_percent={100.0*warm_prefill/max(cold_prefill,1):.2f}")
+    # Demand material reuse and prefill improvement, not just a one-token
+    # hit or a favourable unrelated wall-clock change. Fail closed otherwise.
+    if reused * 2 < total or cold_prefill <= 0 or warm_prefill * 4 > cold_prefill * 3 or warm_prefill * 4 > 125437 * 3:
+        sys.exit("Positive cache hit did not prove meaningful prefill improvement")
+    print("GOBAL_NATIVE_CACHE_APPEND_ONLY two_calls_positive_cache_no_device_actions")
+else:
+    print("GOBAL_NATIVE_TIMING_ONLY two_calls_verified_no_device_actions")
 PY
   exit 0
 fi

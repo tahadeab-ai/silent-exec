@@ -427,6 +427,7 @@ class GoBalLoopExternalFixtureTest {
         val args = InstrumentationRegistry.getArguments()
         org.junit.Assume.assumeTrue("Explicit disposable timing emulator only", args.getString("goBalNativeTimingFixture") == "true")
         assertTrue(args.getString("goBalAgentFixture") != "true")
+        val appendOnly = args.getString("goBalNativeCacheAppendFixture") == "true"
         val context = inst.targetContext
         assertEquals("com.silentexec.android.debug", context.packageName)
         fun verifyIsolated() {
@@ -509,14 +510,13 @@ class GoBalLoopExternalFixtureTest {
                 assertEquals(GoBalFixtureGrammar.CONTEXT, runtime.nativeGetActiveCtx())
                 assertEquals(generation, runtime.nativeGetLoadedModelGeneration(model.canonicalPath))
             }
-            fun call(number: Int, history: List<Pair<String, String>>, user: String): String {
+            fun call(number: Int, prompt: String): String {
                 assertTrue("Timing deadline reached before call", !stopped())
                 verifyIsolated()
                 assertOwner()
-                val prompt = checkNotNull(GoBalFixtureGrammar.prompt(system, history, user)) {
-                    "Timing prompt exceeds exact context budget"
-                }
-                assertTrue(GoBalFixtureGrammar.modifiedUtf8Bytes(prompt) <= GoBalFixtureGrammar.MAX_PROMPT_BYTES)
+                assertTrue(prompt.length <= 7500 &&
+                    GoBalFixtureGrammar.modifiedUtf8Bytes(prompt) <= GoBalFixtureGrammar.MAX_PROMPT_BYTES)
+                assertTrue(prompt.endsWith("<|im_start|>assistant\n<think></think>\n"))
                 mark("call_start=$number prompt_chars=${prompt.length} prompt_bytes=${GoBalFixtureGrammar.modifiedUtf8Bytes(prompt)} context=4096 max_tokens=128")
                 val callStart = SystemClock.elapsedRealtime()
                 val result = runtime.inferPlanOrActionJsonCancellable(
@@ -529,13 +529,49 @@ class GoBalLoopExternalFixtureTest {
                 assertTrue("Timing call did not return a valid bounded protocol object", valid)
                 assertOwner()
                 verifyIsolated()
-                return checkNotNull(raw).trim()
+                return checkNotNull(raw) // exact native text; append-only must never trim it
             }
             try {
-                val first = call(1, emptyList(), initial)
-                // First model reply is never parsed into a device action or
-                // forwarded to GoBal. Only its validated JSON text is reused.
-                call(2, listOf("user" to initial, "assistant" to first), observation)
+                val firstPrompt = checkNotNull(GoBalFixtureGrammar.prompt(system, emptyList(), initial)) {
+                    "Initial timing prompt exceeds exact context budget"
+                }
+                val rawFirst = call(1, firstPrompt)
+                // First model reply is never forwarded to GoBal or dispatched.
+                // The optional cache experiment retains the exact first prompt
+                // (including non-thinking assistant prefill) and raw JSON.
+                // No claim that byte-prefix identity implies token-prefix
+                // identity: native logs must independently show cache reuse.
+                val secondPrompt = if (appendOnly) {
+                    val exactPrefix = firstPrompt + rawFirst
+                    assertNotNull("Strict native reply no longer valid", GoBalFixtureGrammar.parse(rawFirst))
+                    assertTrue("Native reply contains forbidden ChatML delimiter",
+                        "<|" !in rawFirst && "|>" !in rawFirst)
+                    // Native returns UTF-8 bytes as String; JNI sends modified UTF-8.
+                    // Reject a replacement character or UTF-16 surrogate rather than
+                    // pretending that a re-encoded response has identical bytes.
+                    assertTrue("Native reply cannot be re-encoded byte-identically",
+                        rawFirst.none { it == '\uFFFD' || it == '\u0000' || Character.isSurrogate(it) } &&
+                            GoBalFixtureGrammar.modifiedUtf8Bytes(exactPrefix) == exactPrefix.toByteArray(Charsets.UTF_8).size)
+                    // Same ChatML role framing as the formatter, but without
+                    // reserializing the old assistant turn or dropping its
+                    // original <think></think> prefix and raw whitespace.
+                    val suffix = "<|im_end|>\n<|im_start|>user\n" + observation +
+                        "<|im_end|>\n<|im_start|>assistant\n<think></think>\n"
+                    val appended = exactPrefix + suffix
+                    assertTrue("Exact append-only prefix or latest observation lost",
+                        appended.startsWith(exactPrefix) && appended.substring(exactPrefix.length) == suffix)
+                    assertTrue("Append-only prompt exceeds exact context budget; no trimming allowed",
+                        appended.length <= 7500 &&
+                            GoBalFixtureGrammar.modifiedUtf8Bytes(appended) <= GoBalFixtureGrammar.MAX_PROMPT_BYTES)
+                    mark("append_only_prefix first_prompt_chars=${firstPrompt.length} raw_reply_chars=${rawFirst.length} prefix_chars=${exactPrefix.length} next_prompt_chars=${appended.length}")
+                    appended
+                } else {
+                    checkNotNull(GoBalFixtureGrammar.prompt(system,
+                        listOf("user" to initial, "assistant" to rawFirst.trim()), observation)) {
+                        "Second timing prompt exceeds exact context budget"
+                    }
+                }
+                call(2, secondPrompt)
                 assertTrue("Both timing calls exceeded 300 seconds", !stopped())
                 mark("two_valid_calls_no_device_actions")
             } finally {
