@@ -3,7 +3,7 @@
 //! renderer registration, provider activation, or downloads.
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 #[path = "chat_llama_owned_win.rs"]
-mod owned_win;
+pub(in crate::local_chat::live) mod owned_win;
 
 use super::*;
 use std::{net::{Ipv4Addr, TcpListener}, sync::atomic::{AtomicBool, Ordering as AtomicOrdering}};
@@ -12,7 +12,7 @@ const MAX_BODY: usize = 1024 * 1024;
 const MAX_LINE: usize = 64 * 1024;
 const MAX_FRAMES: usize = 2048;
 const MAX_TEXT: usize = 8192;
-const INVALID: &str = "Invalid synthetic llama.cpp stream.";
+const INVALID: &str = "Invalid local llama.cpp stream.";
 pub(super) const FIXTURE_LENGTH_LIMIT: &str = "Local llama.cpp response reached a limit; reply was not saved.";
 const OWNER_INVALID: &str = "Synthetic listener capability is unavailable.";
 
@@ -184,8 +184,14 @@ impl SseAccumulator {
     }
 }
 fn valid_alias(alias: &str) -> bool {
-    alias.starts_with("fixture-llama-") && alias.len() <= 64 &&
-        alias.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    let synthetic = alias.starts_with("fixture-llama-") && alias.len() <= 64 &&
+        alias.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    #[cfg(all(windows,target_arch="x86_64"))]
+    let real = alias.strip_prefix("silentexec-ci-").is_some_and(|s|
+        s.len()==32 && s.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    #[cfg(not(all(windows,target_arch="x86_64")))]
+    let real = false;
+    synthetic || real
 }
 
 // This is explicitly a SAME-PROCESS synthetic socket capability, not an
@@ -200,7 +206,7 @@ struct FixtureEndpoint {
 }
 impl FixtureEndpoint {
     fn new_fixture(listener: &TcpListener, alias: &str, root: &Path, marker: &str) -> Result<Self, String> {
-        if !valid_alias(alias) { return Err(OWNER_INVALID.into()); }
+        if !alias.starts_with("fixture-llama-") || !valid_alias(alias) { return Err(OWNER_INVALID.into()); }
         let addr = listener.local_addr().map_err(|_| OWNER_INVALID)?;
         if addr.ip() != std::net::IpAddr::V4(Ipv4Addr::LOCALHOST) || addr.port() == 0 {
             return Err(OWNER_INVALID.into());
@@ -238,6 +244,65 @@ fn exact_models(bytes: &[u8], alias: &str) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(all(windows,target_arch="x86_64"))]
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum ProbeState { Healthy, Warming, AuthRejected, ModelReady }
+
+#[cfg(all(windows,target_arch="x86_64"))]
+fn classify_probe(route: Route, report: &transport::Report, bytes: &[u8], alias: &str,
+    deadline: Instant) -> Result<ProbeState,String> {
+    // No provisional status or body alone proves warmup or auth denial.
+    // The transport publishes http_status only after complete EOF, exact
+    // independent successful curl exit, and the cancellation/deadline fence.
+    if report.pid.is_none() || !report.reaped || report.result != Ok(bytes.len()) {
+        return Err("Native probe transport incomplete.".into());
+    }
+    check_deadline(deadline)?;
+    let state = match (route,report.http_status) {
+        (Route::OwnedLlamaHealth | Route::FixtureLlamaHealthProbe,Some(200)) => {
+            if unique_json_object(bytes)? != json!({"status":"ok"}) {
+                return Err("Native health response invalid.".into());
+            }
+            ProbeState::Healthy
+        }
+        (Route::OwnedLlamaHealth | Route::FixtureLlamaHealthProbe,Some(503)) => {
+            // Exact b13368 middleware_server_state response only.
+            if unique_json_object(bytes)? != json!({"error":{"message":"Loading model","type":"unavailable_error","code":503}}) {
+                return Err("Native health warmup response invalid.".into());
+            }
+            ProbeState::Warming
+        }
+        (Route::OwnedLlamaMissingAuth | Route::OwnedLlamaWrongAuth | Route::FixtureLlamaAuthProbe,Some(401)) => {
+            // Exact b13368 API-key middleware response, not any proxy 401.
+            if unique_json_object(bytes)? != json!({"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}) {
+                return Err("Native authentication rejection invalid.".into());
+            }
+            ProbeState::AuthRejected
+        }
+        (Route::FixtureLlamaModels,Some(200)) => {
+            exact_models(bytes,alias)?;
+            ProbeState::ModelReady
+        }
+        _ => return Err("Native probe route/status mismatch.".into()),
+    };
+    check_deadline(deadline)?;
+    Ok(state)
+}
+
+fn llama_body(payload: Value, model: &str) -> Result<Vec<u8>,String> {
+    // Existing shared request builder controls exact history/evidence. The
+    // adapter maps only reviewed text fields; no tool/URL/header from payload.
+    if payload.get("model").and_then(Value::as_str) != Some(model) ||
+        payload.pointer("/options/num_ctx").and_then(Value::as_u64) != Some(4096) ||
+        payload.pointer("/options/num_predict").and_then(Value::as_u64) != Some(512) {
+        return Err("Unexpected shared Chat request.".into());
+    }
+    let messages = payload.get("messages").and_then(Value::as_array).ok_or("Invalid shared Chat messages.")?;
+    serde_json::to_vec(&json!({"model":model,"messages":messages,"stream":true,
+        "max_tokens":512,"cache_prompt":false,"temperature":0.0,"seed":141,
+        "stream_options":{"include_usage":false}}))
+        .map_err(|_| "Could not encode fixture request.".into())
+}
 async fn generate_fixture<F>(slot: &mut TransferSlot, endpoint: &FixtureEndpoint, payload: Value,
     model: &str, rx: &mut watch::Receiver<bool>, deadline: Instant, mut preview: F) -> Result<String, String>
 where F: FnMut(String) -> Result<(), Failure> {
@@ -249,18 +314,7 @@ where F: FnMut(String) -> Result<(), Failure> {
     exact_models(&models, model)?;
     if endpoint.check(model)? != port { return Err(OWNER_INVALID.into()); }
     check_deadline(deadline)?;
-    // Existing shared request builder controls exact history/evidence. The
-    // adapter maps only reviewed text fields; no tool/URL/header from payload.
-    if payload.get("model").and_then(Value::as_str) != Some(model) ||
-        payload.pointer("/options/num_ctx").and_then(Value::as_u64) != Some(4096) ||
-        payload.pointer("/options/num_predict").and_then(Value::as_u64) != Some(512) {
-        return Err("Unexpected shared Chat request.".into());
-    }
-    let messages = payload.get("messages").and_then(Value::as_array).ok_or("Invalid shared Chat messages.")?;
-    let body = serde_json::to_vec(&json!({"model":model,"messages":messages,"stream":true,
-        "max_tokens":512,"cache_prompt":false,"temperature":0.0,"seed":141,
-        "stream_options":{"include_usage":false}}))
-        .map_err(|_| "Could not encode fixture request.")?;
+    let body = llama_body(payload,model)?;
     let mut parser = SseAccumulator::new(model)?;
     verified_report(transport::transfer_fixture_llama(slot, Route::FixtureLlamaChat, port, Some(&body), deadline, rx,
         |chunk| {
@@ -845,6 +899,112 @@ mod tests {
         assert_eq!(result.pid, None);
         assert_eq!(result.result, Err(Failure::InvalidInput));
         assert!(matches!(listener.accept(), Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+    }
+
+    #[cfg(all(windows,target_arch="x86_64"))]
+    #[test]
+    fn synthetic_probe_requires_complete_curl_and_exact_b13368_error_shape() {
+        use ProbeState::*;
+        let root=Root::new();
+        let path=root.0.clone();
+        // No automatic recursive Drop while an owned transfer might be
+        // unreaped. Exact fixture cleanup only after all cases succeed.
+        std::mem::forget(root);
+        let listener=listener();
+        let endpoint=FixtureEndpoint::new_fixture(&listener,ALIAS,&path,TOKEN).unwrap();
+        let warm=br#"{"error":{"message":"Loading model","type":"unavailable_error","code":503}}"#;
+        let denied=br#"{"error":{"message":"Invalid API Key","type":"authentication_error","code":401}}"#;
+        // Complete JSON claiming 503/401 plus a truncated HTTP body is
+        // specifically a nonzero curl exit, not a classified warmup/denial.
+        let cases: &[(Route,&str,&[u8],usize,Option<ProbeState>,bool)] = &[
+            (Route::FixtureLlamaHealthProbe,"503 Service Unavailable",warm,0,Some(Warming),true),
+            (Route::FixtureLlamaHealthProbe,"200 OK",br#"{"status":"ok"}"#,0,Some(Healthy),true),
+            (Route::FixtureLlamaHealthProbe,"503 Service Unavailable",b"",0,None,true),
+            (Route::FixtureLlamaHealthProbe,"503 Service Unavailable",b"{",0,None,true),
+            (Route::FixtureLlamaHealthProbe,"503 Service Unavailable",br#"{"error":{"message":"Loading model","type":"unavailable_error","code":503,"code":503}}"#,0,None,true),
+            (Route::FixtureLlamaHealthProbe,"503 Service Unavailable",br#"{"error":{"message":"no slot available","type":"unavailable_error","code":503}}"#,0,None,true),
+            (Route::FixtureLlamaHealthProbe,"503 Service Unavailable",&warm[..warm.len()-1],0,None,true),
+            (Route::FixtureLlamaHealthProbe,"503 Service Unavailable",warm,1,None,false),
+            (Route::FixtureLlamaHealthProbe,"500 Internal Server Error",warm,0,None,false),
+            (Route::FixtureLlamaHealthProbe,"200 OK",br#"{"status":"ok","extra":true}"#,0,None,true),
+            (Route::FixtureLlamaAuthProbe,"401 Unauthorized",denied,0,Some(AuthRejected),true),
+            (Route::FixtureLlamaAuthProbe,"401 Unauthorized",b"",0,None,true),
+            (Route::FixtureLlamaAuthProbe,"401 Unauthorized",br#"{"error":{"message":"Invalid API Key","type":"authentication_error","code":401,"code":401}}"#,0,None,true),
+            (Route::FixtureLlamaAuthProbe,"401 Unauthorized",br#"{"error":{"message":"Unauthorized","type":"authentication_error","code":401}}"#,0,None,true),
+            (Route::FixtureLlamaAuthProbe,"401 Unauthorized",&denied[..denied.len()-1],0,None,true),
+            (Route::FixtureLlamaAuthProbe,"401 Unauthorized",denied,1,None,false),
+            (Route::FixtureLlamaAuthProbe,"503 Service Unavailable",warm,0,None,false),
+        ];
+        let mut slot=TransferSlot::default();
+        let (_cancel,mut rx)=watch::channel(false);
+        for (route,status,body,extra,expected,complete) in cases {
+            let mut bytes=Vec::new();
+            let deadline=Instant::now()+Duration::from_secs(10);
+            let path=if *route==Route::FixtureLlamaHealthProbe {"/health"} else {"/v1/models"};
+            let report=thread::scope(|scope| {
+                let peer=scope.spawn(|| {
+                    let (mut socket,request)=accept(&listener,"GET",path);
+                    assert_eq!(request,Value::Null);
+                    write!(socket,"HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()+extra).unwrap();
+                    socket.write_all(body).unwrap();
+                });
+                let report=tauri::async_runtime::block_on(transport::transfer_fixture_llama(
+                    &mut slot,*route,endpoint.check(ALIAS).unwrap(),None,deadline,&mut rx,
+                    |chunk| {bytes.extend_from_slice(chunk); Ok(())},&endpoint.header));
+                peer.join().unwrap();
+                report
+            });
+            if slot.retained() || !report.reaped {
+                // Preserve fixture data if curl cleanup is not verified.
+                panic!("Synthetic probe owned transfer cleanup unverified");
+            }
+            assert!(report.pid.is_some(),"Synthetic probe transfer never launched");
+            if *complete {
+                assert_eq!(report.result,Ok(body.len()));
+                assert!(report.http_status.is_some());
+            } else {
+                assert!(report.result.is_err());
+                assert_eq!(report.http_status,None);
+            }
+            assert_eq!(classify_probe(*route,&report,&bytes,ALIAS,deadline).ok(),*expected,
+                "Synthetic probe response classification mismatch");
+        }
+        // Deterministic Stop delivered in the synchronous validation
+        // interval, immediately before the final spawn fence.
+        let (cancel,mut rx)=watch::channel(false);
+        let mut reached=false;
+        let report=tauri::async_runtime::block_on(transport::transfer_fixture_llama_validation_hook(
+            &mut slot,Route::FixtureLlamaHealthProbe,endpoint.check(ALIAS).unwrap(),None,
+            Instant::now()+Duration::from_secs(10),&mut rx,
+            |_|panic!("Cancelled pre-spawn probe dispatched"),&endpoint.header,||{
+                reached=true;
+                cancel.send(true).unwrap();
+            }));
+        assert!(reached);
+        assert_eq!(report.pid,None);
+        assert_eq!(report.http_status,None);
+        assert_eq!(report.result,Err(Failure::Cancelled));
+        assert!(!slot.retained());
+        assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+        // The same late admission fence rejects an expired deadline.
+        let (_cancel,mut rx)=watch::channel(false);
+        let deadline=Instant::now()+Duration::from_secs(2);
+        let mut reached=false;
+        let report=tauri::async_runtime::block_on(transport::transfer_fixture_llama_validation_hook(
+            &mut slot,Route::FixtureLlamaHealthProbe,endpoint.check(ALIAS).unwrap(),None,deadline,&mut rx,
+            |_|panic!("Expired pre-spawn probe dispatched"),&endpoint.header,||{
+                reached=true;
+                thread::sleep(deadline.saturating_duration_since(Instant::now())+Duration::from_millis(20));
+            }));
+        assert!(reached);
+        assert_eq!(report.pid,None);
+        assert_eq!(report.http_status,None);
+        assert_eq!(report.result,Err(Failure::Deadline));
+        assert!(!slot.retained());
+        assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
+        drop(endpoint);
+        fs::remove_dir_all(path).unwrap();
+        println!("SILENTEXEC_NATIVE_REAL_PROBE_RESPONSE_REGRESSION_PASS");
     }
 
 }

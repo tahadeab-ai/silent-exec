@@ -194,14 +194,14 @@ impl Drop for AuthFile {
     fn drop(&mut self) { let _ = self.close(); wipe(&mut self.expected); }
 }
 
-struct AuthMaterial {
+pub(super) struct AuthMaterial {
     key: AuthFile,
     header: AuthFile,
     alias: String,
     root: AuthRoot,
 }
 impl AuthMaterial {
-    fn new_fixture() -> Result<Self> {
+    pub(super) fn new_fixture() -> Result<Self> {
         let root = AuthRoot::new_fixture()?;
         let alias = format!("silentexec-ci-{}",String::from_utf8(random_hex::<16>()?)
             .map_err(|_| "Auth alias unavailable")?);
@@ -216,7 +216,7 @@ impl AuthMaterial {
         result.verify()?;
         Ok(result)
     }
-    fn verify(&self) -> Result<()> {
+    pub(super) fn verify(&self) -> Result<()> {
         self.key.verify(&self.root)?;
         self.header.verify(&self.root)?;
         if self.key.expected.len()!=65 || self.key.expected[64]!=b'\n' ||
@@ -228,7 +228,11 @@ impl AuthMaterial {
         }
         Ok(())
     }
-    fn close(&mut self) -> Result<()> {
+    pub(super) fn alias(&self) -> &str { &self.alias }
+    pub(super) fn root_path(&self) -> &Path { &self.root.path }
+    pub(super) fn key_path(&self) -> Result<&Path> { self.verify()?; Ok(&self.key.path) }
+    pub(super) fn header_path(&self) -> Result<&Path> { self.verify()?; Ok(&self.header.path) }
+    pub(super) fn close(&mut self) -> Result<()> {
         self.root.verify()?;
         let a = self.key.close();
         let b = self.header.close();

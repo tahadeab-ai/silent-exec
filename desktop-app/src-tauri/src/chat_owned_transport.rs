@@ -18,6 +18,16 @@ pub(super) enum Route {
     FixtureLlamaModels,
     #[cfg(test)]
     FixtureLlamaChat,
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    OwnedLlamaHealth,
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    OwnedLlamaMissingAuth,
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    OwnedLlamaWrongAuth,
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    FixtureLlamaHealthProbe,
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    FixtureLlamaAuthProbe,
 }
 
 impl Route {
@@ -28,6 +38,10 @@ impl Route {
             Self::FixtureLlamaModels => "/v1/models",
             #[cfg(test)]
             Self::FixtureLlamaChat => "/v1/chat/completions",
+            #[cfg(all(test, windows, target_arch = "x86_64"))]
+            Self::OwnedLlamaHealth | Self::FixtureLlamaHealthProbe => "/health",
+            #[cfg(all(test, windows, target_arch = "x86_64"))]
+            Self::OwnedLlamaMissingAuth | Self::OwnedLlamaWrongAuth | Self::FixtureLlamaAuthProbe => "/v1/models",
         }
     }
     fn needs_body(self) -> bool {
@@ -38,6 +52,8 @@ impl Route {
             Self::FixtureLlamaModels => false,
             #[cfg(test)]
             Self::FixtureLlamaChat => true,
+            #[cfg(all(test, windows, target_arch = "x86_64"))]
+            Self::OwnedLlamaHealth | Self::OwnedLlamaMissingAuth | Self::OwnedLlamaWrongAuth | Self::FixtureLlamaHealthProbe | Self::FixtureLlamaAuthProbe => false,
         }
     }
     #[cfg(test)]
@@ -45,6 +61,8 @@ impl Route {
         match self {
             Self::FixtureLlamaModels => Some("application/json"),
             Self::FixtureLlamaChat => Some("text/event-stream"),
+            #[cfg(all(test, windows, target_arch = "x86_64"))]
+            Self::OwnedLlamaHealth | Self::OwnedLlamaMissingAuth | Self::OwnedLlamaWrongAuth | Self::FixtureLlamaHealthProbe | Self::FixtureLlamaAuthProbe => Some("application/json"),
             _ => None,
         }
     }
@@ -56,6 +74,8 @@ impl Route {
             Self::FixtureLlamaModels => absolute.min(Instant::now() + Duration::from_secs(10)),
             #[cfg(test)]
             Self::FixtureLlamaChat => absolute,
+            #[cfg(all(test, windows, target_arch = "x86_64"))]
+            Self::OwnedLlamaHealth | Self::OwnedLlamaMissingAuth | Self::OwnedLlamaWrongAuth | Self::FixtureLlamaHealthProbe | Self::FixtureLlamaAuthProbe => absolute.min(Instant::now()+Duration::from_secs(10)),
         }
     }
 }
@@ -91,6 +111,10 @@ pub(super) struct Report {
     pub(super) pid: Option<u32>,
     pub(super) reaped: bool,
     pub(super) result: Result<usize, Failure>,
+    // Numeric envelope is published only after complete body, stderr and an
+    // independent successful curl exit. Semantic readiness is decided later.
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    pub(super) http_status: Option<u16>,
 }
 
 async fn cancelled(rx: &mut watch::Receiver<bool>) {
@@ -106,6 +130,8 @@ enum RequestAuth<'a> {
     None(std::marker::PhantomData<&'a ()>),
     #[cfg(test)]
     Fixture(&'a FixtureHeader),
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    Owned(&'a super::llama_candidate::owned_win::OwnedEndpoint),
 }
 impl RequestAuth<'_> {
     fn none() -> Self { Self::None(std::marker::PhantomData) }
@@ -115,7 +141,19 @@ fn curl_command(route: Route, port: u16, body: bool, auth: RequestAuth<'_>) -> R
     #[cfg(test)]
     {
         let fixture_route = matches!(route, Route::FixtureLlamaModels | Route::FixtureLlamaChat);
-        if fixture_route != matches!(&auth, RequestAuth::Fixture(_)) { return Err(Failure::InvalidInput); }
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        let owned_route = matches!(route, Route::OwnedLlamaHealth | Route::OwnedLlamaMissingAuth | Route::OwnedLlamaWrongAuth);
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        let synthetic_probe = matches!(route, Route::FixtureLlamaHealthProbe | Route::FixtureLlamaAuthProbe);
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        let admitted = match &auth {
+            RequestAuth::Fixture(_) => fixture_route || synthetic_probe,
+            RequestAuth::Owned(_) => fixture_route || owned_route,
+            RequestAuth::None(_) => !fixture_route && !owned_route && !synthetic_probe,
+        };
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        let admitted = fixture_route == matches!(&auth, RequestAuth::Fixture(_));
+        if !admitted { return Err(Failure::InvalidInput); }
     }
     #[cfg(not(test))]
     let RequestAuth::None(_) = auth;
@@ -133,8 +171,14 @@ fn curl_command(route: Route, port: u16, body: bool, auth: RequestAuth<'_>) -> R
     if let Some(root) = windows_root { command.env("SystemRoot", root); }
     // Fixed endpoint construction, no renderer URL, no proxy, no redirects,
     // credentials, ambient curl config, shell, PATH lookup or response files.
-    command.args(["-q", "--noproxy", "*", "--proto", "=http", "--http1.1", "--fail", "--silent",
-        "--no-buffer", "--connect-timeout", "5", "--max-time", "120", "--max-filesize", "1048576",
+    command.args(["-q", "--noproxy", "*", "--proto", "=http", "--http1.1"]);
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    let allow_status = matches!(route, Route::OwnedLlamaHealth | Route::OwnedLlamaMissingAuth | Route::OwnedLlamaWrongAuth |
+        Route::FixtureLlamaHealthProbe | Route::FixtureLlamaAuthProbe);
+    #[cfg(not(all(test, windows, target_arch = "x86_64")))]
+    let allow_status = false;
+    if !allow_status { command.arg("--fail"); }
+    command.args(["--silent", "--no-buffer", "--connect-timeout", "5", "--max-time", "120", "--max-filesize", "1048576",
         "--write-out"]);
     #[cfg(test)]
     let write_out = if route.fixture_media().is_some() {
@@ -149,13 +193,28 @@ fn curl_command(route: Route, port: u16, body: bool, auth: RequestAuth<'_>) -> R
         command.args(["--header", "Content-Type: application/json", "--data-binary", "@-"]);
     }
     #[cfg(test)]
-    if let RequestAuth::Fixture(header) = auth {
+    if let RequestAuth::Fixture(header) = &auth {
         header.verify()?;
         // Only the synthetic header-file LOCATION appears in argv, never
         // its content. No renderer input controls this file or command.
         let mut arg = std::ffi::OsString::from("@");
         arg.push(&header.path);
         command.arg("--header").arg(arg);
+    }
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    if let RequestAuth::Owned(endpoint) = &auth {
+        if endpoint.check(endpoint.alias()).map_err(|_|Failure::InvalidInput)? != port {
+            return Err(Failure::InvalidInput);
+        }
+        match route {
+            Route::OwnedLlamaMissingAuth => (),
+            Route::OwnedLlamaWrongAuth => { command.args(["--header","Authorization: Bearer intentionally-invalid-native-fixture"]); },
+            _ => {
+                let mut arg=std::ffi::OsString::from("@");
+                arg.push(endpoint.header_path().map_err(|_|Failure::InvalidInput)?);
+                command.arg("--header").arg(arg);
+            }
+        }
     }
     command.arg(format!("http://127.0.0.1:{}{}", port, route.path()))
         .stdin(if body { Stdio::piped() } else { Stdio::null() })
@@ -193,27 +252,37 @@ where R: AsyncRead + Unpin, F: FnMut(&[u8]) -> Result<(), Failure> {
 
 // --silent suppresses diagnostics; this separate pipe must contain exactly
 // the three-byte curl status, never part of the streamed parser input.
-async fn read_status<R: AsyncRead + Unpin>(mut reader: R, route: Route) -> Result<(), Failure> {
+async fn read_status<R: AsyncRead + Unpin>(mut reader: R, route: Route) -> Result<u16, Failure> {
     let mut status = Vec::new();
     #[cfg(test)]
     if let Some(media) = route.fixture_media() {
         (&mut reader).take(129).read_to_end(&mut status).await.map_err(|_| Failure::Io)?;
         let actual = std::str::from_utf8(&status).map_err(|_| Failure::Http)?.to_ascii_lowercase();
-        if actual != format!("200|{media}") && actual != format!("200|{media}; charset=utf-8") {
-            // Synthetic-only diagnostic: shape booleans, never raw response,
-            // header content, endpoint, user text or credentials.
-            eprintln!("Fixture write-out rejected: bytes={}, status_200={}, separator={}, crlf={}, media_exact={}",
-                status.len(), actual.starts_with("200"), actual.as_bytes().get(3) == Some(&b'|'),
-                actual.contains("\r\n"), actual.ends_with(media) || actual.ends_with(format!("{media}; charset=utf-8").as_str()));
-            return Err(Failure::Http);
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        let expected: &[u16] = match route {
+            Route::OwnedLlamaHealth | Route::FixtureLlamaHealthProbe => &[200,503],
+            Route::OwnedLlamaMissingAuth | Route::OwnedLlamaWrongAuth | Route::FixtureLlamaAuthProbe => &[401],
+            _ => &[200],
+        };
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        let expected: &[u16] = &[200];
+        if let Some(code) = expected.iter().copied().find(|code|
+            actual == format!("{code}|{media}") || actual == format!("{code}|{media}; charset=utf-8")) {
+            // Merely the exact status envelope. In particular, 503 is not
+            // proof of loading and must not short-circuit body/child wait.
+            return Ok(code);
         }
-        return Ok(());
+        // Shape diagnostic only, never raw status no matter what peer sends.
+        eprintln!("Fixture write-out rejected: bytes={}, status_200={}, separator={}, crlf={}, media_exact={}",
+            status.len(), actual.starts_with("200"), actual.as_bytes().get(3) == Some(&b'|'),
+            actual.contains("\r\n"), actual.ends_with(media) || actual.ends_with(format!("{media}; charset=utf-8").as_str()));
+        return Err(Failure::Http);
     }
     #[cfg(not(test))]
     let _ = route;
     (&mut reader).take(4).read_to_end(&mut status).await.map_err(|_| Failure::Io)?;
     if status.as_slice() != b"200" { return Err(Failure::Http); }
-    Ok(())
+    Ok(200)
 }
 
 async fn reap_after_failure(child: &mut Child, cleanup_deadline: Instant) -> bool {
@@ -264,12 +333,42 @@ pub(super) async fn transfer_fixture_llama<F>(
 where F: FnMut(&[u8]) -> Result<(), Failure> {
     transfer_inner(slot, route, port, body, absolute_deadline, rx, on_chunk, RequestAuth::Fixture(header)).await
 }
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+pub(super) async fn transfer_owned_llama<F>(
+    slot: &mut TransferSlot, route: Route, body: Option<&[u8]>, absolute_deadline: Instant,
+    rx: &mut watch::Receiver<bool>, on_chunk: F, endpoint: &super::llama_candidate::owned_win::OwnedEndpoint,
+) -> Report
+where F: FnMut(&[u8]) -> Result<(), Failure> {
+    let port = match endpoint.check(endpoint.alias()) {
+        Ok(port) => port,
+        Err(_) => return Report { pid:None, reaped:false, result:Err(Failure::InvalidInput), http_status:None },
+    };
+    transfer_inner(slot,route,port,body,absolute_deadline,rx,on_chunk,RequestAuth::Owned(endpoint)).await
+}
 async fn transfer_inner<F>(
     slot: &mut TransferSlot, route: Route, port: u16, body: Option<&[u8]>, absolute_deadline: Instant,
     rx: &mut watch::Receiver<bool>, on_chunk: F, auth: RequestAuth<'_>,
 ) -> Report
 where F: FnMut(&[u8]) -> Result<(), Failure> {
-    let early = |error| Report { pid: None, reaped: false, result: Err(error) };
+    transfer_inner_validated(slot,route,port,body,absolute_deadline,rx,on_chunk,auth,||{}).await
+}
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+pub(super) async fn transfer_fixture_llama_validation_hook<F,H>(
+    slot: &mut TransferSlot, route: Route, port: u16, body: Option<&[u8]>, absolute_deadline: Instant,
+    rx: &mut watch::Receiver<bool>, on_chunk: F, header: &FixtureHeader, after_validation: H,
+) -> Report
+where F: FnMut(&[u8]) -> Result<(), Failure>, H: FnOnce() {
+    transfer_inner_validated(slot,route,port,body,absolute_deadline,rx,on_chunk,RequestAuth::Fixture(header),after_validation).await
+}
+async fn transfer_inner_validated<F,H>(
+    slot: &mut TransferSlot, route: Route, port: u16, body: Option<&[u8]>, absolute_deadline: Instant,
+    rx: &mut watch::Receiver<bool>, on_chunk: F, auth: RequestAuth<'_>, after_validation: H,
+) -> Report
+where F: FnMut(&[u8]) -> Result<(), Failure>, H: FnOnce() {
+    let early = |error| Report { pid: None, reaped: false, result: Err(error),
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        http_status: None,
+    };
     if slot.unreaped.is_some() { return early(Failure::Cleanup); }
     if *rx.borrow() || rx.has_changed().is_err() { return early(Failure::Cancelled); }
     let deadline = route.deadline(absolute_deadline);
@@ -281,6 +380,12 @@ where F: FnMut(&[u8]) -> Result<(), Failure> {
         Ok(command) => command,
         Err(error) => return early(error),
     };
+    // The command builder performs synchronous held-file/identity checks.
+    // Stop or deadline may have crossed there; recheck immediately before
+    // spawning, with no other synchronous preparation after these guards.
+    after_validation();
+    if *rx.borrow() || rx.has_changed().is_err() { return early(Failure::Cancelled); }
+    if Instant::now() >= deadline { return early(Failure::Deadline); }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(_) => return early(Failure::Spawn),
@@ -308,11 +413,11 @@ where F: FnMut(&[u8]) -> Result<(), Failure> {
                 read_body(stdout, deadline, &reader_cancel, on_chunk).await
             };
             let status_reader = async { read_status(stderr.ok_or(Failure::Io)?, route).await };
-            let (_, count, ()) = tokio::try_join!(writer, reader, status_reader)?;
+            let (_, count, envelope) = tokio::try_join!(writer, reader, status_reader)?;
             // EOF is not enough; require actual successful process exit.
             let status = child.wait().await.map_err(|_| Failure::Io)?;
             if !status.success() { return Err(Failure::Http); }
-            Ok(count)
+            Ok((count, envelope))
         } => result,
     };
     // A synchronous preview callback is not preemptible. If it returned
@@ -337,7 +442,9 @@ where F: FnMut(&[u8]) -> Result<(), Failure> {
     Report {
         pid,
         reaped,
-        result: if reaped { result } else { Err(Failure::Cleanup) },
+                #[cfg(all(test, windows, target_arch = "x86_64"))]
+        http_status: if reaped { result.as_ref().ok().map(|(_,code)|*code) } else { None },
+        result: if reaped { result.map(|(count,_)|count) } else { Err(Failure::Cleanup) },
     }
 }
 

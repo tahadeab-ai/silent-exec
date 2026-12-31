@@ -1,11 +1,14 @@
 //! Windows test-only ownership gate for a future managed llama.cpp runtime.
-//! No model/runtime executable is admitted here. The only launchable image is
-//! the current native test binary, with a fixed ignored listener-child test.
-//! No IPC registration, production provider, caller-supplied executable or
-//! network/download capability. The real-model staging/transport remains a
-//! separate reviewed gate.
+//! Fixed self-test and reviewed hosted-only staged runtime ownership.
+//! No IPC registration, production provider, or renderer-supplied executable.
+//! Real runtime admission is a private test-only stage capability.
 #[path = "chat_llama_owned_auth.rs"]
 mod owned_auth;
+#[path = "chat_llama_owned_stage.rs"]
+mod owned_stage;
+#[path = "chat_llama_owned_real.rs"]
+mod owned_real;
+pub(in crate::local_chat::live) use owned_real::OwnedEndpoint;
 
 use std::{
     ffi::{c_void, OsStr, OsString},
@@ -271,6 +274,7 @@ struct OwnedFixture {
     image_identity: FileIdentity,
     // Hold a read-only handle denying write/delete, through process reaping.
     image_held: File,
+    job_cpu_limit: i64,
 }
 impl OwnedFixture {
     // No arbitrary path, command, key, environment or runtime may enter this
@@ -285,24 +289,33 @@ impl OwnedFixture {
         // retained file ID. Canonical path text alone is not identity.
         let image_path = image.clone();
         let cwd = image.parent().ok_or("Native test image directory unavailable")?;
-        let image_wide = wide(image.as_os_str())?;
-        let cwd_wide = wide(cwd.as_os_str())?;
-        require(image.is_absolute() && !image_wide.contains(&(b'"' as u16)), "Invalid native test image")?;
         let mut cmd = OsString::from("\"");
         cmd.push(image.as_os_str());
         cmd.push(format!("\" --ignored --exact {CHILD_TEST} --test-threads=1"));
+        let port_entry = OsString::from(format!("{CHILD_ENV}={port}"));
+        Self::create_fixed(port,image_path,image_held,image_identity,cwd.to_path_buf(),cmd,Some(port_entry),JOB_CPU_100NS)
+    }
+    // Only the fixed self fixture and private staged runtime gate call this.
+    // No renderer data, arbitrary executable, secret or arguments accepted
+    // through any IPC or public production API.
+    fn create_fixed(port: u16, image_path: PathBuf, image_held: File, image_identity: FileIdentity,
+        cwd: PathBuf, cmd: OsString, fixture_env: Option<OsString>, job_cpu_limit: i64) -> Result<Self> {
+        require(port != 0 && !listeners()?.iter().any(|r| r.port == port), "Fixture port already occupied")?;
+        let image = image_path.clone();
+        let image_wide = wide(image.as_os_str())?;
+        let cwd_wide = wide(cwd.as_os_str())?;
+        require(image.is_absolute() && !image_wide.contains(&(b'"' as u16)), "Invalid native test image")?;
         let mut command = wide(&cmd)?;
-
         let mut system = vec![0u16; 32768];
         let n = unsafe { GetSystemWindowsDirectoryW(system.as_mut_ptr(),system.len() as u32) } as usize;
         require(n > 0 && n < system.len(), "Native system directory unavailable")?;
         let root = OsString::from_wide(&system[..n]);
         let mut system_entry = OsString::from("SystemRoot=");
         system_entry.push(root);
-        let port_entry = OsString::from(format!("{CHILD_ENV}={port}"));
-        // Windows Unicode environment block, sorted case-insensitively,
-        // no inherited API keys, proxies, PATH, or user/provider settings.
-        let mut env = wide(&port_entry)?;
+        // The only environment other than OS SystemRoot is the self-test
+        // port variable. Real model receives no inherited environment.
+        let mut env = Vec::new();
+        if let Some(entry) = fixture_env { env.extend(wide(&entry)?); }
         env.extend(wide(&system_entry)?);
         env.push(0);
 
@@ -310,7 +323,7 @@ impl OwnedFixture {
         let mut limits: ExtendedLimits = unsafe { zeroed() };
         limits.basic.flags = JOB_FLAGS;
         limits.basic.active_limit = 1;
-        limits.basic.job_time = JOB_CPU_100NS;
+        limits.basic.job_time = job_cpu_limit;
         limits.process_memory = JOB_MEMORY;
         limits.job_memory = JOB_MEMORY;
         require(unsafe { SetInformationJobObject(job.raw(),9,(&limits as *const ExtendedLimits).cast(),size_of::<ExtendedLimits>() as u32) } != 0,
@@ -349,7 +362,7 @@ impl OwnedFixture {
         // The job kill-on-close protects any early return before wrapping them.
         let process = OwnedHandle::new(info.process)?;
         let thread = OwnedHandle::new(info.thread)?;
-        let mut fixture = Self { job, process, pid: info.pid, port, reaped: false, image_path, image_identity, image_held };
+        let mut fixture = Self { job, process, pid: info.pid, port, reaped: false, image_path, image_identity, image_held, job_cpu_limit };
         // Before first instruction is permitted, independently check actual
         // process identity, membership and imposed limits.
         let pre_resume_deadline = Instant::now()+Duration::from_millis(500);
@@ -417,7 +430,7 @@ impl OwnedFixture {
             limits.basic.flags & JOB_FLAGS == JOB_FLAGS &&
             limits.basic.flags & (0x800|0x1000) == 0 &&
             limits.basic.active_limit == 1 &&
-            limits.basic.job_time == JOB_CPU_100NS &&
+            limits.basic.job_time == self.job_cpu_limit &&
             limits.process_memory == JOB_MEMORY && limits.job_memory == JOB_MEMORY,
             "Native fixture job limits not verified")?;
         // Account publication timing is not guaranteed here. Only the newly
