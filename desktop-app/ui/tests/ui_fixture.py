@@ -66,10 +66,20 @@ MOCK = r"""
  let stream=null, lastReceipt=null, callbackId=0, previousDelivery=null;
  const callbacks=new Map();
  const controls={mode:"normal", reserveResume:null, startResume:null, lostResultResume:null, advancePreview:null,
+   lostReturned:null, lateDelivered:null, buttonClicks:[],
    release(key) {if(controls[key]) controls[key]();},
-   late() {if(previousDelivery) previousDelivery();},
+   late() {if(previousDelivery) controls.lateDelivered=previousDelivery();},
+   currentTicket() {return stream ? structuredClone(stream.ticket) : null;},
+   state() {return {ticket:controls.currentTicket(),started:stream?.started??null,cancelled:stream?.cancelled??null,
+     gate:!!controls.startResume,lastReceipt:structuredClone(lastReceipt),lostReturned:controls.lostReturned,lateDelivered:controls.lateDelivered};},
    turns(id) { return sessions.find(s=>s.id===id)?.messages.length; }
  };
+ // Only bounded synthetic button metadata and ticket state; no input content.
+ document.addEventListener("click", (event)=>{
+   const button=event.target instanceof Element ? event.target.closest("button") : null;
+   controls.buttonClicks.push({label:button?.getAttribute("aria-label")??null,button:!!button,trusted:event.isTrusted});
+   if(controls.buttonClicks.length>8) controls.buttonClicks.shift();
+ },true);
  window.__fixtureStream=controls;
  const waitFor=(key)=>new Promise(resolve=>{controls[key]=()=>{controls[key]=null;resolve();};});
  const same=(a,b)=>a && b && a.session_id===b.session_id && a.request_id===b.request_id;
@@ -130,7 +140,7 @@ MOCK = r"""
       if(!deliver) throw new Error("Expected registered Tauri Channel callback");
       let index=0, sequence=0;
       const delta=(text)=>deliver({message:{ticket:request.ticket,sequence:++sequence,text},index:index++});
-      const end=()=>{const finalIndex=index++;previousDelivery=()=>deliver({message:{ticket:request.ticket,sequence:sequence+1,text:"STALE_NATIVE_PREVIEW"},index:finalIndex});deliver({end:true,index:finalIndex});};
+      const end=()=>{const finalIndex=index++;previousDelivery=()=>{deliver({message:{ticket:request.ticket,sequence:sequence+1,text:"STALE_NATIVE_PREVIEW"},index:finalIndex});return structuredClone(request.ticket);};deliver({end:true,index:finalIndex});};
       if(request.target.temporary && failNext) {
         failNext=false; finish(request,"failed"); end(); throw new Error("Synthetic failed generation");
       }
@@ -154,7 +164,10 @@ MOCK = r"""
       item.last_attachment=request.attachment ? {reference:request.attachment,included_text_bytes:new TextEncoder().encode(text).length,source_text_bytes:new TextEncoder().encode(text).length} : null;
       const receipt=finish(request,"committed"); end();
       const result={receipt,session:structuredClone(item)};
-      if(request.mode==="lostResult") await waitFor("lostResultResume");
+      if(request.mode==="lostResult") {
+        await waitFor("lostResultResume");
+        controls.lostReturned=structuredClone(request.ticket);
+      }
       if(request.mode==="lostError") throw new Error("Synthetic response lost after commit");
       return result;
     }
@@ -519,6 +532,7 @@ def run(output):
                 message.fill("Commit with lost start response")
                 send.click()
                 wait_gate("lostResultResume")
+                lost_ticket=page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').at(-1).args.ticket")
                 expect(page.get_by_role("button",name="Check request",exact=True)).to_have_count(0)
                 # Only the renderer's bounded lost-response watchdog opens
                 # recovery; never poll while the healthy preview is active.
@@ -534,13 +548,44 @@ def run(output):
                 message.fill("Later independent draft")
                 send.click()
                 wait_gate("startResume")
+                later_ticket=page.evaluate("window.__fixtureStream.currentTicket()")
+                assert later_ticket and later_ticket!=lost_ticket and later_ticket["session_id"]==1
                 release("lostResultResume")
+                # Prove the held old response actually returns while the
+                # newer native/mock start remains gated; don't race its
+                # async completion with a pointer action on a moving view.
+                page.wait_for_function("(t) => window.__fixtureStream.lostReturned?.session_id===t.session_id && window.__fixtureStream.lostReturned?.request_id===t.request_id", arg=lost_ticket)
                 page.evaluate("window.__fixtureStream.late()")
+                assert page.evaluate("window.__fixtureStream.lateDelivered")==lost_ticket
+                # Drive bounded browser frames after the queued old callback.
+                # This is deterministic synthetic clock advancement, not a
+                # real sleep or an inference/transport timing assertion.
+                page.clock.run_for(64)
                 expect(message).to_have_value("Later independent draft")
                 expect(page.get_by_text("Synthetic partial", exact=True)).to_be_visible()
                 expect(page.get_by_text("STALE_NATIVE_PREVIEW", exact=False)).to_have_count(0)
-                stop.click()
-                expect(page.get_by_text("Local request cancellation confirmed", exact=False)).to_be_visible()
+                assert page.evaluate("window.__fixtureStream.currentTicket()")==later_ticket
+                # Fresh actionability and real pointer hit test. Keep original
+                # cancellation assertion and diagnose exact IPC on failure.
+                current_stop=page.get_by_role("button",name="Stop",exact=True)
+                expect(current_stop).to_be_visible()
+                expect(current_stop).to_be_enabled()
+                current_stop.scroll_into_view_if_needed()
+                hit=current_stop.evaluate("(el) => {const r=el.getBoundingClientRect(); const target=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2); return !!target && el.contains(target);}")
+                try:
+                    assert hit, "Stop center is not a pointer-hit target"
+                    current_stop.click()
+                    page.wait_for_function("(t) => window.__fixtureChatCalls.some(c=>c.cmd==='local_chat_stream_cancel' && c.args.ticket.session_id===t.session_id && c.args.ticket.request_id===t.request_id)",arg=later_ticket,timeout=5000)
+                    expect(page.get_by_text("Local request cancellation confirmed", exact=False)).to_be_visible()
+                except Exception as error:
+                    trace=page.evaluate("""() => ({
+                        state:window.__fixtureStream.state(),
+                        clicks:window.__fixtureStream.buttonClicks,
+                        cancels:window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_cancel').map(c=>c.args.ticket),
+                        status:Array.from(document.querySelectorAll('main [role=status]'),el=>el.textContent)
+                    })""")
+                    raise AssertionError(f"Later exact Stop failure, expected={later_ticket}, hit={hit}, trace={trace}") from error
+                assert page.evaluate("(t)=>window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_cancel'&&c.args.ticket.session_id===t.session_id&&c.args.ticket.request_id===t.request_id).length",later_ticket)==1
                 expect(message).to_have_value("Later independent draft")
                 assert page.evaluate("window.__fixtureStream.turns(1)")==committed_turns
                 checks.append("stream-lost-result-receipt-reload-stale-response-isolation")
