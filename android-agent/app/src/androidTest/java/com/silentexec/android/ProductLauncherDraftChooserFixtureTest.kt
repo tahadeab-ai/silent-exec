@@ -301,8 +301,10 @@ class ProductLauncherDraftChooserFixtureTest {
         // output. The host runner independently validates final creation
         // records and requires exactly one selected synthetic target.
         val bytes = java.io.ByteArrayOutputStream()
+        // API31 UiAutomationConnection uses Runtime.exec(String), not a
+        // shell. Its wildcard filter argument must contain no shell quotes.
         ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(
-            "logcat -b events -d -v brief wm_create_activity:V am_create_activity:V '*:S'")).use { input ->
+            "logcat -b events -d -v brief wm_create_activity:V am_create_activity:V *:S")).use { input ->
             val buffer = ByteArray(4096)
             while (true) {
                 val n = input.read(buffer)
@@ -322,7 +324,24 @@ class ProductLauncherDraftChooserFixtureTest {
             if (line == "--------- beginning of events" && !headerSeen && hostCount == 0) {
                 headerSeen = true; continue
             }
-            val match = requireNotNull(pattern.matchEntire(line)) { "Unexpected creation record" }
+            val match = requireNotNull(pattern.matchEntire(line)) {
+                // No raw line, unknown tag, component, payload, PID or
+                // address in the failure. Fixed categories only.
+                val kind = when {
+                    line.isEmpty() -> "empty"
+                    line.startsWith("--------- beginning of ") -> "unexpected_header"
+                    line.startsWith("I/am_create_activity(") -> "legacy_tag"
+                    line.startsWith("I/wm_create_activity(") -> "known_tag_schema"
+                    line.length >= 2 && line[0] in "VDIWEF" && line[1] == '/' -> "other_tag_or_level"
+                    else -> "unknown_format"
+                }
+                val lengthBucket = when (line.length) {
+                    in 0..80 -> "short"
+                    in 81..256 -> "medium"
+                    else -> "long"
+                }
+                "Unexpected creation record: kind=$kind; length=$lengthBucket; host_count=$hostCount; header_seen=$headerSeen"
+            }
             assertTrue(match.groupValues[1].toLong() in 1L..Int.MAX_VALUE.toLong())
             val fields = match.groupValues[2].split(",")
             assertEquals(8, fields.size)
