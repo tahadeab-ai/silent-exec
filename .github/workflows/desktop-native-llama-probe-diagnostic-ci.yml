@@ -1,11 +1,11 @@
-name: Native llama probe synthetic-only diagnostic of 08c392ad
+name: Native llama probe exact target-layout synthetic qualification
 
 # Exactly the failed parent's synthetic preflight, no model/runtime transfer,
 # live metadata, real stage/ignored model test, external inference or artifacts.
 on:
   push:
     branches:
-      - 'qual/native-real-probe-diagnostic-08c392-v1'
+      - 'qual/native-real-probe-target-layout-f26fdf-v2'
     paths:
       - 'desktop-app/tests/local-runtime/owned_gguf_probe_diagnostic.py'
       - '.github/workflows/desktop-native-llama-probe-diagnostic-ci.yml'
@@ -20,11 +20,11 @@ env:
 
 jobs:
   windows-synthetic-diagnostic:
-    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/native-real-probe-diagnostic-08c392-v1' && github.event.sender.login == github.repository_owner
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/native-real-probe-target-layout-f26fdf-v2' && github.event.sender.login == github.repository_owner
     runs-on: windows-2022
     timeout-minutes: 25
     concurrency:
-      group: silentexec-native-probe-diagnostic-08c392-v1
+      group: silentexec-native-probe-target-layout-f26fdf-v2
       cancel-in-progress: false
     steps:
       - name: Checkout exact reviewed revision without persistent credentials
@@ -34,24 +34,32 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Verify exact failed parent source and diagnostic additions
+      - name: Verify exact diagnostic parent and narrow target-layout correction
         shell: pwsh
         env:
           EXPECTED_HEAD: ${{ github.sha }}
         run: |
-          $base = "08c392ad5851abf6bac47aaecefb255db1d4fd30"
+          $base = "f26fdf9b9581450a4ff66ebeed0a314470a13a55"
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Exact diagnostic head required' }
           $parent = (git rev-list --parents -n 1 HEAD).Trim()
-          if ($LASTEXITCODE -ne 0 -or $parent -cne "$head $base") { throw 'Exact failed parent required' }
+          if ($LASTEXITCODE -ne 0 -or $parent -cne "$head $base") { throw 'Exact diagnostic parent required' }
           $allowed = @(
-            "A`tdesktop-app/tests/local-runtime/owned_gguf_probe_diagnostic.py",
-            "A`t.github/workflows/desktop-native-llama-probe-diagnostic-ci.yml"
+            "M`tdesktop-app/tests/local-runtime/owned_gguf_probe_diagnostic.py",
+            "M`t.github/workflows/desktop-native-llama-probe-diagnostic-ci.yml"
           )
           $observed = @(git diff --name-status --no-renames $base HEAD)
           if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
               @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object)).Count -ne 0) {
-            throw 'Unexpected diagnostic source changes'
+            throw 'Unexpected target-layout correction paths'
+          }
+          $preimages = [ordered]@{
+            "desktop-app/tests/local-runtime/owned_gguf_probe_diagnostic.py" = "d50699dcad79c15d887eda55f4e087aa5ffd37e2"
+            ".github/workflows/desktop-native-llama-probe-diagnostic-ci.yml" = "7e35da350703575bbf15a0eceef702bfc6b50487"
+          }
+          foreach ($entry in $preimages.GetEnumerator()) {
+            $actual = (git rev-parse --verify "${base}:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $entry.Value) { throw 'Exact target-layout preimage mismatch' }
           }
           $expected = [ordered]@{
             "core-rust/crates/silent-exec-pc/src/managed_admission.rs" = "61ee9ee7053d9e163d3366a066b5ca65ee216357"
@@ -81,7 +89,7 @@ jobs:
             "desktop-app/src-tauri/src/chat_llama_owned_real.rs" = "b4d8af8102345c70120099aa99d220728c0661b0"
             "desktop-app/tests/local-runtime/owned_gguf_qualification.py" = "9016ed1196af62669b2aaea4a385fc618dead76a"
             ".github/workflows/desktop-native-llama-real-qwen35-ci.yml" = "c21351ab9c08fe18090ae13fc40eb788f9601816"
-            "desktop-app/tests/local-runtime/owned_gguf_probe_diagnostic.py" = "d50699dcad79c15d887eda55f4e087aa5ffd37e2"
+            "desktop-app/tests/local-runtime/owned_gguf_probe_diagnostic.py" = "6f596e21522412ca69187e10b6865958add7ad98"
           }
           foreach ($entry in $expected.GetEnumerator()) {
             $actual = (git rev-parse --verify "HEAD:$($entry.Key)").Trim()
@@ -144,8 +152,58 @@ jobs:
         env:
           SILENTEXEC_NATIVE_REAL_QUALIFICATION: '1'
         run: |
-          function Build-ExactTest([string]$Manifest,[string]$TargetName,[string[]]$Selection,[string]$TargetDir) {
-            $rows = @(& cargo +1.101.0-x86_64-pc-windows-msvc test --offline --locked --manifest-path $Manifest --target-dir $TargetDir @Selection --no-run --message-format=json-render-diagnostics)
+          $repo = (Resolve-Path -LiteralPath '.').Path
+          $triple = 'x86_64-pc-windows-msvc'
+          function Get-ExactRepoDirectory([string]$Relative,[bool]$RequireAll) {
+            # Walk each fixed component from the canonical checkout root;
+            # a missing component is allowed only before building. Enumerate
+            # exact child names so dangling junctions cannot look absent.
+            $current = $repo
+            $rootItem = Get-Item -LiteralPath $current -Force -ErrorAction Stop
+            if (!$rootItem.PSIsContainer -or ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'Checkout root is not a regular directory'
+            }
+            foreach ($part in ($Relative -split '[\\/]')) {
+              if ($part -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_.-]*$' -or $part -eq '.' -or $part -eq '..') {
+                throw 'Invalid fixed target directory component'
+              }
+              $next = [IO.Path]::GetFullPath((Join-Path $current $part))
+              if (![string]::Equals((Split-Path -Parent $next),$current,[StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Target directory escaped canonical checkout descendant'
+              }
+              $entries = @(Get-ChildItem -LiteralPath $current -Force -ErrorAction Stop |
+                Where-Object { $_.Name -ieq $part })
+              if ($entries.Count -eq 0) {
+                if ($RequireAll) { throw 'Exact target directory component missing' }
+                return $null
+              }
+              if ($entries.Count -ne 1 -or !$entries[0].PSIsContainer -or
+                  ($entries[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Target directory component reparse or non-directory'
+              }
+              $resolved = (Resolve-Path -LiteralPath $next -ErrorAction Stop).Path
+              if (![string]::Equals($resolved,$next,[StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Target directory component identity mismatch'
+              }
+              $current = $next
+            }
+            return $current
+          }
+          function Get-ExactTargetDirectory([string]$Relative) {
+            $null = Get-ExactRepoDirectory $Relative $false
+            $candidate = [IO.Path]::GetFullPath((Join-Path $repo $Relative))
+            if (![IO.Path]::IsPathFullyQualified($candidate)) { throw 'Target directory is not absolute' }
+            $null = New-Item -ItemType Directory -Path $candidate -Force -ErrorAction Stop
+            return (Get-ExactRepoDirectory $Relative $true)
+          }
+          function Build-ExactTest([string]$Manifest,[string]$TargetName,[string[]]$Selection,[string]$TargetDir,[string]$RelativeTarget) {
+            $verifiedTarget = Get-ExactRepoDirectory $RelativeTarget $true
+            if (![string]::Equals($verifiedTarget,$TargetDir,[StringComparison]::OrdinalIgnoreCase)) {
+              throw 'Exact compiler target directory changed'
+            }
+            $relativeDeps = "$RelativeTarget/$triple/debug/deps"
+            $null = Get-ExactRepoDirectory $relativeDeps $false
+            $rows = @(& cargo +1.101.0-x86_64-pc-windows-msvc test --offline --locked --target $triple --manifest-path $Manifest --target-dir $TargetDir @Selection --no-run --message-format=json-render-diagnostics)
             if ($LASTEXITCODE -ne 0) { throw 'Exact native test build failed' }
             $executables = @()
             foreach ($row in $rows) {
@@ -155,13 +213,36 @@ jobs:
                 $executables += [string]$message.executable
               }
             }
-            if ($executables.Count -ne 1 -or !(Test-Path -LiteralPath $executables[0] -PathType Leaf)) {
+            if ($executables.Count -ne 1) {
               throw 'Exact test executable compiler artifact unavailable'
             }
-            return $executables[0]
+            $image = $executables[0]
+            $expectedParent = Get-ExactRepoDirectory $relativeDeps $true
+            if (![IO.Path]::IsPathFullyQualified($image)) { throw 'Compiler artifact path is not absolute' }
+            $normalizedImage = [IO.Path]::GetFullPath($image)
+            $actualParent = Split-Path -Parent $normalizedImage
+            if (![string]::Equals($actualParent,$expectedParent,[StringComparison]::OrdinalIgnoreCase)) {
+              throw 'Exact compiler artifact target parent mismatch'
+            }
+            $namePattern = if ($TargetName -ceq 'silent_exec_pc') { '^silent_exec_pc-[0-9a-f]{16}\.exe$' } else { '^silent_exec_desktop-[0-9a-f]{16}\.exe$' }
+            if ((Split-Path -Leaf $normalizedImage) -cnotmatch $namePattern) {
+              throw 'Exact compiler artifact basename mismatch'
+            }
+            $leaf = Get-Item -LiteralPath $normalizedImage -Force -ErrorAction Stop
+            if ($leaf.PSIsContainer -or ($leaf.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'Exact compiler artifact reparse or non-file'
+            }
+            $resolvedImage = (Resolve-Path -LiteralPath $normalizedImage -ErrorAction Stop).Path
+            if (![string]::Equals($normalizedImage,$resolvedImage,[StringComparison]::OrdinalIgnoreCase)) {
+              throw 'Exact compiler artifact target layout mismatch'
+            }
+            return $resolvedImage
           }
-          $core = Build-ExactTest 'core-rust/Cargo.toml' 'silent_exec_pc' @('-p','silent-exec-pc','--lib') 'core-rust/target'
-          $desktop = Build-ExactTest 'desktop-app/src-tauri/Cargo.toml' 'silent-exec-desktop' @('--bin','silent-exec-desktop') 'desktop-app/src-tauri/target'
+          $coreTarget = Get-ExactTargetDirectory 'core-rust/target'
+          $desktopTarget = Get-ExactTargetDirectory 'desktop-app/src-tauri/target'
+          $core = Build-ExactTest 'core-rust/Cargo.toml' 'silent_exec_pc' @('-p','silent-exec-pc','--lib') $coreTarget 'core-rust/target'
+          $desktop = Build-ExactTest 'desktop-app/src-tauri/Cargo.toml' 'silent-exec-desktop' @('--bin','silent-exec-desktop') $desktopTarget 'desktop-app/src-tauri/target'
+          Write-Output 'SILENTEXEC_PROBE_DIAG_EXACT_TARGET_LAYOUT_PASS'
           $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
           $version = (& $python --version).Trim()
           if ($LASTEXITCODE -ne 0 -or $version -cne 'Python 3.12.10') { throw 'Unexpected hosted Python version' }
@@ -183,10 +264,13 @@ jobs:
           $required = @(
             'SILENTEXEC_PROBE_DIAG_HOSTED_ADMISSION_PASS',
             'SILENTEXEC_PROBE_DIAG_PARENT_SOURCE_IDENTITY_PASS',
+            'SILENTEXEC_PROBE_DIAG_CORE_TARGET_COMPONENTS_PASS',
             'SILENTEXEC_PROBE_DIAG_CORE_IMAGE_ADMISSION_PASS',
+            'SILENTEXEC_PROBE_DIAG_DESKTOP_TARGET_COMPONENTS_PASS',
             'SILENTEXEC_PROBE_DIAG_DESKTOP_IMAGE_ADMISSION_PASS',
             'SILENTEXEC_PROBE_DIAG_HOLDER_IDENTITY_AND_HOST_PASS',
             'SILENTEXEC_PROBE_DIAG_SYNTHETIC_ROOT_CREATED',
+            'SILENTEXEC_PROBE_DIAG_DESKTOP_PRESPAWN_REVALIDATION_PASS',
             'SILENTEXEC_PROBE_DIAG_EXACT_PROBE_ATTEMPT',
             'SILENTEXEC_NATIVE_REAL_PROBE_RESPONSE_REGRESSION_PASS',
             'SILENTEXEC_NATIVE_EXACT_TEST_RESULT_PASS probe',
@@ -228,7 +312,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --cached --exit-code
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git diff --exit-code 08c392ad5851abf6bac47aaecefb255db1d4fd30 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          git diff --exit-code f26fdf9b9581450a4ff66ebeed0a314470a13a55 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Output 'SILENTEXEC_PROBE_DIAG_LOCKS_AND_TRACKED_SOURCE_UNCHANGED_EXACT_GENERATED_CACHE'
 

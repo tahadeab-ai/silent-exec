@@ -10,6 +10,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 import types
@@ -18,7 +19,8 @@ SOURCE = Path(__file__).resolve(strict=True).parent
 PARENT = SOURCE / "owned_gguf_qualification.py"
 PARENT_SIZE = 9627
 PARENT_SHA = "3a21d085f595e50e89a3d10af7ddadb2e548a3a06ed743101da006300870605f"
-DIAG_BRANCH = "refs/heads/qual/native-real-probe-diagnostic-08c392-v1"
+DIAG_BRANCH = "refs/heads/qual/native-real-probe-target-layout-f26fdf-v2"
+TARGET_TRIPLE = "x86_64-pc-windows-msvc"
 PROBE_LOG = "native-probe-test.log"
 MAX_LOG = 128 * 1024
 
@@ -48,27 +50,54 @@ def parent_module():
     mark("PARENT_SOURCE_IDENTITY_PASS")
     return mod
 
+def exact_directory_components(repo, target):
+    # Each component is a regular non-reparse directory below the canonical
+    # checkout root. Resolve only after rejecting a link/reparse at this step;
+    # don't accept expected and actual paths resolving through one redirect.
+    require(repo.is_absolute() and target.is_absolute(), "TARGET_COMPONENT_ABSOLUTE_FAIL")
+    relative = target.relative_to(repo)
+    require(relative.parts and all(part not in ("", ".", "..") for part in relative.parts),
+            "TARGET_COMPONENT_RELATIVE_FAIL")
+    current = repo
+    for part in (None, *relative.parts):
+        if part is not None:
+            current = current / part
+        meta = current.lstat()
+        require(stat.S_ISDIR(meta.st_mode) and not current.is_symlink() and
+                not (meta.st_file_attributes & 0x400), "TARGET_COMPONENT_REPARSE_OR_NONDIR")
+        resolved = current.resolve(strict=True)
+        require(resolved == current and (part is None or resolved.parent == current.parent),
+                "TARGET_COMPONENT_CANONICAL_FAIL")
+    require(current == target, "TARGET_COMPONENT_DESCENDANT_FAIL")
+    return current
+
 def image_check(parent, raw, target, pattern, role):
-    # Same checks and exact original admission. Report individual booleans
-    # without the actual path/name, environment value, or command line.
+    # Same exact original admission, with independent component-wise
+    # no-reparse admission of the fixed target triple hierarchy first.
     path = Path(raw)
     absolute = path.is_absolute()
     try:
-        expected = target.resolve(strict=True)
-        target_exists = expected.is_dir()
-    except OSError:
+        expected = exact_directory_components(SOURCE.parents[2], target)
+        target_exists = True
+        mark(role + "_TARGET_COMPONENTS_PASS")
+    except (OSError, ValueError, DiagnosticFailure):
         target_exists = False
         expected = None
+        mark(role + "_TARGET_COMPONENTS_FAIL")
     try:
-        parent_match = expected is not None and path.parent.resolve(strict=True) == expected
+        parent_match = absolute and expected is not None and path.parent == expected and path.parent.resolve(strict=True) == expected
     except OSError:
         parent_match = False
     name_match = re.fullmatch(pattern, path.name) is not None
-    try:
-        regular = path.is_file() and not path.is_symlink()
-        nonreparse = regular and not (path.stat().st_file_attributes & 0x400)
-    except OSError:
-        regular = nonreparse = False
+    # Do not inspect a path outside the admitted exact parent.
+    regular = nonreparse = False
+    if parent_match and name_match:
+        try:
+            metadata = path.lstat()
+            regular = stat.S_ISREG(metadata.st_mode) and not path.is_symlink()
+            nonreparse = regular and not (metadata.st_file_attributes & 0x400)
+        except OSError:
+            regular = nonreparse = False
     fields = [absolute, target_exists, parent_match, name_match, regular, nonreparse]
     mark(role + "_IMAGE_FLAGS_" + "".join("1" if v else "0" for v in fields))
     # If the expected basename is wrong, disclose only known crate spelling
@@ -80,15 +109,19 @@ def image_check(parent, raw, target, pattern, role):
         spelling = "UNDERSCORE" if "_" in shape[1] and "-" not in shape[1] else "HYPHEN" if "-" in shape[1] and "_" not in shape[1] else "MIXED"
         width = "16" if len(shape[2]) == 16 else "OTHER"
         mark(role + "_IMAGE_NAME_" + spelling + "_HASH_" + width)
+    if not all(fields):
+        mark(role + "_IMAGE_ADMISSION_FAIL")
+        return None
     try:
         image = parent.exact_binary(raw, target, pattern)
+        require(image.parent == exact_directory_components(SOURCE.parents[2], target),
+                role + "_IMAGE_COMPONENTS_CHANGED")
     except parent.Failure:
         mark(role + "_IMAGE_ADMISSION_FAIL")
         return None
-    except OSError:
+    except (OSError, ValueError, DiagnosticFailure):
         mark(role + "_IMAGE_OS_FAIL")
         return None
-    require(all(fields), role + "_IMAGE_DIAGNOSTIC_INCONSISTENT")
     mark(role + "_IMAGE_ADMISSION_PASS")
     return image
 
@@ -183,9 +216,9 @@ def main():
     # Both exact original admissions are independently diagnosed. If only
     # core image admission fails, the independently admitted desktop probe
     # can still be tested safely; overall original gate remains failed.
-    core = image_check(parent, sys.argv[1], repo/"core-rust"/"target"/"debug"/"deps",
+    core = image_check(parent, sys.argv[1], repo/"core-rust"/"target"/TARGET_TRIPLE/"debug"/"deps",
                        r"silent_exec_pc-[0-9a-f]{16}\.exe", "CORE")
-    desktop = image_check(parent, sys.argv[2], repo/"desktop-app"/"src-tauri"/"target"/"debug"/"deps",
+    desktop = image_check(parent, sys.argv[2], repo/"desktop-app"/"src-tauri"/"target"/TARGET_TRIPLE/"debug"/"deps",
                           r"silent_exec_desktop-[0-9a-f]{16}\.exe", "DESKTOP")
     require(desktop is not None, "DESKTOP_PROBE_NOT_ADMITTED")
     try:
@@ -207,6 +240,15 @@ def main():
             not (runner.stat().st_file_attributes & 0x400), "RUNNER_TEMP_ADMISSION_FAIL")
     fixture = Path(tempfile.mkdtemp(prefix="silentexec-native-probe-regression-",dir=runner))
     mark("SYNTHETIC_ROOT_CREATED")
+    # Recheck the same exact directory chain and image immediately before
+    # the original supervised synthetic launch. Not a hostile-host lock.
+    try:
+        expected = exact_directory_components(repo,repo/"desktop-app"/"src-tauri"/"target"/TARGET_TRIPLE/"debug"/"deps")
+        current = parent.exact_binary(str(desktop),expected,r"silent_exec_desktop-[0-9a-f]{16}\.exe")
+        require(current == desktop,"DESKTOP_PRESPAWN_IMAGE_CHANGED")
+    except Exception:
+        raise DiagnosticFailure("DESKTOP_PRESPAWN_REVALIDATION_FAIL") from None
+    mark("DESKTOP_PRESPAWN_REVALIDATION_PASS")
     mark("EXACT_PROBE_ATTEMPT")
     try:
         parent.run_test(desktop,fixture,parent.PROBE_TEST,180,PROBE_LOG,
