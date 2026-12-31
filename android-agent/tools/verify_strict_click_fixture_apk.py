@@ -32,11 +32,16 @@ def verify_report(output, expected, diagnostic=True):
     require(1 <= len(rows) <= 8, "STRICT_CLICK_VERIFY missing or excessive signer rows")
     pattern = re.compile(
         r"(?:Signer (?:#1|\(minSdkVersion=[0-9]+(?: \(dev release=true\))?, "
-        r"maxSdkVersion=[0-9]+\))|V2 Signer:|"
+        r"maxSdkVersion=[0-9]+\))|V2 Signer:|V3\.0 Signer:|"
         r"V3\.0 Signer: \(minSdkVersion=[0-9]+, maxSdkVersion=[0-9]+\))"
         r" certificate SHA-256 digest: ([0-9a-fA-F]{64})"
     )
     for line in rows:
+        # Build-tools 37.0.0 actually emitted this plain single-signer label
+        # for the reviewed synthetic APK. Never mix the plain form with
+        # another reported signer row.
+        if line.startswith("V3.0 Signer: certificate SHA-256 digest:"):
+            require(len(rows) == 1, "STRICT_CLICK_VERIFY mixed plain single-signer rows")
         if diagnostic:
             # Report only the bounded, printable label before the digest.
             # Neither certificate digest nor DN nor private-key material.
@@ -66,6 +71,7 @@ def self_test():
         marker + row("Signer #1"),
         marker + row("Signer (minSdkVersion=24, maxSdkVersion=32)"),
         marker + row("V2 Signer:"),
+        marker + row("V3.0 Signer:"),
         marker + row("V3.0 Signer: (minSdkVersion=28, maxSdkVersion=2147483647)"),
     ]
     denied = [
@@ -76,6 +82,9 @@ def self_test():
         marker + row("Source Stamp Signer:"),
         marker + row("V3.0 Signer: (minSdkVersion=28, maxSdkVersion=2147483647)", "b" * 64),
         marker + row("V2 Signer:", "a" * 63),
+        marker + row("V3.0 Signer:", "b" * 64),
+        marker + row("V3.0 Signer:") + row("Signer #1"),
+        marker + row("V3.0 Signer #1:"),
         marker + row("V2 Signer:") + row("Signer #2"),
         marker + row("V2 Signer:") + row("V2 Signer:", "b" * 64),
         marker + row("V2 Signer:") + "Number of signers: 2\n",
