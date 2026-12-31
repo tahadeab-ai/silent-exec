@@ -5,7 +5,7 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${PRODUCT_CHOOSER_DISPOSABLE_EMULATOR:-}" == true ]]
 [[ "$#" == 1 ]]
 mode="$1"
-[[ "$mode" == normal || "$mode" == postclaim || "$mode" == review200 ]]
+[[ "$mode" == scrollDiagnostic ]]
 : "${RUNNER_TEMP:?}" "${SMOKE_APK:?}" "${SMOKE_TEST_APK:?}" "${PRODUCT_CHOOSER_SIGNER_SHA256:?}"
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 adb_bin="$sdk/platform-tools/adb"
@@ -234,19 +234,81 @@ timeout 360 "$adb_bin" -s "$serial" shell am instrument -w -r \
 grep -Fx 'OK (1 test)' "$report"
 grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
 if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then exit 1; fi
-phases=(actual_automation_registration_preflight actual_visible_draft_only actual_open_review_cancel_no_dispatch actual_open_review_positive_no_dispatch)
-if [[ "$mode" == normal ]]; then
-    phases+=(actual_rotation_revoked_no_dispatch actual_held_read_rotation_new_owner_blocked actual_held_read_drain_new_owner_available actual_selection_cancel_no_dispatch actual_open_expired_no_dispatch actual_open_stop_before_dispatch actual_selected_app_observed_no_control actual_same_host_truthful_terminal actual_new_draft_clears_previous_success)
-elif [[ "$mode" == postclaim ]]; then
-    phases+=(actual_postclaim_app_visible_no_control actual_postclaim_stop_review_marker_retained actual_scoped_foreign_root_and_previous_warning)
-else
-    phases+=(actual_large_review_presented_no_dispatch)
-fi
+phases=(actual_automation_registration_preflight actual_first_scroll_diagnostic_no_dispatch)
 for phase in "${phases[@]}"; do
     [[ "$(grep -Fxc "INSTRUMENTATION_STATUS: product_chooser_fixture=$phase" "$report")" == 1 ]]
 done
 [[ "$(grep -Ec '^INSTRUMENTATION_STATUS: product_chooser_fixture=' "$report")" == "${#phases[@]}" ]]
 [[ "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 0' "$report")" == 1 ]]
+# Diagnostic result only: exactly three bounded redacted snapshots, no
+# raw node content, bounds, package names, IDs or arbitrary values admitted.
+python3 - "$report" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+base = {"root_owned", "monitor_same", "idle", "generation"}
+geometry = {
+    "list_class_count", "list_eligible_count", "list_owner", "list_window",
+    "list_enabled", "list_visible", "list_scrollable", "list_forward", "list_backward",
+    "list_nonempty", "list_within_root", "collection_rows", "direct_children",
+    "visible_index_count", "first_row_visible", "last_row_visible",
+    "target_exact_count", "target_visible_count", "target_owner", "target_window",
+    "target_parent_list", "target_parent_exact_list", "target_checkable", "target_enabled",
+    "target_nonempty", "target_parent_contains", "target_root_contains", "target_original_contained",
+}
+refresh = {"root_refreshed", "list_refreshed", "same_root", "same_list", "exact_idle"}
+action = {"decision", "root_at_action", "attempted", "forward_return", "settled_after_true", "generation_advanced"}
+numbers = {"generation", "list_class_count", "list_eligible_count", "collection_rows", "direct_children",
+           "visible_index_count", "target_exact_count", "target_visible_count"}
+decisions = {"target_ambiguous_no_touch", "row_already_contained_no_touch", "original_list_unavailable",
+             "row_became_contained_no_touch", "identity_or_deadline_blocked", "one_original_forward_action"}
+prefix = "INSTRUMENTATION_STATUS: product_chooser_scroll_diagnostic="
+path = Path(sys.argv[1])
+try:
+    raw = path.read_bytes()
+    if len(raw) > 1048576:
+        raise ValueError()
+    lines = [line[len(prefix):] for line in raw.decode("utf-8", errors="strict").splitlines()
+             if line.startswith(prefix)]
+    if len(lines) != 3:
+        raise ValueError()
+    for stage, line in zip(("before_refresh", "after_refresh", "after_action"), lines):
+        if len(line) > 4096 or not line.isascii():
+            raise ValueError()
+        fields = {}
+        for field in line.split(";"):
+            key, sep, value = field.partition("=")
+            if not sep or key in fields or not re.fullmatch("[a-z_]+", key):
+                raise ValueError()
+            fields[key] = value
+        if fields.pop("stage", None) != stage:
+            raise ValueError()
+        expected = base | (geometry if fields.get("root_owned") == "true" else set())
+        expected |= refresh if stage == "after_refresh" else action if stage == "after_action" else set()
+        if set(fields) != expected:
+            raise ValueError()
+        for key, value in fields.items():
+            if key in numbers:
+                if not re.fullmatch(r"-1|0|[1-9][0-9]{0,3}", value) or not -1 <= int(value) <= 1024:
+                    raise ValueError()
+            elif key == "decision":
+                if value not in decisions:
+                    raise ValueError()
+            elif value not in {"true", "false"}:
+                raise ValueError()
+        if stage == "after_action":
+            attempted = fields["attempted"] == "true"
+            if attempted != (fields["decision"] == "one_original_forward_action"):
+                raise ValueError()
+            if fields["forward_return"] == "true" and not attempted:
+                raise ValueError()
+            if fields["settled_after_true"] == "true" and fields["forward_return"] != "true":
+                raise ValueError()
+except (ValueError, UnicodeError, OSError):
+    raise SystemExit("PRODUCT_CHOOSER_SCROLL_DIAGNOSTIC_SCHEMA_FAIL")
+print("PRODUCT_CHOOSER_SCROLL_DIAGNOSTIC_SCHEMA_PASS snapshots=3")
+PY
 events="$RUNNER_TEMP/product-chooser-activity-events.txt"
 timeout 15 "$adb_bin" -s "$serial" logcat -b events -d -v brief wm_create_activity:V am_create_activity:V '*:S' > "$events"
 # Android 12 r1 EventLogTags.logtags tag 30005:
@@ -259,8 +321,7 @@ timeout 15 "$adb_bin" -s "$serial" logcat -b events -d -v brief wm_create_activi
 # ambiguous list encoding (including comma-bearing fields) fail closed.
 # This is a bounded captured creation-event oracle, not proof of all possible
 # foreground/resume events or behavior outside the isolated test window.
-expected_targets=1
-[[ "$mode" != review200 ]] || expected_targets=0
+expected_targets=0
 python3 - "$events" "$expected_targets" <<'PY'
 import re
 import sys
@@ -398,4 +459,4 @@ fi
 offline
 [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]]
 [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]]
-echo 'PRODUCT_CHOOSER_EXACT_UI_TEST_PASS'
+echo 'PRODUCT_CHOOSER_FIRST_SCROLL_DIAGNOSTIC_CAPTURED_NO_DISPATCH'

@@ -210,6 +210,169 @@ class ProductLauncherDraftChooserFixtureTest {
         return result
     }
 
+    /**
+     * Diagnostic only: replay at most the original first accessibility-list
+     * scroll decision. Never touch/select a row or approve/open an app.
+     * Capture only fixed categories, counts and geometry booleans.
+     */
+    private fun diagnoseFirstChooserScrollOnce() {
+        val started = SystemClock.elapsedRealtime()
+        fun remaining() = (15_000L - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(0L)
+        assertTrue(await(remaining()) {
+            hostRoot()?.findAccessibilityNodeInfosByText("Use selected app")?.any {
+                it.text?.toString() == "Use selected app"
+            } == true && main { activity.productChooserScrollStateForTest()?.idle == true }
+        })
+        val monitor = requireNotNull(main { activity.productChooserScrollStateForTest() })
+        assertTrue(monitor.idle)
+        val exact = "SilentExec chooser fixture accessibility test\n\u2066${inst.context.packageName}\u2069\n\u2066${ProductChooserFixtureActivity::class.java.name}\u2069"
+
+        data class Snapshot(
+            val root: AccessibilityNodeInfo?,
+            val list: AccessibilityNodeInfo?,
+            val contained: Boolean,
+            val targetVisibleCount: Int,
+            val summary: String
+        )
+
+        fun snapshot(root: AccessibilityNodeInfo?): Snapshot {
+            val state = main { activity.productChooserScrollStateForTest() }
+            val fields = mutableListOf(
+                "root_owned=${root?.packageName?.toString() == ctx.packageName}",
+                "monitor_same=${state?.exactMonitor === monitor.exactMonitor}",
+                "idle=${state?.idle ?: false}",
+                "generation=${state?.generation ?: -1}"
+            )
+            if (root == null || root.packageName?.toString() != ctx.packageName)
+                return Snapshot(null, null, false, 0, fields.joinToString(";"))
+            val all = allNodes(root)
+            val classMatches = all.filter { it.className?.toString() == "android.widget.ListView" }
+            val eligible = classMatches.filter { it.isVisibleToUser && it.isScrollable }
+            val list = eligible.singleOrNull()
+            val rows = root.findAccessibilityNodeInfosByText("SilentExec chooser fixture accessibility test")
+                .filter { it.text?.toString() == exact }
+            assertTrue("Bounded exact target diagnostic", rows.size <= 1024)
+            val visibleRows = rows.filter { it.isVisibleToUser }
+            val row = visibleRows.singleOrNull()
+            val rowBounds = Rect().apply { row?.getBoundsInScreen(this) }
+            val parent = row?.parent
+            val parentBounds = Rect().apply { parent?.getBoundsInScreen(this) }
+            val rootBounds = Rect().apply { root.getBoundsInScreen(this) }
+            val listBounds = Rect().apply { list?.getBoundsInScreen(this) }
+            val contained = row != null && parent != null && !rowBounds.isEmpty &&
+                parentBounds.contains(rowBounds) && rootBounds.contains(rowBounds)
+            fun action(node: AccessibilityNodeInfo?, actionId: Int) =
+                node?.actionList?.any { it.id == actionId } == true
+            val collectionRows = list?.collectionInfo?.rowCount?.takeIf { it in 0..1024 }
+            val directChildren = list?.childCount?.takeIf { it in 0..1024 }
+            val visibleIndexes = if (list != null && directChildren != null) {
+                (0 until directChildren).mapNotNull { index ->
+                    list.getChild(index)?.takeIf { child ->
+                        child.isVisibleToUser && child.packageName?.toString() == ctx.packageName &&
+                            child.windowId == root.windowId
+                    }?.collectionItemInfo?.rowIndex?.takeIf { it in 0..1024 }
+                }
+            } else emptyList()
+            fields += listOf(
+                "list_class_count=${classMatches.size}",
+                "list_eligible_count=${eligible.size}",
+                "list_owner=${list?.packageName?.toString() == ctx.packageName}",
+                "list_window=${list?.windowId == root.windowId}",
+                "list_enabled=${list?.isEnabled == true}",
+                "list_visible=${list?.isVisibleToUser == true}",
+                "list_scrollable=${list?.isScrollable == true}",
+                "list_forward=${action(list, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)}",
+                "list_backward=${action(list, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)}",
+                "list_nonempty=${!listBounds.isEmpty}",
+                "list_within_root=${!listBounds.isEmpty && rootBounds.contains(listBounds)}",
+                "collection_rows=${collectionRows ?: -1}",
+                "direct_children=${directChildren ?: -1}",
+                "visible_index_count=${visibleIndexes.size}",
+                "first_row_visible=${visibleIndexes.any { it == 0 }}",
+                "last_row_visible=${collectionRows != null && collectionRows > 0 && visibleIndexes.any { it == collectionRows - 1 }}",
+                "target_exact_count=${rows.size}",
+                "target_visible_count=${visibleRows.size}",
+                "target_owner=${row?.packageName?.toString() == ctx.packageName}",
+                "target_window=${row?.windowId == root.windowId}",
+                "target_parent_list=${parent?.className?.toString() == "android.widget.ListView"}",
+                "target_parent_exact_list=${parent != null && parent == list}",
+                "target_checkable=${row?.isCheckable == true}",
+                "target_enabled=${row?.isEnabled == true}",
+                "target_nonempty=${!rowBounds.isEmpty}",
+                "target_parent_contains=${!rowBounds.isEmpty && parentBounds.contains(rowBounds)}",
+                "target_root_contains=${!rowBounds.isEmpty && rootBounds.contains(rowBounds)}",
+                "target_original_contained=$contained"
+            )
+            return Snapshot(root, list, contained, visibleRows.size, fields.joinToString(";"))
+        }
+
+        fun emit(stage: String, value: String) {
+            check(stage in setOf("before_refresh", "after_refresh", "after_action"))
+            // All value fragments are fixed keys and bounded numbers/booleans
+            // or fixed decisions; never send node text, component, raw bounds,
+            // raw accessibility tree or accessibility IDs.
+            inst.sendStatus(2, Bundle().apply {
+                putString("product_chooser_scroll_diagnostic", "stage=$stage;$value")
+            })
+        }
+        val before = snapshot(hostRoot())
+        emit("before_refresh", before.summary)
+        val originalRoot = before.root
+        val originalList = before.list
+        val rootRefreshed = originalRoot?.refresh() == true
+        val listRefreshed = originalList?.refresh() == true
+        val refreshedRoot = hostRoot()
+        val after = snapshot(refreshedRoot)
+        val sameRoot = rootRefreshed && originalRoot != null && refreshedRoot != null &&
+            originalRoot == refreshedRoot && originalRoot.packageName?.toString() == ctx.packageName &&
+            originalRoot.windowId == refreshedRoot.windowId
+        val sameList = listRefreshed && originalList != null && after.list != null &&
+            originalList == after.list && originalList.packageName?.toString() == ctx.packageName &&
+            originalList.windowId == refreshedRoot?.windowId &&
+            originalList.className?.toString() == "android.widget.ListView" &&
+            originalList.isVisibleToUser && originalList.isScrollable
+        val exactIdle = main { activity.productChooserScrollStateForTest() }?.let {
+            it.exactMonitor === monitor.exactMonitor && it.generation == monitor.generation && it.idle
+        } == true
+        emit("after_refresh", after.summary +
+            ";root_refreshed=$rootRefreshed;list_refreshed=$listRefreshed;same_root=$sameRoot;same_list=$sameList;exact_idle=$exactIdle")
+        val actionRoot = hostRoot()
+        val rootAtAction = actionRoot != null && actionRoot == refreshedRoot &&
+            originalList != null && actionRoot.windowId == originalList.windowId &&
+            originalList.packageName?.toString() == ctx.packageName
+        val decision = when {
+            before.targetVisibleCount > 1 || after.targetVisibleCount > 1 -> "target_ambiguous_no_touch"
+            before.contained -> "row_already_contained_no_touch"
+            originalList == null -> "original_list_unavailable"
+            after.contained -> "row_became_contained_no_touch"
+            !sameRoot || !sameList || !exactIdle || !rootAtAction || remaining() == 0L -> "identity_or_deadline_blocked"
+            else -> "one_original_forward_action"
+        }
+        var attempted = false
+        var result = false
+        var settled = false
+        if (decision == "one_original_forward_action") {
+            attempted = true
+            // Same original API31 accessibility action, one attempt. False
+            // remains real evidence; no fallback swipe, tap, retry or selection.
+            result = requireNotNull(originalList).performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            if (result) {
+                settled = await(remaining()) {
+                    main { activity.productChooserScrollStateForTest() }?.let {
+                        it.exactMonitor === monitor.exactMonitor && it.generation > monitor.generation && it.idle
+                    } == true
+                }
+            }
+        }
+        val post = snapshot(hostRoot())
+        val finalState = main { activity.productChooserScrollStateForTest() }
+        emit("after_action", post.summary +
+            ";decision=$decision;root_at_action=$rootAtAction;attempted=$attempted;forward_return=$result;settled_after_true=$settled;" +
+            "generation_advanced=${finalState?.let {
+                it.exactMonitor === monitor.exactMonitor && it.generation > monitor.generation
+            } == true}")
+    }
+
     private fun pickSyntheticApp() {
         val targetPkg = inst.context.packageName
         val targetClass = ProductChooserFixtureActivity::class.java.name
@@ -449,7 +612,8 @@ class ProductLauncherDraftChooserFixtureTest {
     @Test fun actualVisibleChooserStagesOnlyAndRotationRevokes() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("productLauncherChooserFixture") == "true")
         val fixtureMode = InstrumentationRegistry.getArguments().getString("productOpenMode")
-        assertTrue(fixtureMode == "normal" || fixtureMode == "postclaim" || fixtureMode == "review200")
+        assertTrue(fixtureMode == "normal" || fixtureMode == "postclaim" || fixtureMode == "review200" ||
+            fixtureMode == "scrollDiagnostic")
         val largeReview = fixtureMode == "review200"
         if (largeReview) goal = "Inspect the selected synthetic application and determine whether the focus mode option is visible; this is a deliberately long draft used to verify that the app-open review presents all details before approval."
         assumeTrue(BuildConfig.DEBUG && ctx.packageName == "com.silentexec.android.debug")
@@ -517,6 +681,23 @@ class ProductLauncherDraftChooserFixtureTest {
             workspaceNode("product_select_app").assertIsDisplayed().assertIsEnabled()
                 .performTouchInput { click() }
             tapButton("Load apps")
+            if (fixtureMode == "scrollDiagnostic") {
+                diagnoseFirstChooserScrollOnce()
+                // Only the actual visible Cancel is touched after the bounded
+                // diagnostic. A collected false scroll is not UI success.
+                assertNoProductTargetCreationYet()
+                tapButton("Cancel")
+                assertTrue(await(5_000L) { main {
+                    activity.hasWindowFocus() && activity.productLauncherDraftForTest() == null &&
+                        activity.productAppOpenApprovalForTest() == null &&
+                        vm.activeEngine == null && !vm.uiState.isRunning && !vm.agentModelWork.hasOutstandingWork()
+                } })
+                assertFalse(vm.llamaEngine.isLoaded())
+                assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+                assertNoProductTargetCreationYet()
+                inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_first_scroll_diagnostic_no_dispatch") })
+                return
+            }
             pickSyntheticApp()
             tapButton("Use selected app")
             assertTrue(await(15_000) { main { activity.productLauncherDraftForTest() != null } })
