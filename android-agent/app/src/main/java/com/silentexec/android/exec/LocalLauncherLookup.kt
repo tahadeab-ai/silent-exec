@@ -444,6 +444,22 @@ internal class LocalLauncherLookup(
     }
 
     /**
+     * Read-only exact staged component reproof for a separately approved
+     * typed app opening. This is NOT consent; the actual issuer/engine must
+     * own the stage and its one-use permit. Never parse the free goal.
+     */
+    internal fun stillEligibleProductStage(selection: LocalLauncherStagedSelection): Boolean {
+        fun issued() = synchronized(chooserPublicationLock) { issuedStage?.get() === selection }
+        if (!issued() || !selection.stamp.valid() ||
+            !ExplicitAppIdentitySelector.isAddressableIdentity(selection.stamp.identity, hostPackage)) return false
+        val identity = selection.stamp.identity
+        val fresh = rows(identity.packageName) ?: return false
+        val exact = ExplicitAppIdentitySelector.exactComponent(identity, hostPackage, true,
+            fresh, rejectDuplicateRows = true) ?: return false
+        return exact == selection.row && issued()
+    }
+
+    /**
      * Obtain fresh current-profile exact component metadata on both sides
      * of the actual install/signer read, for a separate visible review.
      * The original arbitrary goal is never parsed as an app-open command.

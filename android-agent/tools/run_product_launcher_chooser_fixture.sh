@@ -186,7 +186,7 @@ timeout 240 "$adb_bin" -s "$serial" shell am instrument -w -r \
 grep -Fx 'OK (1 test)' "$report"
 grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
 if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then exit 1; fi
-for phase in actual_visible_draft_only actual_open_review_cancel_no_dispatch actual_open_review_positive_no_dispatch actual_rotation_revoked_no_dispatch actual_held_read_rotation_new_owner_blocked actual_held_read_drain_new_owner_available; do
+for phase in actual_visible_draft_only actual_open_review_cancel_no_dispatch actual_open_review_positive_no_dispatch actual_rotation_revoked_no_dispatch actual_held_read_rotation_new_owner_blocked actual_held_read_drain_new_owner_available actual_open_stop_before_dispatch actual_selected_app_observed_no_control; do
     [[ "$(grep -Fxc "INSTRUMENTATION_STATUS: product_chooser_fixture=$phase" "$report")" == 1 ]]
 done
 [[ "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 0' "$report")" == 1 ]]
@@ -208,6 +208,7 @@ import sys
 from pathlib import Path
 
 host = "com.silentexec.android.debug/com.silentexec.android.ui.MainActivity"
+target = "com.silentexec.android.debug.test/com.silentexec.android.ProductChooserFixtureActivity"
 header = "--------- beginning of events"
 brief = re.compile(r"I/wm_create_activity\( *([1-9][0-9]{0,9})\): \[([^\[\]\r\n]*)\]")
 integer = re.compile(r"-?(?:0|[1-9][0-9]{0,9})")
@@ -221,6 +222,8 @@ def check(data):
     if any(byte != 10 and not 32 <= byte <= 126 for byte in data):
         raise ValueError("non_ascii_or_control_event_byte")
     count = 0
+    host_count = 0
+    target_count = 0
     seen_header = False
     for line in decoded[:-1].split("\n"):
         if line == header and not seen_header and count == 0:
@@ -245,8 +248,14 @@ def check(data):
                 raise ValueError("malformed_creation_event_integer")
         if fields[0] != "0" or int(fields[2]) < 0:
             raise ValueError("unexpected_guest_user_or_task")
-        if fields[3] != host:
-            raise ValueError("non_host_activity_creation")
+        if fields[3] == host:
+            host_count += 1
+        elif fields[3] == target and host_count > 0:
+            target_count += 1
+            if target_count > 1:
+                raise ValueError("duplicate_target_creation")
+        else:
+            raise ValueError("unexpected_activity_creation")
         # Strings may be empty or the renderer's null representation.
         # Quotes or leading/trailing whitespace obscure the raw schema.
         if any(field != field.strip() or '"' in field or "\\" in field for field in fields[4:7]):
@@ -254,20 +263,21 @@ def check(data):
         count += 1
         if count > 1024:
             raise ValueError("creation_event_count_limit")
-    if count == 0:
-        raise ValueError("missing_actual_host_creation")
-    return count
+    if host_count == 0 or target_count != 1:
+        raise ValueError("missing_exact_host_or_target_creation")
+    return host_count, target_count
 
 def line(component=host, user="0", token="123", task="42", flags="268435456"):
     return f"I/wm_create_activity(  701): [{user},{token},{task},{component},NULL,NULL,NULL,{flags}]\n"
 
 # A parser self-test is not actual device evidence; the fresh captured
 # system-server event log is mandatory below.
-assert check((header + "\n" + line()).encode("ascii")) == 1
-assert check((line() + line(token="-7")).encode("ascii")) == 2
-assert check(line().replace("  701", "2147483647").encode("ascii")) == 1
+assert check((header + "\n" + line() + line(target)).encode("ascii")) == (1, 1)
+assert check((line() + line(token="-7") + line(target)).encode("ascii")) == (2, 1)
+assert check((line() + line(target)).replace("  701", "2147483647").encode("ascii")) == (1, 1)
 denied = [
-    "", header + "\n", line().rstrip("\n"),
+    "", header + "\n", line().rstrip("\n"), line(),
+    line(target) + line(), line() + line(target) + line(target),
     line("com.example.foreign/.Main"),
     line("com.silentexec.android.debug.test/com.silentexec.android.ProductChooserFixtureActivity"),
     line() + line("com.example.foreign/.Main"),
@@ -292,7 +302,10 @@ denied = [
     line().replace("\n", "\x00\n"),
     line() + "\n",
 ]
-for sample in [s.encode("utf-8") for s in denied] + [b"\xff\n"]:
+# The malformed/foreign variants also face a valid target suffix so a
+# parser cannot appear safe merely by rejecting a missing target.
+denied_with_target = [s + line(target) for s in denied[6:]]
+for sample in [s.encode("utf-8") for s in denied + denied_with_target] + [b"\xff\n"]:
     try:
         check(sample)
     except ValueError:
@@ -301,15 +314,15 @@ for sample in [s.encode("utf-8") for s in denied] + [b"\xff\n"]:
 try:
     path = Path(sys.argv[1])
     with path.open("rb") as capture:
-        count = check(capture.read(1048577))
+        host_count, target_count = check(capture.read(1048577))
 except (ValueError, UnicodeError, OSError) as exc:
     # Never echo the input, component or URI, including exception details.
     print("PRODUCT_CHOOSER_CREATION_EVENT result=FAIL type=" + type(exc).__name__, file=sys.stderr)
     raise SystemExit(1)
-print(f"PRODUCT_CHOOSER_CREATION_EVENT parser_self_test=PASS denied={len(denied) + 1} host_count={count} result=PASS")
+print(f"PRODUCT_CHOOSER_CREATION_EVENT parser_self_test=PASS denied={len(denied) + len(denied_with_target) + 1} host_count={host_count} target_count={target_count} result=PASS")
 PY
 rm -f "$events"
-echo 'PRODUCT_CHOOSER_SYNTHETIC_LAUNCHER_NOT_CREATED'
+echo 'PRODUCT_CHOOSER_EXACT_SYNTHETIC_LAUNCHER_CREATED_ONCE'
 offline
 [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]]
 [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]]

@@ -575,4 +575,27 @@ class LocalLauncherLookupTest {
         requireNotNull(f.lookup.chooserSnapshot(chooserScope(f.owner, { f.chooserLive })))
         assertFalse(f.lookup.takeOpenReviewCandidate(finalScope, last))
     }
+
+    @Test fun typedProductLaunchReproofUsesExactIssuedStageAndPackageOnly() {
+        val f = StagedFixture()
+        f.closeChooser()
+        assertTrue(f.lookup.stillEligibleProductStage(f.selection))
+        assertEquals(listOf(identity.packageName), f.queries)
+        val actual = f.selection
+        val forged = LocalLauncherStagedSelection(actual.owner, actual.sessionId, actual.draftRevision,
+            actual.exactGoal, actual.row, actual.stamp, actual.stagedAtMs)
+        assertFalse(f.lookup.stillEligibleProductStage(forged))
+        assertEquals(1, f.queries.size)
+        for (rows in listOf(null, emptyList(), listOf(row, row), listOf(row.copy(label = "Changed")),
+            listOf(row.copy(sameProfile = false)), listOf(row.copy(suspended = true)),
+            listOf(row.copy(activityName = row.packageName + ".Other")))) {
+            f.returnedRows = rows
+            assertFalse(f.lookup.stillEligibleProductStage(actual))
+        }
+        assertTrue(f.queries.all { it == identity.packageName })
+        f.returnedRows = listOf(row)
+        f.chooserLive = liveChooser(f.owner)
+        requireNotNull(f.lookup.chooserSnapshot(chooserScope(f.owner, { f.chooserLive })))
+        assertFalse(f.lookup.stillEligibleProductStage(actual))
+    }
 }

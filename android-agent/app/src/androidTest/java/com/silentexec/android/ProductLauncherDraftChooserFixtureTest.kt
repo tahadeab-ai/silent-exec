@@ -33,7 +33,15 @@ import org.junit.Rule
 import org.junit.Test
 
 /** Test APK launcher metadata only. This Activity must never be started. */
-class ProductChooserFixtureActivity : Activity()
+class ProductChooserFixtureActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val content = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
+        content.addView(android.widget.TextView(this).apply { text = "Synthetic observe target" })
+        content.addView(android.widget.CheckBox(this).apply { text = "Focus mode"; isChecked = false })
+        setContentView(content)
+    }
+}
 
 class ProductLauncherDraftChooserFixtureTest {
     @get:Rule val compose = createEmptyComposeRule()
@@ -288,6 +296,49 @@ class ProductLauncherDraftChooserFixtureTest {
         })
     }
 
+    private fun assertNoProductTargetCreationYet() {
+        // Isolated emulator, exact event tag only. Bounded, no raw log
+        // output. The host runner independently validates final creation
+        // records and requires exactly one selected synthetic target.
+        val bytes = java.io.ByteArrayOutputStream()
+        ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(
+            "logcat -b events -d -v brief wm_create_activity:V am_create_activity:V '*:S'")).use { input ->
+            val buffer = ByteArray(4096)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                assertTrue(bytes.size() + n <= 1_048_576)
+                bytes.write(buffer, 0, n)
+            }
+        }
+        val data = bytes.toByteArray()
+        assertTrue(data.isNotEmpty() && data.last() == 10.toByte())
+        assertTrue(data.all { it == 10.toByte() || (it.toInt() and 255) in 32..126 })
+        val expected = "${ctx.packageName}/${MainActivity::class.java.name}"
+        val pattern = Regex("""I/wm_create_activity\( *([1-9][0-9]{0,9})\): \[([^\[\]\r\n]*)\]""")
+        var hostCount = 0
+        var headerSeen = false
+        for (line in data.toString(Charsets.US_ASCII).dropLast(1).split("\n")) {
+            if (line == "--------- beginning of events" && !headerSeen && hostCount == 0) {
+                headerSeen = true; continue
+            }
+            val match = requireNotNull(pattern.matchEntire(line)) { "Unexpected creation record" }
+            assertTrue(match.groupValues[1].toLong() in 1L..Int.MAX_VALUE.toLong())
+            val fields = match.groupValues[2].split(",")
+            assertEquals(8, fields.size)
+            for (index in listOf(0, 1, 2, 7)) {
+                assertTrue(fields[index].matches(Regex("-?(?:0|[1-9][0-9]{0,9})")))
+                assertTrue(fields[index].toLong() in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())
+            }
+            assertTrue(fields[0] == "0" && fields[2].toLong() >= 0)
+            assertTrue(fields[3] == expected)
+            assertTrue(fields.subList(4, 7).all { it == it.trim() && '"' !in it && '\\' !in it })
+            hostCount++
+            assertTrue(hostCount <= 1024)
+        }
+        assertTrue(hostCount > 0)
+    }
+
     @Test fun actualVisibleChooserStagesOnlyAndRotationRevokes() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("productLauncherChooserFixture") == "true")
         assumeTrue(BuildConfig.DEBUG && ctx.packageName == "com.silentexec.android.debug")
@@ -390,11 +441,18 @@ class ProductLauncherDraftChooserFixtureTest {
             inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_open_review_positive_no_dispatch") })
 
 
-            // Actual workspace replacement revokes the prior approval.
-            // Rotation before final Select may not publish it on the new owner.
+            // An actual composer edit revokes the prior approval. Restore
+            // the goal; it must not revive the earlier selection/approval.
+            compose.onNode(hasSetTextAction() and (hasText(goal) or hasAnyDescendant(hasText(goal))))
+                .performTextReplacement("Different safe goal")
+            compose.waitForIdle()
+            assertNull(main { activity.productAppOpenApprovalForTest() })
+            compose.onNode(hasSetTextAction() and (hasText("Different safe goal") or hasAnyDescendant(hasText("Different safe goal"))))
+                .performTextReplacement(goal)
+            compose.waitForIdle()
+            assertNull(main { activity.productAppOpenApprovalForTest() })
             compose.onNodeWithTag("product_select_app").assertIsDisplayed().assertIsEnabled()
                 .performTouchInput { click() }
-            assertNull(main { activity.productAppOpenApprovalForTest() })
             tapButton("Load apps")
             pickSyntheticApp()
             val old = activity
@@ -457,6 +515,76 @@ class ProductLauncherDraftChooserFixtureTest {
                 assertFalse(vm.llamaEngine.isLoaded())
                 assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
                 inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_held_read_drain_new_owner_available") })
+
+                fun selectAndApprove() {
+                    assertTrue(main { activity.enableProductReviewQualificationForTest() })
+                    compose.onNodeWithTag("product_select_app").assertIsDisplayed().assertIsEnabled()
+                        .performTouchInput { click() }
+                    tapButton("Load apps")
+                    pickSyntheticApp()
+                    tapButton("Use selected app")
+                    assertTrue(await(15_000) { main { activity.productLauncherDraftForTest() != null } })
+                    compose.onNodeWithTag("product_review_app").assertIsDisplayed().assertIsEnabled()
+                        .performTouchInput { click() }
+                    awaitActualOpenReview()
+                    tapButton("Approve app access")
+                    assertTrue(await(15_000) { main { activity.productAppOpenApprovalForTest() != null } })
+                }
+
+                // Stop on a real counted worker before any read or dispatch.
+                selectAndApprove()
+                val stopHold = ProductChooserReadHold()
+                try {
+                    assertTrue(main { activity.armProductOpenHoldForTest(stopHold) })
+                    compose.onNodeWithTag("product_open_app").assertIsDisplayed().assertIsEnabled()
+                        .performTouchInput { click() }
+                    assertTrue("Actual open worker must enter", stopHold.awaitEntered(10_000L))
+                    assertTrue(main { vm.activeEngine != null && vm.uiState.isRunning &&
+                        vm.agentModelWork.hasOutstandingWork() })
+                    compose.onNode(hasClickAction() and hasText("Stop agent task"))
+                        .assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
+                    assertTrue(await(5_000) { main { vm.activeEngine == null && !vm.uiState.isRunning } })
+                    assertFalse(stopHold.hasExited())
+                    stopHold.releaseForTest()
+                    assertTrue(await(10_000) { stopHold.hasExited() && !vm.agentModelWork.hasOutstandingWork() })
+                    assertNull(main { activity.productOpenOutcomeForTest() })
+                    assertEquals(ctx.packageName, requireNotNull(hostRoot()).packageName?.toString())
+                    assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+                    assertFalse(vm.llamaEngine.isLoaded())
+                    inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_open_stop_before_dispatch") })
+                } finally { stopHold.releaseForTest() }
+
+                selectAndApprove()
+                assertNull(main { activity.productOpenOutcomeForTest() })
+                assertNoProductTargetCreationYet()
+                compose.onNodeWithTag("product_open_app").assertIsDisplayed().assertIsEnabled()
+                    .performTouchInput { click() }
+                assertTrue("Exact product observed terminal missing", await(15_000) {
+                    main { activity.productOpenOutcomeForTest() ==
+                        com.silentexec.android.exec.AgentOrchestrator.ProductOpenOutcome.APP_OBSERVED }
+                })
+                val target = requireNotNull(ui.rootInActiveWindow)
+                assertEquals(inst.context.packageName, target.packageName?.toString())
+                assertTrue(target.refresh())
+                assertEquals(inst.context.packageName, target.packageName?.toString())
+                val exactLabel = target.findAccessibilityNodeInfosByText("Synthetic observe target").singleOrNull {
+                    it.text?.toString() == "Synthetic observe target" && it.isVisibleToUser &&
+                        it.packageName?.toString() == inst.context.packageName && it.windowId == target.windowId
+                }
+                assertNotNull(exactLabel)
+                val checkbox = target.findAccessibilityNodeInfosByText("Focus mode").singleOrNull {
+                    it.text?.toString() == "Focus mode" && it.isVisibleToUser &&
+                        it.packageName?.toString() == inst.context.packageName && it.windowId == target.windowId
+                }
+                assertNotNull(checkbox)
+                assertTrue(requireNotNull(checkbox).refresh())
+                assertTrue(checkbox.isCheckable && !checkbox.isChecked)
+                assertTrue(main { vm.activeEngine == null && !vm.uiState.isRunning &&
+                    !vm.agentModelWork.hasOutstandingWork() })
+                assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+                assertFalse(vm.llamaEngine.isLoaded())
+                inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_selected_app_observed_no_control") })
+
             } finally { hold.releaseForTest() }
         } finally {
             if (::activity.isInitialized) main { activity.finish() }
