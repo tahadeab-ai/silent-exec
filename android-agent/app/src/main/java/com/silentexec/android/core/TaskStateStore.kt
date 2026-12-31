@@ -60,6 +60,11 @@ internal fun strictGenericReviewCheckpoint() = PersistedTaskState(
 internal data class TaskCleanupRetry(val id: String)
 internal enum class TaskCleanupResult { CLEARED, UNCERTAIN, CHANGED }
 internal enum class EmptyTaskSaveResult { SAVED, OCCUPIED, UNREADABLE, UNCERTAIN }
+
+/** Process-local referent only; an arbitrary new instance grants nothing. */
+internal class StrictClickCheckpointLease internal constructor() {
+    override fun toString() = "StrictClickCheckpointLease(redacted)"
+}
 internal enum class FreshLocalLaunchAdmission { EMPTY, OCCUPIED, UNKNOWN }
 internal enum class UnreadableTaskKind { ISOLATABLE, PRESERVE_ONLY, UNCERTAIN }
 internal data class UnreadableTaskRecovery(val kind: UnreadableTaskKind, val handleId: String? = null)
@@ -110,6 +115,24 @@ object TaskStateStore {
     // Strict review-only uncertainty cannot be replaced by an ordinary write,
     // even when a failed commit already changed the process preference map.
     private var uncertainStrictReviewPreferences: SharedPreferences? = null
+
+    // One process-owned strict transaction, not a persisted permission.
+    // Hold the reservation until its originating worker REALLY drains, even
+    // if exact retirement removed the durable marker earlier. While owned,
+    // all ordinary storage mutations and recovery handles fail closed.
+    private class StrictLiveCheckpoint(
+        val token: StrictClickCheckpointLease,
+        val prefs: SharedPreferences,
+        val marker: PersistedTaskState,
+        val worker: Thread
+    ) {
+        var acknowledged = false
+        var revoked = false
+        var retirementAttempted = false
+        var claiming = false
+        var retiring = false
+    }
+    private var strictLive: StrictLiveCheckpoint? = null
 
     // A cleanup retry has no goal/plan fields exposed to the UI or planner.
     // Keep the exact previously admitted raw value only in this process and
@@ -171,6 +194,7 @@ object TaskStateStore {
     @Synchronized
     internal fun unreadableRecoveryFromPreferences(prefs: SharedPreferences): UnreadableTaskRecovery? =
         runCatching {
+            if (strictLive != null) return null
             // Existing exact cleanup handles retain their separate explicit UI.
             if (pendingCleanup?.prefs === prefs) return null
             if (hasArchiveInFlight(prefs) || uncertainQuarantinePrefs === prefs || failedSavePreferences === prefs || failedLocalPersistence || uncertainStrictReviewPreferences === prefs) {
@@ -232,6 +256,7 @@ object TaskStateStore {
         prefs: SharedPreferences, handleId: String,
         commitMove: (SharedPreferences.Editor) -> Boolean = { it.commit() }
     ): TaskQuarantineResult = runCatching {
+        if (strictLive != null) return TaskQuarantineResult.UNCERTAIN
         val pending = pendingUnreadable?.takeIf { it.prefs === prefs && it.handleId == handleId }
             ?: return TaskQuarantineResult.CHANGED
         // Consume version once, including stale/failed confirmations.
@@ -277,6 +302,7 @@ object TaskStateStore {
         commitMove: (SharedPreferences.Editor) -> Boolean = { it.commit() }
     ): TaskQuarantineResult {
         val pending = synchronized(this) {
+            if (strictLive != null) return TaskQuarantineResult.UNCERTAIN
             val candidate = pendingUnreadable?.takeIf { it.prefs === prefs && it.handleId == handleId }
                 ?: return TaskQuarantineResult.CHANGED
             pendingUnreadable = null
@@ -300,7 +326,7 @@ object TaskStateStore {
             if (!stageArchive(pending.slot, pending.raw)) return TaskQuarantineResult.PRESERVATION_FAILED
             val hash = fingerprint(pending.slot, pending.raw)
             synchronized(this) {
-                if (archiveInFlight !== pending || pendingCleanup?.prefs === prefs ||
+                if (strictLive != null || archiveInFlight !== pending || pendingCleanup?.prefs === prefs ||
                     failedSavePreferences === prefs || failedLocalPersistence || uncertainStrictReviewPreferences === prefs || uncertainQuarantinePrefs === prefs) {
                     return TaskQuarantineResult.UNCERTAIN
                 }
@@ -342,7 +368,7 @@ object TaskStateStore {
 
     @Synchronized
     internal fun cleanupRetryFromPreferences(prefs: SharedPreferences): TaskCleanupRetry? =
-        pendingCleanup?.takeIf { it.prefs === prefs }?.handle
+        if (strictLive != null) null else pendingCleanup?.takeIf { it.prefs === prefs }?.handle
 
     @Synchronized
     internal fun retryCleanup(context: Context, handle: TaskCleanupRetry): TaskCleanupResult = runCatching {
@@ -355,6 +381,7 @@ object TaskStateStore {
         handle: TaskCleanupRetry,
         commitClear: (SharedPreferences.Editor) -> Boolean = { it.commit() }
     ): TaskCleanupResult = runCatching {
+        if (strictLive != null) return TaskCleanupResult.UNCERTAIN
         val pending = pendingCleanup?.takeIf { it.prefs === prefs && it.handle == handle }
             ?: return TaskCleanupResult.CHANGED
         val entries = prefs.all
@@ -385,7 +412,7 @@ object TaskStateStore {
     /** Only an acknowledged save is allowed to authorize the next step. */
     @Synchronized
     fun save(context: Context?, state: PersistedTaskState): Boolean {
-        if (state.isLocalReviewOnly()) return false // fresh saveIfEmpty only
+        if (strictLive != null || state.isLocalReviewOnly()) return false // fresh saveIfEmpty only
         val encoded = encode(state) ?: return false
         if (context == null) {
             inMemoryFallback = encoded
@@ -411,6 +438,7 @@ object TaskStateStore {
     @Synchronized
     internal fun freshLocalLaunchAdmissionFromPreferences(prefs: SharedPreferences): FreshLocalLaunchAdmission =
         runCatching {
+            if (strictLive != null) return FreshLocalLaunchAdmission.OCCUPIED
             if (hasArchiveInFlight(prefs) || pendingCleanup?.prefs === prefs || failedSavePreferences === prefs ||
                 failedLocalPersistence || uncertainStrictReviewPreferences === prefs || uncertainQuarantinePrefs === prefs) return FreshLocalLaunchAdmission.UNKNOWN
             val entries = prefs.all
@@ -428,7 +456,7 @@ object TaskStateStore {
 
     @Synchronized
     internal fun strictGenericReviewRequiredFromPreferences(prefs: SharedPreferences): Boolean = runCatching {
-        uncertainStrictReviewPreferences === prefs || hasArchiveInFlight(prefs) ||
+        strictLive != null || uncertainStrictReviewPreferences === prefs || hasArchiveInFlight(prefs) ||
             pendingCleanup?.prefs === prefs || failedSavePreferences === prefs || failedLocalPersistence ||
             uncertainQuarantinePrefs === prefs || prefs.all.let { entries ->
                 unreadableSlots(entries).isNotEmpty() ||
@@ -447,6 +475,14 @@ object TaskStateStore {
         prefs: SharedPreferences,
         state: PersistedTaskState,
         commitSave: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): EmptyTaskSaveResult =
+        if (strictLive != null) EmptyTaskSaveResult.OCCUPIED else saveIfEmptyCore(prefs, state, commitSave)
+
+    // This private path is used only by ordinary admission with no live owner,
+    // or the exact newly reserved strict lease under this same monitor.
+    private fun saveIfEmptyCore(
+        prefs: SharedPreferences, state: PersistedTaskState,
+        commitSave: (SharedPreferences.Editor) -> Boolean
     ): EmptyTaskSaveResult = runCatching {
         if (hasArchiveInFlight(prefs) || pendingCleanup?.prefs === prefs || failedSavePreferences === prefs ||
             failedLocalPersistence || uncertainStrictReviewPreferences === prefs || uncertainQuarantinePrefs === prefs) return EmptyTaskSaveResult.UNCERTAIN
@@ -473,6 +509,10 @@ object TaskStateStore {
     @Synchronized
     internal fun claimIfCurrentFromPreferences(
         prefs: SharedPreferences, expected: PersistedTaskState, claim: () -> Unit
+    ): Boolean = strictLive == null && claimCurrentCore(prefs, expected, claim)
+
+    private fun claimCurrentCore(
+        prefs: SharedPreferences, expected: PersistedTaskState, claim: () -> Unit
     ): Boolean = runCatching {
             if (hasArchiveInFlight(prefs) || pendingCleanup?.prefs === prefs || failedSavePreferences === prefs ||
                 failedLocalPersistence || uncertainStrictReviewPreferences === prefs || uncertainQuarantinePrefs === prefs) return false
@@ -492,7 +532,7 @@ object TaskStateStore {
         state: PersistedTaskState,
         commitSave: (SharedPreferences.Editor) -> Boolean = { it.commit() }
     ): Boolean {
-        if (state.isLocalReviewOnly()) return false
+        if (strictLive != null || state.isLocalReviewOnly()) return false
         val encoded = encode(state) ?: return false
         return saveEncoded(prefs, state.modelFree, encoded, commitSave)
     }
@@ -612,6 +652,9 @@ object TaskStateStore {
         commitMigration: (SharedPreferences.Editor) -> Boolean = { it.commit() }
     ): PersistedTaskState? {
         return runCatching {
+            // No migration or dismissal handle while a strict worker owns
+            // the store, including the drain interval after exact retirement.
+            if (strictLive != null) return null
             // A failed terminal removal is a cleanup-only state, including
             // when the affected checkpoint was in the ordinary slot.
             if (hasArchiveInFlight(prefs) || pendingCleanup?.prefs === prefs || failedSavePreferences === prefs ||
@@ -672,6 +715,11 @@ object TaskStateStore {
         prefs: SharedPreferences,
         expected: PersistedTaskState,
         commitClear: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): Boolean = strictLive == null && retireCurrentCore(prefs, expected, commitClear)
+
+    private fun retireCurrentCore(
+        prefs: SharedPreferences, expected: PersistedTaskState,
+        commitClear: (SharedPreferences.Editor) -> Boolean
     ): Boolean = runCatching {
         val slot = if (expected.modelFree) KEY_LOCAL_TASK_V1 else KEY_ACTIVE_TASK
         val other = if (expected.modelFree) KEY_ACTIVE_TASK else KEY_LOCAL_TASK_V1
@@ -698,6 +746,89 @@ object TaskStateStore {
         acknowledged
     }.getOrDefault(false)
 
+    /**
+     * Exact process lease for a STRICT_GENERIC_REVIEW_ONLY marker. Reserve
+     * BEFORE durable save (including reentrant observers during commit).
+     * No lock/lease release clears a checkpoint. Existing uncertainty/recovery
+     * logic remains authoritative when acknowledgement fails.
+     */
+    @Synchronized
+    internal fun beginStrictClickCheckpoint(context: Context, marker: PersistedTaskState): StrictClickCheckpointLease? =
+        runCatching {
+            beginStrictClickCheckpointFromPreferences(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), marker)
+        }.getOrNull()
+
+    @Synchronized
+    internal fun beginStrictClickCheckpointFromPreferences(
+        prefs: SharedPreferences, marker: PersistedTaskState,
+        commitSave: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): StrictClickCheckpointLease? {
+        if (strictLive != null || archiveInFlight != null || !marker.isStrictGenericReviewOnly() ||
+            !marker.modelFree || !validProvenance(marker)) return null
+        val token = StrictClickCheckpointLease()
+        val live = StrictLiveCheckpoint(token, prefs, marker, Thread.currentThread())
+        strictLive = live
+        if (saveIfEmptyCore(prefs, marker, commitSave) != EmptyTaskSaveResult.SAVED) {
+            // Exact failed-save fences, not this transient lease, now govern
+            // any possible durable/raw uncertain state.
+            if (strictLive === live) strictLive = null
+            return null
+        }
+        live.acknowledged = true
+        return token
+    }
+
+    /**
+     * No ordinary claim can use a copied marker while this lease lives.
+     * A failed equality/read/claim permanently revokes it; restoring raw
+     * bytes later cannot reanimate a previously lost authority.
+     */
+    @Synchronized
+    internal fun claimStrictClickCheckpoint(token: StrictClickCheckpointLease, claim: () -> Unit): Boolean {
+        val live = strictLive?.takeIf {
+            it.token === token && it.worker === Thread.currentThread() && it.acknowledged &&
+                !it.revoked && !it.retirementAttempted && !it.claiming
+        } ?: return false
+        live.claiming = true
+        return try {
+            claimCurrentCore(live.prefs, live.marker, claim).also { if (!it) live.revoked = true }
+        } finally {
+            live.claiming = false
+        }
+    }
+
+    /** Exact retirement attempt only once; the lease remains through drain. */
+    @Synchronized
+    internal fun retireStrictClickCheckpoint(
+        token: StrictClickCheckpointLease,
+        commitClear: (SharedPreferences.Editor) -> Boolean = { it.commit() }
+    ): Boolean {
+        val live = strictLive?.takeIf {
+            it.token === token && it.worker === Thread.currentThread() && it.acknowledged &&
+                !it.revoked && !it.retirementAttempted && !it.claiming
+        } ?: return false
+        live.retirementAttempted = true
+        live.retiring = true
+        return try { retireCurrentCore(live.prefs, live.marker, commitClear) }
+        finally { live.retiring = false }
+    }
+
+    /**
+     * Only the exact originating worker after its synchronous work and native
+     * drain may release. Never clears, rewrites or acknowledges disk state;
+     * a stale/reentrant/foreign lease cannot release a newer worker.
+     * The coordinating engine's finally must own this call.
+     */
+    @Synchronized
+    internal fun releaseStrictClickCheckpointAfterDrain(token: StrictClickCheckpointLease): Boolean {
+        val live = strictLive?.takeIf {
+            it.token === token && it.worker === Thread.currentThread() && it.acknowledged && !it.claiming && !it.retiring
+        } ?: return false
+        if (strictLive !== live) return false
+        strictLive = null
+        return true
+    }
+
     /** Only remove the checkpoint the caller owns, not an intervening save. */
     @Synchronized
     fun clearIfCurrent(context: Context?, expected: PersistedTaskState): Boolean {
@@ -712,6 +843,7 @@ object TaskStateStore {
     }
 
     private fun clearStorage(context: Context?): Boolean {
+        if (strictLive != null) return false
         if (context == null) {
             inMemoryFallback = null
             return true

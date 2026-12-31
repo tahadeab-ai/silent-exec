@@ -4,7 +4,7 @@ import android.content.Context
 import android.view.accessibility.AccessibilityNodeInfo
 import com.silentexec.android.core.ActionCommand
 import com.silentexec.android.core.ActionType
-import com.silentexec.android.core.EmptyTaskSaveResult
+import com.silentexec.android.core.StrictClickCheckpointLease
 import com.silentexec.android.core.Platform
 import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
@@ -25,12 +25,17 @@ internal class ConfirmedStrictSingleAction private constructor(
     val actionGoal: String,
     val launchDriver: AndroidExplicitAppLaunchDriver,
     val readHost: () -> ScreenObservation,
-    // Pure, monotonic, Activity/session/runtime-owned; it must remain valid
-    // across leaving host focus after the approved launch, not task replacement.
-    val consentCurrent: () -> Boolean
+    // A distinct reviewed action artifact, bound to exact current owner,
+    // runtime, session, draft, revision, stamp and bounded click scope.
+    private val consent: StrictActionConsentFence
 ) {
-    private val used = AtomicBoolean(false)
-    internal fun consumeOnce() = used.compareAndSet(false, true)
+    internal fun bindUnderLock(lock: Any, runtime: Any): Boolean =
+        reviewed == consent.origin.stamp && launchGoal == consent.origin.launchGoal &&
+            actionGoal == consent.origin.actionGoal &&
+            consent.bindUnderLock(lock, runtime)
+    internal fun consumeOnceUnderLock(lock: Any) = consent.consumeUnderLock(lock)
+    internal fun consentCurrent() = consent.current()
+    internal fun revokeUnderLock(lock: Any) = consent.revokeUnderLock(lock)
     override fun toString() = "ConfirmedStrictSingleAction(redacted)"
 }
 
@@ -131,7 +136,9 @@ internal class StrictSingleClickTransaction(
     private val launched = AtomicBoolean(false)
     private val planUsed = AtomicBoolean(false)
     private val actionUsed = AtomicBoolean(false)
-    private var saved = false
+    private val workerThread = Thread.currentThread()
+    private var lease: StrictClickCheckpointLease? = null
+    private var released = false
     private var activePlan: Plan? = null
     private var begun: StrictGenericActionGate.AttemptReceipt? = null
     @Volatile private var invalid = false
@@ -154,7 +161,8 @@ internal class StrictSingleClickTransaction(
 
     private fun retireAndFinishUnderLock(finish: StrictSingleClickOrder.Finish): StrictSingleClickOrder.Terminal {
         check(Thread.holdsLock(ownerLock))
-        val outcome = if (saved && !TaskStateStore.retireIfCurrent(context, marker))
+        val owned = lease
+        val outcome = if (owned != null && !TaskStateStore.retireStrictClickCheckpoint(owned))
             StrictSingleClickOrder.Finish.CLEANUP_UNCERTAIN else finish
         activePlan = null
         invalid = true
@@ -176,22 +184,70 @@ internal class StrictSingleClickTransaction(
     fun stopOrReadUnderLock(): StrictSingleClickOrder.Terminal? {
         check(Thread.holdsLock(ownerLock))
         val terminal = order.stopOrReadUnderLock()
-        if (terminal == null) invalid = true
+        if (terminal == null) {
+            invalid = true
+            scope.revokeUnderLock(ownerLock)
+        }
         return terminal
+    }
+
+    /**
+     * Ordinary host focus/pause can be the expected handoff only AFTER
+     * actual launch admission. A new intent, scope mutation or destruction
+     * always uses stopOrReadUnderLock instead.
+     */
+    internal fun hostFocusLostUnderLock() {
+        check(Thread.holdsLock(ownerLock))
+        if (order.stageUnderLock() == StrictSingleClickOrder.Stage.NEW ||
+            order.stageUnderLock() == StrictSingleClickOrder.Stage.SAVED)
+            stopOrReadUnderLock()
     }
 
     private fun ensureSavedUnderLock(): Boolean {
         check(Thread.holdsLock(ownerLock))
-        if (!scopeCurrent() || order.stoppedUnderLock()) return false
-        if (TaskStateStore.saveIfEmpty(context, marker) != EmptyTaskSaveResult.SAVED) return false
-        saved = true
+        if (!scopeCurrent() || order.stoppedUnderLock() || released || lease != null) return false
+        lease = TaskStateStore.beginStrictClickCheckpoint(context, marker) ?: return false
         return order.advanceUnderLock(StrictSingleClickOrder.Stage.NEW, StrictSingleClickOrder.Stage.SAVED)
+    }
+
+    /** A stage remains synchronous on the single originating worker thread. */
+    private fun workerStage() {
+        check(Thread.currentThread() === workerThread && !Thread.holdsLock(ownerLock))
+        check(!released)
+    }
+
+    private fun claimStoreUnderLock(claim: () -> Unit): Boolean {
+        check(Thread.holdsLock(ownerLock))
+        val owned = lease ?: return false
+        return TaskStateStore.claimStrictClickCheckpoint(owned, claim)
+    }
+
+    /**
+     * Future actual worker finally, after native inference has really drained.
+     * A terminal result is not drain: do not let a UI Stop or callback call
+     * this early. The exact worker thread and originating engine referent
+     * must match. Release is ephemeral only; review-only marker survives.
+     */
+    internal fun releaseAfterWorkerDrain(): Boolean {
+        check(Thread.currentThread() === workerThread && !Thread.holdsLock(ownerLock))
+        return synchronized(ownerLock) {
+            if (released) return@synchronized false
+            if (order.stageUnderLock() != StrictSingleClickOrder.Stage.TERMINAL) reviewUnderLock()
+            val owned = lease
+            if (owned != null && !TaskStateStore.releaseStrictClickCheckpointAfterDrain(owned))
+                return@synchronized false
+            scope.revokeUnderLock(ownerLock)
+            released = true
+            lease = null
+            true
+        }
     }
 
     /** True only for a nonterminal verified app launch in this transaction. */
     fun launch(): Boolean {
-        check(!Thread.holdsLock(ownerLock))
-        if (!launched.compareAndSet(false, true) || !scope.consumeOnce()) return false
+        workerStage()
+        if (!launched.compareAndSet(false, true) ||
+            !synchronized(ownerLock) { scope.consumeOnceUnderLock(ownerLock) }) return false
         val identity = scope.reviewed.identity
         val host = context.packageName
         val command = ActionCommand(ActionType.OPEN_ANDROID_APP, target = identity.packageName,
@@ -237,7 +293,7 @@ internal class StrictSingleClickTransaction(
                         order.stageUnderLock() != StrictSingleClickOrder.Stage.SAVED ||
                         order.stoppedUnderLock()) return@synchronized false
                     var claimed = false
-                    val current = TaskStateStore.claimIfCurrent(context, marker) {
+                    val current = claimStoreUnderLock {
                         claimed = order.advanceUnderLock(StrictSingleClickOrder.Stage.SAVED,
                             StrictSingleClickOrder.Stage.LAUNCH_CLAIMED)
                     }
@@ -269,7 +325,7 @@ internal class StrictSingleClickTransaction(
      * receive the frozen planning window only, never raw Android handles.
      */
     fun acquirePlan(): Plan? {
-        check(!Thread.holdsLock(ownerLock))
+        workerStage()
         if (!planUsed.compareAndSet(false, true)) return null
         if (!synchronized(ownerLock) {
                 !stopped() && order.advanceUnderLock(StrictSingleClickOrder.Stage.LAUNCH_VISIBLE,
@@ -292,7 +348,7 @@ internal class StrictSingleClickTransaction(
             // Scope may change while Binder read is in flight. Storage claim
             // is read-only here and does not authorize the model/app action.
             if (stopped() || order.stageUnderLock() != StrictSingleClickOrder.Stage.PLANNING ||
-                !TaskStateStore.claimIfCurrent(context, marker) {}) null
+                !claimStoreUnderLock {}) null
             else plan.also { activePlan = it }
         }
     }
@@ -303,7 +359,7 @@ internal class StrictSingleClickTransaction(
      * finishWithoutAction for abstention / no plan / no proposal.
      */
     fun execute(proposal: StrictSingleClickProposal): StrictSingleClickOrder.Terminal {
-        check(!Thread.holdsLock(ownerLock))
+        workerStage()
         val plan = proposal.plan
         val actionAllowed = synchronized(ownerLock) {
             val firstUse = actionUsed.compareAndSet(false, true)
@@ -338,7 +394,7 @@ internal class StrictSingleClickTransaction(
                     order.stageUnderLock() != StrictSingleClickOrder.Stage.PLANNING ||
                     SilentExecAccessibilityService.get() !== plan.service) return@synchronized null
                 var issued: StrictGenericActionGate.AttemptReceipt? = null
-                val current = TaskStateStore.claimIfCurrent(context, marker) {
+                val current = claimStoreUnderLock {
                     val receipt = commit(StrictGenericDirectAttempt.AdmissionState(
                         serviceConnected = true, policyAndApprovalCurrent = !stopped(),
                         checkpointCurrent = true, cancelled = stopped()))
@@ -375,7 +431,7 @@ internal class StrictSingleClickTransaction(
     }
 
     fun finishWithoutAction(): StrictSingleClickOrder.Terminal {
-        check(!Thread.holdsLock(ownerLock))
+        workerStage()
         return synchronized(ownerLock) { finishWithoutActionUnderLock() }
     }
 

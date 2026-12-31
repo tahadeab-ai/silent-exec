@@ -749,7 +749,8 @@ class MainActivity : AppCompatActivity() {
                             // checkpoint or dismiss one while its worker drains.
                             if (!ownedActivityInitialized || activeInstance !== this || isDestroyed ||
                                 !sessionVm.hasRuntimeAdmission()) return@dismissTask
-                            if (uiState.isRunning || sessionVm.agentModelWork.hasOutstandingWork()) {
+                            if (uiState.isRunning || activeEngine != null ||
+                                activeAgentJob != null || sessionVm.agentModelWork.hasOutstandingWork()) {
                                 Toast.makeText(this, if (uiState.isArabic)
                                     "انتظر حتى يتوقف تنفيذ المهمة السابقة، ثم راجع الهاتف."
                                     else "Wait for the previous task to stop, then review the phone.",
@@ -885,7 +886,10 @@ class MainActivity : AppCompatActivity() {
         super.onWindowFocusChanged(hasFocus)
         // Admission is not retained after leaving our actual host window.
         // A target launch may itself remove focus only after the core claim.
-        if (!hasFocus) invalidateExplicitLaunchConsent()
+        if (!hasFocus) {
+            invalidateExplicitLaunchConsent()
+            notifyOwnedStrictSingleActionHostFocusLost()
+        }
         pendingLocalLaunchReview?.let { review ->
             if (!review.focusFence.hostFocusChanged(hasFocus))
                 releaseLocalLaunchReview(review, cancelWork = true)
@@ -895,6 +899,7 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
+        notifyOwnedStrictSingleActionHostFocusLost()
         // Remove only the foreground presentation; leaving the app does not decide the pending action.
         foregroundAgentApprovalVisible = false
         incomingReviewForeground = false
@@ -915,6 +920,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
+        invalidateOwnedStrictSingleActionConsent()
         super.onNewIntent(intent)
         // Preserve the accepted share in the editable composer even while this
         // Activity is waiting for native resources. This never starts inference.
@@ -951,6 +957,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
+        invalidateOwnedStrictSingleActionConsent()
         stopExplicitLaunchDriver()
         incomingReviewForeground = false
         incomingReviewDialog?.dismiss()
@@ -1196,10 +1203,24 @@ class MainActivity : AppCompatActivity() {
         activeExplicitLaunchStop = null
     }
 
+    // Strict review ownership is separate from launch-only AtomicBoolean.
+    // These hooks revoke the real active engine under its existing Stop lock;
+    // a stale Activity may never invalidate a replacement runtime.
+    private fun invalidateOwnedStrictSingleActionConsent() {
+        if (ownedActivityInitialized && activeInstance === this && sessionVm.hasRuntimeAdmission())
+            activeEngine?.invalidateStrictSingleActionConsent()
+    }
+
+    private fun notifyOwnedStrictSingleActionHostFocusLost() {
+        if (ownedActivityInitialized && activeInstance === this && sessionVm.hasRuntimeAdmission())
+            activeEngine?.strictSingleActionHostFocusLost()
+    }
+
     // Invoke synchronously BEFORE unrelated edits and navigation, rather
     // than rely on a Compose snapshotFlow that may coalesce A -> B -> A.
     // Do not call for the intentional post-consent composer clear.
     private fun beforeLocalLaunchScopeMutation() {
+        invalidateOwnedStrictSingleActionConsent()
         if (localLaunchMutationRevision < Long.MAX_VALUE) localLaunchMutationRevision++
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
@@ -2223,6 +2244,7 @@ class MainActivity : AppCompatActivity() {
     // Clear the exact live engine before late callbacks; route the terminal
     // trace and close any confirmation while its origin is still owned.
     private fun finishAgentRun(originSessionId: String) {
+        invalidateOwnedStrictSingleActionConsent()
         invalidateExplicitLaunchConsent()
         stopExplicitLaunchDriver()
         activeEngine = null

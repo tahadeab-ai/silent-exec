@@ -324,6 +324,7 @@ class AgentOrchestrator(
 
     private val checkpointLock = Any()
     private val explicitLaunchTerminal = ExplicitLaunchTerminalFence(checkpointLock)
+    private val runRouteFence = EngineRunRouteFence(checkpointLock)
 
     // Separate typed partial-action custody. No existing launcher consent
     // can construct ConfirmedStrictSingleAction and no runtime route calls
@@ -334,11 +335,14 @@ class AgentOrchestrator(
         synchronized(checkpointLock) {
             val ctx = context ?: return@synchronized null
             val serviceProbe = screenControlAvailable ?: return@synchronized null
-            if (isCancelled || strictSingleClickTransaction != null || explicitAppLaunch != null ||
+            val strictRuntime = runtimeEngine ?: return@synchronized null
+            if (strictRuntime.runtimeType != ModelRuntimeType.LLAMA_CPP || isCancelled || strictSingleClickTransaction != null || explicitAppLaunch != null ||
                 resumedCheckpoint != null || fastIntent != null || deterministicSearchEnabled ||
                 youtubeSearchIntent != null || !settings.fastRouterEnabled ||
                 settings.inferenceSource != InferenceSource.OFFLINE ||
                 settings.executionMode != ExecutionMode.INTERACTIVE) return@synchronized null
+            if (!runRouteFence.reserveStrictUnderLock() || !scope.bindUnderLock(checkpointLock, strictRuntime))
+                return@synchronized null
             // This construction performs no Android/Binder read, inference
             // or dispatch. The transaction owns the SAME engine lock and
             // saves/claims/retires its exact marker. It must stay inside the
@@ -351,6 +355,27 @@ class AgentOrchestrator(
                 }, serviceConnected = serviceProbe
             ).also { strictSingleClickTransaction = it }
         }
+
+    /**
+     * Actual future strict worker finally, after the native worker has
+     * really drained. This never reopens the strict engine for legacy run.
+     */
+    private fun releaseStrictSingleActionAfterDrain(transaction: StrictSingleClickTransaction): Boolean {
+        if (!synchronized(checkpointLock) { strictSingleClickTransaction === transaction }) return false
+        return transaction.releaseAfterWorkerDrain()
+    }
+
+    // These invalidations may be called from the live Activity. Existing
+    // legacy engines have no such transaction; old behavior is unchanged.
+    internal fun invalidateStrictSingleActionConsent() = synchronized(checkpointLock) {
+        strictSingleClickTransaction?.stopOrReadUnderLock()
+        Unit
+    }
+
+    internal fun strictSingleActionHostFocusLost() = synchronized(checkpointLock) {
+        strictSingleClickTransaction?.hostFocusLostUnderLock()
+        Unit
+    }
 
     // Future strict terminal is NOT AgentCompletionSource.MODEL_REPORTED or
     // APP_VISIBLE. MainActivity must consume this exact typed partial/review
@@ -404,6 +429,11 @@ class AgentOrchestrator(
         if (isCancelled) return
         val cleanGoal = goal.trim()
         if (cleanGoal.isEmpty()) return
+        // Competing/reentrant invocations cannot dispatch or publish a
+        // terminal for a different live invocation on the same engine.
+        if (!synchronized(checkpointLock) {
+                !isCancelled && runRouteFence.reserveLegacyUnderLock()
+            }) return
 
         val inferenceWorker = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "agent-infer").apply { isDaemon = true }
@@ -439,6 +469,7 @@ class AgentOrchestrator(
             // still executing. Keep the outer Agent job (and runtime lease)
             // alive until this worker has really returned. This runs on IO.
             drainAgentInferenceWorker(inferenceWorker)
+            synchronized(checkpointLock) { runRouteFence.releaseLegacyAfterDrainUnderLock() }
         }
     }
 
