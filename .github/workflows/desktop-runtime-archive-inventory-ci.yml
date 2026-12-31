@@ -1,0 +1,164 @@
+name: Official llama.cpp b13368 runtime inventory only
+
+# One official runtime archive, no model transfer, no binary extraction,
+# execution, installation, or publication. Only JSON inventory is uploaded.
+on:
+  push:
+    branches:
+      - 'qual/runtime-inventory-b13368-ff7567-v1'
+    paths:
+      - 'desktop-app/tests/local-runtime/runtime_archive_inventory.py'
+      - '.github/workflows/desktop-runtime-archive-inventory-ci.yml'
+permissions:
+  contents: read
+
+jobs:
+  runtime-inventory:
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/runtime-inventory-b13368-ff7567-v1' && github.event.sender.login == github.repository_owner
+    runs-on: windows-2022
+    timeout-minutes: 15
+    concurrency:
+      group: silentexec-runtime-inventory-b13368-ff7567-v1
+      cancel-in-progress: false
+    steps:
+      - name: Checkout exact reviewed revision without persistent credentials
+        id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify exact successful qualification parent and narrow inventory source
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          $base = 'ff7567e4ef4eb47fdcfebdf501c66be4b4a4b8cc'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Exact inventory head required' }
+          $parent = (git rev-list --parents -n 1 HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne "$head $base") { throw 'Exact prior real qualification parent required' }
+          $allowed = @(
+            "A`t.github/workflows/desktop-runtime-archive-inventory-ci.yml",
+            "A`tdesktop-app/tests/local-runtime/runtime_archive_inventory.py"
+          )
+          $observed = @(git diff --name-status --no-renames $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
+              @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object) -CaseSensitive).Count -ne 0) {
+            throw 'Unexpected inventory source changes'
+          }
+          $expected = [ordered]@{
+            'desktop-app/tests/local-runtime/runtime_archive_inventory.py' = 'c42dc47a5dbe224f32b51387c815e23896db8976'
+            'desktop-app/tests/local-runtime/owned_gguf_artifacts.py' = 'd6b3ccd11beb2d960c8b2ffaf87b9ebd0ed1584f'
+            'desktop-app/tests/local-runtime/real_gguf_fixture.py' = 'c158c5b45cf39e6924f8428ebcbbaf1c20b6fa63'
+            '.github/workflows/desktop-native-llama-real-qwen35-ci.yml' = '2139f000686c9215acb37a962b443ab1255bc3f9'
+            'core-rust/Cargo.lock' = '61c56b66d5645cfe89b640b736c85d04967a54db'
+            'desktop-app/src-tauri/Cargo.lock' = '34443b606a4ad74602d36213b2f3173665f394f3'
+            'desktop-app/ui/package-lock.json' = 'c7c63e347bde1938254570a1752163cd0460c8e2'
+          }
+          foreach ($entry in $expected.GetEnumerator()) {
+            $actual = (git rev-parse --verify "HEAD:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $entry.Value) { throw 'Exact reviewed inventory source mismatch' }
+            $worktree = (git hash-object --path="$($entry.Key)" "$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $worktree -cne $entry.Value) { throw 'Exact working source mismatch' }
+          }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_RUNTIME_INVENTORY_EXACT_SOURCE_GATE_PASS'
+
+      - name: Inventory exact publicly pinned runtime archive, no executable launch
+        id: inventory
+        shell: pwsh
+        run: |
+          $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+          if ((& $python --version).Trim() -cne 'Python 3.12.10' -or $LASTEXITCODE -ne 0) { throw 'Unexpected hosted Python version' }
+          & $python -I -B -c "import struct; assert struct.calcsize('P') == 8"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $temp = Get-Item -LiteralPath $env:RUNNER_TEMP -Force -ErrorAction Stop
+          if (![IO.Path]::IsPathFullyQualified($env:RUNNER_TEMP) -or !$temp.PSIsContainer -or
+              ($temp.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Hosted inventory temp unavailable' }
+          $report = Join-Path $temp.FullName 'silentexec-runtime-inventory-report.json'
+          if (Test-Path -LiteralPath $report) { throw 'Inventory report already exists' }
+          $output = @(& $python -I -B desktop-app/tests/local-runtime/runtime_archive_inventory.py 2>&1)
+          $code = $LASTEXITCODE
+          $lines = @($output | ForEach-Object { $_.ToString() })
+          $required = @(
+            'SILENTEXEC_RUNTIME_INVENTORY_SYNTHETIC_PASS',
+            'SILENTEXEC_RUNTIME_INVENTORY_PINNED_RUNTIME_TRANSFER_PASS',
+            'SILENTEXEC_RUNTIME_INVENTORY_HELD_FULL_MEMBERS_PASS',
+            'SILENTEXEC_RUNTIME_INVENTORY_NO_RUNTIME_ASSET_RETAINED_PASS'
+          )
+          $position = 0
+          $reportSha = $null
+          $reportPass = $false
+          $failureSeen = $false
+          $unknown = 0
+          foreach ($line in $lines) {
+            if (!$failureSeen -and $position -lt $required.Count -and $line -ceq $required[$position]) {
+              Write-Output $line
+              $position++
+            } elseif (!$failureSeen -and $position -eq $required.Count -and $null -eq $reportSha -and
+                $line -cmatch '\ASILENTEXEC_RUNTIME_INVENTORY_REPORT_SHA256 ([0-9a-f]{64})\z') {
+              $reportSha = $Matches[1]
+              Write-Output $line
+            } elseif (!$failureSeen -and $position -eq $required.Count -and $null -ne $reportSha -and
+                !$reportPass -and $line -ceq 'SILENTEXEC_RUNTIME_INVENTORY_REPORT_PASS') {
+              $reportPass = $true
+              Write-Output $line
+            } elseif (!$failureSeen -and !$reportPass -and $line -ceq 'SILENTEXEC_RUNTIME_INVENTORY_FAIL') {
+              $failureSeen = $true
+              Write-Output $line
+            } else { $unknown++ }
+          }
+          if ($code -ne 0 -or $unknown -ne 0 -or $failureSeen -or
+              $position -ne $required.Count -or $null -eq $reportSha -or !$reportPass) {
+            throw 'Exact runtime inventory markers not proven (unclassified output suppressed)'
+          }
+          $reportFile = Get-Item -LiteralPath $report -Force -ErrorAction Stop
+          if ($reportFile.PSIsContainer -or ($reportFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              $reportFile.Length -le 0 -or $reportFile.Length -gt 262144 -or
+              (Get-FileHash -LiteralPath $report -Algorithm SHA256).Hash.ToLowerInvariant() -cne $reportSha) {
+            throw 'Exact bounded inventory report digest not proven'
+          }
+          $json = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json -Depth 20 -ErrorAction Stop
+          if ($json.schema -ne 1 -or $json.archive.name -cne 'llama-b13368-bin-win-cpu-x64.zip' -or
+              $json.archive.tag -cne 'b13368' -or $json.archive.revision -cne '7b923e60af99239b876f33c192b736623ab573cf' -or
+              $json.archive.asset_id -ne 890029202 -or $json.archive.size -ne 27446602 -or
+              $json.archive.sha256 -cne '6ddc1b22f4d41c191097cb1474e6ccc64d76f006c2b178cb04c61e64cddc103f' -or
+              $json.source_license.spdx -cne 'MIT' -or
+              $json.source_license.sha256 -cne '94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d' -or
+              $json.redistribution_qualified -ne $false -or $json.native_zip_extraction_qualified -ne $false -or
+              $json.member_count -lt 2 -or $json.member_count -gt 256 -or @($json.members).Count -ne $json.member_count -or
+              @($json.members | Where-Object { $_.role -ceq 'server' }).Count -ne 1 -or
+              @($json.members | Where-Object { $_.role -ceq 'dll' }).Count -lt 1 -or
+              @($json.members | Where-Object { $_.role -ceq 'server' -or $_.role -ceq 'dll' }).Count -ne $json.runtime_count -or
+              @($json.members | Where-Object { $_.license_notice -eq $true }).Count -ne $json.notice_count) {
+            throw 'Exact runtime inventory report identity/content gate failed'
+          }
+          Write-Output 'SILENTEXEC_RUNTIME_INVENTORY_REPORT_BYTES_VERIFIED'
+          Write-Output "SILENTEXEC_RUNTIME_INVENTORY_COUNTS $($json.member_count) $($json.runtime_count) $($json.notice_count)"
+
+      - name: Verify tracked source and dependency locks unchanged
+        id: final_gate
+        if: always() && steps.checkout.outcome == 'success'
+        shell: pwsh
+        run: |
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code ff7567e4ef4eb47fdcfebdf501c66be4b4a4b8cc HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_RUNTIME_INVENTORY_LOCKS_TRACKED_SOURCE_UNCHANGED'
+
+      - name: Upload public inventory JSON only
+        if: success() && steps.inventory.outcome == 'success' && steps.final_gate.outcome == 'success'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: llama-b13368-windows-runtime-inventory
+          path: ${{ runner.temp }}/silentexec-runtime-inventory-report.json
+          if-no-files-found: error
+          retention-days: 7
