@@ -90,6 +90,33 @@ internal class StrictGenericAndroidDirectDriver private constructor(
         return pending
     }
 
+    /**
+     * Concrete Android adapter for the future caller's exact receipt and
+     * checkpoint settlement fence. It does not dispatch, acquire permissions,
+     * retire a checkpoint or make a goal-completion claim. Consume the real
+     * runner proof first, even for a stale/wrong binding, then require this
+     * exact issued Android binding and its acknowledged original node action.
+     * Only pure local state is read here; no Binder under the engine lock.
+     */
+    internal fun consumeVerifiedSingleClickUnderLock(
+        attempt: StrictGenericDirectAttempt<Binding>,
+        expectedReceipt: AttemptReceipt,
+        result: StrictGenericDirectAttempt.Result.Admitted,
+        checkpointLock: Any
+    ): Boolean {
+        if (!attempt.consumeVerifiedSingleClickSettlement(this, expectedReceipt, result, checkpointLock))
+            return false
+        val local = issuedBinding.get() ?: return false
+        return Thread.holdsLock(checkpointLock) && local.driver === this &&
+            expectedTicket.kind == Kind.CLICK && expectedTicket.expectedClickMarker == null &&
+            expectedTicket.nodeKey.isCheckable && searchEntryMarker == null && searchContinuation == null &&
+            expectedReceipt.ticket === expectedTicket && expectedTicket.ownsReceipt(expectedReceipt) &&
+            expectedReceipt.before == local.detailed.planningWindow && local.actionReceipt === expectedReceipt &&
+            local.actionUsed.get() && local.actionNode != null && local.acknowledged &&
+            expectedReceipt.wasDirectConsumed() && currentService() &&
+            runCatching { !local.cancelled() }.getOrDefault(false)
+    }
+
     companion object {
         /** Only the exact original offered source may bind this driver. */
         fun create(

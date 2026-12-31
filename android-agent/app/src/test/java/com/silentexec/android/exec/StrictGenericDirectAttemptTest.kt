@@ -509,4 +509,196 @@ class StrictGenericDirectAttemptTest {
         stopped = false
         assertFalse(current()) // once observed, revocation cannot be restored
     }
+
+    private data class SingleClickRun(
+        val lock: Any,
+        val driver: Driver,
+        val attempt: StrictGenericDirectAttempt<String>,
+        val result: Result.Admitted
+    )
+
+    private fun singleClickRun(
+        cancelled: () -> Boolean = { false },
+        checkedTransition: Boolean = true,
+        rememberCommit: (((AdmissionState) -> AttemptReceipt?) -> Unit)? = null
+    ): SingleClickRun {
+        val lock = Any()
+        val ticket = clickTicket()
+        val driver = Driver(ticket)
+        driver.beforeAction = { assertFalse(Thread.holdsLock(lock)) }
+        driver.observe = { _, receipt, _ ->
+            assertFalse(Thread.holdsLock(lock))
+            PostObservation(ready(), Proof.ClickState(receipt, ready(), ready(), ticket.nodeKey,
+                ToggleState(false, false),
+                if (checkedTransition) ToggleState(true, false) else ToggleState(false, true)))
+        }
+        val attempt = StrictGenericDirectAttempt(ticket, driver, lock)
+        val result = attempt.run(cancelled = cancelled, fence = AdmissionFence { commit ->
+            synchronized(lock) {
+                rememberCommit?.invoke(commit)
+                commit(allowed)
+            }
+        }) as Result.Admitted
+        assertEquals(1, driver.clicks)
+        assertEquals(1, driver.posts)
+        return SingleClickRun(lock, driver, attempt, result)
+    }
+
+    private fun consumeSingle(run: SingleClickRun, result: Result.Admitted = run.result,
+                              driver: Driver = run.driver, receipt: AttemptReceipt = run.result.receipt): Boolean =
+        synchronized(run.lock) {
+            run.attempt.consumeVerifiedSingleClickSettlement(driver, receipt, result, run.lock)
+        }
+
+    @Test fun ordinaryCheckedTransitionAuthenticatesExactReturnedRunnerReferentOnce() {
+        val run = singleClickRun()
+        assertEquals(Effect.VERIFIED_PROGRESS, run.result.effect)
+        assertTrue(consumeSingle(run))
+        assertFalse(consumeSingle(run))
+        assertEquals(1, run.driver.clicks)
+    }
+
+    @Test fun forgedResultForeignDriverOrWrongReceiptBurnsOrdinarySettlement() {
+        val forged = singleClickRun()
+        assertFalse(consumeSingle(forged, Result.Admitted(forged.result.receipt, forged.result.effect)))
+        assertFalse(consumeSingle(forged))
+
+        val foreign = singleClickRun()
+        assertFalse(consumeSingle(foreign, driver = forged.driver))
+        assertFalse(consumeSingle(foreign))
+
+        val wrong = singleClickRun()
+        assertFalse(consumeSingle(wrong, receipt = forged.result.receipt))
+        assertFalse(consumeSingle(wrong))
+    }
+
+    @Test fun ordinarySettlementRequiresExactPredeclaredLockAndHeldAtConsumption() {
+        val unlocked = singleClickRun()
+        assertFalse(unlocked.attempt.consumeVerifiedSingleClickSettlement(
+            unlocked.driver, unlocked.result.receipt, unlocked.result, unlocked.lock))
+        assertFalse(consumeSingle(unlocked))
+
+        val wrongLock = Any()
+        val other = singleClickRun()
+        synchronized(wrongLock) {
+            assertFalse(other.attempt.consumeVerifiedSingleClickSettlement(
+                other.driver, other.result.receipt, other.result, wrongLock))
+        }
+        assertFalse(consumeSingle(other))
+    }
+
+    @Test fun configuredClickProofDeniesMissingAdmissionLockOrRunEnteredUnderLockBeforeDispatch() {
+        val lock = Any()
+        val t1 = clickTicket()
+        val d1 = Driver(t1)
+        val a1 = StrictGenericDirectAttempt(t1, d1, lock)
+        assertEquals(Result.NoDispatch, a1.run(cancelled = { false }, fence = normalFence))
+        assertEquals(0, d1.clicks)
+        assertEquals(0, d1.posts)
+
+        val t2 = clickTicket()
+        val d2 = Driver(t2)
+        val a2 = StrictGenericDirectAttempt(t2, d2, lock)
+        synchronized(lock) {
+            assertEquals(Result.NoDispatch, a2.run(cancelled = { false }, fence = normalFence))
+        }
+        assertEquals(0, d2.prepares)
+        assertEquals(0, d2.clicks)
+    }
+
+    @Test fun ordinarySettlementRevokedByStopLateCallbackOrDuplicateRun() {
+        var stopped = false
+        val stop = singleClickRun(cancelled = { stopped })
+        synchronized(stop.lock) {
+            stopped = true
+            assertFalse(consumeSingle(stop))
+            stopped = false
+            assertFalse(consumeSingle(stop))
+        }
+
+        lateinit var late: (AdmissionState) -> AttemptReceipt?
+        val invalid = singleClickRun(rememberCommit = { late = it })
+        synchronized(invalid.lock) {
+            assertNull(late(allowed))
+            assertFalse(consumeSingle(invalid))
+        }
+
+        val duplicate = singleClickRun()
+        assertEquals(Result.AlreadyInvoked, duplicate.attempt.run(cancelled = { false }, fence = normalFence))
+        assertFalse(consumeSingle(duplicate))
+        assertEquals(1, duplicate.driver.clicks)
+    }
+
+    @Test fun selectedOnlyProgressDoesNotAuthenticateCheckedTransition() {
+        val run = singleClickRun(checkedTransition = false)
+        // Existing generic classification remains unchanged.
+        assertEquals(Effect.VERIFIED_PROGRESS, run.result.effect)
+        assertFalse(consumeSingle(run))
+    }
+
+    @Test fun markerLegacyAndTypeResultsCannotAuthenticateOrdinaryCheckableClick() {
+        val (markerDriver, markerAttempt, markerResult) = markerRun()
+        val lock = Any()
+        synchronized(lock) {
+            assertFalse(markerAttempt.consumeVerifiedSingleClickSettlement(
+                markerDriver, markerResult.receipt, markerResult, lock))
+        }
+        // Trying the separate ordinary-click path does not revoke the marker.
+        assertTrue(checkNotNull(markerAttempt.consumeVerifiedMarkerSettlement(markerDriver, markerResult))())
+
+        val legacyTicket = clickTicket()
+        val legacyDriver = Driver(legacyTicket)
+        val legacy = StrictGenericDirectAttempt(legacyTicket, legacyDriver)
+        val legacyResult = legacy.run(cancelled = { false }, fence = normalFence) as Result.Admitted
+        synchronized(lock) {
+            assertFalse(legacy.consumeVerifiedSingleClickSettlement(legacyDriver, legacyResult.receipt, legacyResult, lock))
+        }
+
+        val type = typeTicket()
+        val typeDriver = Driver(type)
+        val typeAttempt = StrictGenericDirectAttempt(type, typeDriver, lock)
+        assertEquals(Result.NoDispatch, typeAttempt.run("fixture", { false }, AdmissionFence { commit ->
+            synchronized(lock) { commit(allowed) }
+        }))
+        assertEquals(0, typeDriver.types)
+        assertEquals(0, typeDriver.prepares)
+
+        val marker = StrictGenericActionGate.ExpectedClickMarker("fixture-marker", false)
+        val markerTicket = checkNotNull(gate.bind(ready(), offered,
+            Request(Kind.CLICK, Target.Id(1), expectedClickMarker = marker)))
+        val scopedMarkerDriver = Driver(markerTicket)
+        val scopedMarker = StrictGenericDirectAttempt(markerTicket, scopedMarkerDriver, lock)
+        assertEquals(Result.NoDispatch, scopedMarker.run(cancelled = { false }, fence = AdmissionFence { commit ->
+            synchronized(lock) { commit(allowed) }
+        }))
+        assertEquals(0, scopedMarkerDriver.prepares)
+
+        val regularWindow = window.copy(elements = listOf(click.copy(isCheckable = false), input, scroll))
+        val regularTicket = clickTicket(regularWindow)
+        val regularDriver = Driver(regularTicket)
+        val scopedRegular = StrictGenericDirectAttempt(regularTicket, regularDriver, lock)
+        assertEquals(Result.NoDispatch, scopedRegular.run(cancelled = { false }, fence = AdmissionFence { commit ->
+            synchronized(lock) { commit(allowed) }
+        }))
+        assertEquals(0, regularDriver.prepares)
+    }
+
+    @Test fun earlyWrongConsumeCannotLeaveLaterProofUsable() {
+        val foreign = singleClickRun()
+        val lock = Any()
+        val ticket = clickTicket()
+        val driver = Driver(ticket)
+        val attempt = StrictGenericDirectAttempt(ticket, driver, lock)
+        synchronized(lock) {
+            assertFalse(attempt.consumeVerifiedSingleClickSettlement(driver,
+                foreign.result.receipt, foreign.result, lock))
+        }
+        val result = attempt.run(cancelled = { false }, fence = AdmissionFence { commit ->
+            synchronized(lock) { commit(allowed) }
+        }) as Result.Admitted
+        assertEquals(Effect.VERIFIED_PROGRESS, result.effect)
+        synchronized(lock) {
+            assertFalse(attempt.consumeVerifiedSingleClickSettlement(driver, result.receipt, result, lock))
+        }
+    }
 }
