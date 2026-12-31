@@ -5,9 +5,8 @@ name: Synthetic-only hosted extractor boundary diagnostic
 on:
   push:
     branches:
-      - 'qual/extractor-diagnostic-d67d-v1'
+      - 'qual/extractor-diagnostic-d67d-v2'
     paths:
-      - 'desktop-app/tests/local-runtime/official_folder_extract_diagnostic.ps1'
       - 'desktop-app/tests/local-runtime/official_folder_extract_diagnostic.py'
       - '.github/workflows/desktop-official-extractor-diagnostic-ci.yml'
 
@@ -16,11 +15,11 @@ permissions:
 
 jobs:
   extractor-diagnostic:
-    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/extractor-diagnostic-d67d-v1' && github.event.sender.login == github.repository_owner
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/extractor-diagnostic-d67d-v2' && github.event.sender.login == github.repository_owner
     runs-on: windows-2022
     timeout-minutes: 5
     concurrency:
-      group: silentexec-official-extractor-diagnostic-d67d-v1
+      group: silentexec-official-extractor-diagnostic-d67d-v2
       cancel-in-progress: false
     steps:
       - name: Checkout exact diagnostic source without persistent credentials
@@ -32,25 +31,32 @@ jobs:
           persist-credentials: false
           lfs: false
 
-      - name: Verify exact failed parent and diagnostic-only new paths
+      - name: Verify exact failed synthetic parent and diagnostic-only changes
         shell: pwsh
         env:
           EXPECTED_HEAD: ${{ github.sha }}
         run: |
-          $base = 'd67d509f476383e496f5e0c251febdf151d57add'
+          $base = '4dbafb18e1631557129386e83da2da6e93a14c63'
           $head = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Exact diagnostic head required' }
           $parent = (git rev-list --parents -n 1 HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $parent -cne "$head $base") { throw 'Exact failed direct parent required' }
           $allowed = @(
-            "A`t.github/workflows/desktop-official-extractor-diagnostic-ci.yml",
-            "A`tdesktop-app/tests/local-runtime/official_folder_extract_diagnostic.ps1",
-            "A`tdesktop-app/tests/local-runtime/official_folder_extract_diagnostic.py"
+            "M`t.github/workflows/desktop-official-extractor-diagnostic-ci.yml",
+            "M`tdesktop-app/tests/local-runtime/official_folder_extract_diagnostic.py"
           )
           $observed = @(git diff --name-status --no-renames $base HEAD)
           if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
               @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object) -CaseSensitive).Count -ne 0) {
             throw 'Unexpected diagnostic source changes'
+          }
+          $preimages = [ordered]@{
+            'desktop-app/tests/local-runtime/official_folder_extract_diagnostic.py' = 'cbff90c7a558215199fd2e1473c01da6e67b61be'
+            '.github/workflows/desktop-official-extractor-diagnostic-ci.yml' = '56cebbad0ee71ab84aefa083f7710bfd94c8477f'
+          }
+          foreach ($entry in $preimages.GetEnumerator()) {
+            $actual = (git rev-parse --verify ("${base}:" + $entry.Key)).Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $entry.Value) { throw 'Exact diagnostic preimage mismatch' }
           }
           $expected = [ordered]@{
             'desktop-app/tests/local-runtime/official_folder_extract.ps1' = 'c8c687dea176b37c2ca6d6aa445588d577b3eb5c'
@@ -64,7 +70,7 @@ jobs:
             'desktop-app/src-tauri/Cargo.lock' = '34443b606a4ad74602d36213b2f3173665f394f3'
             'desktop-app/ui/package-lock.json' = 'c7c63e347bde1938254570a1752163cd0460c8e2'
             'desktop-app/tests/local-runtime/official_folder_extract_diagnostic.ps1' = 'c94f183932f5ae88add1aa693bf59b0c91511e3b'
-            'desktop-app/tests/local-runtime/official_folder_extract_diagnostic.py' = 'cbff90c7a558215199fd2e1473c01da6e67b61be'
+            'desktop-app/tests/local-runtime/official_folder_extract_diagnostic.py' = '117b41f690643c100e93050dbecc65321baadf16'
           }
           foreach ($entry in $expected.GetEnumerator()) {
             $actual = (git rev-parse --verify "HEAD:$($entry.Key)").Trim()
@@ -130,6 +136,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --cached --exit-code
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git diff --exit-code d67d509f476383e496f5e0c251febdf151d57add HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          git diff --exit-code 4dbafb18e1631557129386e83da2da6e93a14c63 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Output 'SILENTEXEC_EXTRACTOR_DIAG_LOCKS_TRACKED_SOURCE_UNCHANGED'

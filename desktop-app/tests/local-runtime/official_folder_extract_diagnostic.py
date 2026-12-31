@@ -19,7 +19,7 @@ import types
 import zipfile
 
 REPO = "tahadeab-ai/silent-exec"
-BRANCH = "refs/heads/qual/extractor-diagnostic-d67d-v1"
+BRANCH = "refs/heads/qual/extractor-diagnostic-d67d-v2"
 INVENTORY_NAME = "runtime_archive_inventory.py"
 INVENTORY_SIZE = 15272
 INVENTORY_SHA = "366f82c78b525deed3dc86f6d6866a44139a919fc8cdc8fd85b1fd7d3e8a4b35"
@@ -91,7 +91,7 @@ def run_child(args, cwd, env):
     with tempfile.TemporaryFile() as output:
         try:
             child = subprocess.Popen([str(arg) for arg in args], cwd=str(cwd), env=env,
-                shell=False, close_fds=True, creationflags=0x8,
+                shell=False, close_fds=True, creationflags=0,
                 stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
         except OSError:
             return "START_ERROR", b""
