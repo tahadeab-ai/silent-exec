@@ -1,0 +1,104 @@
+name: Desktop native artifact preparation synthetic prerequisite
+
+# No model/runtime download, no public metadata request, no real stage,
+# no model process, no credentials, no artifacts or release.
+on:
+  push:
+    branches:
+      - 'qual/native-artifact-prep-da46-v2'
+    paths:
+      - 'desktop-app/tests/local-runtime/owned_gguf_artifacts.py'
+      - '.github/workflows/desktop-native-llama-artifact-prep-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-artifact-synthetic:
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/native-artifact-prep-da46-v2' && github.event.sender.login == github.repository_owner
+    runs-on: windows-2022
+    timeout-minutes: 10
+    concurrency:
+      group: silentexec-native-artifact-prep-da46-v2
+      cancel-in-progress: false
+    steps:
+      - name: Checkout exact reviewed revision without persistent credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify exact source and previous qualification blobs
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          $base = "da46edcedeab40d14abc93cf9323e3220725dd2c"
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Exact reviewed head required' }
+          $parent = (git rev-list --parents -n 1 HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne "$head $base") { throw 'Exact qualification base required' }
+          $allowed = @(
+            "A`tdesktop-app/tests/local-runtime/owned_gguf_artifacts.py",
+            "A`t.github/workflows/desktop-native-llama-artifact-prep-ci.yml"
+          )
+          $observed = @(git diff --name-status --no-renames $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
+              @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object)).Count -ne 0) {
+            throw 'Unexpected source changes'
+          }
+          $expected = [ordered]@{
+            "core-rust/crates/silent-exec-pc/src/managed_admission.rs" = "61ee9ee7053d9e163d3366a066b5ca65ee216357"
+            "desktop-app/src-tauri/src/chat_llama_owned_win.rs" = "fc34ce4d83cadd5ced66fc9fe5f7fabe25cb4579"
+            "desktop-app/src-tauri/src/chat_llama_owned_auth.rs" = "4a34c6eae1feb19392db25eb55a5ed1ee841776a"
+            "desktop-app/src-tauri/src/chat_llama_candidate.rs" = "b91993d97f09f8b1c07a99974aa369ee5c2c188f"
+            ".github/workflows/desktop-native-llama-stage-auth-ci.yml" = "4ab679cffdee2b147c5df012e84a81401dace222"
+            ".github/workflows/desktop-native-llama-owned-windows-ci.yml" = "1b2b4be86ce8017e660795e8cb513b4bc4ef4018"
+            ".github/workflows/desktop-native-llama-synthetic-ci.yml" = "69759d10b72ed01c9302a2db8a42ca5d4511d5fa"
+            "core-rust/Cargo.lock" = "61c56b66d5645cfe89b640b736c85d04967a54db"
+            "desktop-app/src-tauri/Cargo.lock" = "34443b606a4ad74602d36213b2f3173665f394f3"
+            "desktop-app/ui/package-lock.json" = "c7c63e347bde1938254570a1752163cd0460c8e2"
+            "desktop-app/tests/local-runtime/real_gguf_fixture.py" = "c158c5b45cf39e6924f8428ebcbbaf1c20b6fa63"
+            "desktop-app/tests/local-runtime/owned_gguf_artifacts.py" = "d6b3ccd11beb2d960c8b2ffaf87b9ebd0ed1584f"
+          }
+          foreach ($entry in $expected.GetEnumerator()) {
+            $actual = (git rev-parse --verify "HEAD:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $entry.Value) { throw 'Exact blob mismatch' }
+            $worktree = (git hash-object --path="$($entry.Key)" "$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $worktree -cne $entry.Value) { throw 'Exact working source mismatch' }
+          }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_NATIVE_ARTIFACT_EXACT_SOURCE_GATE_PASS'
+
+      - name: Run exact no-network synthetic artifact prerequisite
+        shell: pwsh
+        run: |
+          $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+          $version = (& $python --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $version -cne 'Python 3.12.10') { throw 'Unexpected hosted Python version' }
+          & $python -I -B -c "import struct; assert struct.calcsize('P') == 8"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $results = @(& $python -I -B desktop-app/tests/local-runtime/owned_gguf_artifacts.py --synthetic 2>&1)
+          $code = $LASTEXITCODE
+          $lines = @($results | ForEach-Object { $_.ToString() })
+          $lines | Write-Output
+          if ($code -ne 0) { exit $code }
+          if (@($lines | Where-Object { $_ -ceq 'SILENTEXEC_NATIVE_ARTIFACT_PIN_AND_EXTRACTION_SYNTHETIC_PASS' }).Count -ne 1) {
+            throw 'Exact synthetic artifact prerequisite marker missing'
+          }
+          Write-Output 'SILENTEXEC_NATIVE_ARTIFACT_SYNTHETIC_GATE_PASS'
+
+      - name: Verify tracked source and dependency locks unchanged
+        shell: pwsh
+        run: |
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code da46edcedeab40d14abc93cf9323e3220725dd2c HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_NATIVE_ARTIFACT_LOCKS_AND_TRACKED_SOURCE_UNCHANGED'
