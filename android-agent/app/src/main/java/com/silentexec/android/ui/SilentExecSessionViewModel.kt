@@ -176,7 +176,7 @@ class SilentExecSessionViewModel : ViewModel() {
     val liteRtLmRuntime = LiteRtLmRuntime()
     private val runtimeOwner = SessionRuntimeOwner(SessionProcessRuntime.gate, SessionProcessRuntime.cleanupExecutor)
 
-    internal fun tryAcquireRuntimeOwner(): Boolean = runtimeOwner.tryAcquire()
+    internal fun tryAcquireRuntimeOwner(): Boolean = !ProductOverlayAdmissionFence.blocked() && runtimeOwner.tryAcquire()
     internal fun hasRuntimeAdmission(): Boolean = runtimeOwner.isActive()
 
     private val _agentStateFlow = MutableStateFlow(uiState)
@@ -728,6 +728,7 @@ internal class AgentModelWork(private val reserve: (() -> AutoCloseable?)? = nul
         val lease: AutoCloseable?
         synchronized(lock) {
             if (job in outstanding) return chooser == null
+            if (ProductOverlayAdmissionFence.blocked()) return false
             lease = reserve?.invoke()
             if (reserve != null && lease == null) return false
             outstanding.add(job)
@@ -754,7 +755,7 @@ internal class AgentModelWork(private val reserve: (() -> AutoCloseable?)? = nul
     // Diagnostic admission and Agent admission are called from the main
     // thread. The tracked work also survives UI Stop and Activity recreation.
     fun blocksDiagnostic(agentRunning: Boolean): Boolean =
-        agentRunning || hasOutstandingWork()
+        ProductOverlayAdmissionFence.blocked() || agentRunning || hasOutstandingWork()
 
     fun blocksRuntimeMutation(agentRunning: Boolean, chatBusy: Boolean, chatWork: AgentModelWork): Boolean =
         blocksDiagnostic(agentRunning) || chatBusy || chatWork.hasOutstandingWork()
@@ -768,7 +769,7 @@ internal class AgentModelWork(private val reserve: (() -> AutoCloseable?)? = nul
      */
     internal fun blocksRuntimeMutationForChooserRead(owner: Any, token: ChooserReadToken?,
         agentRunning: Boolean, chatBusy: Boolean, chatWork: AgentModelWork): Boolean {
-        if (agentRunning || chatBusy || chatWork.hasOutstandingWork()) return true
+        if (ProductOverlayAdmissionFence.blocked() || agentRunning || chatBusy || chatWork.hasOutstandingWork()) return true
         return synchronized(lock) {
             val exact = token?.takeIf {
                 it.owner === owner && chooserReads[it.job] === it && it.job in outstanding
@@ -778,5 +779,6 @@ internal class AgentModelWork(private val reserve: (() -> AutoCloseable?)? = nul
     }
 
     fun blocksAraReasonSelection(filename: String, agentRunning: Boolean): Boolean =
-        ModelCatalog.isAraReasonGguf(filename) && (agentRunning || hasOutstandingWork())
+        ProductOverlayAdmissionFence.blocked() ||
+            (ModelCatalog.isAraReasonGguf(filename) && (agentRunning || hasOutstandingWork()))
 }

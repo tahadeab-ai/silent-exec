@@ -280,9 +280,12 @@ class MainActivity : AppCompatActivity() {
     private var productAppOpenApproval by mutableStateOf<ProductAppOpenReview?>(null)
     private var activeProductOpenPermit: ProductAppOpenReview.Permit? = null
     private var productOpenTerminal: Pair<ProductAppOpenReview.Permit, AgentOrchestrator.ProductOpenOutcome>? = null
+    private var productProposalTerminal: Pair<ProductAppOpenReview.Permit, AgentOrchestrator.ProductProposalEvidence>? = null
     private var productOpenHoldForTest: ProductChooserReadHold? = null
     // Default-off until actual open/observe and distinct control approval are qualified.
     private var productQualificationEnabled by mutableStateOf(false)
+    private var productProposalQualificationEnabled = false
+    private var productControlReviewOverlay: ProductControlReviewOverlay? = null
 
     private fun cancelProductLauncherDraft() {
         productAppOpenApproval = null
@@ -302,10 +305,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openProductChooserFromWorkspace() {
+        if (productOverlayBlocksAdmission()) return
         if (productQualificationEnabled) openProductLauncherDraftChooserForTest()
     }
 
     private fun openProductReviewFromWorkspace() {
+        if (productOverlayBlocksAdmission()) return
         if (!productQualificationEnabled || productLauncherChooser?.blocksAgent == true ||
             productAppOpenReview?.blocksAgent == true || productAppOpenApproval != null ||
             uiState.activeTab != AgentTab.AGENT || !hasWindowFocus()) return
@@ -328,23 +333,45 @@ class MainActivity : AppCompatActivity() {
         controller.open(selection)
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun enableProductProposalQualificationForTest(): Boolean {
+        if (!productQualificationEnabled || !BuildConfig.DEBUG || packageName != "com.silentexec.android.debug" ||
+            Build.VERSION.SDK_INT != 31 || !Build.SUPPORTED_ABIS.contains("x86_64") ||
+            !hasWindowFocus() || !Settings.canDrawOverlays(this) || settings.activeModelFile.isBlank() ||
+            isAraReasonChatSelected() || activeRuntimeEngine() !== llamaRuntime ||
+            settings.inferenceSource != InferenceSource.OFFLINE ||
+            settings.executionMode != ExecutionMode.INTERACTIVE || sessionVm.agentModelWork.hasOutstandingWork()) return false
+        productProposalQualificationEnabled = true
+        return true
+    }
+
     /** Genuine workspace Open after distinct actual positive review. */
     private fun openApprovedProductAppFromWorkspace() {
+        if (productOverlayBlocksAdmission()) return
         if (!productQualificationEnabled || activeProductOpenPermit != null ||
             productLauncherChooser?.blocksAgent == true || productAppOpenReview?.blocksAgent == true ||
             uiState.activeTab != AgentTab.AGENT || !hasWindowFocus() ||
             !sessionVm.hasRuntimeAdmission() || sessionVm.agentModelWork.hasOutstandingWork()) return
         val approval = productAppOpenApproval ?: return
+        val proposalMode = productProposalQualificationEnabled
+        if (proposalMode && (!Settings.canDrawOverlays(this) || settings.activeModelFile.isBlank() ||
+                isAraReasonChatSelected() || activeRuntimeEngine() !== llamaRuntime)) return
+        val modelSelection = settings.modelSelectionStamp()
         val permit = approval.issueOpenPermit(localLaunchScope(), productLauncherDraft,
             this, sessionVm, SystemClock.elapsedRealtime()) ?: return
-        // No model engine, generic runner or action executor supplied.
-        val engine = AgentOrchestrator(settings = settings, context = this, productOpenOnly = true)
+        // Optional actual local proposal only, no generic runner or action executor.
+        val reviewOverlay = if (proposalMode) ProductControlReviewOverlay(applicationContext).also {
+            productControlReviewOverlay = it
+        } else null
+        val engine = AgentOrchestrator(settings = settings, context = this, productOpenOnly = true,
+            llamaEngine = llamaEngine.takeIf { proposalMode }, runtimeEngine = llamaRuntime.takeIf { proposalMode })
         val workerOwner = sessionVm
         val originSession = chatState.activeSessionId
         val result = AtomicReference<AgentOrchestrator.ProductOpenOutcome?>(null)
         val testHold = productOpenHoldForTest
         productOpenHoldForTest = null
         productOpenTerminal = null
+        productProposalTerminal = null
         productAppOpenApproval = null
         productLauncherDraft = null
         activeProductOpenPermit = permit
@@ -356,7 +383,14 @@ class MainActivity : AppCompatActivity() {
             // Isolated qualification only: actual counted worker can be held
             // before any platform read or launch admission. No fake action.
             testHold?.holdWithoutQuery()
-            result.set(engine.runProductOpenObserve(permit, workerOwner))
+            fun modelCurrent() = permit.current() && settings.modelSelectionStamp() == modelSelection &&
+                workerOwner.hasRuntimeAdmission()
+            if (proposalMode) {
+                if (!modelCurrent() || !ensureLocalModelLoadedBlocking(publishChatUi = false, forAgent = true) ||
+                    !modelCurrent() || !llamaRuntime.ensureAgentContext4K() ||
+                    llamaRuntime.activeContextLimit() !in 1..4096 || !modelCurrent()) return@launch
+            }
+            result.set(engine.runProductOpenObserve(permit, workerOwner, reviewOverlay, ::modelCurrent))
         }
         if (!workerOwner.agentModelWork.track(job)) {
             permit.revoke(); job.cancel()
@@ -372,9 +406,14 @@ class MainActivity : AppCompatActivity() {
                 if (activeInstance === this && !isDestroyed && workerOwner === sessionVm &&
                     workerOwner.hasRuntimeAdmission() && activeProductOpenPermit === permit &&
                     activeEngine === engine && uiState.runningSessionId == originSession) {
-                    val terminal = result.get() ?: AgentOrchestrator.ProductOpenOutcome.REVIEW_ONLY
+                    val terminal = result.get() ?: if (!permit.claimedLaunch()) AgentOrchestrator.ProductOpenOutcome.NO_DISPATCH
+                        else AgentOrchestrator.ProductOpenOutcome.REVIEW_ONLY
                     productOpenTerminal = permit to terminal
+                    productProposalTerminal = engine.productProposalEvidenceAfterWorker()?.takeIf {
+                        it.terminal == terminal && it.targetPackage == permit.selection.stamp.identity.packageName
+                    }?.let { permit to it }
                     activeProductOpenPermit = null
+                    if (productControlReviewOverlay === reviewOverlay) productControlReviewOverlay = null
                     activeEngine = null; activeAgentJob = null
                     uiState.isRunning = false; uiState.runningSessionId = null; uiState.currentPhase = null
                     reloadInterruptedTask()
@@ -402,6 +441,12 @@ class MainActivity : AppCompatActivity() {
         productOpenHoldForTest = hold
         return true
     }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun productProposalEvidenceForTest(): AgentOrchestrator.ProductProposalEvidence? =
+        productProposalTerminal?.takeIf { productProposalQualificationEnabled &&
+            !uiState.isRunning && !sessionVm.agentModelWork.hasOutstandingWork() &&
+            productOpenTerminal?.first === it.first }?.second
 
     @androidx.annotation.VisibleForTesting
     internal fun productOpenOutcomeForTest(): AgentOrchestrator.ProductOpenOutcome? =
@@ -1103,6 +1148,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         activeProductOpenPermit?.revoke()
+        productControlReviewOverlay?.cancel()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         super.onNewIntent(intent)
@@ -1316,7 +1362,17 @@ class MainActivity : AppCompatActivity() {
 
     // All admissions and setting mutations run on the main thread; workers
     // keep their leases until actual completion, including after UI cancellation.
+    private fun productOverlayBlocksAdmission(): Boolean {
+        if (!ProductOverlayAdmissionFence.blocked()) return false
+        if (ProductOverlayAdmissionFence.orphaned()) Toast.makeText(this, if (uiState.isArabic)
+            "تعذّر التأكد من إغلاق نافذة مراجعة الوكيل. أعد تشغيل التطبيق قبل متابعة أي مهمة."
+            else "The agent review window could not be confirmed closed. Restart SilentExec before continuing.",
+            Toast.LENGTH_LONG).show()
+        return true
+    }
+
     private fun warnIfRuntimeBusy(): Boolean {
+        if (productOverlayBlocksAdmission()) return true
         if (productLauncherChooser?.blocksAgent == true || productAppOpenReview?.blocksAgent == true) return true
         if (!sessionVm.hasRuntimeAdmission()) return true
         if (!sessionVm.agentModelWork.blocksRuntimeMutation(
@@ -1394,6 +1450,7 @@ class MainActivity : AppCompatActivity() {
     // Do not call for the intentional post-consent composer clear.
     private fun beforeLocalLaunchScopeMutation() {
         activeProductOpenPermit?.revoke()
+        productControlReviewOverlay?.cancel()
         if (localLaunchMutationRevision < Long.MAX_VALUE) localLaunchMutationRevision++
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
@@ -1834,6 +1891,7 @@ class MainActivity : AppCompatActivity() {
         freshComposerSend: Boolean = false,
         confirmedLaunch: ConfirmedExplicitAppLaunch? = null
     ): Boolean {
+        if (productOverlayBlocksAdmission()) return false
         if (productLauncherChooser?.blocksAgent == true || productAppOpenReview?.blocksAgent == true || productLauncherDraft != null) return false
         if (!sessionVm.hasRuntimeAdmission()) return false
         // Do not admit a new Agent while this Activity is isolating its checkpoint.
@@ -2450,6 +2508,8 @@ class MainActivity : AppCompatActivity() {
     private fun stopAgent(reason: String? = null) {
         val productPermit = activeProductOpenPermit
         productPermit?.revoke()
+        productControlReviewOverlay?.cancel()
+        productControlReviewOverlay = null
         activeProductOpenPermit = null
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
@@ -3678,6 +3738,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendChatMessage(userText: String, confirmedCloudAttachments: Boolean = false) {
+        if (productOverlayBlocksAdmission()) return
         beforeLocalLaunchScopeMutation()
         if (activeInstance !== this || isDestroyed) return
         if (chatState.requiresComposerModeReview) {

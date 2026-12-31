@@ -21,6 +21,8 @@ import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.core.StrictClickCheckpointLease
 import com.silentexec.android.core.strictGenericReviewCheckpoint
 import com.silentexec.android.ui.ProductAppOpenReview
+import com.silentexec.android.ui.ProductControlReviewOverlay
+import com.silentexec.android.ui.ProductOverlayAdmissionFence
 import com.silentexec.android.core.explicitAppLaunchReviewCheckpoint
 import com.silentexec.android.core.EXPLICIT_APP_LAUNCH_REVIEW_GOAL
 import com.silentexec.android.core.STRICT_GENERIC_REVIEW_GOAL
@@ -363,6 +365,12 @@ class AgentOrchestrator(
         onEvent: (AgentTraceEvent) -> Unit
     ) {
         if (isCancelled || productOpenOnly) return
+        if (ProductOverlayAdmissionFence.blocked()) {
+            onEvent(AgentTraceEvent.Failed(if (settings.language == "en")
+                "The control review window is still owned. Restart the app if removal could not be verified."
+                else "نافذة مراجعة التحكم ما زالت قيد الحجز. أعد تشغيل التطبيق إذا تعذّر التحقق من إغلاقها."))
+            return
+        }
         val cleanGoal = goal.trim()
         if (cleanGoal.isEmpty()) return
 
@@ -593,15 +601,34 @@ class AgentOrchestrator(
         }
     }
 
-    internal enum class ProductOpenOutcome { NO_DISPATCH, APP_OBSERVED, REVIEW_ONLY, CLEANUP_UNCERTAIN }
+    internal data class ProductProposalEvidence internal constructor(
+        val targetPackage: String,
+        val actualInferenceRequested: Boolean,
+        val rawReturned: Boolean,
+        val offeredCount: Int,
+        val selectedId: Int?,
+        val checkedBefore: Boolean?,
+        val terminal: ProductOpenOutcome
+    ) { override fun toString() = "ProductProposalEvidence(redacted)" }
+
+    private val productProposalEvidence = AtomicReference<ProductProposalEvidence?>(null)
+    internal fun productProposalEvidenceAfterWorker(): ProductProposalEvidence? = productProposalEvidence.get()
+
+    internal enum class ProductOpenOutcome {
+        NO_DISPATCH, APP_OBSERVED, PROPOSAL_REVIEW_APPROVED, PROPOSAL_REVIEW_REJECTED,
+        REVIEW_ONLY, CLEANUP_UNCERTAIN
+    }
 
     /**
-     * Exact typed product first open/observe only. Never enters run(), a
-     * model, an action executor, or whole-goal completion. Existing engine
+     * Exact typed product open/observe and optional local proposal review.
+     * Never enters run(), an action executor, or whole-goal completion. Existing engine
      * Stop lock owns the durable review marker and possible start claim.
      */
     internal fun runProductOpenObserve(permit: ProductAppOpenReview.Permit,
-                                       runtimeOwner: Any): ProductOpenOutcome {
+                                       runtimeOwner: Any,
+                                       reviewOverlay: ProductControlReviewOverlay? = null,
+                                       modelCurrent: () -> Boolean = { false }): ProductOpenOutcome {
+        if (ProductOverlayAdmissionFence.blocked()) return ProductOpenOutcome.NO_DISPATCH
         val ctx = context ?: return ProductOpenOutcome.NO_DISPATCH
         val service = SilentExecAccessibilityService.get() ?: return ProductOpenOutcome.NO_DISPATCH
         if (!productOpenOnly || !productOpenInvoked.compareAndSet(false, true) ||
@@ -633,22 +660,23 @@ class AgentOrchestrator(
             }
         }.getOrNull()
 
-        fun observeTarget(): Boolean {
-            if (!connected()) return false
+        fun observeTarget(): StrictGenericDetailedResult.Ready<android.view.accessibility.AccessibilityNodeInfo>? {
+            if (!connected()) return null
             fun frame() = runCatching {
                 service.observeStrictGenericDetailed("", StrictGenericObservationBudget(externalCheck = {
                     check(!stopped() && connected())
                 })) as? StrictGenericDetailedResult.Ready<android.view.accessibility.AccessibilityNodeInfo>
             }.getOrNull()
-            val first = frame() ?: return false
-            val fresh = frame() ?: return false
+            val first = frame() ?: return null
+            val fresh = frame() ?: return null
             val w = fresh.planningWindow
-            return first !== fresh && first.planningWindow == w && w.packageName == identity.packageName &&
+            return fresh.takeIf { first !== fresh && first.planningWindow == w && w.packageName == identity.packageName &&
                 w.windowId >= 0 && w.orientation in 1..2 && w.elements.isNotEmpty() && !stopped() &&
-                connected()
+                connected() }
         }
 
         var result = ProductOpenOutcome.NO_DISPATCH
+        var proposedEvidence: ProductProposalEvidence? = null
         try {
             if (stopped() || !connected() || !policyAllows() || !permit.hostFocused()) return result
             val before = safeHost() ?: return result
@@ -675,8 +703,51 @@ class AgentOrchestrator(
                         current && claimed
                     }
                 }, cancelled = ::stopped)
-            val observed = outcome == ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE && !stopped() &&
-                observeTarget() && driver.stillEligible(identity) && !stopped() && connected()
+            val initialFrame = if (outcome == ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE && !stopped())
+                observeTarget() else null
+            var observed = initialFrame != null && driver.stillEligible(identity) && !stopped() && connected()
+            var partial = ProductOpenOutcome.APP_OBSERVED
+            if (observed && reviewOverlay != null && initialFrame != null) {
+                val llama = llamaEngine
+                fun proposalCancelled() = stopped() || !runCatching { modelCurrent() }.getOrDefault(false)
+                if (llama == null || !llama.isLoaded() || runtimeEngine?.runtimeType != ModelRuntimeType.LLAMA_CPP ||
+                    proposalCancelled()) {
+                    observed = false
+                } else {
+                    val prompt = ProductCheckablePrompt.prepare(service, initialFrame,
+                        selection.staged.exactGoal, ::proposalCancelled)
+                    if (prompt != null && !proposalCancelled()) {
+                        // Actual selected local GGUF; no external provider,
+                        // repair, canned target, alternate model or action.
+                        val raw = llama.inferPlanOrActionJsonCancellable(prompt.rendered, prompt.grammar, 64) {
+                            proposalCancelled()
+                        }.getOrNull()
+                        val proposal = raw?.let { prompt.parseOnce(it, ::proposalCancelled) }
+                        proposedEvidence = ProductProposalEvidence(identity.packageName, true, raw != null,
+                            prompt.offeredCount, proposal?.id, proposal?.checkedBefore, ProductOpenOutcome.REVIEW_ONLY)
+                        if (proposal != null && !proposalCancelled()) {
+                            val reviewedApp = selection.stamp.displayedLabel + "\n\u2066" + identity.packageName +
+                                "\u2069\n\u2066" + identity.activityName + "\u2069"
+                            val review = reviewOverlay.awaitReview(proposal, reviewedApp,
+                                selection.staged.exactGoal, { !proposalCancelled() })
+                            // Actual overlay removed before reproof. Even
+                            // approved review NEVER invokes a click.
+                            observed = review !== ProductControlReviewOverlay.Result.CleanupUncertain &&
+                                !proposalCancelled() && proposal.freshCurrent(::proposalCancelled) &&
+                                driver.stillEligible(identity) && !proposalCancelled()
+                            if (observed) partial = when (review) {
+                                is ProductControlReviewOverlay.Result.Approved -> ProductOpenOutcome.PROPOSAL_REVIEW_APPROVED
+                                ProductControlReviewOverlay.Result.RejectedByUser -> ProductOpenOutcome.PROPOSAL_REVIEW_REJECTED
+                                else -> ProductOpenOutcome.APP_OBSERVED
+                            }
+                        } else {
+                            // No valid proposal, no approval or action. Do
+                            // not claim app observation if target changed.
+                            observed = !proposalCancelled() && observeTarget()?.planningWindow == initialFrame.planningWindow
+                        }
+                    } else observed = !proposalCancelled() && observeTarget()?.planningWindow == initialFrame.planningWindow
+                }
+            }
             result = synchronized(checkpointLock) {
                 val clean = !permit.claimedLaunch() && outcome in setOf(
                     ExplicitAppLaunchDispatch.Outcome.NOT_ELIGIBLE,
@@ -685,20 +756,23 @@ class AgentOrchestrator(
                 val verified = permit.claimedLaunch() && observed && !stopped() && connected()
                 if (clean || verified) {
                     if (!TaskStateStore.retireStrictClickCheckpoint(owned)) ProductOpenOutcome.CLEANUP_UNCERTAIN
-                    else if (verified) ProductOpenOutcome.APP_OBSERVED else ProductOpenOutcome.NO_DISPATCH
+                    else if (verified) partial else ProductOpenOutcome.NO_DISPATCH
                 } else ProductOpenOutcome.REVIEW_ONLY
             }
         } catch (_: Exception) {
             result = if (lease == null && !permit.claimedLaunch()) ProductOpenOutcome.NO_DISPATCH
                 else ProductOpenOutcome.REVIEW_ONLY
         } finally {
-            // No model/native inference worker exists in this route. Release
-            // only on this actual synchronous worker, not an Activity callback.
+            // Optional model inference is synchronous on this exact counted
+            // worker and has returned. Release only here, never a UI callback.
             val owned = lease
             if (owned != null && !synchronized(checkpointLock) {
                     TaskStateStore.releaseStrictClickCheckpointAfterDrain(owned)
                 }) result = ProductOpenOutcome.CLEANUP_UNCERTAIN
             permit.finish()
+            // Local fixed diagnostic only after actual synchronous worker
+            // and exact lease release. Never a model input or authority.
+            productProposalEvidence.set(proposedEvidence?.copy(terminal = result))
         }
         return result
     }

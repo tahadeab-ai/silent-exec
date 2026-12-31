@@ -264,6 +264,33 @@ internal class StrictGenericAndroidDirectDriver private constructor(
         }
     }
 
+    /**
+     * Read-only exact selected checkable state for a distinct human review.
+     * Does not prepare an action binding, consume a direct receipt, reserve
+     * an action, or perform anything. The later action path must independently
+     * reprove the same ticket and approved state before any dispatch.
+     */
+    internal fun readCheckableForReview(cancelled: () -> Boolean): Boolean? {
+        if (expectedTicket.kind != Kind.CLICK || !expectedTicket.nodeKey.isCheckable ||
+            expectedTicket.expectedClickMarker != null || searchEntryMarker != null ||
+            searchContinuation != null || cancelled() || !currentService()) return null
+        val time = StrictGenericObservationBudget(externalCheck = {
+            check(!cancelled() && currentService())
+        })
+        return try {
+            val detailed = service.observeStrictGenericDetailed(goal, time) as?
+                StrictGenericDetailedResult.Ready<AccessibilityNodeInfo> ?: return null
+            val selected = selectExact(detailed, expectedTicket) ?: return null
+            if (!exactOriginal(original, selected)) return null
+            val node = service.revalidateStrictGenericNode(detailed, selected,
+                AccessibilityNodeInfo.ACTION_CLICK, time, goal) ?: return null
+            if (node != selected.handle) return null
+            val checked = time.call { if (node.isCheckable) node.isChecked else null } ?: return null
+            time.check()
+            checked.takeIf { !cancelled() && currentService() }
+        } catch (_: Exception) { null }
+    }
+
     /** Called only after the pure attempt's caller fence unlocks. */
     private fun currentNode(
         binding: Binding,
