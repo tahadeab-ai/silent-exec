@@ -577,7 +577,7 @@ mod tests {
         assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
         assert_eq!(std::env::var("RUNNER_OS").as_deref(), Ok("Windows"));
         assert_eq!(std::env::var("GITHUB_REPOSITORY").as_deref(), Ok("tahadeab-ai/silent-exec"));
-        assert_eq!(std::env::var("GITHUB_REF").as_deref(), Ok("refs/heads/qual/official-folder-9b439d-v1"));
+        assert_eq!(std::env::var("GITHUB_REF").as_deref(), Ok("refs/heads/qual/official-folder-9b439d-v2"));
         assert_eq!(std::env::var("GITHUB_EVENT_NAME").as_deref(), Ok("push"));
         assert_eq!(std::env::var("GITHUB_RUN_ATTEMPT").as_deref(), Ok("1"));
         let root_name = std::env::var("SILENTEXEC_OFFICIAL_FOLDER_ROOT").unwrap();

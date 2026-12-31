@@ -19,7 +19,7 @@ import time
 import types
 
 REPO = "tahadeab-ai/silent-exec"
-BRANCH = "refs/heads/qual/official-folder-9b439d-v1"
+BRANCH = "refs/heads/qual/official-folder-9b439d-v2"
 INVENTORY_NAME = "runtime_archive_inventory.py"
 INVENTORY_SIZE = 15272
 INVENTORY_SHA = "366f82c78b525deed3dc86f6d6866a44139a919fc8cdc8fd85b1fd7d3e8a4b35"
@@ -76,13 +76,13 @@ def exact_image(frozen, repo, image):
     frozen.regular(image)
 
 
-def run_child(args, cwd, env, seconds):
+def run_child(args, cwd, env, seconds, *, trusted_extractor=False):
     # Fixed trusted hosted extractor or exact compiler-emitted test image.
     # No shell, child output is private, no raw errors/paths/tokens emitted.
     deadline = time.monotonic() + seconds
     with tempfile.TemporaryFile() as output:
         child = subprocess.Popen([str(arg) for arg in args], cwd=str(cwd), env=env,
-            shell=False, close_fds=True, creationflags=0x8,
+            shell=False, close_fds=True, creationflags=0 if trusted_extractor else 0x8,
             stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
         try:
             while child.poll() is None:
@@ -225,7 +225,7 @@ def run():
             exact_source(EXTRACTOR_NAME, EXTRACTOR_SIZE, EXTRACTOR_SHA)
             raw = run_child([pwsh, "-NoProfile", "-NonInteractive", "-File", extractor,
                              "-Archive", archive_path, "-Destination", extracted],
-                            root, env, 120)
+                            root, env, 120, trusted_extractor=True)
             require(len(raw) <= MAX_CHILD_OUTPUT)
             namespace(extracted, [row["name"] for row in rows])
             namespace(root, ["downloads", "extracted"])
