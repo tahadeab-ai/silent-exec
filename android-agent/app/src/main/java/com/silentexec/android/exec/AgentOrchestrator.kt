@@ -392,6 +392,7 @@ class AgentOrchestrator(
         var terminal: StrictSingleClickOrder.Terminal? = null
         var diagnostic: StrictClickInferenceDiagnostic? = null
         var correlation: StrictClickCorrelationReceipt? = null
+        var actionTerminal: StrictClickActionTerminal? = null
         try {
             if (!transaction.launch() || expired()) terminal = transaction.finishWithoutAction()
             else {
@@ -429,8 +430,17 @@ class AgentOrchestrator(
                                 rawReturned = raw != null,
                                 focusId = prompt.actualLabelIds["Focus mode"],
                                 decoyId = prompt.actualLabelIds["Compact view"])
-                        } else terminal = if (proposal == null) transaction.finishWithoutAction()
-                            else transaction.execute(proposal)
+                        } else {
+                            terminal = if (proposal == null) transaction.finishWithoutAction()
+                                else transaction.execute(proposal)
+                            // Correlation only after the actual synchronous
+                            // terminal. Never returned to the model or used
+                            // for selecting a target or allowing dispatch.
+                            if (prompt.plan.planningWindow.packageName == scope.reviewed.identity.packageName)
+                                actionTerminal = StrictClickActionTerminal(
+                                    scope.reviewed.identity.packageName, raw != null,
+                                    prompt.actualLabelIds["Focus mode"], prompt.actualLabelIds["Compact view"])
+                        }
                     }
                 }
             }
@@ -440,7 +450,7 @@ class AgentOrchestrator(
         // The actual synchronous model invocation has returned. Hold the
         // lease until the outer tracked fixture worker also unloads/drains.
         return StrictClickFixtureEvidence(inferred, offeredCount, selectedId,
-            terminal?.finish, false, diagnostic, correlation)
+            terminal?.finish, false, diagnostic, correlation, actionTerminal)
     }
 
     internal fun markStoppedDuringStrictClickFixturePreparation(): Boolean =

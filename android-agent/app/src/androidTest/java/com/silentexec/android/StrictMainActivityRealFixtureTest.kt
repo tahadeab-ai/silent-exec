@@ -21,6 +21,7 @@ import com.silentexec.android.core.FreshLocalLaunchAdmission
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.exec.SilentExecAccessibilityService
+import com.silentexec.android.exec.StrictClickFixtureEvidence
 import com.silentexec.android.exec.StrictClickFixtureProfile
 import com.silentexec.android.exec.StrictSingleClickOrder
 import com.silentexec.android.exec.strictMainActionLifetimeCurrent
@@ -65,12 +66,53 @@ class StrictMainActivityRealFixtureTest {
     private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(command))
         .bufferedReader().use { it.readText() }.trim()
     private fun marker(name: String) = inst.sendStatus(2, Bundle().apply { putString("strict_main_fixture", name) })
-    private fun node(pkg: String, id: String): AccessibilityNodeInfo? {
-        val root = ui.rootInActiveWindow ?: return null
-        if (root.packageName?.toString() != pkg) return null
-        return root.findAccessibilityNodeInfosByViewId(id).singleOrNull {
-            it.packageName?.toString() == pkg && it.isVisibleToUser
+    private data class EffectOracle(
+        val targetCheckable: Boolean, val targetChecked: Boolean,
+        val decoyCheckable: Boolean, val decoyChecked: Boolean,
+        val targetCount: Int?, val decoyCount: Int?
+    )
+
+    /** Independent exact active fixture root/window, raw uniqueness and fresh node identity. */
+    private fun checkedEffectOracle(pkg: String): EffectOracle {
+        val root = requireNotNull(ui.rootInActiveWindow)
+        assertEquals(pkg, root.packageName?.toString())
+        val window = root.windowId
+        assertTrue(window >= 0)
+        assertTrue("Independent root refresh failed", root.refresh())
+        assertEquals(pkg, root.packageName?.toString())
+        assertEquals(window, root.windowId)
+        fun find(name: String): AccessibilityNodeInfo? {
+            val exact = "$pkg:id/$name"
+            val candidates = root.findAccessibilityNodeInfosByViewId(exact)
+            assertTrue("Ambiguous independent fixture resource", candidates.size <= 1)
+            val node = candidates.singleOrNull() ?: return null
+            fun assertIdentity() {
+                assertEquals(pkg, node.packageName?.toString())
+                assertEquals(window, node.windowId)
+                assertEquals(exact, node.viewIdResourceName)
+                assertTrue(node.isVisibleToUser)
+            }
+            assertIdentity()
+            assertTrue("Independent node refresh failed", node.refresh())
+            assertIdentity()
+            return node
         }
+        val target = requireNotNull(find("focus_mode"))
+        val decoy = requireNotNull(find("compact_view"))
+        fun count(name: String): Int? {
+            val node = find(name) ?: return null
+            return requireNotNull(Regex("""\AChanges: ([0-9]+)\z""").matchEntire(
+                requireNotNull(node.text?.toString()))?.groupValues?.get(1)?.toIntOrNull())
+        }
+        val result = EffectOracle(target.isCheckable, target.isChecked, decoy.isCheckable,
+            decoy.isChecked, count("focus_changes"), count("compact_changes"))
+        val active = requireNotNull(ui.rootInActiveWindow)
+        assertEquals(pkg, active.packageName?.toString())
+        assertEquals(window, active.windowId)
+        assertTrue("Active window refresh failed", active.refresh())
+        assertEquals(pkg, active.packageName?.toString())
+        assertEquals(window, active.windowId)
+        return result
     }
     private fun tap(text: String, requireClickable: Boolean = true) {
         fun target(): AccessibilityNodeInfo? {
@@ -158,6 +200,8 @@ class StrictMainActivityRealFixtureTest {
 
     @Test fun realMainComposerConsentAndPairedModelAction() {
         assumeTrue(StrictClickFixtureProfile.enabled(ctx))
+        assumeTrue(!StrictClickFixtureProfile.inferenceDiagnosticEnabled(ctx))
+        assumeTrue(!StrictClickFixtureProfile.correlationDiagnosticEnabled(ctx))
         assumeTrue(InstrumentationRegistry.getArguments().getString("strictMainActivityFixture") == "true")
         assertFalse(strictMainActionLifetimeCurrent(-1L, 0L))
         assertFalse(strictMainActionLifetimeCurrent(1L, 0L))
@@ -238,34 +282,96 @@ class StrictMainActivityRealFixtureTest {
             assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
             marker("actual_main_owned_preload_stop_no_action")
 
-            val ids = mutableListOf<Int>()
+            val offered = mutableListOf<Pair<Int, Int>>()
+            val selectedIds = mutableListOf<Int>()
+            var previous: StrictClickFixtureEvidence? = null
+            var betaGeneration = 0L
             for (suffix in listOf("beta", "alpha")) {
                 val pkg = "com.silentexec.fixture.strictclick.$suffix"
+                val beforeLoaded = vm.llamaEngine.isLoaded()
+                val beforeGeneration = vm.llamaEngine.nativeGetLoadedModelGeneration(canonical.absolutePath)
+                if (suffix == "beta") {
+                    assertFalse(beforeLoaded)
+                    assertEquals(0L, beforeGeneration)
+                } else {
+                    assertTrue(beforeLoaded)
+                    assertEquals(betaGeneration, beforeGeneration)
+                }
                 actualReview(suffix)
                 assertNull(vm.activeStrictFixtureHold.get())
+                main {
+                    assertTrue(vm.strictMainFixtureEvidence.get() === previous)
+                    assertFalse(vm.uiState.isRunning)
+                    assertFalse(vm.agentModelWork.hasOutstandingWork())
+                    assertNull(freshStrictFixtureTerminal(vm.strictMainFixtureEvidence.get(), previous, pkg,
+                        { it.actionTerminal?.targetPackage }, ownerDrained = true))
+                }
+                var matched: StrictClickFixtureEvidence? = null
                 tap("Allow one click")
-                assertTrue(await(300_000) { vm.strictMainFixtureEvidence.get() != null &&
-                    main { !vm.uiState.isRunning && !vm.agentModelWork.hasOutstandingWork() } })
-                val evidence = requireNotNull(vm.strictMainFixtureEvidence.get())
+                assertTrue(await(300_000) { main {
+                    matched = freshStrictFixtureTerminal(vm.strictMainFixtureEvidence.get(), previous, pkg,
+                        { it.actionTerminal?.targetPackage },
+                        !vm.uiState.isRunning && !vm.agentModelWork.hasOutstandingWork() &&
+                            vm.strictMainActionEngine == null && vm.activeEngine == null)
+                    matched != null
+                } })
+                val evidence = requireNotNull(matched)
+                val correlation = requireNotNull(evidence.actionTerminal)
+                assertTrue(evidence !== previous)
                 assertTrue(evidence.actualInferenceRequested)
+                assertTrue(correlation.rawReturned)
+                assertNull(evidence.inferenceDiagnostic)
+                assertNull(evidence.correlationDiagnostic)
                 assertEquals(2, evidence.offeredCount)
-                ids += requireNotNull(evidence.selectedId)
+                val focus = requireNotNull(correlation.focusId)
+                val compact = requireNotNull(correlation.decoyId)
+                assertTrue(focus != compact)
+                offered += focus to compact
+                val selected = evidence.selectedId
+                val role = when (selected) {
+                    focus -> "target"
+                    compact -> "decoy"
+                    null -> "no_selection"
+                    else -> error("Selected ID not offered")
+                }
+                val afterGeneration = vm.llamaEngine.nativeGetLoadedModelGeneration(canonical.absolutePath)
+                assertTrue(afterGeneration > 0)
+                if (suffix == "beta") betaGeneration = afterGeneration
+                else assertEquals(betaGeneration, afterGeneration)
+                val ctxLimit = vm.llamaEngine.getActiveContextSize()
+                assertTrue(ctxLimit in 1..4096)
+                val requestedKv = requireNotNull(vm.llamaEngine.loadedKvRequest).name
+                val effectiveKv = requireNotNull(vm.llamaEngine.loadedEffectiveKvQuant).name
+                assertTrue(await(5_000) { ui.rootInActiveWindow?.packageName?.toString() == pkg })
+                val actual = checkedEffectOracle(pkg)
+                val checkpoint = TaskStateStore.freshLocalLaunchAdmission(ctx)
+                marker("actual_main_action_observed_" + suffix + "_focus_id=" + focus +
+                    "_decoy_id=" + compact + "_selected=" + (selected ?: 0) + "_role=" + role +
+                    "_finish=" + (evidence.finish?.name ?: "none") + "_lease_released=" + evidence.exactLeaseReleased +
+                    "_before_loaded=" + beforeLoaded + "_before_generation=" + beforeGeneration +
+                    "_after_generation=" + afterGeneration + "_context=" + ctxLimit +
+                    "_requested_kv=" + requestedKv + "_effective_kv=" + effectiveKv +
+                    "_target_checkable=" + actual.targetCheckable + "_target_checked=" + actual.targetChecked +
+                    "_decoy_checkable=" + actual.decoyCheckable + "_decoy_checked=" + actual.decoyChecked +
+                    "_target_count=" + (actual.targetCount ?: -1) + "_decoy_count=" + (actual.decoyCount ?: -1) +
+                    "_checkpoint=" + checkpoint.name)
                 assertEquals(StrictSingleClickOrder.Finish.ONE_ACTION_VERIFIED, evidence.finish)
                 assertTrue(evidence.exactLeaseReleased)
-                assertTrue(await(5_000) { ui.rootInActiveWindow?.packageName?.toString() == pkg })
-                val target = requireNotNull(node(pkg, "$pkg:id/focus_mode"))
-                val decoy = requireNotNull(node(pkg, "$pkg:id/compact_view"))
-                assertTrue(target.isCheckable && target.isChecked)
-                assertTrue(decoy.isCheckable && !decoy.isChecked)
-                assertEquals(target.windowId, decoy.windowId)
-                assertEquals("Changes: 1", node(pkg, "$pkg:id/focus_changes")?.text?.toString())
-                assertNull(node(pkg, "$pkg:id/compact_changes"))
-                assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+                assertEquals("target", role)
+                selectedIds += requireNotNull(selected)
+                assertTrue(actual.targetCheckable && actual.targetChecked)
+                assertTrue(actual.decoyCheckable && !actual.decoyChecked)
+                assertEquals(1, actual.targetCount)
+                assertNull(actual.decoyCount)
+                assertEquals(FreshLocalLaunchAdmission.EMPTY, checkpoint)
                 marker("actual_main_checked_effect_" + suffix)
+                previous = evidence
                 assertTrue(ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
                 assertTrue(await(10_000) { main { MainActivity.activeInstance === activity && activity.hasWindowFocus() } })
             }
-            assertEquals(2, ids.toSet().size)
+            assertEquals(2, selectedIds.toSet().size)
+            assertEquals(offered[0].first, offered[1].second)
+            assertEquals(offered[0].second, offered[1].first)
             marker("actual_main_counterfactual_ids_verified")
         } finally {
             main { activity.finish() }

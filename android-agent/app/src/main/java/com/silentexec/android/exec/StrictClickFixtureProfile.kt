@@ -131,8 +131,19 @@ internal data class StrictClickFixtureEvidence(
     val finish: StrictSingleClickOrder.Finish?,
     val exactLeaseReleased: Boolean,
     val inferenceDiagnostic: StrictClickInferenceDiagnostic? = null,
-    val correlationDiagnostic: StrictClickCorrelationReceipt? = null
+    val correlationDiagnostic: StrictClickCorrelationReceipt? = null,
+    val actionTerminal: StrictClickActionTerminal? = null
 )
+
+/** Exact synthetic action-run terminal correlation, not a grant of authority. */
+internal class StrictClickActionTerminal internal constructor(
+    val targetPackage: String,
+    val rawReturned: Boolean,
+    val focusId: Int?,
+    val decoyId: Int?
+) {
+    override fun toString() = "StrictClickActionTerminal(redacted)"
+}
 
 /** Unique terminal receipt from this exact synthetic transaction only. */
 internal class StrictClickCorrelationReceipt internal constructor(val targetPackage: String) {
