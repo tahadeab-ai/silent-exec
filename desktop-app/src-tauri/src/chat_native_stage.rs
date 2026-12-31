@@ -400,6 +400,9 @@ impl StagedPair<'_> {
     }
 }
 
+#[path = "chat_native_manual_folder.rs"]
+mod manual_folder;
+
 #[cfg(test)]
 mod tests {
     use super::*;
