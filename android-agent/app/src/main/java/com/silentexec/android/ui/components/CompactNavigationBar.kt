@@ -33,11 +33,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.theme.DesignTokens
@@ -54,6 +60,10 @@ fun CompactNavigationBar(
     isArabic: Boolean,
     onSelect: (AgentTab) -> Unit
 ) {
+    // Keep full labels for regular sizing; a narrow 200% viewport uses a
+    // shorter visual Settings label without changing its accessible name.
+    val extremeNarrow = LocalConfiguration.current.screenWidthDp <= 400 &&
+        LocalDensity.current.fontScale >= 1.7f
     val destinations = listOf(
         Triple(AgentTab.CHAT, Icons.Default.ChatBubbleOutline, if (isArabic) "محادثة" else "Chat"),
         Triple(AgentTab.AGENT, Icons.Default.AutoAwesome, if (isArabic) "الوكيل" else "Agent"),
@@ -75,6 +85,10 @@ fun CompactNavigationBar(
                     CompactNavigationItem(
                         icon = icon,
                         label = label,
+                        visualLabel = if (tab == AgentTab.SETTINGS && extremeNarrow) {
+                            if (isArabic) "ضبط" else "Prefs"
+                        } else label,
+                        extremeNarrow = extremeNarrow,
                         selected = selected,
                         onClick = { onSelect(tab) },
                         modifier = Modifier.weight(1f).testTag("silentexec_nav_${tab.name.lowercase()}")
@@ -89,6 +103,8 @@ fun CompactNavigationBar(
 private fun CompactNavigationItem(
     icon: ImageVector,
     label: String,
+    visualLabel: String,
+    extremeNarrow: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -104,12 +120,19 @@ private fun CompactNavigationItem(
     ) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(DesignTokens.NavigationIconSize))
         Text(
-            text = label,
+            text = visualLabel,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             textAlign = TextAlign.Center,
             color = tint,
-            modifier = Modifier.padding(top = 2.dp)
+            maxLines = if (extremeNarrow) 1 else Int.MAX_VALUE,
+            softWrap = !extremeNarrow,
+            overflow = if (extremeNarrow) TextOverflow.Ellipsis else TextOverflow.Clip,
+            modifier = Modifier.padding(top = 2.dp).then(
+                if (visualLabel == label) Modifier else Modifier.clearAndSetSemantics {
+                    text = AnnotatedString(label)
+                }
+            )
         )
         Spacer(Modifier.padding(top = 2.dp).size(width = 16.dp, height = 2.dp)
             .background(if (selected) tint else Color.Transparent, RoundedCornerShape(1.dp)))

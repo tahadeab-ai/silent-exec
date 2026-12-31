@@ -468,6 +468,7 @@ fun ModelsProvidersScreen(
                     Spacer(Modifier.height(8.dp))
                     val searchField: @Composable (Modifier) -> Unit = { fieldModifier ->
                         OutlinedTextField(
+                            colors = DesignTokens.outlinedFormFieldColors(),
                             value = hfQuery,
                             onValueChange = { hfQuery = it },
                             label = { Text(if (ar) "ابحث عن نموذج (مثل Qwen3.5)" else "Search model (e.g. Qwen3.5)") },
@@ -756,6 +757,7 @@ fun ModelsProvidersScreen(
 
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
+                        colors = DesignTokens.outlinedFormFieldColors(),
                         value = state.apiBaseUrl,
                         onValueChange = { state.apiBaseUrl = it },
                         label = { Text(if (ar) "رابط API الأساسي" else "API Base URL") },
@@ -773,6 +775,7 @@ fun ModelsProvidersScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
+                        colors = DesignTokens.outlinedFormFieldColors(),
                         value = state.apiModel,
                         onValueChange = { state.apiModel = it },
                         label = { Text(if (ar) "اسم النموذج" else "Model ID") },
@@ -783,6 +786,7 @@ fun ModelsProvidersScreen(
                     if (selectedPreset?.requiresApiKey != false || selectedPreset?.id == "OLLAMA") {
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
+                            colors = DesignTokens.outlinedFormFieldColors(),
                             value = state.apiKey,
                             onValueChange = { state.apiKey = it },
                             label = { Text(if (selectedPreset?.requiresApiKey == false) { if (ar) "مفتاح API (اختياري، HTTPS فقط)" else "API Key (optional, HTTPS only)" } else { if (ar) "مفتاح API" else "API Key" }) },
@@ -884,6 +888,7 @@ fun ModelsProvidersScreen(
                                 text = {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedTextField(
+                                            colors = DesignTokens.outlinedFormFieldColors(),
                                             value = providerModelQuery,
                                             onValueChange = { providerModelQuery = it },
                                             label = { Text(if (ar) "بحث" else "Search") },

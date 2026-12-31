@@ -206,6 +206,7 @@ fun SkillsManagerSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
+                        colors = DesignTokens.outlinedFormFieldColors(),
                         value = name,
                         onValueChange = { name = it },
                         label = { Text(if (isArabic) "اسم المهارة" else "Skill Name") },
@@ -214,6 +215,7 @@ fun SkillsManagerSheet(
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
+                        colors = DesignTokens.outlinedFormFieldColors(),
                         value = desc,
                         onValueChange = { desc = it },
                         label = { Text(if (isArabic) "الوصف" else "Description") },
@@ -221,6 +223,7 @@ fun SkillsManagerSheet(
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
+                        colors = DesignTokens.outlinedFormFieldColors(),
                         value = instructions,
                         onValueChange = { instructions = it },
                         label = { Text(if (isArabic) "التعليمات للنموذج" else "Instructions") },
