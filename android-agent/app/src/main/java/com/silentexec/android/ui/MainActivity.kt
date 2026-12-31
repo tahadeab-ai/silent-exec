@@ -144,6 +144,8 @@ import com.silentexec.android.nlp.ChatReplyCompletionKind
 import com.silentexec.android.nlp.ChatContextOverflowException
 import com.silentexec.android.ui.screens.AgentScreen
 import com.silentexec.android.ui.screens.ChatScreen
+import com.silentexec.android.ui.screens.AgentControlReviewPage
+import com.silentexec.android.ui.screens.AgentControlReviewPreview
 import com.silentexec.android.ui.screens.ConversationDrawerWidth
 import com.silentexec.android.ui.screens.checkpointReviewOnlyNotice
 import com.silentexec.android.ui.screens.strictGenericCheckpointReviewNotice
@@ -239,6 +241,49 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var ownedActivityInitialized = false
     private var foregroundAgentApprovalVisible by mutableStateOf(false)
+    // Display-only preview. Never persisted, never used as task consent.
+    private var agentControlReviewPreview by mutableStateOf<AgentControlReviewPreview?>(null)
+    private var agentControlReviewPreviewSession: String? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal fun openAgentControlReviewPreviewForTest(): Boolean {
+        if (Looper.myLooper() !== Looper.getMainLooper() || !BuildConfig.DEBUG ||
+            packageName != "com.silentexec.android.debug" || Build.VERSION.SDK_INT != 31 ||
+            !Build.SUPPORTED_ABIS.contains("x86_64") || !ownedActivityInitialized ||
+            activeInstance !== this || isDestroyed || isFinishing || !hasWindowFocus() ||
+            lifecycle.currentState != Lifecycle.State.RESUMED || !sessionVm.hasRuntimeAdmission() ||
+            uiState.activeTab != AgentTab.AGENT || !chatState.isAgentMode || uiState.isRunning ||
+            activeEngine != null || chatState.isStreaming || chatState.isModelLoading ||
+            !chatState.historyLoaded || chatState.historyInteractionBlocked || chatState.requiresComposerModeReview ||
+            chatState.pendingAttachments.isNotEmpty() || sessionVm.agentModelWork.hasOutstandingWork() ||
+            sessionVm.chatModelWork.hasOutstandingWork() || uiState.showPermissionsHub ||
+            uiState.showEngineSwitcherSheet || pendingLocalLaunchReview != null ||
+            sessionVm.pendingIncomingDraft.review != null || voiceController?.state?.isOverlayOpen == true ||
+            agentControlReviewPreview != null) return false
+        agentControlReviewPreviewSession = chatState.activeSessionId
+        agentControlReviewPreview = AgentControlReviewPreview.fixture(uiState.isArabic)
+        return true
+    }
+
+    private fun clearAgentControlReviewPreview() {
+        agentControlReviewPreview = null
+        agentControlReviewPreviewSession = null
+    }
+
+    private fun decideAgentControlReviewPreview(shown: AgentControlReviewPreview,
+                                                decision: AgentControlReviewPreview.Decision) {
+        if (agentControlReviewPreview !== shown) return
+        if (!ownedActivityInitialized || activeInstance !== this || isDestroyed || isFinishing ||
+            !hasWindowFocus() || lifecycle.currentState != Lifecycle.State.RESUMED ||
+            uiState.activeTab != AgentTab.AGENT || uiState.isRunning ||
+            agentControlReviewPreviewSession != chatState.activeSessionId ||
+            !sessionVm.hasRuntimeAdmission()) {
+            clearAgentControlReviewPreview(); return
+        }
+        if (decision == AgentControlReviewPreview.Decision.BACK) clearAgentControlReviewPreview()
+        else shown.terminal(decision)?.let { agentControlReviewPreview = it }
+    }
+
 
     // Callbacks queued before a final retirement cannot mutate the replacement
     // session or call native getters. Configuration recreation keeps the VM.
@@ -534,6 +579,8 @@ class MainActivity : AppCompatActivity() {
                     state = uiState,
                     chatState = chatState,
                     showForegroundAgentApproval = foregroundAgentApprovalVisible,
+                    agentControlReviewPreview = agentControlReviewPreview,
+                    onAgentControlReviewDecision = ::decideAgentControlReviewPreview,
                     onForegroundAgentDecision = ::resolveForegroundAgentDecision,
                     drawerFilterState = sessionVm.drawerFilterState,
                     onUpdateDrawerSessions = sessionVm::updateDrawerSessions,
@@ -883,6 +930,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) clearAgentControlReviewPreview()
         // Admission is not retained after leaving our actual host window.
         // A target launch may itself remove focus only after the core claim.
         if (!hasFocus) invalidateExplicitLaunchConsent()
@@ -893,6 +941,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        clearAgentControlReviewPreview()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         // Remove only the foreground presentation; leaving the app does not decide the pending action.
@@ -913,6 +962,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        clearAgentControlReviewPreview()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         super.onNewIntent(intent)
@@ -949,6 +999,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        clearAgentControlReviewPreview()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         stopExplicitLaunchDriver()
@@ -1200,6 +1251,7 @@ class MainActivity : AppCompatActivity() {
     // than rely on a Compose snapshotFlow that may coalesce A -> B -> A.
     // Do not call for the intentional post-consent composer clear.
     private fun beforeLocalLaunchScopeMutation() {
+        clearAgentControlReviewPreview()
         if (localLaunchMutationRevision < Long.MAX_VALUE) localLaunchMutationRevision++
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
@@ -2252,6 +2304,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopAgent(reason: String? = null) {
+        clearAgentControlReviewPreview()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
         stopExplicitLaunchDriver()
@@ -4056,6 +4109,8 @@ private fun SilentExecApp(
     state: AgentUiState,
     chatState: ChatUiState,
     showForegroundAgentApproval: Boolean,
+    agentControlReviewPreview: AgentControlReviewPreview?,
+    onAgentControlReviewDecision: (AgentControlReviewPreview, AgentControlReviewPreview.Decision) -> Unit,
     onForegroundAgentDecision: (TakeOverPromptState, ForegroundAgentDecision) -> Unit,
     drawerFilterState: kotlinx.coroutines.flow.StateFlow<DrawerFilterState>,
     onUpdateDrawerSessions: (List<ChatSession>, String) -> Unit,
@@ -4186,7 +4241,10 @@ private fun SilentExecApp(
     ) { innerPadding ->
         when (selectedTab) {
             AgentTab.CHAT, AgentTab.AGENT -> {
-                ChatScreen(
+                if (selectedTab == AgentTab.AGENT && agentControlReviewPreview != null) {
+                    AgentControlReviewPage(agentControlReviewPreview, onAgentControlReviewDecision,
+                        modifier = Modifier.padding(innerPadding))
+                } else ChatScreen(
                     agentState = state,
                     chatState = chatState,
                     drawerFilterState = drawerFilterState,

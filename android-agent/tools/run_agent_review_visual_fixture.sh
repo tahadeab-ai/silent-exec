@@ -1,0 +1,357 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Hosted disposable API31 x86_64 visual fixture only. No user device, model, release,
+# external package fixture or network is allowed.
+[[ "${GITHUB_ACTIONS:-}" == true && "${AGENT_REVIEW_DISPOSABLE_EMULATOR:-}" == true ]]
+[[ "$#" == 0 ]]
+: "${RUNNER_TEMP:?}" "${SMOKE_APK:?}" "${SMOKE_TEST_APK:?}" "${AGENT_REVIEW_SIGNER_SHA256:?}"
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+adb_bin="$sdk/platform-tools/adb"
+build_tools="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+apkanalyzer="$sdk/cmdline-tools/latest/bin/apkanalyzer"
+if [[ ! -x "$apkanalyzer" ]]; then
+    apkanalyzer="$(find "$sdk/cmdline-tools" -type f -path '*/bin/apkanalyzer' -print | sort -V | tail -n 1)"
+fi
+[[ -x "$apkanalyzer" && -x "$build_tools/apksigner" ]]
+serial=emulator-5554
+adb() { "$adb_bin" -s "$serial" "$@"; }
+read_setting() { adb shell settings get "$1" "$2" | tr -d '\r'; }
+[[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+[[ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" == 31 ]]
+[[ "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" == x86_64 ]]
+[[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+offline() {
+    [[ "$(read_setting global airplane_mode_on)" == 1 ]]
+    [[ "$(read_setting global mobile_data)" == 0 ]]
+    local wifi default_network
+    wifi="$(read_setting global wifi_on)"
+    [[ "$wifi" == 0 || "$wifi" == 3 ]]
+    adb shell cmd wifi status | tr -d '\r' | grep -Eix 'Wi-?fi is disabled'
+    default_network="$(adb shell dumpsys connectivity | tr -d '\r')"
+    [[ "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$default_network")" == 1 ]]
+    [[ "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$default_network")" == 1 ]]
+}
+offline
+old_services="$(read_setting secure enabled_accessibility_services)"
+old_enabled="$(read_setting secure accessibility_enabled)"
+[[ "$old_services" == null || -z "$old_services" ]]
+[[ "$old_enabled" == null || "$old_enabled" == 0 ]]
+guest_available="$(adb shell cat /proc/meminfo | awk '/^MemAvailable:/ {print $2}' | tr -d '\r')"
+guest_kib="$(adb shell df -k /data | tr -d '\r' | awk 'END {print $4}')"
+[[ "$guest_available" =~ ^[0-9]+$ && "$guest_kib" =~ ^[0-9]+$ ]]
+[[ "$guest_available" -ge 1048576 && "$guest_kib" -ge 2097152 ]]
+[[ "$AGENT_REVIEW_SIGNER_SHA256" =~ ^[a-f0-9]{64}$ ]]
+pkg=com.silentexec.android.debug
+test_pkg="$pkg.test"
+instrumentation="$test_pkg/androidx.test.runner.AndroidJUnitRunner"
+[[ -f "$SMOKE_APK" && ! -L "$SMOKE_APK" && -f "$SMOKE_TEST_APK" && ! -L "$SMOKE_TEST_APK" ]]
+# Validate each actual APK against the independent, job-local debug certificate,
+# official successful apksigner report, exact manifest package, no embedded
+# model, and the sole synthetic launcher in the test APK.
+python3 - "$build_tools/apksigner" "$apkanalyzer" "$AGENT_REVIEW_SIGNER_SHA256" "$SMOKE_APK" "$SMOKE_TEST_APK" <<'PY'
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import PurePosixPath
+
+signer, analyzer, expected, app, test = sys.argv[1:]
+ns = "{http://schemas.android.com/apk/res/android}"
+app_pkg = "com.silentexec.android.debug"
+def require(ok, label):
+    if not ok:
+        raise SystemExit("AGENT_REVIEW_APK_VERIFY " + label)
+def run(args):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=45)
+    require(result.returncode == 0 and len(result.stdout) <= 262144, "tool_failed")
+    return result.stdout
+pattern = re.compile(
+    r"(?:Signer (?:#1|\(minSdkVersion=[0-9]+(?: \(dev release=true\))?, "
+    r"maxSdkVersion=[0-9]+\))|V2 Signer:|V3\.0 Signer:|"
+    r"V3\.0 Signer: \(minSdkVersion=[0-9]+, maxSdkVersion=[0-9]+\))"
+    r" certificate SHA-256 digest: ([0-9a-fA-F]{64})")
+def check_apk(apk, package, test_apk):
+    report = run([signer, "verify", "--verbose", "--print-certs", apk])
+    lines = report.splitlines()
+    require(lines.count("Verifies") == 1, "missing_verifies")
+    require([x.strip() for x in lines if x.strip().startswith("Number of signers")] ==
+            ["Number of signers: 1"], "signer_count")
+    rows = [x.strip() for x in lines if "certificate SHA-256 digest" in x]
+    require(1 <= len(rows) <= 8, "signer_rows")
+    for row in rows:
+        match = pattern.fullmatch(row)
+        require(match is not None and match.group(1).lower() == expected, "signer_mismatch_or_schema")
+    with zipfile.ZipFile(apk) as archive:
+        names = archive.namelist()
+        require(len(names) == len(set(names)), "duplicate_zip_entry")
+        require(not any(PurePosixPath(x).suffix.lower() in (".gguf", ".litertlm")
+                        for x in names), "embedded_model")
+    root = ET.fromstring(run([analyzer, "manifest", "print", apk]))
+    require(root.tag == "manifest" and root.get("package") == package, "package")
+    application = root.find("application")
+    require(application is not None, "application")
+    launchers = []
+    for component in application:
+        if component.tag not in ("activity", "activity-alias"):
+            continue
+        for intent in component.findall("intent-filter"):
+            actions = {x.get(ns + "name") for x in intent.findall("action")}
+            categories = {x.get(ns + "name") for x in intent.findall("category")}
+            if "android.intent.action.MAIN" in actions and "android.intent.category.LAUNCHER" in categories:
+                launchers.append((component.tag, component.get(ns + "name"),
+                                  component.get(ns + "exported"), actions, categories))
+    if test_apk:
+        require(not launchers, "test_apk_no_launcher")
+        instruments = root.findall("instrumentation")
+        require(len(instruments) == 1 and
+                instruments[0].get(ns + "name") == "androidx.test.runner.AndroidJUnitRunner" and
+                instruments[0].get(ns + "targetPackage") == app_pkg, "instrumentation")
+    else:
+        require(not root.findall("instrumentation"), "host_no_instrumentation")
+    print("AGENT_REVIEW_APK_VERIFY " + ("test" if test_apk else "host") + " PASS")
+check_apk(app, app_pkg, False)
+check_apk(test, app_pkg + ".test", True)
+PY
+# A fresh guest must not contain either package. Never overwrite any app.
+for target in "$pkg" "$test_pkg"; do
+    if adb shell pm path "$target" | grep -q '^package:'; then
+        echo 'Unexpected existing debug package' >&2; exit 1
+    fi
+done
+# Fresh disposable guest only. Preserve original display/scale semantics.
+old_size="$(adb shell wm size | tr -d '\r')"
+old_density="$(adb shell wm density | tr -d '\r')"
+old_font="$(read_setting system font_scale)"
+[[ "$old_size" =~ ^Physical\ size:\ [0-9]+x[0-9]+$ ]]
+[[ "$old_density" =~ ^Physical\ density:\ [0-9]+$ ]]
+[[ "$old_font" == null || "$old_font" == 1.0 ]]
+artifact="$RUNNER_TEMP/agent-review-visual-artifact"
+[[ ! -e "$artifact" ]]
+mkdir -m 700 "$artifact"
+installed_app=false
+installed_test=false
+owned_app=false
+owned_test=false
+display_changed=false
+font_changed=false
+restore_setting() {
+    [[ "$1" == secure && ( "$2" == enabled_accessibility_services || "$2" == accessibility_enabled ) ||
+       "$1" == system && "$2" == font_scale ]] || return 1
+    if [[ "$3" == null ]]; then adb shell settings delete "$1" "$2" >/dev/null
+    elif [[ -z "$3" ]]; then adb shell "settings put $1 $2 ''" >/dev/null
+    else adb shell settings put "$1" "$2" "$3" >/dev/null
+    fi
+}
+cleanup() {
+    local status=$?
+    if [[ "$owned_app" == true ]]; then
+        adb shell am force-stop "$pkg" >/dev/null || status=1
+        adb shell pm clear "$pkg" | tr -d '\r' | grep -Fx Success >/dev/null || status=1
+    fi
+    if [[ "$installed_test" == true && "$owned_test" == true ]]; then adb uninstall "$test_pkg" >/dev/null || status=1; fi
+    if [[ "$installed_app" == true && "$owned_app" == true ]]; then adb uninstall "$pkg" >/dev/null || status=1; fi
+    if [[ "$display_changed" == true ]]; then
+        adb shell wm size reset >/dev/null || status=1
+        adb shell wm density reset >/dev/null || status=1
+        [[ "$(adb shell wm size | tr -d '\r')" == "$old_size" ]] || status=1
+        [[ "$(adb shell wm density | tr -d '\r')" == "$old_density" ]] || status=1
+    fi
+    if [[ "$font_changed" == true ]]; then
+        restore_setting system font_scale "$old_font" || status=1
+        [[ "$(read_setting system font_scale)" == "$old_font" ]] || status=1
+    fi
+    restore_setting secure enabled_accessibility_services "$old_services" || status=1
+    restore_setting secure accessibility_enabled "$old_enabled" || status=1
+    [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]] || status=1
+    [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]] || status=1
+    rm -f "$RUNNER_TEMP/agent-review-events.txt" "$RUNNER_TEMP/agent-review-instrumentation.txt" || status=1
+    trap - EXIT
+    exit "$status"
+}
+trap cleanup EXIT
+verify_installed() {
+    local target="$1" apk="$2" installed_path host_sha guest_sha
+    installed_path="$(adb shell pm path "$target" | tr -d '\r')"
+    [[ "$installed_path" =~ ^package:/data/app/[^[:space:]]+/base\.apk$ ]]
+    host_sha="$(sha256sum "$apk" | cut -d ' ' -f 1)"
+    guest_sha="$(adb shell sha256sum "${installed_path#package:}" | tr -d '\r' | cut -d ' ' -f 1)"
+    [[ "$host_sha" =~ ^[0-9a-f]{64}$ && "$guest_sha" == "$host_sha" ]]
+}
+timeout 120 "$adb_bin" -s "$serial" install --no-streaming "$SMOKE_APK"
+installed_app=true
+verify_installed "$pkg" "$SMOKE_APK"
+owned_app=true
+timeout 120 "$adb_bin" -s "$serial" install -t --no-streaming "$SMOKE_TEST_APK"
+installed_test=true
+verify_installed "$test_pkg" "$SMOKE_TEST_APK"
+owned_test=true
+adb shell pm list instrumentation | tr -d '\r' | grep -Fx "instrumentation:$instrumentation (target=$pkg)"
+display_changed=true
+adb shell wm size 360x640
+adb shell wm density 160
+adb shell wm size | tr -d '\r' | grep -Fx 'Override size: 360x640'
+adb shell wm density | tr -d '\r' | grep -Fx 'Override density: 160'
+font_changed=true
+for locale in en ar; do
+    for theme in light dark; do
+        for scale in 100 200; do
+            if [[ "$scale" == 100 ]]; then font=1.0; else font=2.0; fi
+            adb shell am force-stop "$pkg"
+            adb shell pm clear "$pkg" | tr -d '\r' | grep -Fx Success
+            adb shell settings put system font_scale "$font"
+            [[ "$(read_setting system font_scale)" == "$font" ]]
+            offline
+            [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]]
+            [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]]
+            adb logcat -b events -c
+            report="$RUNNER_TEMP/agent-review-instrumentation.txt"
+            timeout 150 "$adb_bin" -s "$serial" shell am instrument -w -r \
+                -e agentControlReviewVisualFixture true -e reviewLocale "$locale" -e reviewTheme "$theme" -e reviewScale "$scale" \
+                -e class 'com.silentexec.android.AgentControlReviewVisualFixtureTest#actualAgentReviewVisualMatrixCase' \
+                "$instrumentation" | tr -d '\r' | tee "$report"
+            grep -Fx 'OK (1 test)' "$report"
+            grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then exit 1; fi
+            [[ "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 0' "$report")" == 1 ]]
+            for phase in actual_review_screenshots actual_reject_no_action actual_cancel_no_action actual_navigation_invalidates_preview; do
+                [[ "$(grep -Fxc "INSTRUMENTATION_STATUS: agent_review_fixture=$phase" "$report")" == 1 ]]
+            done
+            # Actual captured creation events must prove a host Activity and
+            # no foreign Activity. Reuse the strict API31 brief schema.
+            event="$RUNNER_TEMP/agent-review-events.txt"
+            timeout 15 "$adb_bin" -s "$serial" logcat -b events -d -v brief wm_create_activity:V am_create_activity:V '*:S' > "$event"
+            python3 - "$event" <<'PY'
+import re
+import sys
+from pathlib import Path
+header = "--------- beginning of events"
+brief = re.compile(r"I/wm_create_activity\( *([1-9][0-9]{0,9})\): \[([^\[\]\r\n]*)\]")
+integer = re.compile(r"-?(?:0|[1-9][0-9]{0,9})")
+host = "com.silentexec.android.debug/com.silentexec.android.ui.MainActivity"
+with Path(sys.argv[1]).open("rb") as f:
+    data = f.read(1048577)
+if not 0 < len(data) <= 1048576 or not data.endswith(b"\n") or any(b != 10 and not 32 <= b <= 126 for b in data):
+    raise SystemExit("AGENT_REVIEW_CREATION_EVENT invalid_bytes")
+count = 0
+seen_header = False
+for line in data.decode("ascii")[:-1].split("\n"):
+    if line == header and not seen_header and count == 0:
+        seen_header = True
+        continue
+    match = brief.fullmatch(line)
+    if match is None or not 1 <= int(match.group(1)) <= 2**31 - 1:
+        raise SystemExit("AGENT_REVIEW_CREATION_EVENT invalid_record")
+    fields = match.group(2).split(",")
+    if len(fields) != 8 or fields[0] != "0" or fields[3] != host:
+        raise SystemExit("AGENT_REVIEW_CREATION_EVENT foreign_or_invalid_component")
+    for idx in (0, 1, 2, 7):
+        val = fields[idx]
+        if integer.fullmatch(val) is None or not -(2**31) <= int(val) < 2**31:
+            raise SystemExit("AGENT_REVIEW_CREATION_EVENT invalid_integer")
+    if int(fields[2]) < 0 or any(f != f.strip() or '"' in f or "\\" in f for f in fields[4:7]):
+        raise SystemExit("AGENT_REVIEW_CREATION_EVENT invalid_field")
+    count += 1
+    if count > 1024: raise SystemExit("AGENT_REVIEW_CREATION_EVENT count_limit")
+if count == 0: raise SystemExit("AGENT_REVIEW_CREATION_EVENT missing_host")
+print("AGENT_REVIEW_CREATION_EVENT host_only PASS")
+PY
+            for part in top identity current state; do
+                name="agent-review-$locale-$theme-$scale-$part.png"
+                [[ ! -e "$artifact/$name" ]]
+                timeout 15 "$adb_bin" -s "$serial" exec-out run-as "$pkg" cat "files/$name" > "$artifact/$name"
+                [[ -s "$artifact/$name" && ! -L "$artifact/$name" ]]
+            done
+            offline
+            [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]]
+            [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]]
+            printf 'AGENT_REVIEW_VISUAL_CASE_PASS locale=%s theme=%s font=%s\n' "$locale" "$theme" "$scale"
+        done
+    done
+done
+# Exact synthetic screenshots only. Validate PNG structure, CRC, dimensions,
+# bounded decompression and pixel variation; no raw screenshots in logs.
+python3 - "$artifact" <<'PY'
+from pathlib import Path
+import hashlib, json, struct, sys, zlib
+root = Path(sys.argv[1])
+expected = {f"agent-review-{language}-{theme}-{scale}-{part}.png" for language in ("en", "ar")
+            for theme in ("light", "dark") for scale in ("100", "200") for part in ("top", "identity", "current", "state")}
+if {p.name for p in root.iterdir()} != expected:
+    raise SystemExit("AGENT_REVIEW_PNG unexpected_files")
+manifest = []
+for name in sorted(expected):
+    path = root / name
+    if path.is_symlink() or not path.is_file(): raise SystemExit("AGENT_REVIEW_PNG invalid_path")
+    data = path.read_bytes()
+    if not 1024 <= len(data) <= 2_000_000 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise SystemExit("AGENT_REVIEW_PNG invalid_header")
+    offset = 8
+    idat = bytearray()
+    header = None
+    ended = False
+    while offset < len(data):
+        if offset + 12 > len(data): raise SystemExit("AGENT_REVIEW_PNG truncated_chunk")
+        length, kind = struct.unpack_from(">I4s", data, offset)
+        end = offset + 12 + length
+        if end > len(data): raise SystemExit("AGENT_REVIEW_PNG chunk_length")
+        body = data[offset + 8:offset + 8 + length]
+        crc, = struct.unpack_from(">I", data, offset + 8 + length)
+        if zlib.crc32(kind + body) & 0xffffffff != crc: raise SystemExit("AGENT_REVIEW_PNG chunk_crc")
+        if kind == b"IHDR":
+            if header is not None or offset != 8 or length != 13: raise SystemExit("AGENT_REVIEW_PNG ihdr")
+            header = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            if header is None or ended: raise SystemExit("AGENT_REVIEW_PNG idat_order")
+            idat += body
+        elif kind == b"IEND":
+            if length != 0 or end != len(data): raise SystemExit("AGENT_REVIEW_PNG iend")
+            ended = True
+        elif not kind[0] & 32:
+            raise SystemExit("AGENT_REVIEW_PNG unexpected_critical_chunk")
+        offset = end
+    if not ended or header is None or not idat:
+        raise SystemExit("AGENT_REVIEW_PNG incomplete")
+    width, height, depth, color, compression, filtering, interlace = header
+    if (width, height, depth, compression, filtering, interlace) != (360, 640, 8, 0, 0, 0) or color not in (2, 6):
+        raise SystemExit("AGENT_REVIEW_PNG dimensions_or_format")
+    channels = 3 if color == 2 else 4
+    stride = width * channels
+    bound = (stride + 1) * height
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(idat, bound + 1)
+    if len(raw) != bound or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+        raise SystemExit("AGENT_REVIEW_PNG decompression_bound")
+    # Reconstruct actual pixels to reject a blank/near-empty capture.
+    prev = bytearray(stride)
+    colors = set()
+    for y in range(height):
+        start = y * (stride + 1)
+        f = raw[start]
+        row = bytearray(raw[start + 1:start + 1 + stride])
+        if f > 4: raise SystemExit("AGENT_REVIEW_PNG filter")
+        for i in range(stride):
+            a = row[i-channels] if i >= channels else 0
+            b = prev[i]
+            c = prev[i-channels] if i >= channels else 0
+            if f == 1: p = a
+            elif f == 2: p = b
+            elif f == 3: p = (a+b)//2
+            elif f == 4:
+                q = a+b-c
+                pa,pb,pc = abs(q-a),abs(q-b),abs(q-c)
+                p = a if pa <= pb and pa <= pc else b if pb <= pc else c
+            else: p = 0
+            row[i] = (row[i] + p) & 255
+        if len(colors) < 256:
+            for i in range(0, stride, channels):
+                colors.add(bytes(row[i:i+3]))
+                if len(colors) >= 256: break
+        prev = row
+    if len(colors) < 16: raise SystemExit("AGENT_REVIEW_PNG near_blank")
+    manifest.append({"file":name, "bytes":len(data), "sha256":hashlib.sha256(data).hexdigest(),
+                     "width":width, "height":height})
+(root / "manifest.json").write_text(json.dumps({"screenshots":manifest}, indent=2) + "\n")
+print("AGENT_REVIEW_VISUAL_ARTIFACT_OK screenshots=32")
+PY
+echo 'AGENT_REVIEW_VISUAL_MATRIX_PASS cases=8'
