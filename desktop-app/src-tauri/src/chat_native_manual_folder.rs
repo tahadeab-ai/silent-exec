@@ -1,6 +1,7 @@
 //! Test-only manual runtime-folder admission and private staging.
-//! Tiny compile-time synthetic inventory ONLY: no real binaries, picker,
-//! user files, ZIP parser, download, launch, production state or IPC.
+//! Sealed synthetic and exact official b13368 inventories, test-only.
+//! No picker, user files, ZIP parser, download, launch, production state or IPC.
+//! The ignored official test admits only a separately qualified hosted folder.
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,7 +27,7 @@ const SERVER_BYTES: [u8; 96] = fake_pe(false);
 const DLL_BYTES: [u8; 96] = fake_pe(true);
 const NOTICE_BYTES: &[u8] = b"Synthetic license notice only.\n";
 const IGNORE_BYTES: &[u8] = b"Inert ignored data.\n";
-const ENTRIES: [Entry; 4] = [
+const SYNTHETIC_ENTRIES: [Entry; 4] = [
     Entry { pin: Pin { name: "fixture-server.exe", size: 96, magic: b"MZ",
         sha: "79f35a6308413b1c1bd58ed9e1f21369d7f6cce9d360bd1e00195a40e841cf53" }, role: Role::Server },
     Entry { pin: Pin { name: "fixture-core.dll", size: 96, magic: b"MZ",
@@ -37,11 +38,127 @@ const ENTRIES: [Entry; 4] = [
         sha: "36bf81ba6a5dfd9ab06f735358578ce81f1343e789fd073991aefec3a1c9915e" }, role: Role::Ignore },
 ];
 
-fn folder_names(path: &Path) -> Result<BTreeSet<String>> {
+// Exact canonical report SHA256 6054d055a223afd2c1064bf88148ec548f34b61f632a40285a9caebe9767035a.
+// Official b13368 inventory is a sealed test-only choice; no external pin input.
+const OFFICIAL_ENTRIES: [Entry; 52] = [
+    Entry { pin: Pin { name: "LICENSE-LLVM-OpenMP", size: 19741, magic: b"",
+        sha: "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4" }, role: Role::Notice },
+    Entry { pin: Pin { name: "ggml-base.dll", size: 889344, magic: b"MZ",
+        sha: "71ece3f497486a5cd3c08893039b0ae44a8eae3833c157b7ef55e475ba3892c1" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-alderlake.dll", size: 1544192, magic: b"MZ",
+        sha: "3bcf7f7d7f01101e189cbb5758fc33ac9e0f3241d6f9134c1ee792b47077cf90" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-cannonlake.dll", size: 1781760, magic: b"MZ",
+        sha: "f9fb5c4033e0655cf11586cba2d3d0100592260e96fcb7351b20ac14fa837537" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-cascadelake.dll", size: 1751552, magic: b"MZ",
+        sha: "cbf18d2dd1f2a394c1351ae9ecaeb2b0ccf62592c7120d94b697acd9104b5c64" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-cooperlake.dll", size: 1760256, magic: b"MZ",
+        sha: "f8e5d7440010aa6ebe6d0d0fcee4e3c0b53d6c395ce1c6c25227fff769a893fd" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-haswell.dll", size: 1551872, magic: b"MZ",
+        sha: "f172cffa8600ade4d46d8c0ea403c5f3159b48d589202cfb058a6befd2355c77" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-icelake.dll", size: 1760256, magic: b"MZ",
+        sha: "cdad66b5ed5ad8ad16e63f5a77eda192029dac2b1e9808e0810aba174531aadb" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-ivybridge.dll", size: 1418240, magic: b"MZ",
+        sha: "2192762a2ddf644c67635d2916422be1488a19d84e6de20bc9b142e59d3aeb90" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-piledriver.dll", size: 1413120, magic: b"MZ",
+        sha: "10c72c810179201b4a6f801a37593f724580f833cde7be6c827bd50df1edb479" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-sandybridge.dll", size: 1390080, magic: b"MZ",
+        sha: "7fd77da17d81509ede9978177f95d8590e3157bb9d2fb00ae7f71b38a3614ec0" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-sapphirerapids.dll", size: 2038784, magic: b"MZ",
+        sha: "0c736ece3cd7d1c9b53d41a0caa2d8beee5d6ab927582585e3439f1a5caa6c3c" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-skylakex.dll", size: 1773056, magic: b"MZ",
+        sha: "d71160cdb034b017c238b352cbbbbe6750d7a9358245183e608ff55df2c843e5" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-sse42.dll", size: 1012736, magic: b"MZ",
+        sha: "4b80a936290ef3a493569c122ae7b0751cb56fd721640c9d70592a9f83a771d8" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-x64.dll", size: 1000448, magic: b"MZ",
+        sha: "d23cd00a3fe8eed14f99b91a73187f2d1e900d0ddfb8673780159d14e223d416" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-cpu-zen4.dll", size: 1769472, magic: b"MZ",
+        sha: "e72f464e72aa0f2ceb876bbc33efab741e7de67a62c02fb94160cac5653f5eaf" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml-rpc-server.exe", size: 121344, magic: b"",
+        sha: "1c074104e9146e2ce79d3bfd946d6c947c07a1c63a6964681269cb4d232cb3da" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "ggml-rpc.dll", size: 253952, magic: b"MZ",
+        sha: "34ab7d24aaa15eadd571c1568052a1dce35f35bab84b8faece53d17361bdb75c" }, role: Role::Dll },
+    Entry { pin: Pin { name: "ggml.dll", size: 78848, magic: b"MZ",
+        sha: "7e929a23a5c800668d81862aad853286cf23c828651bf8adfef38567c85fd3d7" }, role: Role::Dll },
+    Entry { pin: Pin { name: "libomp.dll", size: 856064, magic: b"MZ",
+        sha: "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40" }, role: Role::Dll },
+    Entry { pin: Pin { name: "llama-batched-bench-impl.dll", size: 62976, magic: b"MZ",
+        sha: "70da2a1f7b4ad6a07039c85d7fa347bd78e7ef3f0949a7fbdad12782d6d17d39" }, role: Role::Dll },
+    Entry { pin: Pin { name: "llama-batched-bench.exe", size: 10240, magic: b"",
+        sha: "f4b54f236ecdf1f804044bea39697b6d3a2cf795109633ae38aeff87c1e6ca8a" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-bench-impl.dll", size: 408576, magic: b"MZ",
+        sha: "89d63eff051ffeab7096ce463caa8159d8f0e458648de0ce674744bd03d31786" }, role: Role::Dll },
+    Entry { pin: Pin { name: "llama-bench.exe", size: 9728, magic: b"",
+        sha: "e6c2565b4a9e207f1c61e9250c02e446ef1a77cf8981ad2b75f6e0ecde610ee1" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-cli-impl.dll", size: 3448320, magic: b"MZ",
+        sha: "fc92ce7540251a53e5090a2199ed5c93ef5dd07ca31e0b15793a78a5e174678d" }, role: Role::Dll },
+    Entry { pin: Pin { name: "llama-cli.exe", size: 9728, magic: b"",
+        sha: "56a50c65c050fb02f264f119fe9cd4ed6657624136c68ba8da573efa58410d68" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-common.dll", size: 8876032, magic: b"MZ",
+        sha: "953a9c36db72f4edc162a728ef9cb9b02da7d85bbb0d1b0eaeb031a552361ebb" }, role: Role::Dll },
+    Entry { pin: Pin { name: "llama-completion-impl.dll", size: 142848, magic: b"MZ",
+        sha: "b10e3ca0050fa1b18ba0d8f5f4710c85af2aa19563c1fa562353d39fd71f54b7" }, role: Role::Dll },
+    Entry { pin: Pin { name: "llama-completion.exe", size: 10240, magic: b"",
+        sha: "3bea3a2ed9a75a57daeb5148886d4811fe62d45f4d12d851750e0a0fcfcc995d" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-connect.exe", size: 11804160, magic: b"",
+        sha: "b3d08d4e2fdc4e27722903bf7716c47b2caad6fa9790d211f172acaf0055a82b" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-fit-params-impl.dll", size: 48640, magic: b"MZ",
+        sha: "c42479e8a453682fb8e7c9fc66af8227d5a44d7bcf0cdc92249cb48f9b86f32a" }, role: Role::Dll },
+    Entry { pin: Pin { name: "llama-fit-params.exe", size: 10240, magic: b"",
+        sha: "e8965bcf3c3727f966df9204f637fa44e2a7e02acf4cd05370a9ce4d6f72f37d" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-gemma3-cli.exe", size: 27648, magic: b"",
+        sha: "ff0aeee767796fa76a8446189124bc3be4d597946a558fe0c9d52fd9c060b25f" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-gguf-split.exe", size: 61952, magic: b"",
+        sha: "326739396d5b5e36e9b034493c802aea179696b7893de4b4346fc1f260fd6ee5" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-imatrix.exe", size: 257024, magic: b"",
+        sha: "f4001bfb149fee8226cd62a36c59f0845b6f5cbbb55e7e6e68a3df34a228b58e" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-llava-cli.exe", size: 27648, magic: b"",
+        sha: "ff0aeee767796fa76a8446189124bc3be4d597946a558fe0c9d52fd9c060b25f" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-minicpmv-cli.exe", size: 27648, magic: b"",
+        sha: "ff0aeee767796fa76a8446189124bc3be4d597946a558fe0c9d52fd9c060b25f" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-mtmd-cli.exe", size: 99840, magic: b"",
+        sha: "9b932455e88babf823062a760b0dea209598b59b53b7166b93a11653812734ae" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-mtmd-debug.exe", size: 57856, magic: b"",
+        sha: "adb6e961393e04a9d353d545297e896b5cd1da0a314c7e11b59f97d850d5c8c1" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-perplexity-impl.dll", size: 199168, magic: b"MZ",
+        sha: "034afa3d80df7b5fab85223e415fdf5fa140f9023a345b2b2f9284ae14b48bf0" }, role: Role::Dll },
+    Entry { pin: Pin { name: "llama-perplexity.exe", size: 10240, magic: b"",
+        sha: "4ba182acedd8748c0d7d1fdcde44622a973a134d787b8494ee67c1435e40b12b" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-quantize-impl.dll", size: 167424, magic: b"MZ",
+        sha: "b40c970c0f5b92f8505eb836323b24a56586097d41326ad547d8a6e780b79827" }, role: Role::Dll },
+    Entry { pin: Pin { name: "llama-quantize.exe", size: 10240, magic: b"",
+        sha: "0b70b898e1ec6da9f2b86de6c90826d5979e788d2d696f43e07954abd664b2bc" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-qwen2vl-cli.exe", size: 27648, magic: b"",
+        sha: "ff0aeee767796fa76a8446189124bc3be4d597946a558fe0c9d52fd9c060b25f" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-results.exe", size: 48128, magic: b"",
+        sha: "774c04a429d903f4c0187f682584415ff4f60be0e8e28363029b44ae7a1ec116" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-server-impl.dll", size: 10365440, magic: b"MZ",
+        sha: "31923b72b5b436294df62dc2804ece4bbffc30228166bc0cad6b9e3f63b6703c" }, role: Role::Dll },
+    Entry { pin: Pin { name: "llama-server.exe", size: 10240, magic: b"MZ",
+        sha: "489ac235aecb3e3778bc2d42dec27d9eb06079cffbd9471a3d20dc97dd68fae2" }, role: Role::Server },
+    Entry { pin: Pin { name: "llama-tokenize.exe", size: 60416, magic: b"",
+        sha: "4d8e648e98dd17b6db74534026830a3a522d98902e6952e6e9bd7c98cc3a1fa6" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama-tts.exe", size: 49664, magic: b"",
+        sha: "b133bcccfa2de50ba095c43466693e37e3eec93d69a2e3f788d2e7cd76ffa3ce" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "llama.dll", size: 4456960, magic: b"MZ",
+        sha: "626c7a7d36af55e49eafafa7027006d3acce3514330be559d9c49376d7251d8e" }, role: Role::Dll },
+    Entry { pin: Pin { name: "llama.exe", size: 3477504, magic: b"",
+        sha: "4c00d05b7775785bdebc93e7fb2a399f06cd1200d65225d3cf5f9ca647cd473d" }, role: Role::Ignore },
+    Entry { pin: Pin { name: "mtmd.dll", size: 3492352, magic: b"MZ",
+        sha: "987ae9aba8773228d4c0043a60f0ffff833693fc9e2c0fd6268f4f2058119ca2" }, role: Role::Dll },
+];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Inventory { Synthetic, Official }
+impl Inventory {
+    fn entries(self) -> &'static [Entry] {
+        match self { Self::Synthetic => &SYNTHETIC_ENTRIES, Self::Official => &OFFICIAL_ENTRIES }
+    }
+}
+
+fn folder_names(path: &Path, inventory: Inventory) -> Result<BTreeSet<String>> {
     // Bound full flat namespace, no recursion or path supplied by a member.
     let mut names = BTreeSet::new();
     for item in fs::read_dir(path).map_err(|_| "Runtime fixture directory unavailable")? {
-        require(names.len() < ENTRIES.len(), "Runtime fixture namespace exceeds bound")?;
+        require(names.len() < inventory.entries().len(), "Runtime fixture namespace exceeds bound")?;
         let item = item.map_err(|_| "Runtime fixture entry unavailable")?;
         let name = item.file_name().into_string().map_err(|_| "Runtime fixture entry invalid")?;
         require(safe_part(&name) && names.insert(name), "Runtime fixture entry invalid")?;
@@ -52,8 +169,8 @@ fn pin_matches(actual: Pin, expected: Pin) -> bool {
     actual.name == expected.name && actual.size == expected.size &&
         actual.sha == expected.sha && actual.magic == expected.magic
 }
-fn expected_names(all: bool) -> BTreeSet<String> {
-    ENTRIES.iter().filter(|entry| all || entry.role != Role::Ignore)
+fn expected_names(inventory: Inventory, all: bool) -> BTreeSet<String> {
+    inventory.entries().iter().filter(|entry| all || entry.role != Role::Ignore)
         .map(|entry| entry.pin.name.to_owned()).collect()
 }
 fn check_pe(input: &HeldInput, role: Role) -> Result<()> {
@@ -62,11 +179,12 @@ fn check_pe(input: &HeldInput, role: Role) -> Result<()> {
     // no loader, executable test or native runtime capability.
     let mut reader = input.file.try_clone().map_err(|_| "Runtime fixture handle clone failed")?;
     reader.seek(SeekFrom::Start(0)).map_err(|_| "Runtime fixture PE seek failed")?;
-    let mut prefix = [0u8; 96];
+    let mut prefix = vec![0u8; input.pin.size.min(1024 * 1024) as usize];
+    require(prefix.len() >= 64, "Runtime fixture PE header unavailable")?;
     reader.read_exact(&mut prefix).map_err(|_| "Runtime fixture PE header unavailable")?;
     require(&prefix[..2] == b"MZ", "Runtime fixture PE magic invalid")?;
     let offset = u32::from_le_bytes(prefix[60..64].try_into().map_err(|_| "Runtime fixture PE offset invalid")?) as usize;
-    require((64..=prefix.len()-26).contains(&offset), "Runtime fixture PE offset invalid")?;
+    require(prefix.len() >= 26 && (64..=prefix.len()-26).contains(&offset), "Runtime fixture PE offset invalid")?;
     require(&prefix[offset..offset+4] == b"PE\0\0", "Runtime fixture PE signature invalid")?;
     let word = |start: usize| u16::from_le_bytes([prefix[start], prefix[start+1]]);
     let optional = word(offset+20) as usize;
@@ -79,6 +197,7 @@ fn check_pe(input: &HeldInput, role: Role) -> Result<()> {
 }
 
 struct AdmittedFolder {
+    inventory: Inventory,
     root: Vec<HeldDir>,
     files: Vec<HeldInput>,
 }
@@ -86,36 +205,36 @@ impl AdmittedFolder {
     fn path(&self) -> Result<&Path> {
         self.root.last().map(|dir| dir.path.as_path()).ok_or("Runtime fixture root unavailable")
     }
-    fn admit(path: &Path, deadline: Instant, mut checkpoint: impl FnMut() -> Result<()>) -> Result<Self> {
+    fn admit(path: &Path, inventory: Inventory, deadline: Instant, mut checkpoint: impl FnMut() -> Result<()>) -> Result<Self> {
         checkpoint()?;
         require(Instant::now() < deadline, "Runtime fixture deadline exceeded")?;
         let root = hold_parent(path)?;
         let selected = root.last().ok_or("Runtime fixture root unavailable")?;
-        require(folder_names(&selected.path)? == expected_names(true), "Runtime fixture namespace differs")?;
-        let mut files: Vec<HeldInput> = Vec::with_capacity(ENTRIES.len());
-        for entry in ENTRIES {
+        require(folder_names(&selected.path, inventory)? == expected_names(inventory, true), "Runtime fixture namespace differs")?;
+        let mut files: Vec<HeldInput> = Vec::with_capacity(inventory.entries().len());
+        for entry in inventory.entries() {
             checkpoint()?;
             require(Instant::now() < deadline, "Runtime fixture deadline exceeded")?;
-            require(folder_names(&selected.path)? == expected_names(true), "Runtime fixture namespace differs")?;
+            require(folder_names(&selected.path, inventory)? == expected_names(inventory, true), "Runtime fixture namespace differs")?;
             let file = HeldInput::admit_checked(&selected.path.join(entry.pin.name), entry.pin, deadline, &mut checkpoint)?;
             require(file.ancestors.last().is_some_and(|dir| dir.id == selected.id) &&
                 files.iter().all(|prior| prior.id != file.id), "Runtime fixture file identity differs")?;
             check_pe(&file, entry.role)?;
             files.push(file);
         }
-        let source = Self { root, files };
+        let source = Self { inventory, root, files };
         source.verify()?;
         checkpoint()?;
         require(Instant::now() < deadline, "Runtime fixture deadline exceeded")?;
         Ok(source)
     }
     fn verify(&self) -> Result<()> {
-        require(self.files.len() == ENTRIES.len(), "Runtime fixture file count differs")?;
+        require(self.files.len() == self.inventory.entries().len(), "Runtime fixture file count differs")?;
         for dir in &self.root { dir.verify()?; }
         let path = self.path()?;
         let root = self.root.last().ok_or("Runtime fixture root unavailable")?;
-        require(folder_names(path)? == expected_names(true), "Runtime fixture namespace differs")?;
-        for (index, (file, entry)) in self.files.iter().zip(ENTRIES).enumerate() {
+        require(folder_names(path, self.inventory)? == expected_names(self.inventory, true), "Runtime fixture namespace differs")?;
+        for (index, (file, entry)) in self.files.iter().zip(self.inventory.entries()).enumerate() {
             file.verify()?;
             require(pin_matches(file.pin, entry.pin) && file.path == path.join(entry.pin.name) &&
                 file.ancestors.last().is_some_and(|dir| dir.id == root.id) &&
@@ -127,22 +246,23 @@ impl AdmittedFolder {
 }
 
 struct FolderStage {
+    inventory: Inventory,
     parent: Vec<HeldDir>,
     root: HeldDir,
     child: HeldDir,
     acl: OwnerAcl,
-    created: [Option<FileIdentity>; ENTRIES.len()],
+    created: Vec<Option<FileIdentity>>,
     attempted: bool,
 }
 impl FolderStage {
-    fn create(parent_path: &Path) -> Result<Self> {
+    fn create(parent_path: &Path, inventory: Inventory) -> Result<Self> {
         let parent = hold_parent(parent_path)?;
         let acl = OwnerAcl::new()?;
         let root = create_private_dir(&parent_path.join(format!("silentexec-folder-{}", nonce()?)), &acl)?;
         let child = create_private_dir(&root.path.join(format!("fixture-{}", nonce()?)), &acl)?;
-        let stage = Self { parent, root, child, acl, created: [None; ENTRIES.len()], attempted: false };
+        let stage = Self { inventory, parent, root, child, acl, created: vec![None; inventory.entries().len()], attempted: false };
         stage.verify_root()?;
-        require(folder_names(&stage.child.path)?.is_empty(), "Runtime fixture stage not empty")?;
+        require(folder_names(&stage.child.path, inventory)?.is_empty(), "Runtime fixture stage not empty")?;
         Ok(stage)
     }
     fn verify_root(&self) -> Result<()> {
@@ -161,24 +281,25 @@ impl FolderStage {
             "Runtime fixture stage root namespace differs")
     }
     fn tracked_names(&self) -> BTreeSet<String> {
-        ENTRIES.iter().zip(self.created.iter()).filter_map(|(entry, id)| id.map(|_| entry.pin.name.to_owned())).collect()
+        self.inventory.entries().iter().zip(self.created.iter()).filter_map(|(entry, id)| id.map(|_| entry.pin.name.to_owned())).collect()
     }
     fn stage<'a>(&'a mut self, source: &AdmittedFolder, deadline: Instant,
         mut stop: impl FnMut(u64) -> bool) -> Result<StagedFolder<'a>> {
         require(!self.attempted, "Runtime fixture stage already attempted")?;
         self.attempted = true;
+        require(source.inventory == self.inventory, "Runtime fixture inventory differs")?;
         fence(deadline, 0, &mut stop)?;
         source.verify()?;
         self.verify_root()?;
-        require(folder_names(&self.child.path)?.is_empty(), "Runtime fixture stage not empty")?;
+        require(folder_names(&self.child.path, self.inventory)?.is_empty(), "Runtime fixture stage not empty")?;
         let mut copied = 0u64;
         let mut files: Vec<(usize, HeldInput)> = Vec::new();
-        for (index, entry) in ENTRIES.iter().enumerate() {
+        for (index, entry) in self.inventory.entries().iter().enumerate() {
             if entry.role == Role::Ignore { continue; }
             fence(deadline, copied, &mut stop)?;
             source.verify()?;
             self.verify_root()?;
-            require(folder_names(&self.child.path)? == self.tracked_names(), "Runtime fixture stage namespace differs")?;
+            require(folder_names(&self.child.path, self.inventory)? == self.tracked_names(), "Runtime fixture stage namespace differs")?;
             let file = copy_input(&source.files[index], &self.child.path, &self.acl,
                 &mut self.created[index], &mut copied, deadline, &mut stop)?;
             require(source.files.iter().all(|original| file.id != original.id) &&
@@ -197,8 +318,9 @@ impl FolderStage {
     // no unknown objects. Current-user/admin adversarial races not claimed.
     fn cleanup_entries_verified(&self) -> Result<()> {
         self.verify_root()?;
-        require(folder_names(&self.child.path)? == self.tracked_names(), "Runtime fixture cleanup namespace differs")?;
-        for (entry, id) in ENTRIES.iter().zip(self.created.iter()) {
+        require(self.created.len() == self.inventory.entries().len(), "Runtime fixture tracked count differs")?;
+        require(folder_names(&self.child.path, self.inventory)? == self.tracked_names(), "Runtime fixture cleanup namespace differs")?;
+        for (entry, id) in self.inventory.entries().iter().zip(self.created.iter()) {
             if let Some(id) = id {
                 let file = open_held(&self.child.path.join(entry.pin.name), false)?;
                 require(file_identity(&file)? == *id, "Runtime fixture cleanup identity differs")?;
@@ -209,7 +331,7 @@ impl FolderStage {
     }
     fn cleanup_owned(mut self) -> Result<()> {
         self.cleanup_entries_verified()?;
-        for (index, entry) in ENTRIES.iter().enumerate() {
+        for (index, entry) in self.inventory.entries().iter().enumerate() {
             if let Some(id) = self.created[index] {
                 self.cleanup_entries_verified()?;
                 let path = self.child.path.join(entry.pin.name);
@@ -247,20 +369,20 @@ struct StagedFolder<'a> {
 impl StagedFolder<'_> {
     fn verify(&self) -> Result<()> {
         self.owner.verify_root()?;
-        require(folder_names(&self.owner.child.path)? == expected_names(false) &&
-            self.owner.tracked_names() == expected_names(false) &&
-            self.files.len() == ENTRIES.iter().filter(|entry| entry.role != Role::Ignore).count(),
+        require(folder_names(&self.owner.child.path, self.owner.inventory)? == expected_names(self.owner.inventory, false) &&
+            self.owner.tracked_names() == expected_names(self.owner.inventory, false) &&
+            self.files.len() == self.owner.inventory.entries().iter().filter(|entry| entry.role != Role::Ignore).count(),
             "Runtime fixture stage namespace differs")?;
-        let expected = ENTRIES.iter().enumerate().filter(|(_, entry)| entry.role != Role::Ignore).map(|(i, _)| i);
+        let expected = self.owner.inventory.entries().iter().enumerate().filter(|(_, entry)| entry.role != Role::Ignore).map(|(i, _)| i);
         for ((index, file), expected_index) in self.files.iter().zip(expected) {
             require(*index == expected_index, "Runtime fixture stage index differs")?;
             file.verify()?;
-            require(pin_matches(file.pin, ENTRIES[*index].pin) && self.owner.created[*index] == Some(file.id) &&
-                file.path == self.owner.child.path.join(ENTRIES[*index].pin.name) &&
+            require(pin_matches(file.pin, self.owner.inventory.entries()[*index].pin) && self.owner.created[*index] == Some(file.id) &&
+                file.path == self.owner.child.path.join(self.owner.inventory.entries()[*index].pin.name) &&
                 file.ancestors.last().is_some_and(|dir| dir.id == self.owner.child.id),
                 "Runtime fixture stage identity differs")?;
             self.owner.acl.verify(&file.file, false)?;
-            check_pe(file, ENTRIES[*index].role)?;
+            check_pe(file, self.owner.inventory.entries()[*index].role)?;
         }
         Ok(())
     }
@@ -279,8 +401,8 @@ mod tests {
         match index { 0 => &SERVER_BYTES, 1 => &DLL_BYTES, 2 => NOTICE_BYTES, 3 => IGNORE_BYTES, _ => unreachable!() }
     }
     fn source_fixture() -> FolderStage {
-        let mut source = FolderStage::create(&fixture_parent()).unwrap();
-        for (index, entry) in ENTRIES.iter().enumerate() {
+        let mut source = FolderStage::create(&fixture_parent(), Inventory::Synthetic).unwrap();
+        for (index, entry) in SYNTHETIC_ENTRIES.iter().enumerate() {
             let mut file = create_private_file(&source.child.path.join(entry.pin.name), &source.acl).unwrap();
             source.created[index] = Some(file_identity(&file).unwrap());
             source.acl.verify(&file, false).unwrap();
@@ -290,7 +412,7 @@ mod tests {
         source
     }
     fn admit(source: &FolderStage) -> Result<AdmittedFolder> {
-        AdmittedFolder::admit(&source.child.path, deadline(), || Ok(()))
+        AdmittedFolder::admit(&source.child.path, Inventory::Synthetic, deadline(), || Ok(()))
     }
     fn known_extra(owner: &FolderStage, path: &Path) -> FileIdentity {
         let mut file = create_private_file(path, &owner.acl).unwrap();
@@ -313,11 +435,11 @@ mod tests {
         assert_eq!(input.files.len(), 4);
         assert_eq!(check_pe(&input.files[0], Role::Dll).err(), Some("Runtime fixture PE kind invalid"));
         assert!(check_pe(&input.files[3], Role::Server).is_err());
-        let mut stage = FolderStage::create(&fixture_parent()).unwrap();
+        let mut stage = FolderStage::create(&fixture_parent(), Inventory::Synthetic).unwrap();
         let proof = stage.stage(&input, deadline(), |_| false).unwrap();
         proof.verify().unwrap();
         assert_eq!(proof.files.len(), 3);
-        assert!(!proof.owner.child.path.join(ENTRIES[3].pin.name).exists());
+        assert!(!proof.owner.child.path.join(SYNTHETIC_ENTRIES[3].pin.name).exists());
         for (index, file) in &proof.files {
             assert_eq!(fs::read(&file.path).unwrap(), bytes(*index));
             assert_eq!(hash_file_checked(&file.file, file.pin.size, deadline(), &mut || Ok(())).unwrap(), file.pin.sha);
@@ -339,7 +461,7 @@ mod tests {
     #[test]
     fn manual_folder_rejects_missing_extra_alias_digest_and_hardlink() {
         let source = source_fixture();
-        let target = source.child.path.join(ENTRIES[3].pin.name);
+        let target = source.child.path.join(SYNTHETIC_ENTRIES[3].pin.name);
         let parked = source.root.path.join("owned-parked-fixture");
         fs::rename(&target, &parked).unwrap();
         assert!(admit(&source).is_err());
@@ -385,7 +507,7 @@ mod tests {
     #[test]
     fn manual_folder_rejects_actual_reparse_when_available() {
         let source = source_fixture();
-        let target = source.child.path.join(ENTRIES[3].pin.name);
+        let target = source.child.path.join(SYNTHETIC_ENTRIES[3].pin.name);
         let parked = source.root.path.join("owned-parked-fixture");
         fs::rename(&target, &parked).unwrap();
         match std::os::windows::fs::symlink_file(&parked, &target) {
@@ -410,10 +532,10 @@ mod tests {
     #[test]
     fn manual_folder_stop_deadline_collision_and_unknown_cleanup() {
         let source = source_fixture();
-        assert_eq!(AdmittedFolder::admit(&source.child.path, Instant::now(), || Ok(())).err(),
+        assert_eq!(AdmittedFolder::admit(&source.child.path, Inventory::Synthetic, Instant::now(), || Ok(())).err(),
             Some("Runtime fixture deadline exceeded"));
         let mut checks = 0u32;
-        assert_eq!(AdmittedFolder::admit(&source.child.path, deadline(), || {
+        assert_eq!(AdmittedFolder::admit(&source.child.path, Inventory::Synthetic, deadline(), || {
             checks += 1;
             if checks == 2 { Err("Runtime fixture admission cancelled") } else { Ok(()) }
         }).err(), Some("Runtime fixture admission cancelled"));
@@ -426,17 +548,17 @@ mod tests {
             if calls == 3 { Err("Runtime fixture hash cancelled") } else { Ok(()) }
         }).err(), Some("Runtime fixture hash cancelled"));
         assert_eq!(calls, 3);
-        let mut stopped = FolderStage::create(&fixture_parent()).unwrap();
+        let mut stopped = FolderStage::create(&fixture_parent(), Inventory::Synthetic).unwrap();
         assert_eq!(stopped.stage(&input, deadline(), |copied| copied > 0).err(), Some("Native stage cancelled"));
         assert!(stopped.created[0].is_some() && stopped.created[1..].iter().all(Option::is_none));
-        assert_eq!(folder_names(&stopped.child.path).unwrap(), BTreeSet::from([ENTRIES[0].pin.name.to_owned()]));
+        assert_eq!(folder_names(&stopped.child.path, Inventory::Synthetic).unwrap(), BTreeSet::from([SYNTHETIC_ENTRIES[0].pin.name.to_owned()]));
         stopped.cleanup_owned().unwrap();
-        let mut expired = FolderStage::create(&fixture_parent()).unwrap();
+        let mut expired = FolderStage::create(&fixture_parent(), Inventory::Synthetic).unwrap();
         assert_eq!(expired.stage(&input, Instant::now(), |_| false).err(), Some("Native stage deadline exceeded"));
         assert!(expired.created.iter().all(Option::is_none));
         expired.cleanup_owned().unwrap();
-        let mut collision = FolderStage::create(&fixture_parent()).unwrap();
-        let unknown = collision.child.path.join(ENTRIES[0].pin.name);
+        let mut collision = FolderStage::create(&fixture_parent(), Inventory::Synthetic).unwrap();
+        let unknown = collision.child.path.join(SYNTHETIC_ENTRIES[0].pin.name);
         let id = known_extra(&collision, &unknown);
         assert_eq!(collision.stage(&input, deadline(), |_| false).err(), Some("Runtime fixture stage not empty"));
         assert!(collision.created.iter().all(Option::is_none));
@@ -448,4 +570,60 @@ mod tests {
         drop(input);
         source.cleanup_owned().unwrap();
     }
+
+    #[test]
+    #[ignore = "requires exact hosted runtime-only verified extraction fixture"]
+    fn official_folder_stage_exact_inventory_no_launch() {
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+        assert_eq!(std::env::var("RUNNER_OS").as_deref(), Ok("Windows"));
+        assert_eq!(std::env::var("GITHUB_REPOSITORY").as_deref(), Ok("tahadeab-ai/silent-exec"));
+        assert_eq!(std::env::var("GITHUB_REF").as_deref(), Ok("refs/heads/qual/official-folder-9b439d-v1"));
+        assert_eq!(std::env::var("GITHUB_EVENT_NAME").as_deref(), Ok("push"));
+        assert_eq!(std::env::var("GITHUB_RUN_ATTEMPT").as_deref(), Ok("1"));
+        let root_name = std::env::var("SILENTEXEC_OFFICIAL_FOLDER_ROOT").unwrap();
+        let nonce = root_name.strip_prefix("silentexec-native-owned-gguf-").unwrap();
+        assert!(nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        // The only selected source is the exact hosted fixture child of the
+        // validated runner temp, never a renderer path or user's filesystem.
+        let runner = fixture_parent();
+        let canonical_runner = PathBuf::from(std::env::var("RUNNER_TEMP").unwrap()).canonicalize().unwrap();
+        assert_eq!(runner, PathBuf::from(canonical_runner.to_str().unwrap().strip_prefix(r"\\?\").unwrap()));
+        let extracted = runner.join(root_name).join("extracted");
+        let budget = Instant::now() + Duration::from_secs(240);
+        let input = AdmittedFolder::admit(&extracted, Inventory::Official, budget, || Ok(())).unwrap();
+        assert_eq!(input.files.len(), 52);
+        assert_eq!(input.files.iter().map(|file| file.pin.size).sum::<u64>(), 71_961_885);
+        eprintln!("NATIVE_OFFICIAL_FOLDER_EXACT_SOURCE_52_VERIFIED");
+        let mut stage = FolderStage::create(&runner, Inventory::Official).unwrap();
+        let proof = stage.stage(&input, budget, |_| false).unwrap();
+        proof.verify().unwrap();
+        assert_eq!(proof.files.len(), 31);
+        assert_eq!(proof.files.iter().map(|(_, file)| file.pin.size).sum::<u64>(), 55_742_749);
+        assert_eq!(proof.files.iter().filter(|(index, _)| OFFICIAL_ENTRIES[*index].role == Role::Server).count(), 1);
+        assert_eq!(proof.files.iter().filter(|(index, _)| OFFICIAL_ENTRIES[*index].role == Role::Dll).count(), 29);
+        let (_, notice) = proof.files.iter().find(|(index, _)| OFFICIAL_ENTRIES[*index].role == Role::Notice).unwrap();
+        assert_eq!(notice.pin.name, "LICENSE-LLVM-OpenMP");
+        assert_eq!(notice.pin.size, 19_741);
+        assert_eq!(notice.pin.sha, "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4");
+        for (index, file) in &proof.files {
+            assert!(input.files.iter().all(|original| original.id != file.id));
+            assert_eq!(hash_file_checked(&file.file, file.pin.size, budget, &mut || Ok(())).unwrap(), OFFICIAL_ENTRIES[*index].pin.sha);
+        }
+        for entry in OFFICIAL_ENTRIES.iter().filter(|entry| entry.role == Role::Ignore) {
+            assert!(!proof.owner.child.path.join(entry.pin.name).exists());
+        }
+        for (index, original) in input.files.iter().enumerate() {
+            assert_eq!(hash_file_checked(&original.file, original.pin.size, budget, &mut || Ok(())).unwrap(), OFFICIAL_ENTRIES[index].pin.sha);
+        }
+        input.verify().unwrap();
+        eprintln!("NATIVE_OFFICIAL_FOLDER_PRIVATE_31_NOTICE_VERIFIED");
+        drop(proof);
+        stage.cleanup_owned().unwrap();
+        input.verify().unwrap();
+        drop(input);
+        // The holder owns and cleans the extracted fixture; this test did
+        // not delete or rewrite source files, and never launched a binary.
+        eprintln!("NATIVE_OFFICIAL_FOLDER_STAGE_CLEANUP_VERIFIED");
+    }
+
 }
