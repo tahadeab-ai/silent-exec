@@ -42,7 +42,12 @@ ALLOWED_CALLS = {
     "local_chat_attachment_add",
     "local_chat_attachment_remove",
     "local_chat_temporary_close",
-    "local_chat_send",
+    "local_chat_new",
+    "local_chat_stream_reserve",
+    "local_chat_stream_start",
+    "local_chat_stream_cancel",
+    "local_chat_stream_receipt",
+    "local_chat_stream_reconcile",
     "list_agent_history",
     "list_available_tools",
     "plugin:event|listen",
@@ -57,16 +62,30 @@ MOCK = r"""
    {id:1,title:"Project discussion",messages:[{role:"user", content:"Explain the difference between local and remote inference."},{role:"assistant",content:"Local inference executes on your computer. Remote inference sends approved inputs to a provider. The interface must report which runtime it actually uses."}],last_omitted_pairs:0},
    {id:2,title:"مراجعة المشروع",messages:[{role:"user",content:"ما الذي يجب اختباره؟"},{role:"assistant",content:"اختبر الواجهة والسياق ومسار الاستدلال قبل نشر أي إصدار."}],last_omitted_pairs:1}
  ];
- let nextTemporary=2**52, nextAttachment=0, failNext=true;
+ let nextTemporary=2**52, nextAttachment=0, nextSession=2, nextRequest=0, failNext=true;
+ let stream=null, lastReceipt=null, callbackId=0, previousDelivery=null;
+ const callbacks=new Map();
+ const controls={mode:"normal", reserveResume:null, startResume:null, lostResultResume:null, advancePreview:null,
+   release(key) {if(controls[key]) controls[key]();},
+   late() {if(previousDelivery) previousDelivery();},
+   turns(id) { return sessions.find(s=>s.id===id)?.messages.length; }
+ };
+ window.__fixtureStream=controls;
+ const waitFor=(key)=>new Promise(resolve=>{controls[key]=()=>{controls[key]=null;resolve();};});
+ const same=(a,b)=>a && b && a.session_id===b.session_id && a.request_id===b.request_id;
+ const finish=(request,outcome)=>{
+   if(request!==stream) throw new Error("Fixture rejects stale finish");
+   lastReceipt={ticket:request.ticket,outcome}; stream=null; return structuredClone(lastReceipt);
+ };
  const evidence=new Map();
  const calls=[], syntheticChatCalls=[];
  window.__fixtureCalls=calls;
  window.__fixtureChatCalls=syntheticChatCalls;
  window.__TAURI_INTERNALS__={
-  transformCallback:()=>1, unregisterCallback:()=>{},
+  transformCallback:(fn)=>{const id=++callbackId;callbacks.set(id,fn);return id;}, unregisterCallback:(id)=>callbacks.delete(id),
   invoke:async(cmd,args={})=>{
    calls.push(cmd);
-   if(cmd.startsWith("local_chat_") && cmd !== "local_chat_list") syntheticChatCalls.push({cmd,args:structuredClone(args)});
+   if(cmd.startsWith("local_chat_") && cmd !== "local_chat_list") syntheticChatCalls.push({cmd,args:JSON.parse(JSON.stringify(args))});
    const target=sessions.find(s=>s.id===args.sessionId);
    switch(cmd) {
     case "get_app_config": return config;
@@ -78,6 +97,10 @@ MOCK = r"""
     case "check_system_health": return {safe_mode:true,ollama_reachable:true,mcp_servers:[{name:"windows-mcp",enabled:false,command:"fixture hidden command",args:["synthetic-hidden-arg"],env:{},description:"Configured Windows tools; startup held."}]};
     case "list_ollama_models": return ["fixture-local:2b","fixture-local:4b"];
     case "local_chat_list": return structuredClone(sessions);
+    case "local_chat_new": {
+      const session={id:++nextSession,title:"",messages:[],last_omitted_pairs:0};
+      sessions.push(session); return structuredClone(session);
+    }
     case "local_chat_temporary_new": {
       const session={id:nextTemporary++,title:"",messages:[],last_omitted_pairs:0,temporary:true,attachments:[],last_attachment:null};
       sessions.push(session); return structuredClone(session);
@@ -89,16 +112,67 @@ MOCK = r"""
       target.attachments.push({reference,basename:args.basename,kind:"plain_text",source_bytes:args.bytes.length,text_bytes:args.bytes.length});
       return structuredClone(target);
     }
-    case "local_chat_send": {
-      if (!target?.temporary || !args.trustedOllama || args.selectedModel!==config.ollama_model) throw new Error("Fixture refuses non-temporary/untrusted generation");
-      if (args.attachment && (args.attachment.session_id!==target.id || !target.attachments.some(a=>a.reference.attachment_id===args.attachment.attachment_id))) throw new Error("Fixture refuses stale/cross-session attachment");
-      if(failNext) {failNext=false;throw new Error("Synthetic failed generation");}
-      const text=args.attachment ? evidence.get(args.attachment.attachment_id) : null;
-      target.title=target.title || args.input;
-      target.messages.push({role:"user",content:args.input},{role:"assistant",content:text ? "Synthetic reply: "+text : "No directly selected file"});
-      target.last_attachment=args.attachment ? {reference:args.attachment,included_text_bytes:new TextEncoder().encode(text).length,source_text_bytes:new TextEncoder().encode(text).length} : null;
-      return structuredClone(target);
+    case "local_chat_stream_reserve": {
+      if (stream || !target || !args.trustedOllama || args.selectedModel!==config.ollama_model) throw new Error("Fixture refuses reservation");
+      if (args.attachment && (!target.temporary || args.attachment.session_id!==target.id || !target.attachments.some(a=>a.reference.attachment_id===args.attachment.attachment_id))) throw new Error("Fixture refuses stale/cross-session attachment");
+      const ticket={session_id:target.id,request_id:++nextRequest};
+      const request={ticket, target, input:args.input, attachment:args.attachment, started:false,cancelled:false,mode:controls.mode};
+      stream=request;
+      if(request.mode==="holdReserve") await waitFor("reserveResume");
+      return structuredClone(ticket);
     }
+    case "local_chat_stream_start": {
+      if(!stream || !same(args.ticket,stream.ticket) || stream.started) throw new Error("Fixture refuses stale start");
+      const request=stream; request.started=true;
+      const encoded=typeof args.channel==="string" ? args.channel : args.channel.toJSON();
+      if(!/^__CHANNEL__:\d+$/.test(encoded)) throw new Error("Expected real Tauri Channel serialization");
+      const deliver=callbacks.get(Number(encoded.split(":")[1]));
+      if(!deliver) throw new Error("Expected registered Tauri Channel callback");
+      let index=0, sequence=0;
+      const delta=(text)=>deliver({message:{ticket:request.ticket,sequence:++sequence,text},index:index++});
+      const end=()=>{const finalIndex=index++;previousDelivery=()=>deliver({message:{ticket:request.ticket,sequence:sequence+1,text:"STALE_NATIVE_PREVIEW"},index:finalIndex});deliver({end:true,index:finalIndex});};
+      if(request.target.temporary && failNext) {
+        failNext=false; finish(request,"failed"); end(); throw new Error("Synthetic failed generation");
+      }
+      if(request.mode==="holdMetadata") await waitFor("startResume");
+      if(request.cancelled) { finish(request,"cancelled");end();throw new Error("Synthetic cancelled"); }
+      delta("Synthetic partial");
+      if(request.mode==="holdPreview") {
+        controls.advancePreview=()=>delta(" more");
+        await waitFor("startResume");
+        controls.advancePreview=null;
+      }
+      if(request.cancelled) { finish(request,"cancelled");end();throw new Error("Synthetic cancelled"); }
+      const text=request.attachment ? evidence.get(request.attachment.attachment_id) : null;
+      const answer=text ? "Synthetic reply: "+text : "No directly selected file";
+      // Preview deliberately differs from authoritative reply: never persist
+      // UI-assembled stream text when the real final session is returned.
+      delta(" continuation");
+      const item=request.target;
+      item.title=item.title || request.input;
+      item.messages.push({role:"user",content:request.input},{role:"assistant",content:answer});
+      item.last_attachment=request.attachment ? {reference:request.attachment,included_text_bytes:new TextEncoder().encode(text).length,source_text_bytes:new TextEncoder().encode(text).length} : null;
+      const receipt=finish(request,"committed"); end();
+      const result={receipt,session:structuredClone(item)};
+      if(request.mode==="lostResult") await waitFor("lostResultResume");
+      if(request.mode==="lostError") throw new Error("Synthetic response lost after commit");
+      return result;
+    }
+    case "local_chat_stream_cancel": {
+      if (same(lastReceipt?.ticket,args.ticket)) return {state:"finished",outcome:lastReceipt.outcome};
+      if (!same(stream?.ticket,args.ticket)) return {state:"not_current"};
+      const request=stream;
+      if(request.cancelled) return {state:"already_requested"};
+      request.cancelled=true;
+      if(!request.started) finish(request,"cancelled");
+      else if(request.mode!=="holdMetadata") controls.release("startResume");
+      return {state:"accepted"};
+    }
+    case "local_chat_stream_receipt":
+      return same(lastReceipt?.ticket,args.ticket) ? structuredClone(lastReceipt) : null;
+    case "local_chat_stream_reconcile":
+      if(same(stream?.ticket,args.ticket) && stream.started) throw new Error("Synthetic active store busy");
+      return same(lastReceipt?.ticket,args.ticket) ? structuredClone(lastReceipt) : null;
     case "local_chat_attachment_remove": {
       if(!target?.temporary || args.reference.session_id!==target.id || !target.attachments.some(a=>a.reference.attachment_id===args.reference.attachment_id)) throw new Error("Fixture refuses stale/cross-session removal");
       target.attachments=target.attachments.filter(a=>a.reference.attachment_id!==args.reference.attachment_id);
@@ -188,6 +262,9 @@ def run(output):
                 context.route("**/*", http_route)
                 context.route_web_socket("**/*", websocket_route)
                 page = context.new_page()
+                # Playwright 1.62 supports Clock (since 1.45). Install before
+                # navigation; only the synthetic lost-response wait is advanced.
+                page.clock.install()
                 page.on("pageerror", lambda error: errors.append(str(error)))
 
                 def shot(name):
@@ -294,7 +371,21 @@ def run(output):
                 expect(page.get_by_role("alert")).to_contain_text("Synthetic failed generation")
                 expect(narrow_message).to_have_value("سؤال اختباري")
                 expect(first).to_have_attribute("aria-pressed","true")
+                page.evaluate("window.__fixtureStream.mode='holdPreview'")
                 page.get_by_role("button",name="إرسال",exact=True).click()
+                page.wait_for_function("!!window.__fixtureStream.startResume")
+                page.set_viewport_size({"width":ATTACHMENT_SHORT[0], "height":ATTACHMENT_SHORT[1]})
+                ar_stop=page.get_by_role("button",name="إيقاف",exact=True)
+                expect(ar_stop).to_be_enabled()
+                for control in (narrow_message, ar_stop):
+                    box=control.bounding_box()
+                    assert box and box["x"] >= 0 and box["x"]+box["width"] <= ATTACHMENT_SHORT[0] and box["y"] >= 0 and box["y"]+box["height"] <= ATTACHMENT_SHORT[1], box
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                expect(page.get_by_text("Synthetic partial",exact=True)).to_have_count(1)
+                checks.append("stream-rtl-short-stop-composer")
+                page.evaluate("window.__fixtureStream.release('startResume')")
+                page.evaluate("window.__fixtureStream.mode='normal'")
+                page.set_viewport_size({"width":NARROW[0], "height":NARROW[1]})
                 expect(page.get_by_text("Synthetic reply: synthetic-9021",exact=True)).to_be_visible()
                 expect(first).to_have_attribute("aria-pressed","false")
                 expect(narrow_message).to_have_value("")
@@ -337,11 +428,122 @@ def run(output):
                 expect(narrow_message).to_have_value("مسودة مؤقتة لا تضيع")
                 expect(page.get_by_text("Synthetic reply: synthetic-9021",exact=True)).to_have_count(2)
                 synthetic=page.evaluate("window.__fixtureChatCalls")
-                sends=[c for c in synthetic if c["cmd"]=="local_chat_send"]
+                sends=[c for c in synthetic if c["cmd"]=="local_chat_stream_reserve"]
                 assert len(sends)==3 and all(c["args"]["attachment"]["session_id"]==int(tmp_value) for c in sends)
                 assert all(c["args"]["attachment"]["attachment_id"]==1 for c in sends)
                 assert not any(c["cmd"]=="local_chat_temporary_close" for c in synthetic)
                 checks += ["temporary-explicit-selection-retry-followup", "temporary-cancel-remove-draft-isolation"]
+                # Distinct stream lifecycle tests. The browser executes the actual
+                # Tauri Channel wrapper against the fixture callback registry.
+                # No real native process, renderer or network-model call.
+                page.set_viewport_size({"width": WIDE[0], "height": WIDE[1]})
+                page.get_by_role("navigation", name="مساحات العمل").get_by_role("button", name="الإعدادات", exact=True).click()
+                page.get_by_role("button", name="English", exact=True).click()
+                expect(page.locator("html")).to_have_attribute("dir", "ltr")
+                nav("Chat")
+                page.get_by_role("button", name="Project discussion", exact=True).click()
+                message = page.get_by_role("textbox", name="Message", exact=True)
+                page.get_by_role("checkbox").check()
+                stop = page.get_by_role("button", name="Stop", exact=True)
+                send = page.get_by_role("button", name="Send", exact=True)
+                mode = lambda value: page.evaluate("(v) => {window.__fixtureStream.mode=v;}", value)
+                wait_gate = lambda key: page.wait_for_function("(k) => !!window.__fixtureStream[k]", arg=key)
+                release = lambda key: page.evaluate("(k) => window.__fixtureStream.release(k)", key)
+                committed_turns = page.evaluate("window.__fixtureStream.turns(1)")
+
+                mode("holdReserve")
+                starts_before=sum(c["cmd"]=="local_chat_stream_start" for c in page.evaluate("window.__fixtureChatCalls"))
+                message.fill("Stop while reserving")
+                send.click()
+                wait_gate("reserveResume")
+                expect(stop).to_be_enabled()
+                stop.click()
+                release("reserveResume")
+                expect(page.get_by_text("Local request cancellation confirmed", exact=False)).to_be_visible()
+                expect(message).to_have_value("Stop while reserving")
+                assert sum(c["cmd"]=="local_chat_stream_start" for c in page.evaluate("window.__fixtureChatCalls"))==starts_before
+                assert page.evaluate("window.__fixtureStream.turns(1)")==committed_turns
+
+                mode("holdMetadata")
+                message.fill("Stop during stalled metadata")
+                message.press("Enter")
+                wait_gate("startResume")
+                expect(stop).to_be_enabled()
+                stop.click()
+                expect(page.get_by_text("Stop requested; awaiting confirmation", exact=False)).to_be_visible()
+                check_button=page.get_by_role("button",name="Check request",exact=True)
+                expect(check_button).to_be_enabled()
+                prior_reconcile=page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reconcile').length")
+                check_button.click()
+                page.wait_for_function("(n) => window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reconcile').length>n", arg=prior_reconcile)
+                expect(check_button).to_be_enabled()
+                expect(page.get_by_text("Stop requested; awaiting confirmation", exact=False)).to_be_visible()
+                expect(page.get_by_text("Outcome uncertain",exact=False)).to_have_count(0)
+                release("startResume")
+                expect(page.get_by_text("Local request cancellation confirmed", exact=False)).to_be_visible()
+                expect(message).to_have_value("Stop during stalled metadata")
+                assert page.evaluate("window.__fixtureStream.turns(1)")==committed_turns
+                checks.append("stream-stop-before-start-and-stalled-metadata")
+
+                mode("holdPreview")
+                message.fill("Preview then navigate")
+                send.click()
+                wait_gate("startResume")
+                expect(page.get_by_text("Synthetic partial", exact=True)).to_be_visible()
+                assert page.evaluate("window.__fixtureStream.turns(1)")==committed_turns
+                nav("Models")
+                nav("Chat")
+                expect(stop).to_be_visible()
+                expect(page.get_by_text("Synthetic partial", exact=True)).to_be_visible()
+                expect(page.get_by_role("button",name="Check request",exact=True)).to_have_count(0)
+                page.evaluate("window.__fixtureStream.advancePreview()")
+                expect(page.get_by_text("Synthetic partial more", exact=True)).to_be_visible()
+                expect(page.get_by_role("button",name="Check request",exact=True)).to_have_count(0)
+                release("startResume")
+                expect(message).to_have_value("")
+                expect(send).to_be_disabled()
+                expect(page.get_by_text("Synthetic partial more", exact=False)).to_have_count(0)
+                expect(page.get_by_text("Synthetic partial", exact=False)).to_have_count(0)
+                expect(page.get_by_text("No directly selected file", exact=True)).to_be_visible()
+                committed_turns += 2
+                assert page.evaluate("window.__fixtureStream.turns(1)")==committed_turns
+                checks.append("stream-provisional-preview-navigation-authoritative-result")
+
+                mode("lostError")
+                message.fill("Commit then IPC error")
+                send.click()
+                expect(message).to_have_value("")
+                assert page.evaluate("window.__fixtureStream.turns(1)")==committed_turns+2
+                committed_turns += 2
+                mode("lostResult")
+                message.fill("Commit with lost start response")
+                send.click()
+                wait_gate("lostResultResume")
+                expect(page.get_by_role("button",name="Check request",exact=True)).to_have_count(0)
+                # Only the renderer's bounded lost-response watchdog opens
+                # recovery; never poll while the healthy preview is active.
+                before_watchdog=page.evaluate("window.__fixtureChatCalls.length")
+                page.clock.fast_forward(136_000)
+                expect(page.get_by_text("Outcome uncertain",exact=False)).to_be_visible()
+                assert page.evaluate("window.__fixtureChatCalls.length")==before_watchdog
+                page.get_by_role("button",name="Check request",exact=True).click()
+                expect(message).to_have_value("")
+                assert page.evaluate("window.__fixtureStream.turns(1)")==committed_turns+2
+                committed_turns += 2
+                mode("holdPreview")
+                message.fill("Later independent draft")
+                send.click()
+                wait_gate("startResume")
+                release("lostResultResume")
+                page.evaluate("window.__fixtureStream.late()")
+                expect(message).to_have_value("Later independent draft")
+                expect(page.get_by_text("Synthetic partial", exact=True)).to_be_visible()
+                expect(page.get_by_text("STALE_NATIVE_PREVIEW", exact=False)).to_have_count(0)
+                stop.click()
+                expect(page.get_by_text("Local request cancellation confirmed", exact=False)).to_be_visible()
+                expect(message).to_have_value("Later independent draft")
+                assert page.evaluate("window.__fixtureStream.turns(1)")==committed_turns
+                checks.append("stream-lost-result-receipt-reload-stale-response-isolation")
                 # Reload while temporary chat still exists in the mock. This resets
                 # synthetic process-local data, not a real Tauri native process.
                 old_calls=page.evaluate("window.__fixtureCalls")

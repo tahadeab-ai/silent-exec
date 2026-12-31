@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { MessageCircle, Paperclip, Plus, Send, X } from "lucide-react";
+import { Channel } from "@tauri-apps/api/core";
+import { MessageCircle, Paperclip, Plus, Send, Square, X } from "lucide-react";
 import { tauriInvoke } from "../types/tauri";
 
 interface LocalChatMessage {
@@ -38,6 +39,70 @@ interface Props {
   isArabic: boolean;
 }
 
+interface StreamTicket {
+  session_id: number;
+  request_id: number;
+}
+type StreamOutcome = "committed" | "cancelled" | "failed";
+interface StreamReceipt {
+  ticket: StreamTicket;
+  outcome: StreamOutcome;
+}
+interface StreamResult {
+  receipt: StreamReceipt;
+  session: LocalChatSession;
+}
+interface StreamDelta {
+  ticket: StreamTicket;
+  sequence: number;
+  text: string;
+}
+type StopResult =
+  | { state: "accepted" | "already_requested" | "too_late" | "not_current" }
+  | { state: "finished"; outcome: StreamOutcome };
+type Phase = "reserving" | "streaming" | "stopping" | "committing" | "uncertain";
+interface StreamRun {
+  targetId: number | null;
+  draft: string;
+  input: string;
+  model: string;
+  attachment: AttachmentRef | null;
+  temporary: boolean;
+  ticket: StreamTicket | null;
+  channel?: Channel<StreamDelta>;
+  watchdog?: number;
+  sequence: number;
+  preview: string;
+  previewInvalid: boolean;
+  phase: Phase;
+  stopWanted: boolean;
+  stopPending: boolean;
+  checking: boolean;
+  settling: boolean;
+  failure?: string;
+}
+interface StreamUi {
+  targetId: number | null;
+  input: string;
+  preview: string;
+  previewInvalid: boolean;
+  phase: Phase;
+  hasTicket: boolean;
+  stopPending: boolean;
+  checking: boolean;
+}
+
+function sameTicket(left: StreamTicket | null | undefined, right: StreamTicket | null | undefined): boolean {
+  return Boolean(left && right && left.session_id === right.session_id && left.request_id === right.request_id);
+}
+function validTicket(value: StreamTicket | null | undefined, sessionId: number): value is StreamTicket {
+  return Boolean(value && Number.isSafeInteger(value.session_id) && value.session_id === sessionId &&
+    Number.isSafeInteger(value.request_id) && value.request_id > 0);
+}
+function validOutcome(value: unknown): value is StreamOutcome {
+  return value === "committed" || value === "cancelled" || value === "failed";
+}
+
 // Intentionally independent from AgentView; ordinary chat never dispatches device actions.
 export function ChatView({ model, isArabic }: Props) {
   const [sessions, setSessions] = useState<LocalChatSession[]>([]);
@@ -54,6 +119,10 @@ export function ChatView({ model, isArabic }: Props) {
   const [trustedModel, setTrustedModel] = useState<string | null>(null);
   const [trustedFileModel, setTrustedFileModel] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const mounted = useRef(false);
+  const activeStream = useRef<StreamRun | null>(null);
+  const [streamUi, setStreamUi] = useState<StreamUi | null>(null);
+  const [notice, setNotice] = useState<{ sessionId: number | null; kind: "cancelled" } | null>(null);
   const responseEnd = useRef<HTMLDivElement | null>(null);
   const t = (ar: string, en: string) => (isArabic ? ar : en);
   const session = sessions.find((item) => item.id === selected);
@@ -79,7 +148,18 @@ export function ChatView({ model, isArabic }: Props) {
   }
 
   useEffect(() => {
+    mounted.current = true;
     void refresh();
+    return () => {
+      mounted.current = false;
+      const run = activeStream.current;
+      activeStream.current = null;
+      if (run?.channel) run.channel.onmessage = () => {};
+      if (run) clearWatchdog(run);
+      // Do not mutate an unmounted workspace. A known native ticket gets an
+      // explicit cancellation request, never a fabricated stopped outcome.
+      if (run?.ticket) void tauriInvoke("local_chat_stream_cancel", { ticket: run.ticket }).catch(() => {});
+    };
   }, []);
 
   useEffect(() => {
@@ -89,15 +169,15 @@ export function ChatView({ model, isArabic }: Props) {
 
   useEffect(() => {
     responseEnd.current?.scrollIntoView({ block: "end" });
-  }, [session?.messages.length, selected]);
+  }, [session?.messages.length, selected, streamUi?.preview]);
 
-  function putSession(item: LocalChatSession) {
+  function putSession(item: LocalChatSession, select = true) {
     setSessions((previous) => {
       const index = previous.findIndex((old) => old.id === item.id);
       if (index === -1) return [...previous, item];
       return previous.map((old) => (old.id === item.id ? item : old));
     });
-    setSelected(item.id);
+    if (select) setSelected(item.id);
   }
 
   async function create(temporary = false) {
@@ -188,6 +268,170 @@ export function ChatView({ model, isArabic }: Props) {
     }
   }
 
+  const pending = streamUi && streamUi.targetId === selected ? streamUi : null;
+  const visibleNotice = notice?.sessionId === selected ? notice?.kind : null;
+
+  function isCurrent(run: StreamRun) {
+    return mounted.current && activeStream.current === run;
+  }
+
+  function publish(run: StreamRun) {
+    if (!isCurrent(run)) return;
+    setStreamUi({
+      targetId: run.targetId, input: run.input, preview: run.preview,
+      previewInvalid: run.previewInvalid, phase: run.phase,
+      hasTicket: run.ticket !== null, stopPending: run.stopPending,
+      checking: run.checking || run.settling,
+    });
+  }
+
+  function clearWatchdog(run: StreamRun) {
+    if (run.watchdog !== undefined) {
+      window.clearTimeout(run.watchdog);
+      run.watchdog = undefined;
+    }
+  }
+
+  function finish(run: StreamRun) {
+    if (!isCurrent(run)) return;
+    if (run.channel) run.channel.onmessage = () => {};
+    clearWatchdog(run);
+    activeStream.current = null;
+    setStreamUi(null);
+    inFlight.current = false;
+    setBusy(false);
+  }
+
+  // Only the exact native ticket's receipt can establish a terminal outcome.
+  // Channel messages are provisional, not acknowledgments of a saved turn.
+  async function applyReceipt(run: StreamRun, receipt: StreamReceipt, returned?: LocalChatSession) {
+    if (!isCurrent(run) || run.settling || !sameTicket(run.ticket, receipt?.ticket) ||
+      !validOutcome(receipt?.outcome)) return false;
+    run.settling = true;
+    if (receipt.outcome === "committed") {
+      run.phase = "committing";
+      publish(run);
+      try {
+        const matches = (candidate: LocalChatSession | undefined) => Boolean(candidate &&
+          candidate.id === run.targetId && Boolean(candidate.temporary) === run.temporary &&
+          Array.isArray(candidate.messages) && candidate.messages.length >= 2 &&
+          candidate.messages[candidate.messages.length - 2]?.role === "user" &&
+          candidate.messages[candidate.messages.length - 2]?.content === run.input &&
+          candidate.messages[candidate.messages.length - 1]?.role === "assistant" &&
+          typeof candidate.messages[candidate.messages.length - 1]?.content === "string" &&
+          candidate.messages[candidate.messages.length - 1].content.trim());
+        let item = matches(returned) ? returned : undefined;
+        // A lost/mismatched result is never reconstructed from streamed text.
+        // Reload the native authoritative history using the confirmed receipt.
+        if (!item) {
+          const list = await tauriInvoke<LocalChatSession[]>("local_chat_list");
+          item = list.find((candidate) => candidate.id === run.targetId);
+        }
+        if (!isCurrent(run)) return false;
+        if (!item || !matches(item)) throw new Error("Confirmed complete exchange not found.");
+        const id = item.id;
+        putSession(item, false);
+        setDrafts((previous) => previous[id] === run.draft ? { ...previous, [id]: "" } : previous);
+        setSelectedAttachments((previous) => previous[id] === run.attachment?.attachment_id
+          ? { ...previous, [id]: null } : previous);
+        setError("");
+        setNotice(null);
+        finish(run);
+      } catch (err) {
+        if (!isCurrent(run)) return false;
+        run.phase = "uncertain";
+        setError(t("تأكيد الحفظ وصل، لكن تعذرت إعادة قراءة السجل. تحقق من الطلب؛ لا ترسل الرسالة مجددًا.",
+          "Commit was confirmed, but history could not be reloaded. Check the request; do not resend."));
+      } finally {
+        run.settling = false;
+        publish(run);
+      }
+      return true;
+    }
+    // Failed/cancelled receipts do not consume draft or file selection.
+    if (receipt.outcome === "cancelled") {
+      setError("");
+      setNotice({ sessionId: run.targetId, kind: "cancelled" });
+    } else {
+      setNotice(null);
+      setError(run.failure || t("تعذر إكمال الطلب. بقيت المسودة دون حفظ رد.", "The request failed. Your draft was kept; no reply was saved."));
+    }
+    finish(run);
+    return true;
+  }
+
+  async function checkRequest(run: StreamRun, markUnknown = false) {
+    // A healthy reserve/start is not uncertain. Native reconcile may reject
+    // while the active worker owns its store lock; never stop a good preview
+    // just because a nonterminal status poll would find that lock busy.
+    if (!isCurrent(run) || !run.ticket || run.settling ||
+      run.phase === "reserving" || run.phase === "streaming") return;
+    if (run.checking) return;
+    run.checking = true;
+    publish(run);
+    try {
+      const ticket = run.ticket;
+      const receipt = await tauriInvoke<StreamReceipt | null>("local_chat_stream_receipt", { ticket });
+      if (!isCurrent(run)) return;
+      if (receipt && await applyReceipt(run, receipt)) return;
+      // A retained owned process may block new operations until its actual
+      // exit is verified. Reconcile only this ticket, never another request.
+      const reconciled = await tauriInvoke<StreamReceipt | null>("local_chat_stream_reconcile", { ticket });
+      if (!isCurrent(run)) return;
+      if (reconciled && await applyReceipt(run, reconciled)) return;
+      if (markUnknown && run.phase === "uncertain") {
+        setError(t("لم يتأكد انتهاء الطلب. تحقق من حالته قبل إعادة الإرسال.",
+          "The request outcome is not confirmed. Check its status before resending."));
+      }
+    } catch {
+      if (isCurrent(run) && markUnknown && run.phase === "uncertain") {
+        setError(t("تعذر التحقق من حالة الطلب. حاول التحقق مجددًا قبل إعادة الإرسال.",
+          "Could not verify the request state. Check again before resending."));
+      }
+    } finally {
+      run.checking = false;
+      publish(run);
+    }
+  }
+
+  async function requestStop(run: StreamRun) {
+    if (!isCurrent(run) || run.stopPending || run.settling) return;
+    run.stopWanted = true;
+    run.phase = "stopping";
+    publish(run);
+    // During reservation, remember Stop and cancel the exact returned ticket
+    // before start. There is no native ticket to cancel until it arrives.
+    if (!run.ticket) return;
+    run.stopPending = true;
+    publish(run);
+    try {
+      const ticket = run.ticket;
+      const result = await tauriInvoke<StopResult>("local_chat_stream_cancel", { ticket });
+      if (!isCurrent(run)) return;
+      if (result.state === "finished") {
+        await applyReceipt(run, { ticket, outcome: result.outcome });
+      } else if (result.state === "too_late") {
+        run.phase = "committing";
+      } else if (result.state === "accepted" || result.state === "already_requested") {
+        // Accepted means Stop requested, not remote-model inference stopped.
+        run.phase = "stopping";
+      } else {
+        run.phase = "uncertain";
+      }
+      // Reserved cancellation may already be terminal; active cancellation
+      // waits for the actual child cleanup result or later user recheck.
+      if (isCurrent(run)) await checkRequest(run, result.state === "not_current");
+    } catch {
+      if (isCurrent(run)) {
+        run.phase = "uncertain";
+        setError(t("تعذر تأكيد طلب الإيقاف. تحقق من حالة الطلب.", "Stop could not be confirmed. Check the request status."));
+      }
+    } finally {
+      run.stopPending = false;
+      publish(run);
+    }
+  }
+
   async function send(event: React.FormEvent) {
     event.preventDefault();
     const input = draft.trim();
@@ -196,32 +440,106 @@ export function ChatView({ model, isArabic }: Props) {
       setError(t("الرسالة طويلة جدًا. الحد 2 KiB.", "Message is too long (2 KiB limit)."));
       return;
     }
+    const run: StreamRun = {
+      targetId: session?.id ?? null, draft, input, model,
+      attachment: session?.temporary ? (selectedAttachment?.reference ?? null) : null,
+      temporary: Boolean(session?.temporary),
+      ticket: null, sequence: 0, preview: "", previewInvalid: false, phase: "reserving",
+      stopWanted: false, stopPending: false, checking: false, settling: false,
+    };
+    activeStream.current = run;
     inFlight.current = true;
     setBusy(true);
     setError("");
+    setNotice(null);
+    publish(run);
     try {
       const target = session ?? (await tauriInvoke<LocalChatSession>("local_chat_new"));
+      if (!isCurrent(run)) return;
+      run.targetId = target.id;
+      if (Boolean(target.temporary) !== run.temporary) throw new Error("Unexpected conversation kind.");
       if (!session) {
-        setDrafts((previous) => ({ ...previous, 0: "", [target.id]: draft }));
+        setDrafts((previous) => ({ ...previous, 0: "", [target.id]: run.draft }));
         putSession(target);
       }
-      const updated = await tauriInvoke<LocalChatSession>("local_chat_send", {
-        sessionId: target.id,
-        input,
-        selectedModel: model,
-        trustedOllama: trusted,
-        attachment: target.temporary ? (selectedAttachment?.reference ?? null) : null,
+      if (run.stopWanted) {
+        // No reservation or model start was issued.
+        finish(run);
+        return;
+      }
+      publish(run);
+      const ticket = await tauriInvoke<StreamTicket>("local_chat_stream_reserve", {
+        sessionId: target.id, input: run.input, selectedModel: run.model,
+        trustedOllama: trusted, attachment: run.attachment,
       });
-      putSession(updated);
-      setDrafts((previous) => ({ ...previous, [target.id]: "" }));
-      // Require an explicit selection for every request, including follow-ups.
-      setSelectedAttachments((previous) => ({ ...previous, [target.id]: null }));
+      if (!validTicket(ticket, target.id)) throw new Error("Invalid native stream ticket.");
+      if (!isCurrent(run)) {
+        // Reservation response arrived after unmount; do not start it.
+        void tauriInvoke("local_chat_stream_cancel", { ticket }).catch(() => {});
+        return;
+      }
+      run.ticket = ticket;
+      if (run.stopWanted) {
+        await requestStop(run);
+        return;
+      }
+      run.phase = "streaming";
+      const channel = new Channel<StreamDelta>((delta) => {
+        if (!isCurrent(run) || run.stopWanted || run.settling || run.phase !== "streaming" ||
+          run.previewInvalid || !sameTicket(delta?.ticket, ticket)) return;
+        if (!Number.isSafeInteger(delta.sequence) || delta.sequence !== run.sequence + 1 ||
+          typeof delta.text !== "string" ||
+          new TextEncoder().encode(run.preview + delta.text).length > 8192) {
+          run.previewInvalid = true;
+          run.preview = "";
+        } else {
+          run.sequence = delta.sequence;
+          run.preview += delta.text;
+        }
+        publish(run);
+      });
+      run.channel = channel;
+      publish(run);
+      // Native work has a 120s budget plus child-cleanup time; a lost
+      // final IPC response may otherwise look like a healthy stream forever.
+      // This renderer watchdog only enables recovery. It proves no native
+      // timeout, cancellation, or commit, and never starts another request.
+      run.watchdog = window.setTimeout(() => {
+        if (!isCurrent(run) || !sameTicket(run.ticket, ticket) || run.settling || run.phase !== "streaming") return;
+        run.phase = "uncertain";
+        setError(t("لم يصل رد نهائي خلال نافذة الانتظار المحلية المتوقعة. تحقق من الطلب أو اطلب الإيقاف؛ لا تعِد الإرسال.",
+          "No final response arrived within the expected local wait. Check the request or request Stop; do not resend."));
+        publish(run);
+      }, 135_000);
+      const result = await tauriInvoke<StreamResult>("local_chat_stream_start", { ticket, channel });
+      clearWatchdog(run);
+      if (!isCurrent(run)) return;
+      if (!await applyReceipt(run, result?.receipt, result?.session)) {
+        // Only an absent/invalid final result, not a healthy stream, can
+        // enter recovery. Do not overwrite a concurrent receipt settlement.
+        if (isCurrent(run) && !run.settling) {
+          run.phase = "uncertain";
+          publish(run);
+          await checkRequest(run, true);
+        }
+      }
     } catch (err) {
-      // Keep the draft intact; it is not recorded as a successful exchange.
-      setError(String(err));
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
+      clearWatchdog(run);
+      if (!isCurrent(run)) return;
+      run.failure = String(err);
+      if (run.ticket) {
+        if (!run.settling) {
+          run.phase = "uncertain";
+          publish(run);
+          await checkRequest(run, true);
+        }
+      } else {
+        // A reservation may have been created although its response was
+        // lost. No start was sent; native expiry will clear it. No retry.
+        setError(run.failure + " " + t("لم يبدأ الاستدلال؛ ربما يلزم انتظار انتهاء الحجز قبل المحاولة التالية.",
+          "No model start was sent; the reservation may need to expire before another attempt."));
+        finish(run);
+      }
     }
   }
 
@@ -292,7 +610,7 @@ export function ChatView({ model, isArabic }: Props) {
         <div className="workspace-content flex-1 min-h-0 overflow-y-auto py-5">
           {loading ? (
             <p role="status" className="text-sm text-slate-400">{t("جار تحميل السجل...", "Loading history...")}</p>
-          ) : !session?.messages.length ? (
+          ) : !session?.messages.length && !pending ? (
             <div className="h-full flex flex-col justify-center items-center text-center gap-3 text-slate-400">
               <div className="status-orb"><MessageCircle className="w-8 h-8" aria-hidden="true" /></div>
               <h2 className="text-xl font-semibold text-slate-100">{t("كيف أساعدك؟", "How can I help?")}</h2>
@@ -300,7 +618,7 @@ export function ChatView({ model, isArabic }: Props) {
             </div>
           ) : (
             <div className="max-w-3xl mx-auto space-y-5">
-              {session.messages.map((message, index) => (
+              {session?.messages.map((message, index) => (
                 <article key={index} className={message.role === "user" ? "flex justify-end" : ""}>
                   <div className={"rounded-2xl px-4 py-3 whitespace-pre-wrap break-words text-sm leading-relaxed " +
                     (message.role === "user" ? "max-w-[85%] bg-sky-500/15 text-slate-100" : "text-slate-200")}>
@@ -309,6 +627,23 @@ export function ChatView({ model, isArabic }: Props) {
                   </div>
                 </article>
               ))}
+              {pending && (
+                <div className="space-y-3" aria-label={t("رد مؤقت غير محفوظ", "Provisional unsaved reply")}>
+                  <article className="flex justify-end">
+                    <div className="max-w-[85%] rounded-2xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 whitespace-pre-wrap break-words text-sm text-slate-100">
+                      <p className="mb-2 text-xs text-slate-400">{t("أنت · قيد الإرسال، غير محفوظة", "You · in progress, not saved")}</p>
+                      <div dir="auto">{pending.input}</div>
+                    </div>
+                  </article>
+                  <article className="rounded-2xl border border-borderSubtle px-4 py-3 text-sm leading-relaxed text-slate-200">
+                    <p className="mb-2 text-xs font-semibold text-slate-400">{t("SilentExec · معاينة غير محفوظة", "SilentExec · unsaved preview")}</p>
+                    <div dir="auto" className="whitespace-pre-wrap break-words">
+                      {pending.previewInvalid ? t("المعاينة غير مكتملة. انتظر النتيجة النهائية.", "Preview unavailable. Wait for the final result.")
+                        : pending.preview || t("بانتظار الاستجابة...", "Waiting for response...")}
+                    </div>
+                  </article>
+                </div>
+              )}
               <div ref={responseEnd} />
             </div>
           )}
@@ -396,8 +731,27 @@ export function ChatView({ model, isArabic }: Props) {
                 )} {session?.last_omitted_pairs}
               </p>
             )}
-            {busy && <p role="status" className="text-xs mb-2 text-slate-400">{t("جار انتظار الرد المحلي...", "Waiting for the local model...")}</p>}
             </div>
+            {streamUi && (
+              <div className="flex items-start justify-between gap-2 mb-2 min-w-0">
+                <p role="status" className="text-xs text-slate-400 min-w-0">
+                  {streamUi.phase === "reserving" ? t("جار تجهيز الطلب المحلي...", "Preparing local request...")
+                    : streamUi.phase === "stopping" ? t("تم طلب الإيقاف؛ بانتظار التأكيد. لا يعني توقف استدلال Ollama.", "Stop requested; awaiting confirmation. This does not prove Ollama inference stopped.")
+                    : streamUi.phase === "committing" ? t("بانتظار الحفظ أو إعادة قراءة النتيجة...", "Awaiting commit or reloading result...")
+                    : streamUi.phase === "uncertain" ? t("حالة غير مؤكدة؛ تحقق قبل إعادة الإرسال.", "Outcome uncertain; check before resending.")
+                    : t("جار استقبال معاينة محلية...", "Receiving local preview...")}
+                </p>
+                {streamUi.hasTicket && streamUi.phase !== "reserving" && streamUi.phase !== "streaming" && <button type="button" disabled={streamUi.checking}
+                  onClick={() => { const run = activeStream.current; if (run) void checkRequest(run, run.phase === "uncertain"); }}
+                  className="shrink-0 rounded-lg border border-borderSubtle px-2 py-1 text-xs text-slate-200 disabled:opacity-50">
+                  {t("تحقق من الطلب", "Check request")}
+                </button>}
+              </div>
+            )}
+            {!streamUi && visibleNotice && <p role="status" className="text-xs mb-2 text-slate-400">
+              {t("تأكد إلغاء الطلب المحلي قبل الحفظ؛ قد يستمر استدلال Ollama.", "Local request cancellation confirmed before saving; Ollama inference may continue.")}
+            </p>}
+            {busy && !streamUi && <p role="status" className="text-xs mb-2 text-slate-400">{t("جار معالجة المحادثة...", "Working on conversation...")}</p>}
             {session?.temporary && (
               <div className="flex items-center justify-between gap-2 min-w-0 my-1 text-xs text-amber-200">
                 <span className="shrink-0 max-w-[70%] truncate">{t("مؤقتة · لا حفظ في سجل SilentExec", "Temporary · no chat-history save")}</span>
@@ -423,10 +777,20 @@ export function ChatView({ model, isArabic }: Props) {
                 placeholder={t("اكتب رسالتك...", "Write a message...")}
                 className="min-w-0 flex-1 resize-none bg-transparent text-sm text-slate-100 outline-none"
               />
-              <button type="submit" disabled={loading || busy || !draft.trim() || !trusted} aria-label={t("إرسال", "Send")}
-                className="rounded-lg bg-sky-600 text-white p-3 disabled:opacity-40">
-                <Send className="w-4 h-4" aria-hidden="true" />
-              </button>
+              {streamUi ? (
+                <button type="button"
+                  disabled={streamUi.stopPending || streamUi.phase === "committing" || (streamUi.phase === "stopping" && !streamUi.hasTicket)}
+                  aria-label={t("إيقاف", "Stop")}
+                  onClick={() => { if (activeStream.current) void requestStop(activeStream.current); }}
+                  className="shrink-0 rounded-lg border border-rose-500/50 bg-rose-500/15 text-rose-300 p-3 disabled:opacity-40">
+                  <Square className="w-4 h-4" aria-hidden="true" />
+                </button>
+              ) : (
+                <button type="submit" disabled={loading || busy || !draft.trim() || !trusted} aria-label={t("إرسال", "Send")}
+                  className="shrink-0 rounded-lg bg-sky-600 text-white p-3 disabled:opacity-40">
+                  <Send className="w-4 h-4" aria-hidden="true" />
+                </button>
+              )}
             </div>
             {!session?.temporary && <p className="mt-2 text-xs text-center text-slate-500">{t("السجل كامل على الكمبيوتر؛ النموذج يتلقى أحدث السياق المتاح فقط.", "Full history is saved on this computer. The model receives only the most recent context that fits.")}</p>}
           </div>
