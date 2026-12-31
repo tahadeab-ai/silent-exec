@@ -1,0 +1,307 @@
+name: Android isolated no-weight MainActivity terminal correlation diagnostic
+
+on:
+  push:
+    branches: [test/android-strict-main-correlation-diagnostic-20261231]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: strict-main-correlation-diagnostic-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  workspace:
+    if: github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/test/android-strict-main-correlation-diagnostic-20261231'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 8
+      - name: Require exact reviewed synthetic source delta before setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          base=aa616b8051e0cb41e61b56a05a99951c41b45915
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --name-only "$base" HEAD | LC_ALL=C sort > "$RUNNER_TEMP/strict-click-changed.txt"
+          cat > "$RUNNER_TEMP/strict-click-expected.txt" <<'EXACT'
+          .github/workflows/android-strict-main-correlation-diagnostic.yml
+          android-agent/app/build.gradle.kts
+          android-agent/app/src/androidTest/java/com/silentexec/android/StrictMainActivityCorrelationDiagnosticTest.kt
+          android-agent/app/src/androidTest/java/com/silentexec/android/StrictMainActivityInferenceDiagnosticTest.kt
+          android-agent/app/src/main/java/com/silentexec/android/exec/AgentOrchestrator.kt
+          android-agent/app/src/main/java/com/silentexec/android/exec/StrictClickFixtureProfile.kt
+          android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt
+          android-agent/tools/run_strict_main_correlation_diagnostic.sh
+          EXACT
+          diff -u "$RUNNER_TEMP/strict-click-expected.txt" "$RUNNER_TEMP/strict-click-changed.txt"
+          test "$(git rev-parse 'HEAD:android-agent/app/build.gradle.kts')" = a2569f76a26ae12dd2d3d33c0c27dcddc8b06f7d
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/StrictClickFixtureProfile.kt')" = fb6cf13c71831f9ac146f60e87c381aaf432c79e
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/StrictGenericAndroidDirectDriver.kt')" = de03dd4acee9260c557fdc19ae9f48d30ec002db
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/StrictGenericActionGate.kt')" = e6fae7ffda29c408cac70851894184a616555e85
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/StrictGenericPlanningCollector.kt')" = 94990a9b57d70aa9441a94c3d18ab7fdf7444978
+          test "$(git rev-parse 'HEAD:android-agent/tools/build_strict_click_fixture_apks.sh')" = ff0975afb7aad4b464da1081ae0fe0dc406d42ec
+          test "$(git rev-parse 'HEAD:android-agent/tools/verify_strict_click_fixture_apk.py')" = 40da94d451096c7472e2a63befe84e4048748902
+          test "$(git rev-parse 'HEAD:.github/workflows/android-strict-main-activity-real-fixture.yml')" = b8399b885e66f479c547436f3d4efc37a0a3bc64
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/AgentOrchestrator.kt')" = dac18f2e06bc515de4b624cb7d39adbd1f4328e1
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt')" = 73529227ce25dc96b5a7e7645a6ca9d57dbe8647
+          test "$(git rev-parse 'HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/StrictMainActivityInferenceDiagnosticTest.kt')" = 4fe7278bbee13ac71ef555e3d6094e71e73623e3
+          test "$(git rev-parse 'HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/StrictMainActivityCorrelationDiagnosticTest.kt')" = 3cc87e3e21f7b58655986b4d210c6cfc7025c17e
+          test "$(git rev-parse 'HEAD:android-agent/tools/run_strict_main_correlation_diagnostic.sh')" = d12d7f5391b7966e4297ca5cc60987407777a21b
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt')" = 35a4dd052b5f9f9f03737a2e5900c73b7730641d
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/StrictSingleClickTransaction.kt')" = b0bb85ab71a161da9173166654c05ebbea2dae5d
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/StrictMainActionDialogApproval.kt')" = 44bdcb1d3934bb0b61e0b1fe9319d30fde22c7a6
+          test "$(git rev-parse 'HEAD:.github/workflows/android-strict-main-inference-diagnostic.yml')" = 20a7290e7aced982ae0032bd38e461b700c60fa0
+          python3 android-agent/tools/verify_strict_click_fixture_apk.py --self-test
+          echo 'REVIEWED_STRICT_MAIN_CORRELATION_DIAGNOSTIC_SOURCE_MATCH'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: true
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-31;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/strict-click-apks"
+          bash tools/build_strict_click_fixture_apks.sh "$fixture"
+          signer="$(cat "$fixture/signer.sha256")"
+          [[ "$signer" =~ ^[0-9a-f]{64}$ ]]
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true \
+            -PsilentexecStrictClickFixture=true -PsilentexecStrictClickCorrelationDiagnostic=true -PsilentexecStrictClickSigner="$signer" --no-daemon
+          mapfile -t host_apks < <(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk')
+          test "${#host_apks[@]}" = 1
+          apk="${host_apks[0]}"
+          test -s "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          test "$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-apk-files.txt" | sort -u)" = x86_64
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk')
+          test "${#test_apks[@]}" = 1
+          test_apk="${test_apks[0]}"
+          test -s "$test_apk"
+          unzip -Z1 "$test_apk" > "$RUNNER_TEMP/silentexec-test-apk-files.txt"
+          test_abis="$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-test-apk-files.txt" | sort -u)"
+          test -z "$test_abis" || test "$test_abis" = x86_64
+          if grep -Eiq '\.gguf$' "$RUNNER_TEMP/silentexec-apk-files.txt" "$RUNNER_TEMP/silentexec-test-apk-files.txt"; then
+            echo 'Unexpected embedded model'; exit 1
+          fi
+          sha256sum "$apk" "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+
+      - name: Actual strict observer-driver mapping on paired synthetic layouts without model
+        shell: bash
+        env:
+          STRICT_CLICK_DISPOSABLE_EMULATOR: 'true'
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          export ANDROID_HOME="$sdk_root"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          # Guard exact 4-vCPU experiment on the standard public runner.
+          # nproc proves usable affinity; all cgroup v2 ancestor CPU quotas
+          # must also allow four CPUs. No fallback/oversubscription.
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          host_cpus = int(subprocess.check_output(["nproc"], text=True).strip())
+          if host_cpus < 4:
+              raise SystemExit("Four-CPU host affinity unavailable")
+          root = Path("/sys/fs/cgroup").resolve()
+          if not (root / "cgroup.controllers").is_file():
+              raise SystemExit("Cannot verify cgroup v2 CPU quota")
+          paths = [line.split(":", 2)[2] for line in Path("/proc/self/cgroup").read_text().splitlines()
+                   if line.startswith("0::")]
+          if len(paths) != 1:
+              raise SystemExit("Cannot verify exact process cgroup")
+          current = (root / paths[0].lstrip("/")).resolve()
+          if not current.is_dir() or (current != root and root not in current.parents):
+              raise SystemExit("Unexpected process cgroup path")
+          quotas = []
+          while True:
+              cpu_max = current / "cpu.max"
+              if cpu_max.is_file():
+                  quota, period = cpu_max.read_text().split()
+                  period = int(period)
+                  if period <= 0 or (quota != "max" and int(quota) < 4 * period):
+                      raise SystemExit("Four-CPU cgroup quota unavailable")
+                  if quota != "max":
+                      quotas.append(int(quota) / period)
+              if current == root:
+                  break
+              current = current.parent
+          minimum = f"{min(quotas):.3f}" if quotas else "unlimited"
+          print(f"STRICT_CLICK_CPU_PREFLIGHT host_nproc={host_cpus} cgroup_min_quota={minimum} requested_guest=4")
+          PY
+          # Reuse the verified disposable emulator resource envelope;
+          # this diagnostic transfers no model and invokes no inference.
+          host_available="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+          host_disk="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')"
+          [[ "$host_available" =~ ^[0-9]+$ && "$host_disk" =~ ^[0-9]+$ ]]
+          printf 'MAPPING_BOOT_PREFLIGHT host_mem_available_kib=%s minimum_kib=7340032\n' "$host_available"
+          printf 'MAPPING_BOOT_PREFLIGHT host_disk_available_kib=%s minimum_kib=8388608\n' "$host_disk"
+          test "$host_available" -ge 7340032
+          test "$host_disk" -ge 8388608
+          # Allocate up to 6 GiB only with at least 9 GiB available on the
+          # host; always reserve at least the original 3 GiB host headroom.
+          # Otherwise use the prior 4 GiB and do not weaken guest thresholds.
+          guest_memory_mb=4096
+          if (( host_available >= 9437184 )); then guest_memory_mb=6144; fi
+          printf 'MAPPING_BOOT_PREFLIGHT guest_requested_memory_mb=%s partition_mb=8192\n' "$guest_memory_mb"
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -memory "$guest_memory_mb" -cores 4 -partition-size 8192 \
+            -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on \
+            > "$RUNNER_TEMP/strict-mapping-emulator.log" 2>&1 &
+          pid=$!
+          stop_emulator() {
+            local status=$?
+            set +e
+            if (( status != 0 )); then printf 'MAPPING_EMULATOR_SUMMARY exit=%s boot_completed_events=%s error_events=%s\n' "$status" "$(grep -c '^.*Boot completed in' "$RUNNER_TEMP/strict-mapping-emulator.log" || true)" "$(grep -Ec '^[[:space:]]*(ERROR|FATAL)[[:space:]]' "$RUNNER_TEMP/strict-mapping-emulator.log" || true)"; fi
+            kill "$pid" 2>/dev/null || true
+            exit "$status"
+          }
+          trap stop_emulator EXIT
+          for attempt in $(seq 1 90); do
+            kill -0 "$pid"
+            if boot_done="$(timeout 5 "$adb_bin" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" && [[ "$boot_done" == 1 ]]; then break; fi
+            sleep 2
+          done
+          boot_done="$(adb shell getprop sys.boot_completed | tr -d '\r')"
+          guest_sdk="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+          guest_qemu="$(adb shell getprop ro.kernel.qemu | tr -d '\r')"
+          test "$boot_done" = 1
+          test "$guest_sdk" = 31
+          test "$guest_qemu" = 1
+          guest_cpus="$(adb shell cat /proc/cpuinfo | awk '/^processor[[:space:]]*:/ {n++} END{print n+0}')"
+          guest_online="$(adb shell cat /sys/devices/system/cpu/online | tr -d '\r\n')"
+          test "$guest_cpus" = 4
+          [[ "$guest_online" == '0-3' || "$guest_online" == '0,1,2,3' ]]
+          printf 'STRICT_CLICK_CPU_PREFLIGHT guest_cpu_count=%s guest_online=%s requested_guest_cpus=4\n' "$guest_cpus" "$guest_online"
+          for attempt in $(seq 1 12); do
+            if timeout 5 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable &&
+               timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable &&
+               timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then offline=1; break; fi
+            sleep 2
+          done
+          test "${offline:-0}" = 1
+          adb shell settings put global mobile_data 0
+          adb shell settings delete secure enabled_accessibility_services
+          adb shell settings put secure accessibility_enabled 0
+          timeout 120 "$adb_bin" -s emulator-5554 install --no-streaming "$SMOKE_APK"
+          timeout 120 "$adb_bin" -s emulator-5554 install -t --no-streaming "$SMOKE_TEST_APK"
+          app=com.silentexec.android.debug
+          runner="$app.test/androidx.test.runner.AndroidJUnitRunner"
+          adb shell pm list instrumentation | tr -d '\r' | grep -Fx "instrumentation:$runner (target=$app)"
+          # Before any disposable profile clear, verify
+          # the actual installed base APK equals this job's signed debug APK.
+          build_tools="$(find "$sdk_root/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$build_tools/apksigner" verify "$SMOKE_APK"
+          badging="$("$build_tools/aapt2" dump badging "$SMOKE_APK")"
+          grep -q "^package: name='$app' " <<< "$badging"
+          installed_path="$(adb shell pm path "$app" | tr -d '\r')"
+          [[ "$installed_path" =~ ^package:/data/app/[^[:space:]]+/base\.apk$ ]]
+          host_apk_sha="$(sha256sum "$SMOKE_APK" | cut -d ' ' -f 1)"
+          guest_apk_sha="$(adb shell sha256sum "${installed_path#package:}" | tr -d '\r' | cut -d ' ' -f 1)"
+          [[ "$host_apk_sha" =~ ^[0-9a-f]{64}$ && "$guest_apk_sha" == "$host_apk_sha" ]]
+          echo 'STRICT_MAIN_OWNED_DEBUG_APK_VERIFIED'
+          # Only clear the fresh disposable emulator debug profile, with no model asset.
+          adb shell am force-stop "$app"
+          adb shell pm clear "$app" | grep -Fx Success
+          verify_offline_shell() {
+            local mode="${1:-quiet}" conn enabled wifi airplane mobile accessibility
+            local counts_none counts_total count_status=0 wifi_ok=0 services_ok=0 failed=0
+            conn="$(adb shell dumpsys connectivity 2>/dev/null | tr -d '\r')" || conn=
+            wifi="$(adb shell cmd wifi status 2>/dev/null | tr -d '\r')" || wifi=
+            enabled="$(adb shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r')" || enabled=unavailable
+            airplane="$(adb shell settings get global airplane_mode_on 2>/dev/null | tr -d '\r')" || airplane=unknown
+            mobile="$(adb shell settings get global mobile_data 2>/dev/null | tr -d '\r')" || mobile=unknown
+            accessibility="$(adb shell settings get secure accessibility_enabled 2>/dev/null | tr -d '\r')" || accessibility=unknown
+            counts_none="$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<<"$conn")" || count_status=$?
+            if (( count_status > 1 )); then counts_none=unknown; fi
+            count_status=0
+            counts_total="$(grep -Ec '^[[:space:]]*Active default network:' <<<"$conn")" || count_status=$?
+            if (( count_status > 1 )); then counts_total=unknown; fi
+            if grep -Fxq 'Wifi is disabled' <<<"$wifi"; then wifi_ok=1; fi
+            if [[ -z "$enabled" || "$enabled" == null ]]; then services_ok=1; fi
+            [[ "$airplane" == 1 && "$mobile" == 0 && "$accessibility" == 0 &&
+               "$counts_none" == 1 && "$counts_total" == 1 && "$wifi_ok" == 1 && "$services_ok" == 1 ]] || failed=1
+            if [[ "$mode" == report ]]; then
+              # Print only exact gate booleans and bounded record counts.
+              printf 'MAPPING_BOOT_OFFLINE airplane_ok=%s mobile_off=%s wifi_disabled=%s accessibility_off=%s services_empty=%s default_absent_count=%s default_record_count=%s result=%s\n' \
+                "$(if [[ "$airplane" == 1 ]]; then echo 1; else echo 0; fi)" \
+                "$(if [[ "$mobile" == 0 ]]; then echo 1; else echo 0; fi)" "$wifi_ok" \
+                "$(if [[ "$accessibility" == 0 ]]; then echo 1; else echo 0; fi)" "$services_ok" \
+                "$counts_none" "$counts_total" "$(if (( failed )); then echo FAIL; else echo PASS; fi)"
+            fi
+            (( failed == 0 ))
+          }
+          for attempt in $(seq 1 8); do
+            if verify_offline_shell; then break; fi
+            sleep 2
+          done
+          verify_offline_shell report
+          # No weights, model runtime, provider call, user data or real app.
+          # Named test correlates exact actual MainActivity launch/plan terminal
+          # only; no model load, inference or click is permitted.
+          bash android-agent/tools/run_strict_main_correlation_diagnostic.sh "$RUNNER_TEMP/strict-click-apks"
+          verify_offline_shell report

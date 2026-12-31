@@ -1789,11 +1789,17 @@ class MainActivity : AppCompatActivity() {
                     settings.modelSelectionStamp() != modelSelection) return@launch
                 // Preparation stays synchronous inside the counted worker.
                 // Failure does not masquerade as a successful Stop.
-                if (!ensureLocalModelLoadedBlocking(publishChatUi = false, forAgent = true)) return@launch
-                if (stoppedPreparation() || !approvalLifetimeCurrent() || activeStrictActionScope.get() !== scope ||
-                    settings.modelSelectionStamp() != modelSelection) return@launch
-                if (!llamaRuntime.ensureAgentContext4K() || llamaRuntime.activeContextLimit() !in 1..4096)
-                    return@launch
+                if (StrictClickFixtureProfile.correlationDiagnosticEnabled(applicationContext)) {
+                    // Signed synthetic profile only; no model file, load,
+                    // inference, or native context preparation admitted.
+                    if (llamaEngine.isLoaded()) return@launch
+                } else {
+                    if (!ensureLocalModelLoadedBlocking(publishChatUi = false, forAgent = true)) return@launch
+                    if (stoppedPreparation() || !approvalLifetimeCurrent() || activeStrictActionScope.get() !== scope ||
+                        settings.modelSelectionStamp() != modelSelection) return@launch
+                    if (!llamaRuntime.ensureAgentContext4K() || llamaRuntime.activeContextLimit() !in 1..4096)
+                        return@launch
+                }
                 workerOwner.strictMainPreparationEngine.compareAndSet(engine, null)
                 if (stoppedPreparation() || !approvalLifetimeCurrent() || activeStrictActionScope.get() !== scope ||
                     settings.modelSelectionStamp() != modelSelection) return@launch

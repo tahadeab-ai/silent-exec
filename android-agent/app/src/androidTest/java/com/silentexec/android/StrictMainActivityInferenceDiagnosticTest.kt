@@ -21,6 +21,7 @@ import com.silentexec.android.core.FreshLocalLaunchAdmission
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.exec.SilentExecAccessibilityService
+import com.silentexec.android.exec.StrictClickFixtureEvidence
 import com.silentexec.android.exec.StrictClickFixtureProfile
 import com.silentexec.android.exec.StrictSingleClickOrder
 import com.silentexec.android.exec.strictMainActionLifetimeCurrent
@@ -34,6 +35,20 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
+
+/**
+ * Test oracle for one newly admitted run. Previous immutable evidence can
+ * never satisfy a new request even while its UI waits in the idle/dialog gap.
+ * Settlement/storage is verified separately, never polled into success.
+ */
+internal fun freshStrictFixtureTerminal(
+    current: StrictClickFixtureEvidence?,
+    previous: StrictClickFixtureEvidence?,
+    expectedPackage: String,
+    actualPackage: (StrictClickFixtureEvidence) -> String?,
+    ownerDrained: Boolean
+): StrictClickFixtureEvidence? =
+    current?.takeIf { it !== previous && ownerDrained && actualPackage(it) == expectedPackage }
 
 /**
  * Inference-only diagnosis on the retained MainActivity runtime. Actual
@@ -292,10 +307,18 @@ class StrictMainActivityInferenceDiagnosticTest {
                 }
                 actualReview(suffix)
                 assertNull(vm.activeStrictFixtureHold.get())
+                val previous = main { vm.strictMainFixtureEvidence.get() }
+                var matched: StrictClickFixtureEvidence? = null
+                fun sample(): StrictClickFixtureEvidence? = main {
+                    freshStrictFixtureTerminal(vm.strictMainFixtureEvidence.get(), previous, pkg,
+                        { it.inferenceDiagnostic?.targetPackage },
+                        !vm.uiState.isRunning && !vm.agentModelWork.hasOutstandingWork() &&
+                            vm.strictMainActionEngine == null && vm.activeEngine == null)
+                }
+                assertNull(sample())
                 tap("Allow one click")
-                assertTrue(await(300_000) { vm.strictMainFixtureEvidence.get() != null &&
-                    main { !vm.uiState.isRunning && !vm.agentModelWork.hasOutstandingWork() } })
-                val evidence = requireNotNull(vm.strictMainFixtureEvidence.get())
+                assertTrue(await(300_000) { sample().also { matched = it } != null })
+                val evidence = requireNotNull(matched)
                 assertTrue(evidence.actualInferenceRequested)
                 assertEquals(2, evidence.offeredCount)
                 assertEquals(StrictSingleClickOrder.Finish.LAUNCH_ONLY, evidence.finish)

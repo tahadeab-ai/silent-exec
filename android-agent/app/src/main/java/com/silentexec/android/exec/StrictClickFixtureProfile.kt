@@ -26,6 +26,10 @@ internal object StrictClickFixtureProfile {
     fun inferenceDiagnosticEnabled(context: Context): Boolean =
         BuildConfig.STRICT_CLICK_INFERENCE_DIAGNOSTIC && enabled(context)
 
+    fun correlationDiagnosticEnabled(context: Context): Boolean =
+        BuildConfig.STRICT_CLICK_CORRELATION_DIAGNOSTIC && !BuildConfig.STRICT_CLICK_INFERENCE_DIAGNOSTIC &&
+            enabled(context)
+
     fun allowedIdentity(identity: LocalLauncherIdentity): Boolean =
         identity.packageName in packages && identity.activityName == identity.packageName + ".ToggleActivity"
 
@@ -126,11 +130,18 @@ internal data class StrictClickFixtureEvidence(
     val selectedId: Int?,
     val finish: StrictSingleClickOrder.Finish?,
     val exactLeaseReleased: Boolean,
-    val inferenceDiagnostic: StrictClickInferenceDiagnostic? = null
+    val inferenceDiagnostic: StrictClickInferenceDiagnostic? = null,
+    val correlationDiagnostic: StrictClickCorrelationReceipt? = null
 )
+
+/** Unique terminal receipt from this exact synthetic transaction only. */
+internal class StrictClickCorrelationReceipt internal constructor(val targetPackage: String) {
+    override fun toString() = "StrictClickCorrelationReceipt(redacted)"
+}
 
 /** Synthetic-only terminal result; no raw prompt, output or user data. */
 internal data class StrictClickInferenceDiagnostic(
+    val targetPackage: String,
     val rawReturned: Boolean,
     val focusId: Int?,
     val decoyId: Int?

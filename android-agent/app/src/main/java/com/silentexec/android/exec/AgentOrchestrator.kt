@@ -374,8 +374,10 @@ class AgentOrchestrator(
     internal fun runStrictClickFixture(scope: ConfirmedStrictSingleAction): StrictClickFixtureEvidence {
         val ctx = context
         val llama = llamaEngine
+        val correlationOnly = ctx != null && StrictClickFixtureProfile.correlationDiagnosticEnabled(ctx)
         if (ctx == null || llama == null || !StrictClickFixtureProfile.allowedStamp(ctx, scope.reviewed) ||
-            !llama.isLoaded() || runtimeEngine?.runtimeType != ModelRuntimeType.LLAMA_CPP)
+            (!correlationOnly && !llama.isLoaded()) || (correlationOnly && llama.isLoaded()) ||
+            runtimeEngine?.runtimeType != ModelRuntimeType.LLAMA_CPP)
             return StrictClickFixtureEvidence(false, 0, null, null, false)
         val transaction = beginConfirmedStrictSingleAction(scope)
             ?: return StrictClickFixtureEvidence(false, 0, null, null, false)
@@ -389,6 +391,7 @@ class AgentOrchestrator(
         var selectedId: Int? = null
         var terminal: StrictSingleClickOrder.Terminal? = null
         var diagnostic: StrictClickInferenceDiagnostic? = null
+        var correlation: StrictClickCorrelationReceipt? = null
         try {
             if (!transaction.launch() || expired()) terminal = transaction.finishWithoutAction()
             else {
@@ -399,24 +402,36 @@ class AgentOrchestrator(
                     terminal = transaction.finishWithoutAction()
                 else {
                     offeredCount = prompt.offered.clickableIds.size
-                    inferred = true
-                    // Actual native raw GGUF API; no custom decider/repair.
-                    val raw = llama.inferPlanOrActionJsonCancellable(prompt.rendered, prompt.grammar, 64) {
-                        expired() || transaction.modelCancelled()
-                    }.getOrNull()
-                    val proposal = if (raw != null && !expired() && !transaction.modelCancelled())
-                        StrictSingleClickProposal.fromFixtureModelOutput(prompt, raw) else null
-                    selectedId = proposal?.id
-                    if (StrictClickFixtureProfile.inferenceDiagnosticEnabled(ctx)) {
-                        // Dedicated signed synthetic diagnosis only. No click
-                        // driver can be reached, even for a valid proposal.
-                        terminal = transaction.finishWithoutAction()
-                        diagnostic = StrictClickInferenceDiagnostic(
-                            rawReturned = raw != null,
-                            focusId = prompt.actualLabelIds["Focus mode"],
-                            decoyId = prompt.actualLabelIds["Compact view"])
-                    } else terminal = if (proposal == null) transaction.finishWithoutAction()
-                        else transaction.execute(proposal)
+                    if (correlationOnly) {
+                        // Real confirmed launch, strict plan and exact lease;
+                        // this isolated build stops BEFORE any native model
+                        // request or checkable action dispatch.
+                        val settled = transaction.finishWithoutAction()
+                        terminal = settled
+                        if (settled.finish == StrictSingleClickOrder.Finish.LAUNCH_ONLY &&
+                            prompt.plan.planningWindow.packageName == scope.reviewed.identity.packageName)
+                            correlation = StrictClickCorrelationReceipt(prompt.plan.planningWindow.packageName)
+                    } else {
+                        inferred = true
+                        // Actual native raw GGUF API; no custom decider/repair.
+                        val raw = llama.inferPlanOrActionJsonCancellable(prompt.rendered, prompt.grammar, 64) {
+                            expired() || transaction.modelCancelled()
+                        }.getOrNull()
+                        val proposal = if (raw != null && !expired() && !transaction.modelCancelled())
+                            StrictSingleClickProposal.fromFixtureModelOutput(prompt, raw) else null
+                        selectedId = proposal?.id
+                        if (StrictClickFixtureProfile.inferenceDiagnosticEnabled(ctx)) {
+                            // Dedicated signed synthetic diagnosis only. No click
+                            // driver can be reached, even for a valid proposal.
+                            terminal = transaction.finishWithoutAction()
+                            diagnostic = StrictClickInferenceDiagnostic(
+                                targetPackage = scope.reviewed.identity.packageName,
+                                rawReturned = raw != null,
+                                focusId = prompt.actualLabelIds["Focus mode"],
+                                decoyId = prompt.actualLabelIds["Compact view"])
+                        } else terminal = if (proposal == null) transaction.finishWithoutAction()
+                            else transaction.execute(proposal)
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -425,7 +440,7 @@ class AgentOrchestrator(
         // The actual synchronous model invocation has returned. Hold the
         // lease until the outer tracked fixture worker also unloads/drains.
         return StrictClickFixtureEvidence(inferred, offeredCount, selectedId,
-            terminal?.finish, false, diagnostic)
+            terminal?.finish, false, diagnostic, correlation)
     }
 
     internal fun markStoppedDuringStrictClickFixturePreparation(): Boolean =

@@ -20,6 +20,10 @@ if (emulatorSmoke) {
 val strictClickFixture = providers.gradleProperty("silentexecStrictClickFixture").orNull == "true"
 val strictClickInferenceDiagnostic = providers.gradleProperty("silentexecStrictClickInferenceDiagnostic").orNull == "true"
 require(!strictClickInferenceDiagnostic || strictClickFixture) { "Inference diagnostic requires the strict synthetic fixture profile" }
+val strictClickCorrelationDiagnostic = providers.gradleProperty("silentexecStrictClickCorrelationDiagnostic").orNull == "true"
+require(!strictClickCorrelationDiagnostic || (strictClickFixture && !strictClickInferenceDiagnostic)) {
+    "Correlation diagnostic requires its own strict synthetic fixture build"
+}
 val strictClickSigner = providers.gradleProperty("silentexecStrictClickSigner").orNull.orEmpty()
 if (strictClickFixture) {
     require(emulatorSmoke && gradle.startParameter.taskNames ==
@@ -52,6 +56,7 @@ android {
         buildConfigField("String", "CACTUS_TELEMETRY", "\"0\"")
         buildConfigField("boolean", "STRICT_CLICK_FIXTURE", strictClickFixture.toString())
         buildConfigField("boolean", "STRICT_CLICK_INFERENCE_DIAGNOSTIC", strictClickInferenceDiagnostic.toString())
+        buildConfigField("boolean", "STRICT_CLICK_CORRELATION_DIAGNOSTIC", strictClickCorrelationDiagnostic.toString())
         buildConfigField("String", "STRICT_CLICK_FIXTURE_SIGNER", "\"$strictClickSigner\"")
 
         ndk {
