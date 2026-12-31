@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Hosted disposable API31 x86_64 visual fixture only. No user device, model, release,
+# Hosted disposable API31 x86_64 single-case event diagnosis only. No user device, model, release,
 # external package fixture or network is allowed.
 [[ "${GITHUB_ACTIONS:-}" == true && "${AGENT_REVIEW_DISPOSABLE_EMULATOR:-}" == true ]]
 [[ "$#" == 0 ]]
@@ -229,9 +229,8 @@ old_font="$(read_setting system font_scale)"
 [[ "$old_size" =~ ^Physical\ size:\ [0-9]+x[0-9]+$ ]]
 [[ "$old_density" =~ ^[1-9][0-9]{0,9}$ ]]
 [[ "$old_font" == null || "$old_font" == 1.0 ]]
-artifact="$RUNNER_TEMP/agent-review-visual-artifact"
-[[ ! -e "$artifact" ]]
-mkdir -m 700 "$artifact"
+# Diagnosis must never copy any screenshot or produce an upload directory.
+[[ ! -e "$RUNNER_TEMP/agent-review-visual-artifact" ]]
 installed_app=false
 installed_test=false
 owned_app=false
@@ -296,9 +295,9 @@ adb shell wm density 160
 adb shell wm size | tr -d '\r' | grep -Fx 'Override size: 360x640'
 density_probe effective "$old_density"
 font_changed=true
-for locale in en ar; do
-    for theme in light dark; do
-        for scale in 100 200; do
+for locale in en; do
+    for theme in light; do
+        for scale in 100; do
             if [[ "$scale" == 100 ]]; then font=1.0; else font=2.0; fi
             adb shell am force-stop "$pkg"
             adb shell pm clear "$pkg" | tr -d '\r' | grep -Fx Success
@@ -332,129 +331,91 @@ header = "--------- beginning of events"
 brief = re.compile(r"I/wm_create_activity\( *([1-9][0-9]{0,9})\): \[([^\[\]\r\n]*)\]")
 integer = re.compile(r"-?(?:0|[1-9][0-9]{0,9})")
 host = "com.silentexec.android.debug/com.silentexec.android.ui.MainActivity"
-with Path(sys.argv[1]).open("rb") as f:
-    data = f.read(1048577)
-if not 0 < len(data) <= 1048576 or not data.endswith(b"\n") or any(b != 10 and not 32 <= b <= 126 for b in data):
-    raise SystemExit("AGENT_REVIEW_CREATION_EVENT invalid_bytes")
-count = 0
-seen_header = False
-for line in data.decode("ascii")[:-1].split("\n"):
-    if line == header and not seen_header and count == 0:
-        seen_header = True
-        continue
-    match = brief.fullmatch(line)
-    if match is None or not 1 <= int(match.group(1)) <= 2**31 - 1:
-        raise SystemExit("AGENT_REVIEW_CREATION_EVENT invalid_record")
-    fields = match.group(2).split(",")
-    if len(fields) != 8 or fields[0] != "0" or fields[3] != host:
-        raise SystemExit("AGENT_REVIEW_CREATION_EVENT foreign_or_invalid_component")
-    for idx in (0, 1, 2, 7):
-        val = fields[idx]
-        if integer.fullmatch(val) is None or not -(2**31) <= int(val) < 2**31:
-            raise SystemExit("AGENT_REVIEW_CREATION_EVENT invalid_integer")
-    if int(fields[2]) < 0 or any(f != f.strip() or '"' in f or "\\" in f for f in fields[4:7]):
-        raise SystemExit("AGENT_REVIEW_CREATION_EVENT invalid_field")
-    count += 1
-    if count > 1024: raise SystemExit("AGENT_REVIEW_CREATION_EVENT count_limit")
-if count == 0: raise SystemExit("AGENT_REVIEW_CREATION_EVENT missing_host")
-print("AGENT_REVIEW_CREATION_EVENT host_only PASS")
+
+class Rejected(Exception):
+    def __init__(self, category, count):
+        self.category = category
+        self.count = min(count, 1024)
+
+def check(data):
+    count = 0
+    if not 0 < len(data) <= 1048576 or not data.endswith(b"\n") or any(b != 10 and not 32 <= b <= 126 for b in data):
+        raise Rejected("invalid_bytes", count)
+    seen_header = False
+    for line in data.decode("ascii")[:-1].split("\n"):
+        if line == header and not seen_header and count == 0:
+            seen_header = True
+            continue
+        match = brief.fullmatch(line)
+        if match is None or not 1 <= int(match.group(1)) <= 2**31 - 1:
+            raise Rejected("invalid_record", count)
+        fields = match.group(2).split(",")
+        # Exactly the original host-only predicate, split for diagnosis.
+        # No component/User/field value or raw record is ever reported.
+        if len(fields) != 8:
+            raise Rejected("field_count_invalid", count)
+        if fields[0] != "0":
+            raise Rejected("user_invalid", count)
+        if fields[3] != host:
+            raise Rejected("component_not_host", count)
+        for idx in (0, 1, 2, 7):
+            val = fields[idx]
+            if integer.fullmatch(val) is None or not -(2**31) <= int(val) < 2**31:
+                raise Rejected("invalid_integer", count)
+        if int(fields[2]) < 0 or any(f != f.strip() or '"' in f or "\\" in f for f in fields[4:7]):
+            raise Rejected("invalid_field", count)
+        count += 1
+        if count > 1024:
+            raise Rejected("count_limit", count)
+    if count == 0:
+        raise Rejected("missing_host", 0)
+    return count
+
+def line(component=host, user="0", strings="NULL,NULL,NULL"):
+    return f"I/wm_create_activity(  701): [{user},123,42,{component},{strings},268435456]\n".encode("ascii")
+if check((header + "\n").encode("ascii") + line()) != 1 or check(line() + line()) != 2:
+    raise SystemExit("AGENT_REVIEW_CREATION_EVENT diagnostic_self_test=FAIL")
+samples = [
+    (line(strings="NULL,NULL"), "field_count_invalid", 0),
+    (line(strings="NULL,NULL,NULL,NULL"), "field_count_invalid", 0),
+    (line(user="10"), "user_invalid", 0),
+    (line() + line(user="10"), "user_invalid", 1),
+    (line(component="example.foreign/.Activity"), "component_not_host", 0),
+    (line() + line(component="example.foreign/.Activity"), "component_not_host", 1),
+    (line().replace(b"  701", b"0"), "invalid_record", 0),
+    (line().replace(b"\n", b"\r\n"), "invalid_bytes", 0),
+    (line().replace(b",123,", b",bad,"), "invalid_integer", 0),
+    (line(strings="NULL, NULL,NULL"), "invalid_field", 0),
+    ((header + "\n").encode("ascii"), "missing_host", 0),
+]
+for sample, category, count in samples:
+    try:
+        check(sample)
+    except Rejected as exc:
+        if exc.category == category and exc.count == count:
+            continue
+    raise SystemExit("AGENT_REVIEW_CREATION_EVENT diagnostic_self_test=FAIL")
+print("AGENT_REVIEW_CREATION_EVENT diagnostic_self_test=PASS positive=2 negative=11")
+try:
+    with Path(sys.argv[1]).open("rb") as f:
+        count = check(f.read(1048577))
+except Rejected as exc:
+    print(f"AGENT_REVIEW_CREATION_EVENT result=FAIL category={exc.category} "
+          f"validated_records={exc.count} host_seen={1 if exc.count else 0}", file=sys.stderr)
+    raise SystemExit(1)
+except OSError:
+    print("AGENT_REVIEW_CREATION_EVENT result=FAIL category=unavailable validated_records=0 host_seen=0", file=sys.stderr)
+    raise SystemExit(1)
+print(f"AGENT_REVIEW_CREATION_EVENT result=PASS category=host_only validated_records={count} host_seen=1")
 PY
-            for part in top identity current state; do
-                name="agent-review-$locale-$theme-$scale-$part.png"
-                [[ ! -e "$artifact/$name" ]]
-                timeout 15 "$adb_bin" -s "$serial" exec-out run-as "$pkg" cat "files/$name" > "$artifact/$name"
-                [[ -s "$artifact/$name" && ! -L "$artifact/$name" ]]
-            done
+            # No copy/export/upload even after a passing event gate.
+            [[ ! -e "$RUNNER_TEMP/agent-review-visual-artifact" ]]
             offline
             [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]]
             [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]]
-            printf 'AGENT_REVIEW_VISUAL_CASE_PASS locale=%s theme=%s font=%s\n' "$locale" "$theme" "$scale"
+            printf 'AGENT_REVIEW_EVENT_DIAG_CASE_PASS locale=%s theme=%s font=%s\n' "$locale" "$theme" "$scale"
         done
     done
 done
-# Exact synthetic screenshots only. Validate PNG structure, CRC, dimensions,
-# bounded decompression and pixel variation; no raw screenshots in logs.
-python3 - "$artifact" <<'PY'
-from pathlib import Path
-import hashlib, json, struct, sys, zlib
-root = Path(sys.argv[1])
-expected = {f"agent-review-{language}-{theme}-{scale}-{part}.png" for language in ("en", "ar")
-            for theme in ("light", "dark") for scale in ("100", "200") for part in ("top", "identity", "current", "state")}
-if {p.name for p in root.iterdir()} != expected:
-    raise SystemExit("AGENT_REVIEW_PNG unexpected_files")
-manifest = []
-for name in sorted(expected):
-    path = root / name
-    if path.is_symlink() or not path.is_file(): raise SystemExit("AGENT_REVIEW_PNG invalid_path")
-    data = path.read_bytes()
-    if not 1024 <= len(data) <= 2_000_000 or data[:8] != b"\x89PNG\r\n\x1a\n":
-        raise SystemExit("AGENT_REVIEW_PNG invalid_header")
-    offset = 8
-    idat = bytearray()
-    header = None
-    ended = False
-    while offset < len(data):
-        if offset + 12 > len(data): raise SystemExit("AGENT_REVIEW_PNG truncated_chunk")
-        length, kind = struct.unpack_from(">I4s", data, offset)
-        end = offset + 12 + length
-        if end > len(data): raise SystemExit("AGENT_REVIEW_PNG chunk_length")
-        body = data[offset + 8:offset + 8 + length]
-        crc, = struct.unpack_from(">I", data, offset + 8 + length)
-        if zlib.crc32(kind + body) & 0xffffffff != crc: raise SystemExit("AGENT_REVIEW_PNG chunk_crc")
-        if kind == b"IHDR":
-            if header is not None or offset != 8 or length != 13: raise SystemExit("AGENT_REVIEW_PNG ihdr")
-            header = struct.unpack(">IIBBBBB", body)
-        elif kind == b"IDAT":
-            if header is None or ended: raise SystemExit("AGENT_REVIEW_PNG idat_order")
-            idat += body
-        elif kind == b"IEND":
-            if length != 0 or end != len(data): raise SystemExit("AGENT_REVIEW_PNG iend")
-            ended = True
-        elif not kind[0] & 32:
-            raise SystemExit("AGENT_REVIEW_PNG unexpected_critical_chunk")
-        offset = end
-    if not ended or header is None or not idat:
-        raise SystemExit("AGENT_REVIEW_PNG incomplete")
-    width, height, depth, color, compression, filtering, interlace = header
-    if (width, height, depth, compression, filtering, interlace) != (360, 640, 8, 0, 0, 0) or color not in (2, 6):
-        raise SystemExit("AGENT_REVIEW_PNG dimensions_or_format")
-    channels = 3 if color == 2 else 4
-    stride = width * channels
-    bound = (stride + 1) * height
-    decoder = zlib.decompressobj()
-    raw = decoder.decompress(idat, bound + 1)
-    if len(raw) != bound or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
-        raise SystemExit("AGENT_REVIEW_PNG decompression_bound")
-    # Reconstruct actual pixels to reject a blank/near-empty capture.
-    prev = bytearray(stride)
-    colors = set()
-    for y in range(height):
-        start = y * (stride + 1)
-        f = raw[start]
-        row = bytearray(raw[start + 1:start + 1 + stride])
-        if f > 4: raise SystemExit("AGENT_REVIEW_PNG filter")
-        for i in range(stride):
-            a = row[i-channels] if i >= channels else 0
-            b = prev[i]
-            c = prev[i-channels] if i >= channels else 0
-            if f == 1: p = a
-            elif f == 2: p = b
-            elif f == 3: p = (a+b)//2
-            elif f == 4:
-                q = a+b-c
-                pa,pb,pc = abs(q-a),abs(q-b),abs(q-c)
-                p = a if pa <= pb and pa <= pc else b if pb <= pc else c
-            else: p = 0
-            row[i] = (row[i] + p) & 255
-        if len(colors) < 256:
-            for i in range(0, stride, channels):
-                colors.add(bytes(row[i:i+3]))
-                if len(colors) >= 256: break
-        prev = row
-    if len(colors) < 16: raise SystemExit("AGENT_REVIEW_PNG near_blank")
-    manifest.append({"file":name, "bytes":len(data), "sha256":hashlib.sha256(data).hexdigest(),
-                     "width":width, "height":height})
-(root / "manifest.json").write_text(json.dumps({"screenshots":manifest}, indent=2) + "\n")
-print("AGENT_REVIEW_VISUAL_ARTIFACT_OK screenshots=32")
-PY
-echo 'AGENT_REVIEW_VISUAL_MATRIX_PASS cases=8'
+[[ ! -e "$RUNNER_TEMP/agent-review-visual-artifact" ]]
+echo 'AGENT_REVIEW_EVENT_DIAG_PASS cases=1 screenshots_exported=0'
