@@ -1,6 +1,8 @@
 package com.silentexec.android
 
 import com.silentexec.android.nlp.CloudApiClient
+import com.silentexec.android.nlp.ProviderFailure
+import com.silentexec.android.nlp.ProviderFailureKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,8 +35,8 @@ class CloudProviderTransportTest {
     @Test
     fun verifiesThatEveryPublicRequestPathRejectsNonLocalCleartext() {
         val client = CloudApiClient(baseUrl = "http://provider.example/v1")
-        assertTrue(client.fetchModels().exceptionOrNull() is IllegalArgumentException)
-        assertTrue(client.generateCompletion("fixture policy", "fixture prompt").exceptionOrNull() is IllegalArgumentException)
-        assertTrue(client.generateChatStream(listOf("user" to "fixture prompt"), onToken = {}).exceptionOrNull() is IllegalArgumentException)
+        assertEquals(ProviderFailureKind.INVALID_CONFIG, (client.fetchModels().exceptionOrNull() as ProviderFailure).kind)
+        assertEquals(ProviderFailureKind.INVALID_CONFIG, (client.generateCompletion("fixture policy", "fixture prompt").exceptionOrNull() as ProviderFailure).kind)
+        assertEquals(ProviderFailureKind.INVALID_CONFIG, (client.generateChatStream(listOf("user" to "fixture prompt"), onToken = {}).exceptionOrNull() as ProviderFailure).kind)
     }
 }

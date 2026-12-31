@@ -30,6 +30,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -51,7 +52,7 @@ fun EngineSwitcherSheet(
     val ar = state.isArabic
     val isLocal = state.inferenceSource == InferenceSource.OFFLINE
     val isCloud = state.inferenceSource == InferenceSource.OPENAI_COMPAT
-    val cloudSetupMissing = state.apiBaseUrl.isBlank() || state.apiModel.isBlank()
+    val cloudSetupMissing = !state.storedCloudVerified && (!isCloud || state.storedCloudModel.isBlank())
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -102,6 +103,7 @@ fun EngineSwitcherSheet(
                 border = if (isCloud) BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.primary)
                     else null,
                 modifier = Modifier
+                    .testTag("engine_cloud_provider")
                     .fillMaxWidth()
                     .heightIn(min = DesignTokens.MinimumTouchTarget)
                     .semantics { selected = isCloud }
@@ -127,17 +129,17 @@ fun EngineSwitcherSheet(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = if (cloudSetupMissing) {
-                                if (ar) "لم يكتمل إعداد المزوّد" else "Cloud setup incomplete"
-                            } else {
-                                if (ar) "تم اختيار الإعداد؛ الاتصال غير متحقق" else "Configured, connection not verified"
+                            text = when {
+                                cloudSetupMissing -> if (ar) "لم يكتمل إعداد المزوّد" else "Cloud setup incomplete"
+                                state.storedCloudVerified -> if (ar) "إعداد مختبر سابقًا" else "Previously tested configuration"
+                                else -> if (ar) "المزوّد الحالي غير متحقق منه" else "Current provider not verified"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (state.apiModel.isNotBlank()) {
+                        if (state.storedCloudModel.isNotBlank()) {
                             Text(
-                                text = state.apiModel,
+                                text = state.storedCloudModel,
                                 style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Ltr),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -172,6 +174,7 @@ fun EngineSwitcherSheet(
                 border = if (isLocal) BorderStroke(DesignTokens.HairlineBorder, MaterialTheme.colorScheme.primary)
                     else null,
                 modifier = Modifier
+                    .testTag("engine_local_provider")
                     .fillMaxWidth()
                     .heightIn(min = DesignTokens.MinimumTouchTarget)
                     .semantics { selected = isLocal }

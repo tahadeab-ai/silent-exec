@@ -231,17 +231,22 @@ class AccessibilityAgentEngineTest {
     @Test
     fun test03_providerCatalogAndCloudToolCallingParsing() {
         val settings = AppSettings()
-        ProviderCatalog.applyPreset(settings, "GEMINI")
-        assertEquals(InferenceSource.OPENAI_COMPAT, settings.inferenceSource)
-        assertTrue(settings.openAiApiBase.contains("generativelanguage.googleapis.com"))
-        assertEquals("GEMINI · gemini-2.5-flash", ProviderCatalog.activeDisplayLabel(settings))
+        val gemini = checkNotNull(ProviderCatalog.findById("GEMINI"))
+        assertEquals(InferenceSource.OPENAI_COMPAT, gemini.inferenceSource)
+        assertTrue(gemini.baseUrl.contains("generativelanguage.googleapis.com"))
+        assertEquals("", gemini.defaultModel)
+        assertTrue(gemini.requiresApiKey)
 
-        ProviderCatalog.applyPreset(settings, "OLLAMA")
-        assertTrue(settings.openAiApiBase.contains("11434"))
-        assertEquals("OLLAMA", ProviderCatalog.inferPresetId(settings))
+        val ollama = checkNotNull(ProviderCatalog.findById("OLLAMA"))
+        assertTrue(ollama.baseUrl.contains("11434"))
+        assertEquals("", ollama.defaultModel)
+        assertFalse(ollama.requiresApiKey)
+        // Inspecting presets is a draft operation, not model activation.
+        assertEquals(InferenceSource.OFFLINE, settings.inferenceSource)
+        assertFalse(settings.hasVerifiedCloudConfig())
 
         val reqBody = CloudApiClient.buildRequestBody(
-            model = "gemini-2.5-flash",
+            model = "synthetic-tool-fixture",
             systemPrompt = "sys",
             userPrompt = "usr",
             useToolCalling = true

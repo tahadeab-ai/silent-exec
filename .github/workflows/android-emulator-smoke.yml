@@ -3,7 +3,7 @@ run-name: ${{ inputs.warm_gguf == true && 'Android warm GGUF only' || 'Android c
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, fix/android-adaptive-reviewed]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, fix/android-adaptive-reviewed, fix/android-provider-verified]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
@@ -895,6 +895,42 @@ jobs:
           PY
           assert_screen_control_off
           verify_offline_once
+
+          # Real provider regression on the same disposable debug emulator.
+          # All OCR/evidence has completed; reset only this emulator's debug app.
+          # No external API, user credential or model traffic: the fixture uses loopback.
+          adb shell am force-stop com.silentexec.android.debug
+          adb shell pm clear com.silentexec.android.debug | tr -d '\r' | grep -Fx Success
+          establish_offline
+          assert_no_app_failure
+          adb logcat -c
+          provider_report="$RUNNER_TEMP/silentexec-provider-regression.txt"
+          timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+            -e providerAcceptance true -e class com.silentexec.android.ProviderActivationUiTest "$instrumentation" \
+            | tr -d '\r' | tee "$provider_report"
+          grep -Fx 'OK (3 tests)' "$provider_report"
+          grep -Fx 'INSTRUMENTATION_CODE: -1' "$provider_report"
+          if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$provider_report"; then exit 1; fi
+          grep -Fx 'INSTRUMENTATION_STATUS: test=discoveryAndTestDoNotActivateUnavailableModelThenValidChatActivates' "$provider_report"
+          grep -Fx 'INSTRUMENTATION_STATUS: test=androidKeyStoreRoundTripAndMissingReceiptDoesNotModifyLegacyStorage' "$provider_report"
+          grep -Fx 'INSTRUMENTATION_STATUS: test=testedUnsavedProviderSurvivesRealRecreationButFreshOwnerLoadsOnlyStoredConfig' "$provider_report"
+          test "$(grep -Fxc 'INSTRUMENTATION_STATUS: provider_recreation_fixture_phase=tested_unsaved_draft_exact_revision_retained' "$provider_report")" = 1
+          test "$(grep -Fxc 'INSTRUMENTATION_STATUS: provider_recreation_fixture_phase=explicit_edit_invalidates_memory_only_key_fresh_owner_loads_stored' "$provider_report")" = 1
+          test "$(grep -Fxc 'INSTRUMENTATION_STATUS: provider_fixture_phase=http_404_sse_activation_receipt_verified' "$provider_report")" = 1
+          test "$(grep -Ec '^INSTRUMENTATION_STATUS: provider_fixture_phase=ime_(present|zero_or_unknown)_before_navigation$' "$provider_report")" = 1
+          adb logcat -d -s ProviderActivationFixture:I > "$RUNNER_TEMP/silentexec-provider-regression.log"
+          for marker in PROVIDER_UI_DISCOVERY_35_404_DENIED_SSE_VERIFIED_ACTIVATED PROVIDER_ANDROID_KEYSTORE_ROUNDTRIP_LEGACY_UNCHANGED_RECEIPT_REJECTS_EDIT; do
+            test "$(grep -Fc "$marker" "$RUNNER_TEMP/silentexec-provider-regression.log")" = 1
+            grep -F "$marker" "$RUNNER_TEMP/silentexec-provider-regression.log"
+          done
+          assert_screen_control_off
+          verify_offline_once
+          assert_no_app_failure
+          # The suite has no later app-state-dependent fixture; discard synthetic
+          # provider storage before final shutdown of the isolated emulator.
+          adb shell am force-stop com.silentexec.android.debug
+          adb shell pm clear com.silentexec.android.debug | tr -d '\r' | grep -Fx Success
+          establish_offline
 
       - name: Attach synthetic Android UI screenshots
         if: ${{ inputs.warm_gguf != true }}

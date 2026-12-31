@@ -116,16 +116,22 @@ class V660Queue2FixesTest {
     }
 
     @Test
-    fun cloudApiKey_isNotStoredInPlaintextInSharedPreferences() {
+    fun cloudApiKey_missingAndroidKeyStoreFailsClosedAndPreservesLegacyValue() {
         val prefs = InMemorySharedPreferences()
         val settings = AppSettings(injectedPrefs = prefs)
-        val secretKey = "sk-test-secret-1234567890"
-        settings.openAiApiKey = secretKey
+        val testValue = "synthetic-test-secret"
+        assertTrue(runCatching { settings.openAiApiKey = testValue }.isFailure)
+        assertEquals("", settings.openAiApiKey)
+        assertEquals("", prefs.getString(AppSettings.KEY_OPENAI_API_KEY, ""))
 
-        assertEquals(secretKey, settings.openAiApiKey)
-        val rawStored = prefs.getString(AppSettings.KEY_OPENAI_API_KEY, "") ?: ""
-        assertNotEquals("Raw API key must not be stored in plaintext", secretKey, rawStored)
-        assertTrue("Stored key should carry encrypted prefix", rawStored.startsWith("enc:"))
+        val legacyValue = "synthetic-legacy-key"
+        prefs.edit().putString(AppSettings.KEY_OPENAI_API_KEY, legacyValue).apply()
+        assertEquals(legacyValue, settings.openAiApiKey)
+        assertTrue(runCatching { settings.openAiApiKey = testValue }.isFailure)
+        assertEquals(legacyValue, prefs.getString(AppSettings.KEY_OPENAI_API_KEY, ""))
+        assertFalse(settings.hasVerifiedCloudConfig())
+        assertFalse(settings.activateVerifiedCloudConfig())
+        // Real protected key round-trip is exercised by ProviderActivationUiTest on Android.
     }
 
     @Test
