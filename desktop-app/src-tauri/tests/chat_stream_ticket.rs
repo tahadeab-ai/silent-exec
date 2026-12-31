@@ -4,3 +4,5 @@
 mod chat_stream_parser;
 #[path = "fixtures/chat_request_ticket.rs"]
 mod chat_request_ticket;
+#[path = "fixtures/chat_owned_transport.rs"]
+mod chat_owned_transport;
