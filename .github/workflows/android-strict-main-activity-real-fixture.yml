@@ -36,21 +36,23 @@ jobs:
           android-agent/app/src/main/java/com/silentexec/android/exec/StrictSingleClickTransaction.kt
           android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt
           android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt
+          android-agent/app/src/main/java/com/silentexec/android/ui/components/CompactNavigationBar.kt
           android-agent/tools/run_strict_main_activity_real_fixture.sh
           EXACT
           diff -u "$RUNNER_TEMP/strict-click-expected.txt" "$RUNNER_TEMP/strict-click-changed.txt"
-          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt')" = 6a6f2b9d4f18d74b26b1a086d6fc7259588252d1
-          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt')" = b4e90209dc5b78ff8460108cf2b2cbd140181e2f
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt')" = dfa70385092ffa902a92e15cbcf8be0bf51dad00
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt')" = 35a4dd052b5f9f9f03737a2e5900c73b7730641d
           test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/StrictSingleClickTransaction.kt')" = b0bb85ab71a161da9173166654c05ebbea2dae5d
           test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/StrictMainActionDialogApproval.kt')" = 44bdcb1d3934bb0b61e0b1fe9319d30fde22c7a6
-          test "$(git rev-parse 'HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/StrictMainActivityRealFixtureTest.kt')" = d6ad3bdb0f88a2c17bb0bc3c375a129e118a702e
-          test "$(git rev-parse 'HEAD:android-agent/tools/run_strict_main_activity_real_fixture.sh')" = f0305357748450d957a95b83a002c35c21c80268
+          test "$(git rev-parse 'HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/StrictMainActivityRealFixtureTest.kt')" = accd8072adb0b59f0a112cd32d9a5a1be9d37241
+          test "$(git rev-parse 'HEAD:android-agent/tools/run_strict_main_activity_real_fixture.sh')" = cf6ff0d6ebc027cf431a06e40b08580e66768acd
           test "$(git rev-parse 'HEAD:android-agent/app/build.gradle.kts')" = 02dd182da743d8e8a0d8b9079b9fd0418ab54298
           test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/AgentOrchestrator.kt')" = 0d37ddfed5984642caa79a506940aa4492c715e5
           test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/StrictClickFixtureProfile.kt')" = 990013e0504fc02e6e307e8fd7f2576e21f5cff8
           test "$(git rev-parse 'HEAD:android-agent/tools/build_strict_click_fixture_apks.sh')" = ff0975afb7aad4b464da1081ae0fe0dc406d42ec
           test "$(git rev-parse 'HEAD:android-agent/tools/verify_strict_click_fixture_apk.py')" = 40da94d451096c7472e2a63befe84e4048748902
           test "$(git rev-parse 'HEAD:.github/workflows/android-strict-click-real-fixture.yml')" = 975ee23df7d0af4a359e949b1f00157c780d0d49
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/components/CompactNavigationBar.kt')" = c94bff489baf065d43f4cb392d318d67d3fab9fd
           python3 android-agent/tools/verify_strict_click_fixture_apk.py --self-test
           echo 'REVIEWED_STRICT_MAIN_ACTIVITY_SOURCE_MATCH'
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
@@ -247,6 +249,18 @@ jobs:
           app=com.silentexec.android.debug
           runner="$app.test/androidx.test.runner.AndroidJUnitRunner"
           adb shell pm list instrumentation | tr -d '\r' | grep -Fx "instrumentation:$runner (target=$app)"
+          # Before any model transfer or disposable profile clear, verify
+          # the actual installed base APK equals this job's signed debug APK.
+          build_tools="$(find "$sdk_root/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$build_tools/apksigner" verify "$SMOKE_APK"
+          badging="$("$build_tools/aapt2" dump badging "$SMOKE_APK")"
+          grep -q "^package: name='$app' " <<< "$badging"
+          installed_path="$(adb shell pm path "$app" | tr -d '\r')"
+          [[ "$installed_path" =~ ^package:/data/app/[^[:space:]]+/base\.apk$ ]]
+          host_apk_sha="$(sha256sum "$SMOKE_APK" | cut -d ' ' -f 1)"
+          guest_apk_sha="$(adb shell sha256sum "${installed_path#package:}" | tr -d '\r' | cut -d ' ' -f 1)"
+          [[ "$host_apk_sha" =~ ^[0-9a-f]{64}$ && "$guest_apk_sha" == "$host_apk_sha" ]]
+          echo 'STRICT_MAIN_OWNED_DEBUG_APK_VERIFIED'
           # Only clear the fresh disposable emulator debug profile, before the exact asset exists.
           adb shell am force-stop "$app"
           adb shell pm clear "$app" | grep -Fx Success

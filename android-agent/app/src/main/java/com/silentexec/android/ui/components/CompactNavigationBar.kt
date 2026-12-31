@@ -139,6 +139,7 @@ private fun CompactNavigationItem(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun CompactAgentStopBar(isArabic: Boolean, onStop: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
@@ -147,7 +148,8 @@ fun CompactAgentStopBar(isArabic: Boolean, onStop: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.End
         ) {
-            TextButton(onClick = onStop, modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)) {
+            TextButton(onClick = onStop, modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+                .testTag("silentexec_agent_stop").semantics { testTagsAsResourceId = true }) {
                 Icon(Icons.Default.Stop, contentDescription = null, tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(DesignTokens.IconSize))
                 Text(

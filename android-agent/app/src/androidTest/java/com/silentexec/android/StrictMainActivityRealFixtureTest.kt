@@ -103,6 +103,24 @@ class StrictMainActivityRealFixtureTest {
         } finally { down.recycle(); up.recycle() }
     }
 
+    private fun tapActualStopControl() {
+        try {
+            // Actual unique rendered semantics node, physical touch injection
+            // through Compose. No call to the private Activity Stop method.
+            compose.onNodeWithTag("silentexec_agent_stop")
+                .assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
+        } catch (failure: Throwable) {
+            val root = ui.rootInActiveWindow
+            val host = root?.packageName?.toString() == ctx.packageName
+            val tagCount = if (host) root?.findAccessibilityNodeInfosByViewId("silentexec_agent_stop")?.size ?: 0 else 0
+            val labelCount = if (host) root?.findAccessibilityNodeInfosByText("Stop agent task")?.size ?: 0 else 0
+            val waiting = vm.activeStrictFixtureHold.get()?.isWaiting(vm.strictMainPreparationEngine.get()) == true
+            marker("stop_ui_diagnostic_host=" + host + "_tag_count=" + tagCount.coerceAtMost(8) +
+                "_label_count=" + labelCount.coerceAtMost(8) + "_waiting=" + waiting)
+            throw failure
+        }
+    }
+
     private fun verifyModel(file: File): Boolean {
         if (!file.isFile || file.length() != 1280835840L) return false
         val digest = MessageDigest.getInstance("SHA-256")
@@ -204,22 +222,27 @@ class StrictMainActivityRealFixtureTest {
             // Real Stop is admitted only if the counted worker is active;
             // if it races past preparation the fixture fails, not fabricated.
             actualReview("alpha")
+            val hold = requireNotNull(main {
+                vm.armStrictMainPreparationHoldForTest(ctx, vm.chatState.composerText)
+            })
             tap("Allow one click")
-            assertTrue(await(3_000) { main { activity.hasWindowFocus() &&
-                vm.strictMainActionEngine != null && vm.strictMainPreparationEngine.get() === vm.strictMainActionEngine && vm.agentModelWork.hasOutstandingWork() } })
-            tap("Stop agent task", requireClickable = false)
+            assertTrue(await(5_000) { main { activity.hasWindowFocus() &&
+                vm.strictMainActionEngine != null && vm.strictMainPreparationEngine.get() === vm.strictMainActionEngine &&
+                vm.agentModelWork.hasOutstandingWork() && hold.isWaiting(vm.strictMainActionEngine) } })
+            tapActualStopControl()
             assertTrue(await(300_000) { main { !vm.uiState.isRunning && !vm.agentModelWork.hasOutstandingWork() } })
             assertTrue(vm.strictMainFixtureStopAdmitted.get())
             assertTrue(vm.strictMainFixtureStopTerminal.get())
             assertFalse(vm.strictMainFixtureEvidence.get()?.actualInferenceRequested == true)
             assertEquals(ctx.packageName, ui.rootInActiveWindow?.packageName?.toString())
             assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
-            marker("actual_main_owned_stop_no_action")
+            marker("actual_main_owned_preload_stop_no_action")
 
             val ids = mutableListOf<Int>()
             for (suffix in listOf("beta", "alpha")) {
                 val pkg = "com.silentexec.fixture.strictclick.$suffix"
                 actualReview(suffix)
+                assertNull(vm.activeStrictFixtureHold.get())
                 tap("Allow one click")
                 assertTrue(await(300_000) { vm.strictMainFixtureEvidence.get() != null &&
                     main { !vm.uiState.isRunning && !vm.agentModelWork.hasOutstandingWork() } })
@@ -247,8 +270,13 @@ class StrictMainActivityRealFixtureTest {
         } finally {
             main { activity.finish() }
             assertTrue(await(10_000) { activity.isDestroyed })
-            // The isolated outer runner force-stops the app, then removes
-            // this exact imported qualification model from its known path.
+            // Delete only the exact app-owned imported fixture file after
+            // the actual retained runtime owner acknowledged final drain.
+            assertTrue("Retained runtime did not retire", await(30_000) { vm.strictMainFixtureRetirement.get() != null })
+            assertEquals(true, vm.strictMainFixtureRetirement.get())
+            assertTrue("Exact owned model cleanup failed", canonical.delete())
+            assertFalse(canonical.exists())
+            marker("actual_main_owned_model_cleanup_verified")
         }
     }
 }

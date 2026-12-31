@@ -14,6 +14,8 @@ import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.SkillRegistry
 import com.silentexec.android.exec.AgentOrchestrator
 import com.silentexec.android.exec.StrictClickFixtureEvidence
+import com.silentexec.android.exec.StrictClickFixtureProfile
+import com.silentexec.android.exec.StrictMainActionCommand
 import java.util.concurrent.atomic.AtomicReference
 import com.silentexec.android.nlp.LiteRtLmRuntime
 import com.silentexec.android.nlp.GgufFileStamp
@@ -211,6 +213,23 @@ class SilentExecSessionViewModel : ViewModel() {
     internal val strictMainFixtureStopAdmitted = java.util.concurrent.atomic.AtomicBoolean(false)
     internal val strictMainFixtureStopTerminal = java.util.concurrent.atomic.AtomicBoolean(false)
     internal val strictMainPreparationEngine = AtomicReference<AgentOrchestrator?>(null)
+    internal val strictMainFixtureRetirement = AtomicReference<Boolean?>(null)
+    private val pendingStrictFixtureHold = AtomicReference<StrictMainFixturePreparationHold?>(null)
+    internal val activeStrictFixtureHold = AtomicReference<StrictMainFixturePreparationHold?>(null)
+
+    /** Only the signed disposable synthetic profile can arm a one-shot hold. */
+    internal fun armStrictMainPreparationHoldForTest(context: Context, exactDraft: String): StrictMainFixturePreparationHold? {
+        if (!StrictClickFixtureProfile.enabled(context) || !hasRuntimeAdmission() ||
+            activeEngine != null || agentModelWork.hasOutstandingWork() || activeStrictFixtureHold.get() != null ||
+            chatState.composerText != exactDraft || StrictMainActionCommand.parse(exactDraft) == null) return null
+        val hold = StrictMainFixturePreparationHold(exactDraft)
+        return hold.takeIf { pendingStrictFixtureHold.compareAndSet(null, it) }
+    }
+
+    internal fun takeStrictMainPreparationHold(context: Context, exactDraft: String): StrictMainFixturePreparationHold? =
+        if (StrictClickFixtureProfile.enabled(context)) pendingStrictFixtureHold.getAndSet(null)?.takeIf { it.matches(exactDraft) } else null
+
+    internal fun discardStrictMainPreparationHold() { pendingStrictFixtureHold.set(null) }
     internal fun reserveStrictMainActionCancel(engine: AgentOrchestrator): AutoCloseable? =
         if (activeEngine === engine && strictMainActionEngine === engine) runtimeOwner.reserve() else null
     var activeAgentJob: Job? = null
@@ -680,6 +699,7 @@ class SilentExecSessionViewModel : ViewModel() {
                 activeEngine = null
                 strictMainActionEngine = null
                 strictMainPreparationEngine.set(null)
+                pendingStrictFixtureHold.set(null)
                 strictMainFixtureEvidence.set(null)
                 runCatching { activeAgentJob?.cancel() }
                 activeAgentJob = null
@@ -698,6 +718,7 @@ class SilentExecSessionViewModel : ViewModel() {
                 }
             },
             completed = { result ->
+                strictMainFixtureRetirement.set(result.isSuccess)
                 runCatching {
                     CrashDiagnosticStore.recordEvent("RUNTIME_RETIRE", if (result.isSuccess)
                         "Session runtime released" else "Session runtime release failed; restart required")
@@ -713,6 +734,26 @@ class SilentExecSessionViewModel : ViewModel() {
         drawerFilterExecutor.shutdownNow()
         super.onCleared()
         handleActivityDestroy(isChangingConfigurations = false)
+    }
+}
+
+/**
+ * Deliberate fixture-only timing barrier before native model loading.
+ * It grants no consent, invokes no action, and can release only when the
+ * real same-engine Stop was admitted. Timeout is a failed qualification.
+ */
+internal class StrictMainFixturePreparationHold(private val exactDraft: String) {
+    internal fun matches(draft: String): Boolean = exactDraft == draft
+    private val waiting = AtomicReference<AgentOrchestrator?>(null)
+    private val release = java.util.concurrent.CountDownLatch(1)
+    internal fun awaitStop(engine: AgentOrchestrator): Boolean {
+        if (!waiting.compareAndSet(null, engine)) return false
+        return release.await(20, java.util.concurrent.TimeUnit.SECONDS)
+    }
+    internal fun isWaiting(engine: AgentOrchestrator?): Boolean =
+        engine != null && waiting.get() === engine && release.count == 1L
+    internal fun releaseAfterAdmittedStop(engine: AgentOrchestrator) {
+        if (waiting.get() === engine) release.countDown()
     }
 }
 

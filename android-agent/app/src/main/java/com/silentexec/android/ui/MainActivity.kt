@@ -1274,6 +1274,7 @@ class MainActivity : AppCompatActivity() {
         review.token = null
         review.strictApproval?.revoke()
         review.strictApproval = null
+        if (review.strictAction != null) sessionVm.discardStrictMainPreparationHold()
         review.watch?.cancel()
         review.expiry?.cancel()
         if (cancelWork) review.work?.cancel()
@@ -1687,6 +1688,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 // Take the distinct action token, not the launch-only token.
                 review.strictApproval = null
+                val fixtureHold = sessionVm.takeStrictMainPreparationHold(this@MainActivity, scope.exactDraft)
                 releaseLocalLaunchReview(review, cancelWork = false)
                 activeStrictActionScope.set(scope)
                 val current = { activeStrictActionScope.get()?.takeIf { sessionVm.hasRuntimeAdmission() && approval.lifetimeCurrent() } }
@@ -1698,7 +1700,7 @@ class MainActivity : AppCompatActivity() {
                         SilentExecAccessibilityService.get()?.observeFastLaunchForeground()
                             ?: ScreenObservation("", emptyList())
                     })
-                if (confirmed == null || !startStrictMainAction(scope, confirmed, approval::lifetimeCurrent)) {
+                if (confirmed == null || !startStrictMainAction(scope, confirmed, approval::lifetimeCurrent, fixtureHold)) {
                     activeStrictActionScope.set(null)
                     localLaunchReviewChanged()
                 }
@@ -1748,7 +1750,8 @@ class MainActivity : AppCompatActivity() {
      */
     private fun startStrictMainAction(scope: StrictActionReviewScope,
                                       confirmed: ConfirmedStrictSingleAction,
-                                      approvalLifetimeCurrent: () -> Boolean): Boolean {
+                                      approvalLifetimeCurrent: () -> Boolean,
+                                      fixtureHold: StrictMainFixturePreparationHold?): Boolean {
         val now = localLaunchScope()
         if (!StrictClickFixtureProfile.allowedStamp(this, scope.stamp) ||
             activeStrictActionScope.get() !== scope || !approvalLifetimeCurrent() || !now.isEligible() ||
@@ -1774,6 +1777,14 @@ class MainActivity : AppCompatActivity() {
                     workerOwner.strictMainFixtureStopTerminal.set(true)
                     return true
                 }
+                if (fixtureHold != null) {
+                    // Actual counted worker and exact engine are present.
+                    // Negative fixture holds only before native load; it
+                    // must be released by genuine admitted Stop or fail.
+                    check(workerOwner.activeStrictFixtureHold.compareAndSet(null, fixtureHold))
+                    if (fixtureHold.awaitStop(engine)) stoppedPreparation()
+                    return@launch
+                }
                 if (stoppedPreparation() || !approvalLifetimeCurrent() || activeStrictActionScope.get() !== scope ||
                     settings.modelSelectionStamp() != modelSelection) return@launch
                 // Preparation stays synchronous inside the counted worker.
@@ -1797,6 +1808,7 @@ class MainActivity : AppCompatActivity() {
                 // review-only. The real counted worker still drains.
             } finally {
                 workerOwner.strictMainPreparationEngine.compareAndSet(engine, null)
+                if (fixtureHold != null) workerOwner.activeStrictFixtureHold.compareAndSet(fixtureHold, null)
                 activeStrictActionScope.compareAndSet(scope, null)
             }
         }
@@ -2500,6 +2512,8 @@ class MainActivity : AppCompatActivity() {
                 val committed = engine.markCancelledOrReadCommittedStrictSingleClick()
                 activeStrictActionScope.set(null)
                 if (committed == null && reservation != null) engine.cancel()
+                if (sessionVm.strictMainFixtureStopAdmitted.get())
+                    sessionVm.activeStrictFixtureHold.get()?.releaseAfterAdmittedStop(engine)
             } finally { reservation?.close() }
             overlayController.updateStatus(if (uiState.isArabic) "جارٍ إيقاف المهمة..." else "Stopping...")
             return

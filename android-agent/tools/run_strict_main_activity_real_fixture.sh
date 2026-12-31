@@ -46,6 +46,20 @@ done
 pkg=com.silentexec.android.debug
 instrumentation="$pkg.test/androidx.test.runner.AndroidJUnitRunner"
 adb shell pm list instrumentation | grep -F "$instrumentation (target=$pkg)"
+# Prove ownership of the exact freshly installed debug APK before any
+# disposable profile clear. Never address the production application.
+: "${SMOKE_APK:?Missing exact approved debug APK}"
+[[ -f "$SMOKE_APK" && ! -L "$SMOKE_APK" ]]
+"$build_tools/apksigner" verify "$SMOKE_APK"
+badging="$("$build_tools/aapt2" dump badging "$SMOKE_APK")"
+grep -q "^package: name='$pkg' " <<< "$badging"
+installed_path="$(adb shell pm path "$pkg" | tr -d '\r')"
+[[ "$installed_path" =~ ^package:/data/app/[^[:space:]]+/base\.apk$ ]]
+host_apk_sha="$(sha256sum "$SMOKE_APK" | cut -d ' ' -f 1)"
+guest_apk_sha="$(adb shell sha256sum "${installed_path#package:}" | tr -d '\r' | cut -d ' ' -f 1)"
+[[ "$host_apk_sha" =~ ^[0-9a-f]{64}$ && "$guest_apk_sha" == "$host_apk_sha" ]]
+owned_debug=true
+
 guest_kib="$(adb shell df -k /data | tr -d '\r' | awk 'END {print $4}')"
 [[ "$guest_kib" =~ ^[0-9]+$ && "$guest_kib" -ge 3670016 ]]
 installed_alpha=false
@@ -63,12 +77,16 @@ cleanup() {
     local status=$?
     if [[ "$started" == true ]]; then adb shell am force-stop "$pkg" >/dev/null || status=1; fi
     if [[ "$staged" == true ]]; then
-        adb shell run-as "$pkg" rm -f files/ci-strict-click-fixture.gguf >/dev/null || status=1
-        adb shell run-as "$pkg" test ! -e files/ci-strict-click-fixture.gguf || status=1
-        # MainActivity fixture may move the exact GGUF to its canonical model path.
-        adb shell run-as "$pkg" rm -f "/sdcard/Android/data/$pkg/files/models/Qwen3.5-2B-Q4_K_M.gguf" files/models/Qwen3.5-2B-Q4_K_M.gguf >/dev/null || status=1
-        adb shell run-as "$pkg" test ! -e "/sdcard/Android/data/$pkg/files/models/Qwen3.5-2B-Q4_K_M.gguf" || status=1
-        adb shell run-as "$pkg" test ! -e files/models/Qwen3.5-2B-Q4_K_M.gguf || status=1
+        # The in-app test removes its exact external model only after owner
+        # retirement. On every exit, clear only the hash-verified, freshly
+        # installed disposable debug app after process termination. Android
+        # owns external app-specific storage; do not bypass it with run-as.
+        if [[ "$owned_debug" == true ]]; then
+            adb shell pm clear "$pkg" | tr -d '\r' | grep -Fx Success >/dev/null || status=1
+            adb shell run-as "$pkg" test ! -e files/ci-strict-click-fixture.gguf || status=1
+            adb shell run-as "$pkg" test ! -e files/models/Qwen3.5-2B-Q4_K_M.gguf || status=1
+        else status=1
+        fi
     fi
     [[ "$installed_alpha" != true ]] || adb uninstall com.silentexec.fixture.strictclick.alpha >/dev/null || status=1
     [[ "$installed_beta" != true ]] || adb uninstall com.silentexec.fixture.strictclick.beta >/dev/null || status=1
@@ -99,7 +117,7 @@ timeout 975 "$adb_bin" -s "$serial" shell am instrument -w -r \
 grep -Fx 'OK (1 test)' "$report"
 grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
 ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"
-for phase in actual_main_dialog_cancel_no_action actual_main_owned_stop_no_action actual_main_checked_effect_beta actual_main_checked_effect_alpha actual_main_counterfactual_ids_verified; do
+for phase in actual_main_dialog_cancel_no_action actual_main_owned_preload_stop_no_action actual_main_checked_effect_beta actual_main_checked_effect_alpha actual_main_counterfactual_ids_verified actual_main_owned_model_cleanup_verified; do
     [[ "$(grep -Fxc "INSTRUMENTATION_STATUS: strict_main_fixture=$phase" "$report")" == 1 ]]
 done
 
