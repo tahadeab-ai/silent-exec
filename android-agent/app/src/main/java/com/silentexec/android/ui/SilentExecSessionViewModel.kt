@@ -152,7 +152,8 @@ class SilentExecSessionViewModel : ViewModel() {
     // restores the prior visible composer once before processing launch intents.
     internal fun restoreComposerOnce(savedDraft: String?, savedAgentMode: Boolean? = null,
                                      savedModeReview: Boolean = false,
-                                     savedTabName: String? = null) {
+                                     savedTabName: String? = null,
+                                     savedModelsSectionName: String? = null) {
         if (composerRestoreAttempted) return
         composerRestoreAttempted = true
         if (savedDraft != null && !chatState.acceptComposerText(savedDraft)) {
@@ -162,6 +163,9 @@ class SilentExecSessionViewModel : ViewModel() {
             chatState.isAgentMode = savedAgentMode
         }
         restoredNavigationTab(savedTabName, savedAgentMode)?.let { uiState.activeTab = it }
+        if (uiState.activeTab == AgentTab.MODELS) {
+            ModelsSection.entries.firstOrNull { it.name == savedModelsSectionName }?.let { uiState.modelsSection = it }
+        }
         // A legacy non-empty draft has no trustworthy routing mode. Never infer
         // Chat (possibly cloud) or Agent; require an explicit user selection.
         if (savedModeReview || (savedAgentMode == null && !savedDraft.isNullOrBlank())) {

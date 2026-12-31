@@ -17,6 +17,8 @@ import java.net.Socket
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -316,6 +318,185 @@ class ProviderActivationAndLoopbackTest {
         }
     }
 
+    private fun tokenFrame(text: String): String =
+        "data: {\"choices\":[{\"delta\":{\"content\":" +
+            kotlinx.serialization.json.JsonPrimitive(text) + "},\"finish_reason\":null}]}"
+
+    @Test fun supportsEverySseLineEndingIncludingExactBoundAndMixedFrames() {
+        val first = tokenFrame("O")
+        val second = tokenFrame("K")
+        val done = "data: [DONE]"
+        // An accidental extra blank line from CRLF would dispatch the first,
+        // incomplete JSON part early and fail rather than yielding O.
+        val multilineFirst = "data: {\"choices\":[\r\n" +
+            "data: {\"delta\":{\"content\":\"O\"},\"finish_reason\":null}]}\r\n\r\n"
+        // Line delimiters are not part of the 512 Ki-character payload bound.
+        val exactLimitComment = ":" + "x".repeat(512 * 1024 - 1)
+        val replies = listOf(
+            "$first\r\r$second\r\r$done\r\r",
+            "$first\r\n\r\n$second\r\n\r\n$done\r\n\r\n",
+            ": synthetic heartbeat\r\n$first\r\r\n$second\n\n$done\r\n\r",
+            "$multilineFirst$second\r\r$done\r\n\r\n",
+            "$exactLimitComment\r\n$first\r\r$second\n\n$done\r\r"
+        )
+        withServer(replies.size + 1) { server, base ->
+            val posts = AtomicInteger()
+            server.createContext("/v1/chat/completions") { exchange ->
+                assertEquals("POST", exchange.requestMethod)
+                val i = posts.getAndIncrement()
+                assertTrue("Unexpected retry", i in 0..replies.size)
+                exchange.reply(200, replies[i % replies.size], "text/event-stream")
+            }
+            val client = CloudApiClient(base, "fixture")
+            for (i in replies.indices) {
+                val tokens = mutableListOf<String>()
+                val result = client.generateChatStream(
+                    messages = listOf("user" to "synthetic"),
+                    onToken = { tokens.add(it) },
+                    requireStreamingProtocol = true
+                )
+                assertEquals("OK", result.getOrThrow())
+                assertEquals(listOf("O", "K"), tokens)
+                assertEquals(i + 1, posts.get())
+            }
+            // Test the actual verification path as well as ordinary streaming.
+            assertTrue(client.verifyChatStream().isSuccess)
+            assertEquals(replies.size + 1, posts.get())
+        }
+    }
+
+    @Test fun crTerminatorDispatchesBeforeSplitLfArrives() {
+        val firstToken = CountDownLatch(1)
+        val posts = AtomicInteger()
+        withServer(1) { server, base ->
+            server.createContext("/v1/chat/completions") { exchange ->
+                assertEquals("POST", exchange.requestMethod)
+                assertEquals(1, posts.incrementAndGet())
+                exchange.replySplitSse(
+                    prefix = tokenFrame("O") + "\r\r",
+                    // The final CR in prefix is the start of this CRLF.
+                    suffix = "\n" + tokenFrame("K") + "\r\n\r\ndata: [DONE]\r\r"
+                ) {
+                    // A reader that waits to inspect the character after CR
+                    // cannot emit O yet; the server never sends LF until it does.
+                    assertTrue("Token dispatch waited for LF after CR",
+                        firstToken.await(5, TimeUnit.SECONDS))
+                }
+            }
+            val tokens = mutableListOf<String>()
+            val result = CloudApiClient(base, "fixture").generateChatStream(
+                messages = listOf("user" to "synthetic"),
+                onToken = {
+                    tokens.add(it)
+                    if (tokens.size == 1) {
+                        assertEquals("O", it)
+                        firstToken.countDown()
+                    }
+                },
+                requireStreamingProtocol = true
+            )
+            assertEquals("OK", result.getOrThrow())
+            assertEquals(listOf("O", "K"), tokens)
+            assertEquals(1, posts.get())
+        }
+    }
+
+    @Test fun crAndMixedFramesKeepResponseBoundsAndRejectMalformedData() {
+        val first = tokenFrame("O") + "\r\r"
+        val done = "data: [DONE]\r\r"
+        val lineLimit = 512 * 1024
+        val overlong = ":" + "x".repeat(lineLimit)
+        // Each data line fits the line bound. The joined valid JSON would
+        // exceed the separate event-data bound if it were not enforced.
+        val splitEvent = "data: {" + " ".repeat(300 * 1024) + "\r\n" +
+            "data: " + " ".repeat(300 * 1024) +
+            "\"choices\":[{\"delta\":{\"content\":\"K\"},\"finish_reason\":null}]}\r\r"
+        val exactLimitComment = ":" + "x".repeat(lineLimit - 1) + "\r"
+        val replies = listOf(
+            first + "data: {\"choices\":[}\r\r" + done,
+            first + overlong + "\r" + done,
+            first + splitEvent + done,
+            // Eight valid-size comments exceed the 4 Mi-character total
+            // bound once normalized line separators and existing data count.
+            first + exactLimitComment.repeat(8) + done
+        )
+        withServer(replies.size) { server, base ->
+            val posts = AtomicInteger()
+            server.createContext("/v1/chat/completions") { exchange ->
+                assertEquals("POST", exchange.requestMethod)
+                val i = posts.getAndIncrement()
+                assertTrue("Unexpected retry", i in replies.indices)
+                exchange.reply(200, replies[i], "text/event-stream")
+            }
+            val client = CloudApiClient(base, "fixture")
+            for (i in replies.indices) {
+                val tokens = mutableListOf<String>()
+                val result = client.generateChatStream(
+                    messages = listOf("user" to "synthetic"),
+                    onToken = { tokens.add(it) },
+                    requireStreamingProtocol = true
+                )
+                assertEquals(ProviderFailureKind.INVALID_RESPONSE,
+                    (result.exceptionOrNull() as ProviderFailure).kind)
+                // The first valid token can be emitted; a failed response
+                // still cannot be accepted as complete or retry automatically.
+                assertEquals(listOf("O"), tokens)
+                assertEquals(i + 1, posts.get())
+            }
+        }
+    }
+
+    @Test fun cancellationAfterCrEventDoesNotEmitFollowingTokenOrRetry() {
+        withServer(1) { server, base ->
+            val posts = AtomicInteger()
+            server.createContext("/v1/chat/completions") { exchange ->
+                assertEquals("POST", exchange.requestMethod)
+                assertEquals(1, posts.incrementAndGet())
+                exchange.reply(200,
+                    tokenFrame("O") + "\r\r" + tokenFrame("K") + "\r\n\r\ndata: [DONE]\r\r",
+                    "text/event-stream")
+            }
+            val tokens = mutableListOf<String>()
+            var cancelled = false
+            val result = CloudApiClient(base, "fixture").generateChatStream(
+                messages = listOf("user" to "synthetic"),
+                onToken = { tokens.add(it); cancelled = true },
+                requireStreamingProtocol = true,
+                isCancelled = { cancelled }
+            )
+            assertTrue(result.exceptionOrNull() is CancellationException)
+            assertEquals(listOf("O"), tokens)
+            assertEquals(1, posts.get())
+        }
+    }
+
+    @Test fun crAndCrLfKeepNormalJsonFallbackAndStrictVerificationSeparate() {
+        val replies = listOf("\r", "\r\n").map { newline ->
+            "{$newline\"choices\":[{\"message\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]$newline}"
+        }
+        withServer(replies.size * 2) { server, base ->
+            val posts = AtomicInteger()
+            server.createContext("/v1/chat/completions") { exchange ->
+                assertEquals("POST", exchange.requestMethod)
+                val i = posts.getAndIncrement()
+                assertTrue("Unexpected retry", i in 0 until replies.size * 2)
+                exchange.reply(200, replies[i / 2])
+            }
+            val client = CloudApiClient(base, "fixture")
+            for (i in replies.indices) {
+                val tokens = mutableListOf<String>()
+                assertEquals("OK", client.generateChatStream(
+                    messages = listOf("user" to "synthetic"),
+                    onToken = { tokens.add(it) }
+                ).getOrThrow())
+                assertEquals(listOf("OK"), tokens)
+                assertEquals(ProviderFailureKind.INVALID_RESPONSE,
+                    (client.verifyChatStream().exceptionOrNull() as ProviderFailure).kind)
+                assertEquals((i + 1) * 2, posts.get())
+            }
+        }
+    }
+
     @Test fun redirectsAndAuthenticationFailuresDoNotRetryOrExposeBody() {
         withServer(2) { server, base ->
             val calls = AtomicInteger()
@@ -416,6 +597,20 @@ class ProviderActivationAndLoopbackTest {
         val requestHeaders: Map<String, String>,
         val requestBody: String
     ) {
+        fun replySplitSse(prefix: String, suffix: String, beforeSuffix: () -> Unit) {
+            val first = prefix.toByteArray(Charsets.UTF_8)
+            val rest = suffix.toByteArray(Charsets.UTF_8)
+            socket.getOutputStream().apply {
+                write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+                    "Content-Length: ${first.size + rest.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                write(first)
+                flush()
+                beforeSuffix()
+                write(rest)
+                flush()
+            }
+        }
+
         fun reply(status: Int, body: String, mime: String = "application/json", extraHeaders: Map<String, String> = emptyMap()) {
             val reason = when (status) {
                 200 -> "OK"

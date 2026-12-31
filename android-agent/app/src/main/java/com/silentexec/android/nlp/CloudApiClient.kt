@@ -195,9 +195,10 @@ class CloudApiClient(
             }
 
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                val lines = BoundedSseReader(reader)
                 while (true) {
                     requireActive()
-                    val line = reader.readBoundedLine(MAX_SSE_LINE_CHARS) ?: break
+                    val line = lines.readLine(MAX_SSE_LINE_CHARS) ?: break
                     totalChars += line.length + 1
                     if (totalChars > MAX_RESPONSE_CHARS) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
                     if (line.isEmpty()) {
@@ -218,7 +219,7 @@ class CloudApiClient(
                         eventData.append(chunk)
                     } else if (!seenData && line.trimStart().startsWith("{")) {
                         // Some compatible local servers return one normal JSON document.
-                        val remaining = reader.readBoundedText(MAX_JSON_CHARS - line.length)
+                        val remaining = lines.readRemainingText(MAX_JSON_CHARS - line.length)
                         appendText(parseCompletionText(line + "\n" + remaining, allowTools = false))
                         completed = true
                         break
@@ -507,14 +508,43 @@ class CloudApiClient(
             return result.toString()
         }
 
-        private fun BufferedReader.readBoundedLine(limit: Int): String? {
-            val result = StringBuilder()
-            while (true) {
-                val code = read()
-                if (code == -1) return if (result.isEmpty()) null else result.toString()
-                if (code == '\n'.code) return result.toString().removeSuffix("\r")
-                if (result.length >= limit) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
-                result.append(code.toChar())
+        /** Per-response SSE line state, using the HTML event-stream CR/LF/CRLF delimiters. */
+        private class BoundedSseReader(private val reader: BufferedReader) {
+            private var skipLf = false
+
+            private fun readChar(): Int {
+                val code = reader.read()
+                if (!skipLf) return code
+                skipLf = false
+                return if (code == '\n'.code) reader.read() else code
+            }
+
+            fun readLine(limit: Int): String? {
+                if (limit < 0) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                val result = StringBuilder()
+                while (true) {
+                    val code = readChar()
+                    if (code == -1) return if (result.isEmpty()) null else result.toString()
+                    if (code == '\r'.code) {
+                        // CR terminates immediately; do not block for a possible LF.
+                        skipLf = true
+                        return result.toString()
+                    }
+                    if (code == '\n'.code) return result.toString()
+                    if (result.length >= limit) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                    result.append(code.toChar())
+                }
+            }
+
+            // The normal-JSON fallback must also consume a pending CRLF's LF,
+            // but must not normalize any subsequent JSON characters.
+            fun readRemainingText(limit: Int): String {
+                if (limit < 0) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                if (!skipLf) return reader.readBoundedText(limit)
+                val first = readChar()
+                if (first == -1) return ""
+                if (limit == 0) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                return first.toChar().toString() + reader.readBoundedText(limit - 1)
             }
         }
 

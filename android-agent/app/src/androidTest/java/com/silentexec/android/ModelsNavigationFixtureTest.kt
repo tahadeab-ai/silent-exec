@@ -14,8 +14,11 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.Scaffold
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.core.app.ActivityOptionsCompat
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.getBoundsInRoot
@@ -42,6 +45,8 @@ import com.silentexec.android.net.DownloadStatus
 import com.silentexec.android.net.ModelReleaseItem
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.AgentTab
+import com.silentexec.android.ui.ModelsSection
+import com.silentexec.android.ui.ProviderFeedbackKind
 import com.silentexec.android.ui.components.CompactNavigationBar
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.ModelCardState
@@ -136,8 +141,9 @@ class ModelsNavigationFixtureTest {
                 compose.onNodeWithTag("models_section_picker").assertIsDisplayed().assertIsEnabled().assertHasClickAction().performTouchInput { click() }
             }
             compose.onNodeWithTag("models_section_$name").assertIsDisplayed().assertIsEnabled().assertHasClickAction().performTouchInput { click() }
+            assertEquals(ModelsSection.valueOf(name.uppercase(java.util.Locale.ROOT)), state.modelsSection)
             if (name != "providers") {
-                for (tag in listOf("provider_submit_footer", "provider_test", "provider_activate")) {
+                for (tag in listOf("provider_submit_footer", "provider_test", "provider_activate", "provider_status_details")) {
                     assertTrue(compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty())
                 }
             }
@@ -163,6 +169,62 @@ class ModelsNavigationFixtureTest {
             assertTrue("Provider controls overlap", buttons[0].right <= buttons[1].left || buttons[1].right <= buttons[0].left)
             return area
         }
+        fun assertStatusDetails(ar: Boolean, label: String, message: String) {
+            val button = compose.onNodeWithTag("provider_status_details")
+                .assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+            compose.onNodeWithText(label).assertIsDisplayed()
+            val description = if (ar) "حالة المزود: $label. عرض التفاصيل"
+                else "Provider status: $label. Show details"
+            compose.onNodeWithContentDescription(description).assertIsDisplayed()
+            assertTrue(compose.onAllNodesWithTag("provider_test_status").fetchSemanticsNodes().isEmpty())
+            val revisions = state.providerDraftRevision to state.providerDiscoveryRevision
+            val calls = providerCalls
+            button.performTouchInput { click() }
+            compose.onNodeWithTag("provider_test_status").assertIsDisplayed()
+            compose.onNodeWithText(message).assertIsDisplayed()
+            val close = compose.onNodeWithTag("provider_status_close")
+                .assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+            val closeBounds = close.getBoundsInRoot()
+            assertEquals(close.getUnclippedBoundsInRoot(), closeBounds)
+            assertTrue(closeBounds.right - closeBounds.left >= 48.dp && closeBounds.bottom - closeBounds.top >= 48.dp)
+            close.performTouchInput { click() }
+            compose.waitForIdle()
+            assertTrue(compose.onAllNodesWithTag("provider_test_status").fetchSemanticsNodes().isEmpty())
+            assertEquals(revisions, state.providerDraftRevision to state.providerDiscoveryRevision)
+            assertEquals(calls, providerCalls)
+        }
+        // Pure synthetic feedback setup; real pending/404/SSE HTTP evidence
+        // is in ProviderActivationUiTest, not this navigation matrix.
+        fun syntheticStatusCycle(ar: Boolean) {
+            val pending = if (ar) "حد إخراج اختباري: 4096 رمز." else "Synthetic output limit: 4096 tokens."
+            val failed = if (ar) "فشل اصطناعي. حد الإخراج: 4096 رمز." else "Synthetic failure. Output limit: 4096 tokens."
+            val passed = if (ar) "نجاح اصطناعي. حد الإخراج: 4096 رمز." else "Synthetic success. Output limit: 4096 tokens."
+            lateinit var ticket: AgentUiState.ProviderTestTicket
+            inst.runOnMainSync {
+                ticket = checkNotNull(state.beginProviderTest())
+                state.setProviderFeedback(ProviderFeedbackKind.TESTING, pending)
+            }
+            compose.onNodeWithTag("provider_test").assertIsNotEnabled()
+            compose.onNodeWithTag("provider_activate").assertIsNotEnabled()
+            assertStatusDetails(ar, if (ar) "جارٍ الاختبار" else "Testing…", pending)
+            inst.runOnMainSync {
+                assertTrue(state.completeProviderTest(ticket, success = false))
+                state.setProviderFeedback(ProviderFeedbackKind.TEST_FAILED, failed)
+            }
+            compose.onNodeWithTag("provider_activate").assertIsNotEnabled()
+            assertStatusDetails(ar, if (ar) "فشل الاختبار" else "Test failed", failed)
+            inst.runOnMainSync {
+                val success = checkNotNull(state.beginProviderTest())
+                assertTrue(state.completeProviderTest(success, success = true))
+                state.setProviderFeedback(ProviderFeedbackKind.TEST_PASSED, passed)
+            }
+            compose.onNodeWithTag("provider_activate").assertIsEnabled().assertHasClickAction()
+            assertStatusDetails(ar, if (ar) "نجح الاختبار" else "Test passed", passed)
+            assertEquals(0, providerCalls)
+            inst.sendStatus(2, Bundle().apply {
+                putString("models_feedback_fixture", "${if (ar) "ar" else "en"}:${if (dark) "dark" else "light"}:$shape:synthetic-pending-failed-passed-details")
+            })
+        }
         fun row(name: String) = compose.onNodeWithTag("models_screen_list").performScrollToKey(name)
         try {
             inst.runOnMainSync {
@@ -170,10 +232,12 @@ class ModelsNavigationFixtureTest {
                 activity.setContent {
                     CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
                         SilentExecTheme(if (dark) ThemeMode.DARK else ThemeMode.LIGHT, state.isArabic) {
+                            val density = LocalDensity.current
+                            val typing = WindowInsets.ime.getBottom(density) > 0
                             Scaffold(
                                 modifier = Modifier.imePadding(),
                                 bottomBar = {
-                                    CompactNavigationBar(activeTab = AgentTab.MODELS, isArabic = state.isArabic, onSelect = {})
+                                    if (!typing) CompactNavigationBar(activeTab = AgentTab.MODELS, isArabic = state.isArabic, onSelect = {})
                                 }
                             ) { innerPadding ->
                             ModelsProvidersScreen(
@@ -283,8 +347,11 @@ class ModelsNavigationFixtureTest {
                 compose.onNodeWithTag("provider_picker").performScrollTo().assertIsDisplayed()
                 assertEquals("Form scroll moved the fixed footer", fixedFooter, footerPin())
                 evidence(ar, "providers")
+                syntheticStatusCycle(ar)
                 compose.onNodeWithTag("provider_model_id").performScrollTo().performTextReplacement("fixture-edited")
                 footerPin()
+                compose.onNodeWithText(if (ar) "لم يُختبر" else "Not tested").assertIsDisplayed()
+                assertNull(state.connectionTestMessage)
                 compose.onNodeWithTag("provider_activate").assertIsDisplayed().assertIsNotEnabled()
                 val revision = state.providerDraftRevision
                 val discoveryRevision = state.providerDiscoveryRevision
@@ -305,7 +372,7 @@ class ModelsNavigationFixtureTest {
                 inst.runOnMainSync {
                     val ticket = checkNotNull(state.beginProviderTest())
                     assertTrue(state.completeProviderTest(ticket, success = true))
-                    state.connectionTestMessage = "synthetic verified UI state"
+                    state.setProviderFeedback(ProviderFeedbackKind.TEST_PASSED, "synthetic verified UI state")
                 }
                 compose.onNodeWithTag("provider_activate").assertIsDisplayed().assertIsEnabled().assertHasClickAction()
                 section("installed")
@@ -316,6 +383,8 @@ class ModelsNavigationFixtureTest {
                 assertEquals(revision, state.providerDraftRevision)
                 assertEquals(discoveryRevision, state.providerDiscoveryRevision)
                 assertEquals("synthetic verified UI state", state.connectionTestMessage)
+                assertEquals(ProviderFeedbackKind.TEST_PASSED, state.providerFeedbackKind)
+                compose.onNodeWithText(if (ar) "نجح الاختبار" else "Test passed").assertIsDisplayed()
                 compose.onNodeWithTag("provider_activate").assertIsDisplayed().assertIsEnabled().assertHasClickAction()
                 assertEquals(0, providerCalls)
                 inst.sendStatus(2, Bundle().apply {

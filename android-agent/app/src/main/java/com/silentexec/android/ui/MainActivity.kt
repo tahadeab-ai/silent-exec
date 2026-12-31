@@ -214,6 +214,7 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_COMPOSER_AGENT_MODE = "silentexec.composer_agent_mode"
         private const val STATE_COMPOSER_MODE_REVIEW = "silentexec.composer_mode_review"
         private const val STATE_NAVIGATION_TAB = "silentexec.navigation_tab"
+        private const val STATE_MODELS_SECTION = "silentexec.models_section"
         private const val STATE_ACTIVE_CHAT_ID = "silentexec.active_chat_id"
 
         @Volatile
@@ -437,7 +438,8 @@ class MainActivity : AppCompatActivity() {
             savedInstanceState?.getString(STATE_COMPOSER_DRAFT),
             savedInstanceState?.get(STATE_COMPOSER_AGENT_MODE) as? Boolean,
             savedInstanceState?.getBoolean(STATE_COMPOSER_MODE_REVIEW) == true,
-            savedInstanceState?.getString(STATE_NAVIGATION_TAB)
+            savedInstanceState?.getString(STATE_NAVIGATION_TAB),
+            savedInstanceState?.getString(STATE_MODELS_SECTION)
         )
         sessionVm.pendingIncomingDraft.restoreReviewOnce(savedInstanceState?.getString(STATE_INCOMING_REVIEW))
         sessionVm.pendingIncomingDraft.offerInitial(
@@ -661,10 +663,9 @@ class MainActivity : AppCompatActivity() {
                             // A legacy active provider remains active, but an unverified saved
                             // config cannot be activated by switching engines.
                             uiState.storedCloudVerified = false
-                            uiState.activeTab = AgentTab.MODELS
-                            uiState.connectionTestMessage = if (uiState.isArabic)
+                            uiState.openProviderSetup(if (uiState.isArabic)
                                 "اختبر إعدادات المزود قبل التفعيل."
-                            else "Test provider settings before activation."
+                            else "Test provider settings before activation.")
                             return@onSelectCloudEngine
                         }
                         uiState.storedCloudVerified = true
@@ -938,6 +939,7 @@ class MainActivity : AppCompatActivity() {
         outState.putBoolean(STATE_COMPOSER_AGENT_MODE, chatState.isAgentMode)
         outState.putBoolean(STATE_COMPOSER_MODE_REVIEW, chatState.requiresComposerModeReview)
         outState.putString(STATE_NAVIGATION_TAB, uiState.activeTab.name)
+        outState.putString(STATE_MODELS_SECTION, uiState.modelsSection.name)
         outState.putString(STATE_ACTIVE_CHAT_ID, chatState.activeSessionId)
     }
 
@@ -2198,7 +2200,8 @@ class MainActivity : AppCompatActivity() {
     private fun saveCloudConfig() {
         if (warnIfRuntimeBusy()) return
         if (!uiState.canActivateProvider) {
-            uiState.connectionTestMessage = if (uiState.isArabic) "اختبر هذه الإعدادات أولًا." else "Test these settings first."
+            uiState.setProviderFeedback(ProviderFeedbackKind.NEEDS_TEST,
+                if (uiState.isArabic) "اختبر هذه الإعدادات أولًا." else "Test these settings first.")
             return
         }
         val preset = ProviderCatalog.findById(uiState.selectedPresetId)
@@ -2211,16 +2214,17 @@ class MainActivity : AppCompatActivity() {
             key = uiState.apiKey.trim()
         )
         if (saved.isFailure) {
-            uiState.connectionTestMessage = if (uiState.isArabic)
+            uiState.setProviderFeedback(ProviderFeedbackKind.ACTIVATION_FAILED, if (uiState.isArabic)
                 "تعذر حفظ المفتاح بأمان. لم تتغير إعدادات المزود."
-            else "Could not securely store the key. Provider settings were not changed."
+            else "Could not securely store the key. Provider settings were not changed.")
             return
         }
         uiState.storedCloudVerified = settings.hasVerifiedCloudConfig()
         uiState.storedCloudModel = settings.openAiApiModel
         uiState.inferenceSource = InferenceSource.OPENAI_COMPAT
         uiState.activeProviderLabel = ProviderCatalog.activeDisplayLabel(settings)
-        uiState.connectionTestMessage = if (uiState.isArabic) "تم تفعيل المزود المختبر." else "Verified provider activated."
+        uiState.setProviderFeedback(ProviderFeedbackKind.ACTIVATED,
+            if (uiState.isArabic) "تم تفعيل المزود المختبر." else "Verified provider activated.")
     }
 
     private fun testCloudConnection() {
@@ -2248,11 +2252,13 @@ class MainActivity : AppCompatActivity() {
                 CloudApiClient.buildChatCompletionsUrl(client.baseUrl), client.apiKey.isNotBlank()
             ) }.isSuccess
         if (!valid) {
-            uiState.completeProviderTest(revision, false)
-            uiState.connectionTestMessage = providerErrorMessage(ProviderFailure(ProviderFailureKind.INVALID_CONFIG), uiState.isArabic)
+            if (uiState.completeProviderTest(revision, false)) {
+                uiState.setProviderFeedback(ProviderFeedbackKind.INVALID_CONFIG,
+                    providerErrorMessage(ProviderFailure(ProviderFailureKind.INVALID_CONFIG), uiState.isArabic))
+            }
             return
         }
-        uiState.connectionTestMessage = testBudgetNotice(uiState.isArabic)
+        uiState.setProviderFeedback(ProviderFeedbackKind.TESTING, testBudgetNotice(uiState.isArabic))
         lifecycleScope.launch {
             var finished = false
             try {
@@ -2260,14 +2266,21 @@ class MainActivity : AppCompatActivity() {
                     client.verifyChatStream(configuredMaxTokens, isCancelled = { !isActive })
                 }
                 if (uiState.completeProviderTest(revision, res.isSuccess)) {
-                    uiState.connectionTestMessage = res.fold(
-                        onSuccess = { if (uiState.isArabic) "نجح اختبار المحادثة بهذا الحد. يمكنك التفعيل الآن." else "Chat test passed at this limit. You can activate now." },
-                        onFailure = { providerErrorMessage(it, uiState.isArabic) }
-                    ) + "\n" + testBudgetNotice(uiState.isArabic)
+                    uiState.setProviderFeedback(
+                        if (res.isSuccess) ProviderFeedbackKind.TEST_PASSED else ProviderFeedbackKind.TEST_FAILED,
+                        res.fold(
+                            onSuccess = { if (uiState.isArabic) "نجح اختبار المحادثة بهذا الحد. يمكنك التفعيل الآن." else "Chat test passed at this limit. You can activate now." },
+                            onFailure = { providerErrorMessage(it, uiState.isArabic) }
+                        ) + "\n" + testBudgetNotice(uiState.isArabic)
+                    )
                 }
                 finished = true
             } finally {
-                if (!finished) uiState.completeProviderTest(revision, false)
+                if (!finished && uiState.completeProviderTest(revision, false)) {
+                    uiState.setProviderFeedback(ProviderFeedbackKind.CANCELLED,
+                        (if (uiState.isArabic) "لم يكتمل الاختبار. لم يتم التحقق من الإعدادات."
+                        else "The test did not complete. Settings are not verified.") + "\n" + testBudgetNotice(uiState.isArabic))
+                }
             }
         }
     }

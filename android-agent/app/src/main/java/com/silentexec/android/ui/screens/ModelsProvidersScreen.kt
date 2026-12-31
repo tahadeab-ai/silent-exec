@@ -6,6 +6,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Refresh
@@ -50,7 +53,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +68,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
@@ -88,6 +93,8 @@ import com.silentexec.android.nlp.ProviderPreset
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.ui.AgentUiState
 import com.silentexec.android.ui.ModelCardState
+import com.silentexec.android.ui.ModelsSection
+import com.silentexec.android.ui.ProviderFeedbackKind
 import com.silentexec.android.ui.components.LtrCodeBlock
 import com.silentexec.android.ui.components.LtrTechnicalBanner
 import com.silentexec.android.ui.theme.DesignTokens
@@ -97,14 +104,6 @@ private enum class ModelRuntimeFilterTab(val labelEn: String, val labelAr: Strin
     ALL("All", "الكل"),
     GGUF("GGUF", "GGUF"),
     LITERT_LM("LiteRT-LM", "LiteRT-LM")
-}
-
-private enum class ModelsSection(val labelEn: String, val labelAr: String) {
-    INSTALLED("Installed", "مثبّتة"),
-    DISCOVER("Discover", "استكشاف"),
-    PROVIDERS("Providers", "المزوّدون");
-
-    val tag get() = "models_section_${name.lowercase(Locale.ROOT)}"
 }
 
 // Transfers and failures remain actionable alongside installed files, not duplicated in discovery.
@@ -158,7 +157,8 @@ fun ModelsProvidersScreen(
     var providerModelQuery by remember { mutableStateOf("") }
     val discoveryCurrent = discoveryResultRevision == state.providerDiscoveryRevision
 
-    var section by rememberSaveable { mutableStateOf(ModelsSection.INSTALLED) }
+    val section = state.modelsSection
+    var showStatusDetails by remember(section, state.providerDraftRevision) { mutableStateOf(false) }
     var showSectionMenu by remember { mutableStateOf(false) }
     var selectedTier by remember { mutableStateOf<RamTier?>(null) }
     var showRamMenu by remember { mutableStateOf(false) }
@@ -191,7 +191,7 @@ fun ModelsProvidersScreen(
     }
     val changeSection: (ModelsSection) -> Unit = { next ->
         if (next != section) {
-            section = next
+            state.modelsSection = next
             selectedTier = null
             selectedRuntimeTab = ModelRuntimeFilterTab.ALL
             showRamMenu = false
@@ -199,6 +199,47 @@ fun ModelsProvidersScreen(
             showProviderModelPicker = false
         }
         showSectionMenu = false
+    }
+
+    // Existing header space carries the current-draft result; the form and
+    // submit footer do not gain a row. The detailed message is opened only
+    // by a deliberate status-button action, never by Test completion.
+    val feedbackKind = when {
+        state.isTestingCurrentProviderDraft -> ProviderFeedbackKind.TESTING
+        state.isTestingConnection -> null // older draft still in flight
+        else -> state.providerFeedbackKind
+    }
+    val statusLabel = when {
+        state.isTestingConnection && !state.isTestingCurrentProviderDraft ->
+            if (ar) "اختبار سابق" else "Busy"
+        else -> when (feedbackKind) {
+            ProviderFeedbackKind.TESTING -> if (ar) "جارٍ الاختبار" else "Testing…"
+            ProviderFeedbackKind.TEST_FAILED -> if (ar) "فشل الاختبار" else "Test failed"
+            ProviderFeedbackKind.INVALID_CONFIG -> if (ar) "غير صالح" else "Invalid"
+            ProviderFeedbackKind.TEST_PASSED -> if (ar) "نجح الاختبار" else "Test passed"
+            ProviderFeedbackKind.CANCELLED -> if (ar) "غير مكتمل" else "Incomplete"
+            ProviderFeedbackKind.ACTIVATED -> if (ar) "تم التفعيل" else "Activated"
+            ProviderFeedbackKind.ACTIVATION_FAILED -> if (ar) "فشل التفعيل" else "Save failed"
+            ProviderFeedbackKind.NOTICE -> if (ar) "التفاصيل" else "Details"
+            ProviderFeedbackKind.NEEDS_TEST -> if (ar) "يلزم الاختبار" else "Needs test"
+            null -> if (ar) "لم يُختبر" else "Not tested"
+        }
+    }
+    val statusMessage = if (state.isTestingConnection && !state.isTestingCurrentProviderDraft) {
+        if (ar) "اختبار الإعدادات السابقة ما زال جارياً. لم تُختبر هذه الإعدادات."
+        else "The previous settings are still being tested. These settings have not been tested."
+    } else {
+        state.connectionTestMessage ?: if (state.isTestingCurrentProviderDraft) {
+            if (ar) "جارٍ اختبار الإعدادات الحالية." else "Testing the current settings."
+        } else {
+            if (ar) "اختبر إعدادات المزود الحالية قبل التفعيل." else "Test the current provider settings before activation."
+        }
+    }
+    val statusColor = when (feedbackKind) {
+        ProviderFeedbackKind.TEST_FAILED, ProviderFeedbackKind.INVALID_CONFIG,
+        ProviderFeedbackKind.ACTIVATION_FAILED -> MaterialTheme.colorScheme.error
+        ProviderFeedbackKind.TEST_PASSED, ProviderFeedbackKind.ACTIVATED -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     val configuration = LocalConfiguration.current
@@ -243,22 +284,65 @@ fun ModelsProvidersScreen(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold
             )
-            if (configuration.screenWidthDp < 360 || configuration.screenHeightDp in 1..400 || fontScale > 1.3f) {
-                Box(Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = { showSectionMenu = true },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)
-                            .testTag("models_section_picker")
-                    ) {
-                        Text(if (ar) section.labelAr else section.labelEn, Modifier.weight(1f))
-                        Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(20.dp))
+            if (section == ModelsSection.PROVIDERS || configuration.screenWidthDp < 360 ||
+                configuration.screenHeightDp in 1..400 || fontScale > 1.3f) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = { showSectionMenu = true },
+                            contentPadding = if (section == ModelsSection.PROVIDERS)
+                                PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            else androidx.compose.material3.ButtonDefaults.ContentPadding,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = DesignTokens.MinimumTouchTarget)
+                                .testTag("models_section_picker")
+                        ) {
+                            Text(
+                                if (ar) section.labelAr else section.labelEn,
+                                Modifier.weight(1f),
+                                style = if (section == ModelsSection.PROVIDERS) MaterialTheme.typography.labelMedium
+                                    else MaterialTheme.typography.labelLarge,
+                                maxLines = if (section == ModelsSection.PROVIDERS) 1 else Int.MAX_VALUE,
+                                overflow = if (section == ModelsSection.PROVIDERS) TextOverflow.Ellipsis else TextOverflow.Clip
+                            )
+                            Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(20.dp))
+                        }
+                        DropdownMenu(expanded = showSectionMenu, onDismissRequest = { showSectionMenu = false }) {
+                            ModelsSection.entries.forEach { tab ->
+                                DropdownMenuItem(
+                                    text = { Text(if (ar) tab.labelAr else tab.labelEn) },
+                                    onClick = { changeSection(tab) },
+                                    modifier = Modifier.testTag(tab.tag).semantics { selected = section == tab }
+                                )
+                            }
+                        }
                     }
-                    DropdownMenu(expanded = showSectionMenu, onDismissRequest = { showSectionMenu = false }) {
-                        ModelsSection.entries.forEach { tab ->
-                            DropdownMenuItem(
-                                text = { Text(if (ar) tab.labelAr else tab.labelEn) },
-                                onClick = { changeSection(tab) },
-                                modifier = Modifier.testTag(tab.tag).semantics { selected = section == tab }
+                    if (section == ModelsSection.PROVIDERS) {
+                        OutlinedButton(
+                            onClick = { showStatusDetails = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = DesignTokens.MinimumTouchTarget)
+                                .testTag("provider_status_details")
+                                .semantics {
+                                    liveRegion = LiveRegionMode.Polite
+                                    contentDescription = if (ar) "حالة المزود: $statusLabel. عرض التفاصيل"
+                                        else "Provider status: $statusLabel. Show details"
+                                }
+                        ) {
+                            if (fontScale <= 1.3f) {
+                                Icon(Icons.Default.Info, contentDescription = null, tint = statusColor,
+                                    modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = statusColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -830,15 +914,6 @@ fun ModelsProvidersScreen(
                         }
                     }
 
-                    state.connectionTestMessage?.let { msg ->
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = msg,
-                            modifier = Modifier.testTag("provider_test_status"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (state.canActivateProvider) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                 }
             }
         }
@@ -885,9 +960,37 @@ fun ModelsProvidersScreen(
                         modifier = Modifier.weight(1f).heightIn(min = DesignTokens.MinimumTouchTarget)
                             .testTag("provider_test")
                     ) {
-                        Text(if (state.isTestingConnection) { if (ar) "جارٍ الاختبار…" else "Testing…" } else { if (ar) "اختبار المحادثة" else "Test chat" })
+                        Text(if (ar) "اختبار المحادثة" else "Test chat")
                     }
                 }
+            }
+            if (showStatusDetails) {
+                AlertDialog(
+                    onDismissRequest = { showStatusDetails = false },
+                    title = { Text(if (ar) "حالة المزود" else "Provider status") },
+                    text = {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(statusLabel, style = MaterialTheme.typography.titleSmall, color = statusColor)
+                            Text(
+                                text = statusMessage,
+                                modifier = Modifier.testTag("provider_test_status"),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = { showStatusDetails = false },
+                            modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
+                                .testTag("provider_status_close")
+                        ) {
+                            Text(if (ar) "إغلاق" else "Close")
+                        }
+                    }
+                )
             }
         }
     }

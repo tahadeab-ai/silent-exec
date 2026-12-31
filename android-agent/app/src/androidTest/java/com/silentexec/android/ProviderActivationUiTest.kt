@@ -13,6 +13,10 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performTouchInput
@@ -37,6 +41,8 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.MainActivity
+import com.silentexec.android.ui.ModelsSection
+import com.silentexec.android.ui.ProviderFeedbackKind
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import java.io.DataInputStream
 import java.net.InetAddress
@@ -44,6 +50,7 @@ import java.net.ServerSocket
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
@@ -77,6 +84,9 @@ class ProviderActivationUiTest {
         val discovered = """{"data":[${modelIds.joinToString(",") { """{"id":"$it"}""" }}]}"""
         val acceptedRequests = AtomicInteger()
         val completedRequests = AtomicInteger()
+        // One existing localhost response is held until its real pending UI
+        // detail has been inspected. No extra request, sleep, or fake result.
+        val allowUnavailableResponse = CountDownLatch(1)
         val exchange = FutureTask(Callable {
             socket.soTimeout = 90_000
             val requests = mutableListOf<String>()
@@ -121,6 +131,9 @@ class ProviderActivationUiTest {
                             Triple("200 OK", "text/event-stream",
                                 "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n")
                         }
+                    }
+                    if (step == 1) check(allowUnavailableResponse.await(20, TimeUnit.SECONDS)) {
+                        "Pending provider feedback was not observed before the bounded fixture response"
                     }
                     val payload = response.toByteArray(Charsets.UTF_8)
                     connection.getOutputStream().apply {
@@ -613,6 +626,31 @@ class ProviderActivationUiTest {
                     reportSubmitState("provider_activate", "callback_wait_end", baseline, submitState())
                 }
             }
+            fun assertFeedbackDetails(label: String, kind: ProviderFeedbackKind, vararg messages: String) {
+                assertEquals(kind, vm.uiState.providerFeedbackKind)
+                val button = compose.onNodeWithTag("provider_status_details")
+                    .assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+                val area = button.getBoundsInRoot()
+                assertEquals(button.getUnclippedBoundsInRoot(), area)
+                assertTrue(area.right - area.left >= 48.dp && area.bottom - area.top >= 48.dp)
+                compose.onNodeWithText(label).assertIsDisplayed()
+                compose.onNodeWithContentDescription("Provider status: $label. Show details").assertIsDisplayed()
+                assertTrue(compose.onAllNodes(androidx.compose.ui.test.hasTestTag("provider_test_status"))
+                    .fetchSemanticsNodes().isEmpty())
+                val before = submitState()
+                button.performTouchInput { click() }
+                compose.onNodeWithTag("provider_test_status").assertIsDisplayed()
+                messages.forEach { text -> compose.onNodeWithText(text, substring = true).assertIsDisplayed() }
+                val close = compose.onNodeWithTag("provider_status_close").assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+                val closeArea = close.getBoundsInRoot()
+                assertEquals(close.getUnclippedBoundsInRoot(), closeArea)
+                assertTrue(closeArea.right - closeArea.left >= 48.dp && closeArea.bottom - closeArea.top >= 48.dp)
+                close.performTouchInput { click() }
+                compose.waitForIdle()
+                assertTrue(compose.onAllNodes(androidx.compose.ui.test.hasTestTag("provider_test_status"))
+                    .fetchSemanticsNodes().isEmpty())
+                assertEquals("Viewing feedback must not dispatch a request, edit the draft or change activation", before, submitState())
+            }
             // Open the real Chat header switcher. It must not activate a legacy draft.
             compose.onNodeWithText("Local GGUF").performClick()
             compose.onNodeWithTag("engine_cloud_provider").performClick()
@@ -620,8 +658,14 @@ class ProviderActivationUiTest {
             assertEquals(InferenceSource.OFFLINE, settings.inferenceSource)
             assertEquals("legacy-unverified-fixture", settings.openAiApiModel)
 
-            modelsSection("providers")
-            compose.onNodeWithTag("models_screen_list").performScrollToKey("cloud_provider")
+            // No category click, manual scroll, or fake tab assignment: the
+            // actual Cloud switcher route must already open Providers.
+            assertEquals(ModelsSection.PROVIDERS, vm.uiState.modelsSection)
+            compose.onNodeWithTag("provider_picker").assertIsDisplayed()
+            assertFeedbackDetails("Needs test", ProviderFeedbackKind.NEEDS_TEST,
+                "Test provider settings before activation.")
+            assertEquals(0, checkedFixtureProgress())
+            phase("provider_setup_route_and_visible_feedback")
             control("provider_picker").performClick()
             compose.onNodeWithTag("provider_option_OLLAMA").performClick()
             control("provider_base_url").performTextReplacement("http://127.0.0.1:${socket.localPort}/v1")
@@ -638,14 +682,31 @@ class ProviderActivationUiTest {
             assertEquals("fixture-35", vm.uiState.apiModel)
             focusProviderModelForSubmit("test_404_ime_visible_before_submit")
             val unavailableSubmit = clickProviderSubmitWithVisibleIme("provider_test", expectedPriorRequests = 1)
+            try {
+                compose.waitUntil(timeoutMillis = 8_000) {
+                    acceptedRequests.get() == 2 && vm.uiState.isTestingConnection &&
+                        vm.uiState.connectionTestMessage?.contains("Test output limit: 4096 tokens.") == true
+                }
+                assertEquals(1, checkedFixtureProgress())
+                assertProviderEditReleased("test_pending_ime_hidden_focus_released")
+                assertFeedbackDetails("Testing…", ProviderFeedbackKind.TESTING,
+                    "Test output limit: 4096 tokens.")
+                assertTrue(vm.uiState.isTestingConnection)
+                assertEquals(1, checkedFixtureProgress())
+                phase("provider_pending_feedback_visible")
+            } finally {
+                allowUnavailableResponse.countDown()
+            }
             awaitTestCallback(unavailableSubmit, expectedRequests = 2)
             assertProviderEditReleased("test_404_ime_hidden_focus_released")
             assertEquals(2, checkedFixtureProgress())
             assertTrue("Expected exact HTTP 404 result: ${vm.uiState.connectionTestMessage}",
                 vm.uiState.connectionTestMessage?.contains("HTTP 404") == true)
             assertFalse(vm.uiState.connectionTestMessage.orEmpty().contains("fixture-private-error"))
-            control("provider_test_status").assertIsDisplayed()
-            compose.onNodeWithText("Test output limit: 4096 tokens.", substring = true).assertIsDisplayed()
+            assertFeedbackDetails("Test failed", ProviderFeedbackKind.TEST_FAILED,
+                "HTTP 404", "Test output limit: 4096 tokens.")
+            assertProviderEditReleased("test_404_feedback_closed_ime_hidden")
+            phase("provider_404_feedback_visible")
             control("provider_activate").assertIsNotEnabled()
             assertEquals(InferenceSource.OFFLINE, settings.inferenceSource)
 
@@ -658,9 +719,10 @@ class ProviderActivationUiTest {
             assertEquals(3, checkedFixtureProgress())
             assertTrue("Expected successful SSE verification: ${vm.uiState.connectionTestMessage}",
                 vm.uiState.canActivateProvider)
-            control("provider_test_status").assertIsDisplayed()
-            compose.onNodeWithText("Chat test passed at this limit.", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("Test output limit: 4096 tokens.", substring = true).assertIsDisplayed()
+            assertFeedbackDetails("Test passed", ProviderFeedbackKind.TEST_PASSED,
+                "Chat test passed at this limit.", "Test output limit: 4096 tokens.")
+            assertProviderEditReleased("test_sse_feedback_closed_ime_hidden")
+            phase("provider_sse_feedback_visible")
             assertEquals(InferenceSource.OFFLINE, settings.inferenceSource)
             // Focus the exact verified model field without editing it. A
             // successful Activate must release editing focus itself, not rely
@@ -684,7 +746,7 @@ class ProviderActivationUiTest {
             val discoveryBeforeSections = vm.uiState.providerDiscoveryRevision
             val statusBeforeSections = vm.uiState.connectionTestMessage
             fun footerAbsent() {
-                for (tag in listOf("provider_submit_footer", "provider_test", "provider_activate")) {
+                for (tag in listOf("provider_submit_footer", "provider_test", "provider_activate", "provider_status_details")) {
                     assertTrue(compose.onAllNodes(androidx.compose.ui.test.hasTestTag(tag)).fetchSemanticsNodes().isEmpty())
                 }
             }
@@ -981,8 +1043,20 @@ class ProviderActivationUiTest {
             assertEquals("OLLAMA", settings.providerPreset)
             assertEquals("fixture-01", settings.openAiApiModel)
             assertTrue(settings.hasVerifiedCloudConfig())
+            // The normal Models tab must still return to Installed after
+            // leaving Providers, without erasing the verified cloud receipt.
+            compose.onNodeWithTag("silentexec_nav_models").assertIsDisplayed().assertIsEnabled()
+                .assertHasClickAction().performTouchInput { click() }
+            compose.waitUntil(timeoutMillis = 12_000) { vm.uiState.activeTab == AgentTab.MODELS }
+            assertEquals(ModelsSection.INSTALLED, vm.uiState.modelsSection)
+            compose.onNodeWithText("On-Device Edge Models").assertIsDisplayed()
+            footerAbsent()
+            assertTrue(settings.hasVerifiedCloudConfig())
+            assertEquals(3, checkedFixtureProgress())
+            phase("ordinary_models_route_installed")
             android.util.Log.i("ProviderActivationFixture", "PROVIDER_UI_DISCOVERY_35_404_DENIED_SSE_VERIFIED_ACTIVATED")
         } finally {
+            allowUnavailableResponse.countDown()
             try {
                 activity?.let { inst.runOnMainSync { it.finish() } }
             } finally {

@@ -17,6 +17,7 @@ import com.silentexec.android.net.OtaManifest
 import com.silentexec.android.net.DownloadStatus
 import com.silentexec.android.net.ModelReleaseItem
 import java.util.UUID
+import java.util.Locale
 
 enum class AgentTab {
     CHAT,
@@ -24,6 +25,21 @@ enum class AgentTab {
     MODELS,
     SETTINGS
 }
+
+internal enum class ModelsSection(val labelEn: String, val labelAr: String) {
+    INSTALLED("Installed", "مثبّتة"),
+    DISCOVER("Discover", "استكشاف"),
+    PROVIDERS("Providers", "المزوّدون");
+
+    val tag get() = "models_section_${name.lowercase(Locale.ROOT)}"
+}
+
+internal enum class ProviderFeedbackKind {
+    NOTICE, NEEDS_TEST, TESTING, INVALID_CONFIG, TEST_FAILED, TEST_PASSED,
+    CANCELLED, ACTIVATED, ACTIVATION_FAILED
+}
+
+private data class ProviderFeedback(val kind: ProviderFeedbackKind, val message: String)
 
 internal fun AgentCompletionSource.displayLabel(isArabic: Boolean): String = when (this) {
     AgentCompletionSource.SEARCH_ENTERED ->
@@ -124,14 +140,53 @@ data class ModelCardState(
 )
 
 class AgentUiState {
-    var activeTab by mutableStateOf(AgentTab.CHAT)
+    private var selectedTab by mutableStateOf(AgentTab.CHAT)
+    internal var modelsSection by mutableStateOf(ModelsSection.INSTALLED)
+
+    var activeTab: AgentTab
+        get() = selectedTab
+        set(value) {
+            if (selectedTab == value) return
+            // Ordinary entry always starts at the local inventory. Explicit
+            // setup uses openProviderSetup() rather than a transient UI event.
+            if (value == AgentTab.MODELS) modelsSection = ModelsSection.INSTALLED
+            selectedTab = value
+        }
+
+    internal fun openProviderSetup(needsTestMessage: String) {
+        activeTab = AgentTab.MODELS
+        modelsSection = ModelsSection.PROVIDERS
+        // Missing persisted Cloud receipt is not evidence that the current
+        // editable draft is untested. Keep its current verified result or
+        // pending budget notice; stale in-flight tests never verify this draft.
+        // Draft edits already clear feedback, so a non-null result is current.
+        // Preserve a real failure or incomplete result as well as a passed test.
+        if (providerFeedback == null && !canActivateProvider && !isTestingCurrentProviderDraft) {
+            setProviderFeedback(ProviderFeedbackKind.NEEDS_TEST, needsTestMessage)
+        }
+    }
+
     var isArabic by mutableStateOf(true)
     var themeMode by mutableStateOf(ThemeMode.SYSTEM)
     var executionMode by mutableStateOf(ExecutionMode.SILENT)
     var fastRouterEnabled by mutableStateOf(true)
 
     var activeProviderLabel by mutableStateOf("Local GGUF")
-    var connectionTestMessage by mutableStateOf<String?>(null)
+    private var providerFeedback by mutableStateOf<ProviderFeedback?>(null)
+    // Keep the localized text contract for existing consumers, with one
+    // backing snapshot for its typed status and message.
+    var connectionTestMessage: String?
+        get() = providerFeedback?.message
+        set(value) {
+            providerFeedback = value?.let { ProviderFeedback(ProviderFeedbackKind.NOTICE, it) }
+        }
+    internal val providerFeedbackKind: ProviderFeedbackKind?
+        get() = providerFeedback?.kind
+
+    internal fun setProviderFeedback(kind: ProviderFeedbackKind, message: String) {
+        providerFeedback = ProviderFeedback(kind, message)
+    }
+
     var isTestingConnection by mutableStateOf(false)
         private set
     internal var storedCloudVerified by mutableStateOf(false)
@@ -190,6 +245,8 @@ class AgentUiState {
     internal data class ProviderTestTicket internal constructor(val sequence: Long, val revision: Long)
     private var providerTestSequence = 0L
     private var activeProviderTest: ProviderTestTicket? = null
+    internal val isTestingCurrentProviderDraft: Boolean
+        get() = isTestingConnection && activeProviderTest?.revision == providerDraftRevision
 
     internal fun beginProviderTest(): ProviderTestTicket? {
         if (isTestingConnection) return null
