@@ -1,0 +1,42 @@
+name: Desktop comparative real GGUF (Windows, opt-in)
+
+# One explicitly reviewed alternate, no routine CI or production activation.
+# Pinned download totals 1,144,767,338 bytes, once per explicitly labeled run.
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-comparative-gguf-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  windows-comparative-gguf:
+    if: github.event.label.name == 'desktop-comparative-gguf-ci' && github.event.pull_request.head.repo.full_name == github.repository && github.event.sender.login == github.repository_owner
+    runs-on: windows-2022
+    timeout-minutes: 18
+    env:
+      PYTHONUTF8: 1
+      PYTHONDONTWRITEBYTECODE: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Assert exact reviewed checkout
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_HEAD) { throw 'Head mismatch' }
+          python --version
+
+      - name: Verify pinned alternate and exercise the frozen semantic fixture
+        shell: pwsh
+        run: python -I -B desktop-app/tests/local-runtime/comparative_gguf_fixture.py
+
+      # No model, runtime, raw reply, API key or temporary artifact is uploaded.

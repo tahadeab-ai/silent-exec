@@ -1,0 +1,20 @@
+# Windows-only comparative local GGUF test
+
+The original Qwen2.5-0.5B Q4_K_M run [52931609507](https://github.com/tahadeab-ai/silent-exec/actions/runs/52931609507) passed actual production staging but failed its first Arabic semantic assertion. No raw model response was logged and the remaining assertions did not run. Keep that record unchanged.
+
+This separate opt-in fixture compares one exact, stronger official Qwen2.5-1.5B-Instruct Q4_K_M model with the same b13368 Windows CPU runtime, two threads, 2,048-token context, 3 GiB Job memory cap, one slot, temperature 0, seed 141, 32 output-token limit, unchanged response time limit and the same four frozen strict semantic tasks. It verifies only standalone local inference of the alternate, not production staging/admission, desktop Chat IPC, Agent, UX, performance on a user's device, Arabic generalization or production suitability. Do not add it to production or ship it based on this test alone. A failure ends the comparison without tuning or rerunning.
+
+## Why this candidate
+
+The [official model card](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/blob/91cad51170dc346986eccefdc2dd33a9da36ead9/README.md) explicitly supports Arabic, English and other languages. The [Qwen2.5 technical blog](https://qwenlm.github.io/blog/qwen2.5-llm/#qwen25-05b15b-instruct-performance) reports strict IFEval 42.5 for 1.5B versus 27.9 for 0.5B, MMLU-Pro 32.4 versus 15.0, and GSM8K 73.2 versus 49.6. These are upstream model results, not this Q4_K_M Windows fixture nor Arabic-specific results for 1.5B. Arabic benchmarks reported for larger Qwen models cannot establish this candidate's Arabic performance.
+
+The official quantized GGUF, original instruct and original base repositories contain matching Apache-2.0 LICENSE files. No third-party conversion is used. The GGUF metadata and upstream [llama.cpp source](https://github.com/ggml-org/llama.cpp/blob/7b923e60af99239b876f33c192b736623ab573cf/src/models/qwen2.cpp) agree on qwen2 architecture; the pinned loader recognizes and constructs it. This is compatibility evidence, not execution evidence.
+
+- GGUF repository/revision: Qwen/Qwen2.5-1.5B-Instruct-GGUF / 91cad51170dc346986eccefdc2dd33a9da36ead9.
+- GGUF file: qwen2.5-1.5b-instruct-q4_k_m.gguf, 1,117,320,736 bytes, SHA-256 6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e (exact revision public HTTPS HEAD x-linked-etag, x-linked-size and x-repo-commit). Model bytes are not yet independently downloaded/hashed.
+- Instruction repository: Qwen/Qwen2.5-1.5B-Instruct / 989aa7980e4cf806f80c7fef2b1adb7bc71aa306; base repository Qwen/Qwen2.5-1.5B / 8faed761d45a263340a0528343f099c05c9a4323.
+- Identical runtime: llama-b13368-bin-win-cpu-x64.zip, pinned commit 7b923e60af99239b876f33c192b736623ab573cf, 27,446,602 bytes, SHA-256 6ddc1b22f4d41c191097cb1474e6ccc64d76f006c2b178cb04c61e64cddc103f. MIT upstream license; use test-only, do not redistribute archive or dependencies.
+- Candidate GGUF footprint is 1.04 GiB; 28 layers, 2 KV heads, 128 channels/head at 2,048 context implies ~56 MiB FP16 K/V payload (before padding/overhead). Compute buffers, memory mapping and process commit are variable. The exact prior 3 GiB job cap is a safety bound, not measured proof candidate fits. No cap increase permitted; memory or timeout failure means not qualified. Download 1,144,767,338 bytes; direct verified input in isolated temp means no duplicate staging copy; 2 GB free disk preflight.
+- No API key from a user, model account or paid service. Pinned artifact HTTPS downloads and owned loopback inference only. Same dedicated GitHub-hosted Windows ownership/authentication/cleanup constraints as the original. Not a hostile shared-host security sandbox.
+
+After independent review of the exact PR head, the repository owner may add label `desktop-comparative-gguf-ci` once on a same-repository PR. No automatic rerun, no run-on-push and no release. Result prints only structured pinned IDs, timing, boolean gates and process memory after teardown, never the generated raw replies.
