@@ -26,7 +26,11 @@ import java.util.concurrent.atomic.AtomicReference
  */
 internal class StrictGenericDirectAttempt<B : Any>(
     private val ticket: Ticket,
-    private val driver: Driver<B>
+    private val driver: Driver<B>,
+    // Opt-in proof owner for the future exact single-checkable-click route.
+    // Default legacy/search primitive behavior is unchanged. The real
+    // engine must supply its existing checkpoint/Stop lock, never a new one.
+    private val singleClickSettlementLock: Any? = null
 ) {
     enum class Capability { ACTION_CLICK, ACTION_SET_TEXT }
 
@@ -160,6 +164,42 @@ internal class StrictGenericDirectAttempt<B : Any>(
         return settlement::stillCurrent
     }
 
+    // Separate ordinary checkable-click proof. The trusted search-marker
+    // continuation has different semantics and cannot authenticate this
+    // settlement. Only run() can populate this private referent.
+    private class VerifiedSingleClickSettlement(
+        val result: Result.Admitted,
+        val stillCurrent: () -> Boolean
+    )
+    private val verifiedSingleClick = AtomicReference<VerifiedSingleClickSettlement?>(null)
+    private val singleClickClaimUsed = AtomicBoolean(false)
+    private val singleClickRevoked = AtomicBoolean(false)
+
+    /**
+     * One-use, exact returned-runner proof for one ordinary checkable click,
+     * not authorization or proof of a whole goal. The real caller must hold
+     * its existing engine/Stop/checkpoint lock and own this exact receipt.
+     * Any attempted consumption (including an invalid caller or early call)
+     * burns the proof. No Binder or model work here.
+     */
+    internal fun consumeVerifiedSingleClickSettlement(
+        candidateDriver: Driver<B>,
+        expectedReceipt: AttemptReceipt,
+        result: Result.Admitted,
+        checkpointLock: Any
+    ): Boolean {
+        if (!singleClickClaimUsed.compareAndSet(false, true)) return false
+        val settlement = verifiedSingleClick.getAndSet(null) ?: return false
+        return singleClickSettlementLock === checkpointLock && Thread.holdsLock(checkpointLock) &&
+            !singleClickRevoked.get() &&
+            candidateDriver === driver && settlement.result === result &&
+            result.receipt === expectedReceipt && expectedReceipt.ticket === ticket &&
+            ticket.ownsReceipt(expectedReceipt) && expectedReceipt.wasBegun() &&
+            expectedReceipt.wasDirectConsumed() && result.effect == Effect.VERIFIED_PROGRESS &&
+            ticket.kind == Kind.CLICK && ticket.expectedClickMarker == null && ticket.nodeKey.isCheckable &&
+            runCatching { settlement.stillCurrent() }.getOrDefault(false)
+    }
+
     fun run(
         exactPayload: String? = null,
         // Pure atomic/monotonic cancellation check; callable inside the caller's fence.
@@ -167,7 +207,13 @@ internal class StrictGenericDirectAttempt<B : Any>(
         fence: AdmissionFence,
         nowNanos: () -> Long = { System.nanoTime() }
     ): Result {
-        if (!invoked.compareAndSet(false, true)) return Result.AlreadyInvoked
+        if (!invoked.compareAndSet(false, true)) {
+            // An attempted second invocation cannot authorize another click
+            // or leave the ordinary-click settlement usable afterward.
+            singleClickRevoked.set(true)
+            verifiedSingleClick.set(null)
+            return Result.AlreadyInvoked
+        }
 
         // The actual driver may still be doing its final strict reproof
         // after the caller fence returns. Propagate any observable callback
@@ -185,6 +231,9 @@ internal class StrictGenericDirectAttempt<B : Any>(
         }
 
         if (stopped() || !ticket.payloadMatches(exactPayload)) return deny()
+        val settlementLock = singleClickSettlementLock
+        if (settlementLock != null && (Thread.holdsLock(settlementLock) || ticket.kind != Kind.CLICK ||
+                ticket.expectedClickMarker != null || !ticket.nodeKey.isCheckable)) return deny()
         val capability = when (ticket.kind) {
             Kind.CLICK -> Capability.ACTION_CLICK
             Kind.TYPE -> Capability.ACTION_SET_TEXT
@@ -206,7 +255,8 @@ internal class StrictGenericDirectAttempt<B : Any>(
         var issued: AttemptReceipt? = null
         val admitted = try {
             fence.admit { state ->
-                if (Thread.currentThread() !== callerThread || !commitOpen || commitCalled || invalidCallback.get()) {
+                if (Thread.currentThread() !== callerThread || !commitOpen || commitCalled || invalidCallback.get() ||
+                    (settlementLock != null && !Thread.holdsLock(settlementLock))) {
                     invalidCallback.set(true)
                     null
                 } else {
@@ -232,7 +282,8 @@ internal class StrictGenericDirectAttempt<B : Any>(
         fun uncertain() = Result.Admitted(receipt, Effect.UNCERTAIN)
         // A begun receipt already marks possible effect. Even if this action
         // is skipped because Stop wins after claim, settlement stays uncertain.
-        if (admitted !== receipt || !receipt.wasBegun() || stopped() || invalidCallback.get()) return uncertain()
+        if (admitted !== receipt || !receipt.wasBegun() || stopped() || invalidCallback.get() ||
+            (settlementLock != null && Thread.holdsLock(settlementLock))) return uncertain()
 
         val acknowledged = try {
             when (ticket.kind) {
@@ -269,6 +320,20 @@ internal class StrictGenericDirectAttempt<B : Any>(
         // Only this verified marker settlement may unlock that continuation.
         if (result.effect == Effect.VERIFIED_PROGRESS && observed.proof is Proof.ClickMarker &&
             !stopped()) verifiedMarker.compareAndSet(null, VerifiedMarkerSettlement(result, ::stopped))
+
+        // The ordinary single-click slice requires a true checked-state
+        // transition, not merely selection change. Keep legacy Effect
+        // classification and search-marker behavior unchanged; this extra
+        // one-use proof is stricter and cannot be manufactured by constructing
+        // a Result.Admitted with a real receipt.
+        val clickProof = observed.proof as? Proof.ClickState
+        if (settlementLock != null && result.effect == Effect.VERIFIED_PROGRESS && clickProof != null &&
+            ticket.kind == Kind.CLICK && ticket.expectedClickMarker == null && ticket.nodeKey.isCheckable &&
+            clickProof.beforeState.checked != null && clickProof.afterState.checked != null &&
+            clickProof.beforeState.checked != clickProof.afterState.checked &&
+            !stopped() && !singleClickRevoked.get() && !singleClickClaimUsed.get()) {
+            verifiedSingleClick.compareAndSet(null, VerifiedSingleClickSettlement(result) { !stopped() })
+        }
         return result
     }
 }
