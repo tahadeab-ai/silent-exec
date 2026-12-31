@@ -36,6 +36,81 @@ class ProviderSetupNavigationStateTest {
         assertEquals(ModelsSection.INSTALLED, state.modelsSection)
     }
 
+    @Test fun retainedOwnerHydratesProviderDraftOnlyOnceAndKeepsExactTest() {
+        val state = AgentUiState()
+        state.hydrateProviderDraftOnce("GEMINI", "https://saved.fixture.invalid/v1",
+            "saved-model", "synthetic-saved-key")
+        assertEquals("GEMINI", state.selectedPresetId)
+        assertEquals("https://saved.fixture.invalid/v1", state.apiBaseUrl)
+        assertEquals("saved-model", state.apiModel)
+        assertEquals("synthetic-saved-key", state.apiKey)
+        assertFalse(state.canActivateProvider)
+
+        // Normal provider and endpoint changes still clear the old key.
+        state.selectedPresetId = "OPENAI"
+        assertEquals("", state.apiKey)
+        state.apiKey = "synthetic-before-endpoint-change"
+        state.apiBaseUrl = "https://draft.fixture.invalid/v1"
+        assertEquals("", state.apiKey)
+        state.apiModel = "unsaved-model"
+        state.apiKey = "synthetic-draft-key"
+        val ticket = checkNotNull(state.beginProviderTest())
+        state.setProviderFeedback(ProviderFeedbackKind.TESTING, "Test output limit: 4096 tokens.")
+        val draftRevision = state.providerDraftRevision
+        val discoveryRevision = state.providerDiscoveryRevision
+
+        // A replaced Activity must not reload the saved tuple while a ticket
+        // is pending or after a completed successful test.
+        state.hydrateProviderDraftOnce("GEMINI", "https://saved.fixture.invalid/v1",
+            "saved-model", "synthetic-saved-key")
+        assertTrue(state.isTestingCurrentProviderDraft)
+        assertFalse(state.canActivateProvider)
+        assertTrue(state.completeProviderTest(ticket, success = true))
+        val tested = "Chat test passed at this limit. Test output limit: 4096 tokens."
+        state.setProviderFeedback(ProviderFeedbackKind.TEST_PASSED, tested)
+        state.hydrateProviderDraftOnce("GEMINI", "https://saved.fixture.invalid/v1",
+            "saved-model", "synthetic-saved-key")
+        assertEquals("OPENAI", state.selectedPresetId)
+        assertEquals("https://draft.fixture.invalid/v1", state.apiBaseUrl)
+        assertEquals("unsaved-model", state.apiModel)
+        assertEquals("synthetic-draft-key", state.apiKey)
+        assertEquals(draftRevision, state.providerDraftRevision)
+        assertEquals(discoveryRevision, state.providerDiscoveryRevision)
+        assertEquals(ProviderFeedbackKind.TEST_PASSED, state.providerFeedbackKind)
+        assertEquals(tested, state.connectionTestMessage)
+        assertTrue(state.canActivateProvider)
+        assertFalse(state.storedCloudVerified)
+        assertEquals(InferenceSource.OFFLINE, state.inferenceSource)
+
+        state.apiModel = "different-unsaved-model"
+        assertFalse(state.canActivateProvider)
+        assertNull(state.connectionTestMessage)
+        assertTrue(state.providerDraftRevision > draftRevision)
+    }
+
+    @Test fun freshOwnerLoadsStoredTupleButDoesNotInheritUnsavedCredentialOrTest() {
+        val old = AgentUiState()
+        old.hydrateProviderDraftOnce("GEMINI", "https://saved.fixture.invalid/v1",
+            "saved-model", "")
+        old.apiKey = "synthetic-unsaved-key"
+        val ticket = checkNotNull(old.beginProviderTest())
+        assertTrue(old.completeProviderTest(ticket, success = true))
+        assertTrue(old.canActivateProvider)
+
+        val fresh = AgentUiState()
+        fresh.hydrateProviderDraftOnce("OPENAI", "https://new-saved.fixture.invalid/v1",
+            "new-saved-model", "synthetic-new-saved-key")
+        assertEquals("OPENAI", fresh.selectedPresetId)
+        assertEquals("https://new-saved.fixture.invalid/v1", fresh.apiBaseUrl)
+        assertEquals("new-saved-model", fresh.apiModel)
+        assertEquals("synthetic-new-saved-key", fresh.apiKey)
+        assertFalse(fresh.canActivateProvider)
+        assertFalse(fresh.isTestingConnection)
+        assertNull(fresh.connectionTestMessage)
+        assertEquals("synthetic-unsaved-key", old.apiKey)
+        assertTrue(old.canActivateProvider)
+    }
+
     @Test fun missingStoredReceiptDoesNotDowngradeVerifiedDraftOrBudget() {
         val state = AgentUiState()
         state.apiModel = "synthetic-model"

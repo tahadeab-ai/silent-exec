@@ -160,6 +160,11 @@ class CloudApiClient(
             val fullText = StringBuilder()
             var completed = false
             var eventData = StringBuilder()
+            var lastEventNonWhitespace: Char? = null
+            var eventCandidateChanged = false
+            // Missing-blank compatibility must not repeatedly copy and parse
+            // an arbitrarily long incomplete event within the byte limits.
+            var speculativeCharsRemaining = MAX_SSE_SPECULATIVE_CHARS
             var seenData = false
             var totalChars = 0
 
@@ -174,6 +179,8 @@ class CloudApiClient(
                 if (eventData.isEmpty()) return
                 val payload = eventData.toString()
                 eventData = StringBuilder()
+                lastEventNonWhitespace = null
+                eventCandidateChanged = false
                 if (payload == "[DONE]") {
                     completed = true
                     return
@@ -207,16 +214,32 @@ class CloudApiClient(
                     } else if (line.startsWith("data:")) {
                         seenData = true
                         val chunk = line.substringAfter("data:").removePrefix(" ")
-                        // Accommodate compatible servers omitting a blank SSE separator.
-                        // Complete valid data frames can be consumed before a subsequent frame.
-                        if (eventData.isNotEmpty() && (eventData.toString() == "[DONE]" ||
-                                runCatching { json.parseToJsonElement(eventData.toString()) }.getOrNull() is JsonObject)) {
+                        // Accommodate servers omitting the blank SSE separator,
+                        // but never rescan an incomplete object on every empty
+                        // data line. Only a changed candidate ending in '}' can
+                        // be a complete JSON object. Bound aggregate speculative
+                        // work for the whole response even for adversarial input
+                        // ending each line in a nested closing brace.
+                        val candidateDone = eventData.length == 6 && eventData.toString() == "[DONE]"
+                        val candidateObject = if (eventCandidateChanged && lastEventNonWhitespace == '}') {
+                            eventCandidateChanged = false
+                            if (eventData.length > speculativeCharsRemaining) {
+                                throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
+                            }
+                            speculativeCharsRemaining -= eventData.length
+                            runCatching { json.parseToJsonElement(eventData.toString()) }.getOrNull() is JsonObject
+                        } else false
+                        if (candidateDone || candidateObject) {
                             consumeEvent()
                             if (completed) break
                         }
                         if (eventData.isNotEmpty()) eventData.append('\n')
                         if (chunk.length > MAX_SSE_LINE_CHARS - eventData.length) throw ProviderFailure(ProviderFailureKind.INVALID_RESPONSE)
                         eventData.append(chunk)
+                        chunk.lastOrNull { !it.isWhitespace() }?.let {
+                            lastEventNonWhitespace = it
+                            eventCandidateChanged = true
+                        }
                     } else if (!seenData && line.trimStart().startsWith("{")) {
                         // Some compatible local servers return one normal JSON document.
                         val remaining = lines.readRemainingText(MAX_JSON_CHARS - line.length)
@@ -352,6 +375,7 @@ class CloudApiClient(
         private const val MAX_JSON_CHARS = 2 * 1024 * 1024
         private const val MAX_RESPONSE_CHARS = 4 * 1024 * 1024
         private const val MAX_SSE_LINE_CHARS = 512 * 1024
+        private const val MAX_SSE_SPECULATIVE_CHARS = 4 * MAX_RESPONSE_CHARS
         private const val MAX_DISCOVERED_MODELS = 20_000
 
         private fun parseProviderJson(text: String): JsonObject =

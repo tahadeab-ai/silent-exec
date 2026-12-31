@@ -203,6 +203,21 @@ class AgentUiState {
     private var baseDraft by mutableStateOf("https://generativelanguage.googleapis.com/v1beta/openai")
     private var modelDraft by mutableStateOf("")
     private var keyDraft by mutableStateOf("")
+    // Owned by the retained session ViewModel's UI state, never its saved-state Bundle.
+    // A fresh owner reloads stored values; a replaced Activity keeps the exact
+    // unsaved draft, test ticket/revision, feedback and editable credentials.
+    private var providerDraftHydrated = false
+
+    internal fun hydrateProviderDraftOnce(preset: String, base: String, model: String, key: String) {
+        if (providerDraftHydrated) return
+        // Keep the existing setter order and invalidation rules: the last
+        // assignment supplies only the key belonging to this stored endpoint.
+        selectedPresetId = preset
+        apiBaseUrl = base
+        apiModel = model
+        apiKey = key
+        providerDraftHydrated = true
+    }
 
     var selectedPresetId: String
         get() = presetDraft

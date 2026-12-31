@@ -908,11 +908,14 @@ jobs:
           timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
             -e providerAcceptance true -e class com.silentexec.android.ProviderActivationUiTest "$instrumentation" \
             | tr -d '\r' | tee "$provider_report"
-          grep -Fx 'OK (2 tests)' "$provider_report"
+          grep -Fx 'OK (3 tests)' "$provider_report"
           grep -Fx 'INSTRUMENTATION_CODE: -1' "$provider_report"
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$provider_report"; then exit 1; fi
           grep -Fx 'INSTRUMENTATION_STATUS: test=discoveryAndTestDoNotActivateUnavailableModelThenValidChatActivates' "$provider_report"
           grep -Fx 'INSTRUMENTATION_STATUS: test=androidKeyStoreRoundTripAndMissingReceiptDoesNotModifyLegacyStorage' "$provider_report"
+          grep -Fx 'INSTRUMENTATION_STATUS: test=testedUnsavedProviderSurvivesRealRecreationButFreshOwnerLoadsOnlyStoredConfig' "$provider_report"
+          test "$(grep -Fxc 'INSTRUMENTATION_STATUS: provider_recreation_fixture_phase=tested_unsaved_draft_exact_revision_retained' "$provider_report")" = 1
+          test "$(grep -Fxc 'INSTRUMENTATION_STATUS: provider_recreation_fixture_phase=explicit_edit_invalidates_memory_only_key_fresh_owner_loads_stored' "$provider_report")" = 1
           test "$(grep -Fxc 'INSTRUMENTATION_STATUS: provider_fixture_phase=http_404_sse_activation_receipt_verified' "$provider_report")" = 1
           test "$(grep -Ec '^INSTRUMENTATION_STATUS: provider_fixture_phase=ime_(present|zero_or_unknown)_before_navigation$' "$provider_report")" = 1
           adb logcat -d -s ProviderActivationFixture:I > "$RUNNER_TEMP/silentexec-provider-regression.log"

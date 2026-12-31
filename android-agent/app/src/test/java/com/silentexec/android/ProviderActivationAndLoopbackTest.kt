@@ -365,6 +365,90 @@ class ProviderActivationAndLoopbackTest {
         }
     }
 
+    @Test fun speculativeCompletionPreservesBlanklessAndLargeMultilineFrames() {
+        // A large incomplete object followed by whitespace-only data lines
+        // must remain admissible without repeated parse of its growing prefix.
+        val multiline = buildString {
+            append("data: {\r\n")
+            repeat(30_000) { append("data:\n") }
+            append("data: \"choices\":[{\"delta\":{\"content\":\"O\"},\"finish_reason\":null}]}\r\n")
+            // Deliberately no blank separator before the second complete frame.
+            append(tokenFrame("K"))
+            append("\rdata: [DONE]\r\r")
+        }
+        val escaped = "O{\\\"}\\\\"
+        val separate = tokenFrame(escaped) + "\n" + tokenFrame("K") + "\ndata: [DONE]\n\n"
+        val replies = listOf(multiline to listOf("O", "K"), separate to listOf(escaped, "K"))
+        withServer(replies.size) { server, base ->
+            val posts = AtomicInteger()
+            server.createContext("/v1/chat/completions") { exchange ->
+                assertEquals("POST", exchange.requestMethod)
+                val index = posts.getAndIncrement()
+                assertTrue("Unexpected retry", index in replies.indices)
+                exchange.reply(200, replies[index].first, "text/event-stream")
+            }
+            val client = CloudApiClient(base, "fixture")
+            replies.forEachIndexed { index, (_, expected) ->
+                val tokens = mutableListOf<String>()
+                val result = client.generateChatStream(
+                    messages = listOf("user" to "synthetic"), onToken = { tokens.add(it) },
+                    requireStreamingProtocol = true
+                )
+                assertEquals(expected, tokens)
+                assertEquals(expected.joinToString(""), result.getOrThrow())
+                assertEquals(index + 1, posts.get())
+            }
+        }
+    }
+
+    @Test fun speculativeCompletionWorkIsBoundedAcrossIncompleteCandidates() {
+        // This is valid JSON after joining SSE data lines. Each nested object
+        // ends in '}', but none terminates the outer event. The cumulative
+        // speculative parse work exceeds 16 Mi chars, while the event itself
+        // is far below the 512 Ki-character cap. The same JSON emitted as a
+        // single data frame must succeed, proving the bound is on speculative
+        // work rather than the payload, schema or response size.
+        val nested = "{\"v\":\"" + "x".repeat(72) + "\"}"
+        val pieces = buildList {
+            add("{\"padding\":[")
+            repeat(700) { i ->
+                if (i > 0) add(",")
+                add(nested)
+            }
+            add("],\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":null}]}")
+        }
+        val json = pieces.joinToString("\n")
+        assertTrue(json.length < 128 * 1024)
+        val expensive = pieces.joinToString("\n") { "data: $it" } + "\n\ndata: [DONE]\n\n"
+        val normal = "data: " + pieces.joinToString("") + "\n\ndata: [DONE]\n\n"
+        withServer(2) { server, base ->
+            val posts = AtomicInteger()
+            server.createContext("/v1/chat/completions") { exchange ->
+                assertEquals("POST", exchange.requestMethod)
+                when (posts.getAndIncrement()) {
+                    0 -> exchange.reply(200, expensive, "text/event-stream")
+                    1 -> exchange.reply(200, normal, "text/event-stream")
+                    else -> error("Unexpected retry")
+                }
+            }
+            val client = CloudApiClient(base, "fixture")
+            val tokens = mutableListOf<String>()
+            val rejected = client.generateChatStream(
+                messages = listOf("user" to "synthetic"), onToken = { tokens.add(it) }, requireStreamingProtocol = true
+            )
+            assertEquals(ProviderFailureKind.INVALID_RESPONSE,
+                (rejected.exceptionOrNull() as ProviderFailure).kind)
+            assertTrue(tokens.isEmpty())
+            assertEquals(1, posts.get())
+            val accepted = client.generateChatStream(
+                messages = listOf("user" to "synthetic"), onToken = { tokens.add(it) }, requireStreamingProtocol = true
+            )
+            assertEquals("OK", accepted.getOrThrow())
+            assertEquals(listOf("OK"), tokens)
+            assertEquals(2, posts.get())
+        }
+    }
+
     @Test fun crTerminatorDispatchesBeforeSplitLfArrives() {
         val firstToken = CountDownLatch(1)
         val posts = AtomicInteger()

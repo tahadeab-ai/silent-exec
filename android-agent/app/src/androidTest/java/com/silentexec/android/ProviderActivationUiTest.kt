@@ -1201,6 +1201,295 @@ class ProviderActivationUiTest {
         }
     }
 
+    @Test fun testedUnsavedProviderSurvivesRealRecreationButFreshOwnerLoadsOnlyStoredConfig() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("providerAcceptance") == "true")
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val application = context.applicationContext as android.app.Application
+        val settings = AppSettings(context)
+        val prefs = context.getSharedPreferences(AppSettings.PREFS_NAME, Context.MODE_PRIVATE)
+        val keys = listOf(AppSettings.KEY_PROVIDER_PRESET, AppSettings.KEY_OPENAI_API_BASE,
+            AppSettings.KEY_OPENAI_API_MODEL, AppSettings.KEY_OPENAI_API_KEY, AppSettings.KEY_INFERENCE_SOURCE,
+            AppSettings.KEY_ONBOARDING_READINESS_SHOWN, AppSettings.KEY_ACTIVE_MODEL_FILE,
+            AppSettings.KEY_CLOUD_VERIFIED_PRESET, AppSettings.KEY_CLOUD_VERIFICATION_RECEIPT,
+            AppSettings.KEY_MAX_OUTPUT_TOKENS)
+        fun savedValues() = keys.associateWith { prefs.all[it] }
+        val originalValues = savedValues()
+        val socket = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        socket.soTimeout = 25_000
+        val draftBase = "http://127.0.0.1:${socket.localPort}/v1"
+        val draftModel = "recreation-fixture-model"
+        val storedBase = "https://stored.fixture.invalid/v1"
+        val storedModel = "stored-fixture-model"
+        val unsavedKey = "synthetic-unsaved-recreation-key-not-a-real-credential"
+        val requests = AtomicInteger()
+        val exchange = FutureTask(Callable {
+            socket.accept().use { connection ->
+                requests.incrementAndGet()
+                connection.soTimeout = 5_000
+                val input = DataInputStream(connection.getInputStream().buffered())
+                @Suppress("DEPRECATION")
+                fun line() = input.readLine() ?: error("Unexpected fixture HTTP EOF")
+                check(line().startsWith("POST /v1/chat/completions "))
+                val headers = linkedMapOf<String, String>()
+                while (true) {
+                    val header = line()
+                    if (header.isEmpty()) break
+                    check(headers.size < 128 && header.length <= 8192)
+                    val colon = header.indexOf(':')
+                    check(colon > 0)
+                    val name = header.substring(0, colon).lowercase(Locale.ROOT)
+                    check(name != "authorization")
+                    check(headers.put(name, header.substring(colon + 1).trim()) == null)
+                }
+                val body = org.json.JSONObject(input.readFixtureBody(headers).toString(Charsets.UTF_8))
+                check(body.getString("model") == draftModel && body.getBoolean("stream"))
+                check(body.getInt("max_tokens") == 4096)
+                val payload = ("data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n" +
+                    "data: [DONE]\n\n").toByteArray(Charsets.UTF_8)
+                connection.getOutputStream().apply {
+                    write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+                        "Content-Length: ${payload.size}\r\nConnection: close\r\n\r\n")
+                        .toByteArray(Charsets.US_ASCII))
+                    write(payload)
+                    flush()
+                }
+            }
+            // Keep the listening socket open until verification completes;
+            // no second request should be made by Activity recreation.
+            true
+        })
+        Thread(exchange, "provider-recreation-loopback-fixture").apply { isDaemon = true; start() }
+
+        fun vm(activity: MainActivity) = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+        fun resumed(activity: MainActivity) =
+            androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED).contains(activity)
+        fun onMain(predicate: () -> Boolean): Boolean {
+            var result = false
+            inst.runOnMainSync { result = predicate() }
+            return result
+        }
+        fun await(label: String, predicate: () -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + 20_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                if (onMain(predicate)) return
+                SystemClock.sleep(100)
+            }
+            throw AssertionError(label)
+        }
+        fun launch(): MainActivity {
+            val started = inst.startActivitySync(Intent(context, MainActivity::class.java)
+                .setAction(Intent.ACTION_MAIN)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+            await("Provider fixture Activity did not become an admitted owner") {
+                MainActivity.activeInstance === started && !started.isDestroyed &&
+                    resumed(started) && vm(started).hasRuntimeAdmission()
+            }
+            return started
+        }
+        fun evidence(value: String) = inst.sendStatus(2, Bundle().apply {
+            putString("provider_recreation_fixture_phase", value)
+        })
+        // Read the actual OS-produced Bundle after recreation. Keep only a
+        // reference to the in-memory test Bundle; never persist its contents.
+        var saveOwner: MainActivity? = null
+        var capturedState: Bundle? = null
+        val observer = object : android.app.Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: android.app.Activity, state: Bundle?) {}
+            override fun onActivityStarted(activity: android.app.Activity) {}
+            override fun onActivityResumed(activity: android.app.Activity) {}
+            override fun onActivityPaused(activity: android.app.Activity) {}
+            override fun onActivityStopped(activity: android.app.Activity) {}
+            override fun onActivityDestroyed(activity: android.app.Activity) {}
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: Bundle) {
+                if (activity === saveOwner) capturedState = outState
+            }
+        }
+        fun recreate(previous: MainActivity, retained: SilentExecSessionViewModel): MainActivity {
+            inst.runOnMainSync {
+                saveOwner = previous
+                capturedState = null
+                previous.recreate()
+            }
+            await("Provider recreation did not retain the admitted ViewModel") {
+                val active = MainActivity.activeInstance
+                active != null && active !== previous && previous.isDestroyed &&
+                    resumed(active) && vm(active) === retained && retained.hasRuntimeAdmission()
+            }
+            return checkNotNull(MainActivity.activeInstance)
+        }
+        fun containsBytes(bytes: ByteArray, needle: ByteArray): Boolean {
+            if (needle.isEmpty() || needle.size > bytes.size) return false
+            return (0..(bytes.size - needle.size)).any { start ->
+                needle.indices.all { offset -> bytes[start + offset] == needle[offset] }
+            }
+        }
+        fun assertUnsavedKeyAbsentFromBundle() {
+            inst.runOnMainSync {
+                val savedState = checkNotNull(capturedState)
+                val parcel = android.os.Parcel.obtain()
+                try {
+                    parcel.writeBundle(savedState)
+                    val bytes = parcel.marshall()
+                    assertFalse("Unsaved provider credential must not appear in saved-state Bundle",
+                        containsBytes(bytes, unsavedKey.toByteArray(Charsets.UTF_8)) ||
+                            containsBytes(bytes, unsavedKey.toByteArray(Charsets.UTF_16LE)) ||
+                            containsBytes(bytes, unsavedKey.toByteArray(Charsets.UTF_16BE)))
+                } finally {
+                    parcel.recycle()
+                }
+            }
+        }
+
+        application.registerActivityLifecycleCallbacks(observer)
+        try {
+            // Fixture-owned, offline saved configuration is intentionally
+            // different from the later unsaved localhost draft.
+            assertTrue(prefs.edit()
+                .putString(AppSettings.KEY_PROVIDER_PRESET, "LOCAL_GGUF")
+                .putString(AppSettings.KEY_OPENAI_API_BASE, storedBase)
+                .putString(AppSettings.KEY_OPENAI_API_MODEL, storedModel)
+                .putString(AppSettings.KEY_OPENAI_API_KEY, "")
+                .putString(AppSettings.KEY_INFERENCE_SOURCE, InferenceSource.OFFLINE.name)
+                .putString(AppSettings.KEY_ACTIVE_MODEL_FILE, "")
+                .putBoolean(AppSettings.KEY_ONBOARDING_READINESS_SHOWN, true)
+                .putInt(AppSettings.KEY_MAX_OUTPUT_TOKENS, 4096)
+                .remove(AppSettings.KEY_CLOUD_VERIFIED_PRESET)
+                .remove(AppSettings.KEY_CLOUD_VERIFICATION_RECEIPT)
+                .commit())
+            val storedValues = savedValues()
+            val first = launch()
+            lateinit var retained: SilentExecSessionViewModel
+            inst.runOnMainSync {
+                retained = vm(first)
+                val state = retained.uiState
+                assertEquals("LOCAL_GGUF", state.selectedPresetId)
+                assertEquals(storedBase, state.apiBaseUrl)
+                assertEquals(storedModel, state.apiModel)
+                assertFalse(state.canActivateProvider)
+                state.activeTab = AgentTab.MODELS
+                state.modelsSection = ModelsSection.PROVIDERS
+                state.selectedPresetId = "OLLAMA"
+                state.apiBaseUrl = draftBase
+                state.apiModel = draftModel
+                assertEquals("", state.apiKey)
+                // Exercise the same production callback as the Test chat
+                // button; the transport receipt must come from actual SSE.
+                MainActivity::class.java.getDeclaredMethod("testCloudConnection")
+                    .apply { isAccessible = true }.invoke(first)
+            }
+            assertTrue(exchange.get(15, TimeUnit.SECONDS))
+            await("Actual localhost SSE test did not verify the unsaved draft") {
+                retained.uiState.canActivateProvider && !retained.uiState.isTestingConnection &&
+                    retained.uiState.providerFeedbackKind == ProviderFeedbackKind.TEST_PASSED
+            }
+            var revision = -1L
+            var discovery = -1L
+            var feedback: String? = null
+            inst.runOnMainSync {
+                revision = retained.uiState.providerDraftRevision
+                discovery = retained.uiState.providerDiscoveryRevision
+                feedback = retained.uiState.connectionTestMessage
+                assertNotNull(feedback)
+                assertTrue(feedback.orEmpty().contains("4096"))
+            }
+            assertEquals(storedValues, savedValues())
+            val second = recreate(first, retained)
+            inst.runOnMainSync {
+                val state = vm(second).uiState
+                assertEquals("OLLAMA", state.selectedPresetId)
+                assertEquals(draftBase, state.apiBaseUrl)
+                assertEquals(draftModel, state.apiModel)
+                assertEquals("", state.apiKey)
+                assertEquals(AgentTab.MODELS, state.activeTab)
+                assertEquals(ModelsSection.PROVIDERS, state.modelsSection)
+                assertEquals(revision, state.providerDraftRevision)
+                assertEquals(discovery, state.providerDiscoveryRevision)
+                assertEquals(ProviderFeedbackKind.TEST_PASSED, state.providerFeedbackKind)
+                assertEquals(feedback, state.connectionTestMessage)
+                assertTrue(state.canActivateProvider)
+                assertFalse(state.isTestingConnection)
+                assertFalse(state.storedCloudVerified)
+                assertEquals(InferenceSource.OFFLINE, state.inferenceSource)
+            }
+            compose.waitForIdle()
+            compose.onNodeWithTag("provider_activate").assertIsEnabled()
+            assertEquals(storedValues, savedValues())
+            assertFalse(settings.hasVerifiedCloudConfig())
+            assertEquals(InferenceSource.OFFLINE, settings.inferenceSource)
+            evidence("tested_unsaved_draft_exact_revision_retained")
+
+            // An explicit edit still invalidates the previous successful test.
+            // This synthetic key must remain memory-only; never submit it.
+            inst.runOnMainSync {
+                retained.uiState.apiKey = unsavedKey
+                assertFalse(retained.uiState.canActivateProvider)
+                assertNull(retained.uiState.connectionTestMessage)
+                assertTrue(retained.uiState.providerDraftRevision > revision)
+            }
+            val third = recreate(second, retained)
+            inst.runOnMainSync {
+                assertTrue("Retained credential must remain editable in memory", vm(third).uiState.apiKey == unsavedKey)
+                assertFalse(vm(third).uiState.canActivateProvider)
+                assertNull(vm(third).uiState.connectionTestMessage)
+            }
+            assertUnsavedKeyAbsentFromBundle()
+            assertEquals(storedValues, savedValues())
+            // A new, non-retained owner must hydrate stored configuration
+            // without inheriting the unsaved (now unverified) draft.
+            inst.runOnMainSync { third.finish() }
+            await("Provider fixture Activity did not finish") { third.isDestroyed && MainActivity.activeInstance !== third }
+            val fourth = launch()
+            inst.runOnMainSync {
+                val fresh = vm(fourth)
+                assertNotSame(retained, fresh)
+                assertEquals("LOCAL_GGUF", fresh.uiState.selectedPresetId)
+                assertEquals(storedBase, fresh.uiState.apiBaseUrl)
+                assertEquals(storedModel, fresh.uiState.apiModel)
+                assertEquals("", fresh.uiState.apiKey)
+                assertFalse(fresh.uiState.canActivateProvider)
+                assertFalse(fresh.uiState.isTestingConnection)
+                assertFalse(fresh.uiState.storedCloudVerified)
+                assertEquals(InferenceSource.OFFLINE, fresh.uiState.inferenceSource)
+            }
+            assertEquals(storedValues, savedValues())
+            assertEquals(1, requests.get())
+            // Bounded check for an unexpected queued connection after all
+            // recreations (no duplicate verification).
+            socket.soTimeout = 250
+            try {
+                socket.accept().use { error("Unexpected request on provider recreation") }
+            } catch (_: java.net.SocketTimeoutException) {
+                // Expected: no other request.
+            }
+            evidence("explicit_edit_invalidates_memory_only_key_fresh_owner_loads_stored")
+        } finally {
+            try {
+                inst.runOnMainSync {
+                    val active = MainActivity.activeInstance
+                    if (active != null && !active.isDestroyed) active.finish()
+                }
+                inst.waitForIdleSync()
+            } finally {
+                application.unregisterActivityLifecycleCallbacks(observer)
+                socket.close()
+                exchange.cancel(true)
+                val restore = prefs.edit()
+                originalValues.forEach { (name, value) ->
+                    when (value) {
+                        null -> restore.remove(name)
+                        is String -> restore.putString(name, value)
+                        is Boolean -> restore.putBoolean(name, value)
+                        is Int -> restore.putInt(name, value)
+                        else -> error("Unexpected stored preference type")
+                    }
+                }
+                assertTrue(restore.commit())
+            }
+        }
+    }
+
     // Read only the bounded HTTP/1.1 framing used by these synthetic requests.
     // Android and host HTTP stacks may choose either fixed-length or chunked bodies.
     @Suppress("DEPRECATION")

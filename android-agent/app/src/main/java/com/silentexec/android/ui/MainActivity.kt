@@ -1003,10 +1003,13 @@ class MainActivity : AppCompatActivity() {
         uiState.themeMode = settings.themeMode
         uiState.executionMode = settings.executionMode
         uiState.fastRouterEnabled = settings.fastRouterEnabled
-        uiState.selectedPresetId = ProviderCatalog.inferPresetId(settings)
-        uiState.apiBaseUrl = settings.openAiApiBase
-        uiState.apiModel = settings.openAiApiModel
-        uiState.apiKey = settings.openAiApiKey
+        uiState.hydrateProviderDraftOnce(
+            preset = ProviderCatalog.inferPresetId(settings),
+            base = settings.openAiApiBase,
+            model = settings.openAiApiModel,
+            key = settings.openAiApiKey
+        )
+        // Persisted active-provider state is still refreshed for each Activity.
         uiState.storedCloudVerified = settings.hasVerifiedCloudConfig()
         uiState.storedCloudModel = settings.openAiApiModel.takeIf {
             uiState.storedCloudVerified || settings.inferenceSource == InferenceSource.OPENAI_COMPAT
