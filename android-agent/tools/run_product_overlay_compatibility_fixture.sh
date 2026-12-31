@@ -139,19 +139,150 @@ restore_setting() {
     else adb shell settings put "$1" "$2" "$3" >/dev/null
     fi
 }
-verify_overlay_mode() {
-    local observed
-    observed="$(adb shell cmd appops get --user 0 "$pkg" SYSTEM_ALERT_WINDOW | tr -d '\r')" || return 1
-    if [[ "$1" == default && "$observed" == "No operations." ]]; then return 0; fi
-    [[ "$observed" != *$'\n'* && "$observed" =~ ^SYSTEM_ALERT_WINDOW:[[:space:]]+$1(\;[[:space:]][^[:cntrl:]]+)?$ ]]
+# API31 AOSP AppOpsService.java get prints the default on a second line
+# when a particular operation has no entries. Preserve raw bytes until
+# classification: exact ASCII records, either LF or CRLF, no interior
+# controls, arbitrary suffix, extra lines or UID override. The only
+# optional metadata is AOSP's ordered TimeUtils-formatted fields.
+overlay_appop_probe() {
+    python3 - "$adb_bin" "$serial" "$pkg" "$1" "$2" "$3" <<'PY'
+import re
+import subprocess
+import sys
+
+adb, serial, package, action, expected, stage = sys.argv[1:]
+# AOSP TimeUtils.formatDuration(duration, PrintWriter) uses fieldLen 0:
+# no padding, sign except zero, ordered units and a final milliseconds field.
+seconds = r"(?:0|[1-9]|[1-5][0-9])s"
+minutes = r"(?:0|[1-9]|[1-5][0-9])m"
+hours = r"(?:0|[1-9]|1[0-9]|2[0-3])h"
+millis = r"(?:0|[1-9][0-9]{0,2})ms"
+nonzero_seconds = r"(?:[1-9]|[1-5][0-9])s"
+nonzero_minutes = r"(?:[1-9]|[1-5][0-9])m"
+nonzero_hours = r"(?:[1-9]|1[0-9]|2[0-3])h"
+duration = (r"(?:0|[+-](?:(?:[1-9][0-9]{0,9}d" + hours + minutes + seconds +
+            "|" + nonzero_hours + minutes + seconds +
+            "|" + nonzero_minutes + seconds + "|" + nonzero_seconds + ")" + millis +
+            r"|[1-9][0-9]{0,2}ms))")
+explicit = re.compile(r"SYSTEM_ALERT_WINDOW: (default|allow)"
+                      r"(?:; time=" + duration + r" ago)?"
+                      r"(?:; rejectTime=" + duration + r" ago)?"
+                      r"(?:(?:; duration=" + duration + r")| \(running\))?")
+
+def classify(report):
+    if not report:
+        return "empty"
+    if len(report) > 4096:
+        return "oversized"
+    # AppOpsService.println always terminates the records; adb transport may
+    # use LF or CRLF. Content is never normalized, and mixed endings fail.
+    if report.endswith(b"\r\n"):
+        rows = report[:-2].split(b"\r\n")
+    elif report.endswith(b"\n"):
+        rows = report[:-1].split(b"\n")
+    else:
+        return "missing_termination"
+    if any(not row or any(byte < 32 or byte > 126 for byte in row) for row in rows):
+        return "invalid_record_bytes"
+    lines = [row.decode("ascii") for row in rows]
+    if lines == ["No operations.", "Default mode: default"]:
+        return "no_ops_default"
+    if lines == ["No operations."]:
+        return "missing_default"
+    if any(line.startswith("Uid mode: ") for line in lines):
+        return "uid_override"
+    if len(lines) == 2 and lines[0] == "No operations." and lines[1].startswith("Default mode: "):
+        return "other_no_ops_default"
+    if len(lines) != 1:
+        return "unexpected_record_count"
+    match = explicit.fullmatch(lines[0])
+    if match:
+        return "explicit_" + match.group(1)
+    if lines[0].startswith("SYSTEM_ALERT_WINDOW:"):
+        return "other_or_malformed_mode"
+    return "unknown_schema"
+
+def matches(mode, category):
+    return ((mode == "default" and category in ("no_ops_default", "explicit_default")) or
+            (mode == "allow" and category == "explicit_allow"))
+
+if action == "self_test":
+    defaults = [
+        b"No operations.\nDefault mode: default\n",
+        b"No operations.\r\nDefault mode: default\r\n",
+        b"SYSTEM_ALERT_WINDOW: default\n",
+        b"SYSTEM_ALERT_WINDOW: default; time=+1s0ms ago\n",
+        b"SYSTEM_ALERT_WINDOW: default; time=+1d0h0m0s1ms ago; rejectTime=0 ago; duration=+500ms\n",
+    ]
+    allows = [
+        b"SYSTEM_ALERT_WINDOW: allow\n",
+        b"SYSTEM_ALERT_WINDOW: allow; time=-1h0m1s0ms ago (running)\n",
+        b"SYSTEM_ALERT_WINDOW: allow; rejectTime=+1ms ago; duration=0\r\n",
+    ]
+    denied = [
+        b"", b"No operations.\n", b"No operations.\nDefault mode: ignore\n",
+        b"No operations.\nDefault mode: allow\n",
+        b"No operations.\nDefault mode: default\nSYSTEM_ALERT_WINDOW: allow\n",
+        b"No operations.\nDefault mode: default\n\n",
+        b"No operations.\r\nDefault mode: default\n",
+        b"Uid mode: SYSTEM_ALERT_WINDOW: default\n",
+        b"SYSTEM_ALERT_WINDOW: default\nUid mode: SYSTEM_ALERT_WINDOW: allow\n",
+        b"SYSTEM_ALERT_WINDOW: default; Uid mode: SYSTEM_ALERT_WINDOW: allow\n",
+        b"SYSTEM_ALERT_WINDOW: allow\nSYSTEM_ALERT_WINDOW: default\n",
+        b"SYSTEM_ALERT_WINDOW: default; arbitrary metadata\n",
+        b"SYSTEM_ALERT_WINDOW: default; time=garbage ago\n",
+        b"SYSTEM_ALERT_WINDOW: default; duration=1ms\n",
+        b"SYSTEM_ALERT_WINDOW: default; duration=+1ms; duration=+2ms\n",
+        b"SYSTEM_ALERT_WINDOW: default; duration=+1ms (running)\n",
+        b"SYSTEM_ALERT_WINDOW:\tdefault\n",
+        b"SYSTEM_ALERT_WINDOW: default\r; time=+1ms ago\n",
+        b"SYSTEM_ALERT_WINDOW: def\rault\n",
+        b"SYSTEM_ALERT_WINDOW: default\x00\n",
+        b"SYSTEM_ALERT_WINDOW: default\n\n", b"SYSTEM_ALERT_WINDOW: default",
+        b"SYSTEM_ALERT_WINDOW:  default\n", b"SYSTEM_ALERT_WINDOW: deny\n",
+        b"SYSTEM_ALERT_WINDOW: default-extra\n", b"unknown\n", b"x" * 4097,
+    ]
+    if not (all(matches("default", classify(x)) and not matches("allow", classify(x)) for x in defaults) and
+            all(matches("allow", classify(x)) and not matches("default", classify(x)) for x in allows) and
+            all(not matches(mode, classify(x)) for x in denied for mode in ("default", "allow"))):
+        raise SystemExit("PRODUCT_OVERLAY_APP_OP parser_self_test=FAIL")
+    print("PRODUCT_OVERLAY_APP_OP parser_self_test=PASS positive=8 negative=27")
+    raise SystemExit(0)
+
+if (package != "com.silentexec.android.debug" or serial != "emulator-5554" or
+        (action, expected, stage) not in {
+            ("get", "default", "initial_verify"), ("set", "allow", "grant_set"),
+            ("get", "allow", "grant_verify"), ("set", "default", "restore_set"),
+            ("get", "default", "restore_verify")}):
+    raise SystemExit("PRODUCT_OVERLAY_APP_OP unexpected_probe_scope")
+argv = [adb, "-s", serial, "shell", "cmd", "appops", action, "--user", "0", package, "SYSTEM_ALERT_WINDOW"]
+if action == "set":
+    argv.append(expected)
+try:
+    result = subprocess.run(argv, capture_output=True, timeout=10)
+except (OSError, subprocess.TimeoutExpired):
+    result = None
+if result is None or result.returncode != 0 or result.stderr:
+    category, ok = "command_failed_or_stderr", False
+elif action == "set":
+    category, ok = ("empty_set_output", True) if not result.stdout else ("unexpected_set_output", False)
+else:
+    category = classify(result.stdout)
+    ok = matches(expected, category)
+print(f"PRODUCT_OVERLAY_APP_OP stage={stage} result={'PASS' if ok else 'FAIL'} category={category}")
+raise SystemExit(0 if ok else 1)
+PY
 }
+verify_overlay_mode() { overlay_appop_probe get "$1" "$2"; }
+set_overlay_mode() { overlay_appop_probe set "$1" "$2"; }
+overlay_appop_probe self_test default parser
 cleanup() {
     local status=$?
     # Remove only the exact disposable capture, even on parser failure.
     rm -f "$RUNNER_TEMP/product-chooser-activity-events.txt" || status=1
     if [[ "$overlay_changed" == true && "$owned_app" == true ]]; then
-        adb shell cmd appops set --user 0 "$pkg" SYSTEM_ALERT_WINDOW default >/dev/null || status=1
-        verify_overlay_mode default || status=1
+        set_overlay_mode default restore_set || status=1
+        verify_overlay_mode default restore_verify || status=1
     fi
     if [[ "$started" == true && "$owned_app" == true ]]; then
         adb shell am force-stop "$pkg" >/dev/null || status=1
@@ -187,11 +318,13 @@ adb shell pm list instrumentation | tr -d '\r' | grep -Fx "instrumentation:$inst
 adb shell pm clear "$pkg" | tr -d '\r' | grep -Fx Success
 # Only the freshly installed, exact signed disposable host may receive this
 # existing permission app-op. Unknown/prior nondefault mode is a hard stop.
-verify_overlay_mode default
+verify_overlay_mode default initial_verify
 overlay_changed=true
-adb shell cmd appops set --user 0 "$pkg" SYSTEM_ALERT_WINDOW allow >/dev/null
-verify_overlay_mode allow
+set_overlay_mode allow grant_set
+verify_overlay_mode allow grant_verify
+echo "PRODUCT_OVERLAY_APP_OP stage=post_grant_offline result=BEGIN category=offline_gate"
 offline
+echo "PRODUCT_OVERLAY_APP_OP stage=post_grant_offline result=PASS category=offline_gate"
 # Capture only fresh disposable guest activity creation events, never dump
 # private logs. Host creation event is mandatory (no empty-log false pass).
 adb logcat -b events -c
