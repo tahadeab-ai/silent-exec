@@ -1,4 +1,5 @@
 //! Private, bounded Agent task summaries. Deliberately not a transcript or replay log.
+use super::local_chat::{is_regular_non_reparse, try_history_lock, HistoryLock};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -151,13 +152,31 @@ pub struct TaskRecord {
     pub goal: Vec<GoalKind>,
     pub status: TaskStatus,
     pub steps: Vec<StepSummary>,
+    // Only records created under the cooperative OS lock can be recovered
+    // automatically. Older active records have no provable lock ownership.
+    #[serde(default, skip_serializing_if = "is_false")]
+    ownership_protected: bool,
 }
+
+fn is_false(value: &bool) -> bool { !*value }
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct History {
     next_id: u64,
     records: Vec<TaskRecord>,
+}
+
+/// Process-local authority for one live Agent task. The OS lock stays held
+/// through the running worker and parked approval, and drops on terminal
+/// completion, abandonment or process exit. No PID or replayable token is saved.
+pub(super) struct HistoryOwner {
+    id: u64,
+    path: PathBuf,
+    _lock: fs::File,
+}
+impl HistoryOwner {
+    pub(super) fn id(&self) -> u64 { self.id }
 }
 
 pub struct AgentHistoryStore {
@@ -235,16 +254,55 @@ fn goal_kinds(goal: &str) -> Vec<GoalKind> {
     result
 }
 
-fn load(path: &Path) -> Result<History, String> {
+fn inspect_history(path: &Path) -> Result<Option<fs::Metadata>, String> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if !meta.file_type().is_file() => {
-            return Err("Agent history is not a regular file.".into())
+        Ok(meta) if !is_regular_non_reparse(&meta) => {
+            Err("Agent history is not a regular non-reparse file.".into())
         }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(History::default()),
-        Err(_) => return Err("Could not inspect private Agent history.".into()),
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("Could not inspect private Agent history.".into()),
     }
-    let file = fs::File::open(path).map_err(|_| "Could not open private Agent history.")?;
+}
+
+fn load(path: &Path) -> Result<History, String> {
+    let Some(_before) = inspect_history(path)? else {
+        return Ok(History::default());
+    };
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Inspect the opened object itself; a cooperating writer may atomically
+        // replace the file while another instance reads its snapshot.
+        options.custom_flags(0x00200000).share_mode(0x00000007);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0x20000 | 0x800); // O_NOFOLLOW | O_NONBLOCK
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0x100 | 0x4); // O_NOFOLLOW | O_NONBLOCK
+    }
+    let file = options.open(path).map_err(|_| "Could not open private Agent history.")?;
+    let opened = file.metadata().map_err(|_| "Could not verify private Agent history.")?;
+    if !is_regular_non_reparse(&opened) {
+        return Err("Agent history is not a regular non-reparse file.".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let current = inspect_history(path)?.ok_or("Agent history identity changed.")?;
+        if current.dev() != opened.dev() || current.ino() != opened.ino()
+            || _before.dev() != opened.dev() || _before.ino() != opened.ino()
+        {
+            return Err("Agent history identity changed.".into());
+        }
+    }
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -275,6 +333,7 @@ fn load(path: &Path) -> Result<History, String> {
 }
 
 fn save(path: &Path, history: &History) -> Result<(), String> {
+    inspect_history(path)?;
     let bytes = serde_json::to_vec(history).map_err(|_| "Could not serialize Agent history.")?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err("Agent history exceeds its size limit.".into());
@@ -304,17 +363,26 @@ fn save(path: &Path, history: &History) -> Result<(), String> {
         tmp.ok_or("Could not create private Agent history temporary file.")?;
     let written = file.write_all(&bytes).and_then(|_| file.sync_all());
     drop(file);
-    if written.is_err() || fs::rename(&tmp_path, path).is_err() {
+    if written.is_err() || inspect_history(path).is_err() || fs::rename(&tmp_path, path).is_err() {
         let _ = fs::remove_file(&tmp_path);
         return Err("Could not save Agent history; previous history was preserved.".into());
     }
     Ok(())
 }
 
-fn reconcile(history: &mut History, active_id: Option<u64>) -> bool {
+fn has_legacy_active(history: &History) -> bool {
+    history.records.iter().any(|r| r.status.active() && !r.ownership_protected)
+}
+
+fn reconcile(history: &mut History) -> bool {
+    // An older instance may still write this entire file without honoring
+    // our lock. Never rewrite any record while an unprotected active row exists.
+    if has_legacy_active(history) {
+        return false;
+    }
     let mut changed = false;
     for r in &mut history.records {
-        if r.status.active() && Some(r.id) != active_id {
+        if r.status.active() && r.ownership_protected {
             r.status = TaskStatus::Interrupted;
             r.updated_ms = r.updated_ms.max(now_ms());
             changed = true;
@@ -331,13 +399,23 @@ impl AgentHistoryStore {
         }
     }
 
-    pub fn begin(&self, goal: &str) -> Result<u64, String> {
+    pub(super) fn begin(&self, goal: &str) -> Result<HistoryOwner, String> {
         let _guard = self
             .gate
             .lock()
             .map_err(|_| "Agent history state unavailable.")?;
+        let owner_lock = match try_history_lock(&self.path).map_err(|_| "Agent history ownership lock unavailable.")? {
+            HistoryLock::Acquired(lock) => lock,
+            HistoryLock::Busy => return Err("Another app instance owns an active Agent task. No action was dispatched.".into()),
+        };
+        // Only an exclusive, acquired OS lock permits reconciliation and mutation.
         let mut history = load(&self.path)?;
-        reconcile(&mut history, None);
+        // Legacy active records were created without this OS protocol. A
+        // free lock cannot establish that an older app has stopped using them.
+        if has_legacy_active(&history) {
+            return Err("Close older app instances and review the legacy active Agent task. No action was dispatched; the record was preserved.".into());
+        }
+        reconcile(&mut history);
         if history.records.len() == MAX_RECORDS {
             history.records.remove(0);
         }
@@ -357,38 +435,54 @@ impl AgentHistoryStore {
             goal: goal_kinds(goal),
             status: TaskStatus::Running,
             steps: vec![],
+            ownership_protected: true,
         });
         save(&self.path, &history)?;
-        Ok(id)
+        Ok(HistoryOwner { id, path: self.path.clone(), _lock: owner_lock })
     }
 
-    pub fn list(&self, active_id: Option<u64>) -> Result<Vec<TaskRecord>, String> {
+    pub(super) fn list(&self, owner: Option<&HistoryOwner>) -> Result<Vec<TaskRecord>, String> {
         let _guard = self
             .gate
             .lock()
             .map_err(|_| "Agent history state unavailable.")?;
+        // If a live owner (local or another cooperating process) holds the
+        // lock, read an atomic snapshot only; never mark the live record stale.
+        let reconcile_lock = if let Some(owner) = owner {
+            if owner.path != self.path { return Err("Agent history owner mismatch.".into()); }
+            None
+        } else {
+            match try_history_lock(&self.path).map_err(|_| "Agent history ownership lock unavailable.")? {
+                HistoryLock::Acquired(lock) => Some(lock),
+                HistoryLock::Busy => None,
+            }
+        };
         let mut history = load(&self.path)?;
-        if reconcile(&mut history, active_id) {
+        if reconcile_lock.is_some() && reconcile(&mut history) {
             save(&self.path, &history)?;
         }
         history.records.reverse();
         Ok(history.records)
     }
 
-    /// Only the live lease may call this with a process-local task identifier.
-    /// A historic record cannot be reopened, resumed or used to dispatch.
-    pub fn update(&self, id: u64, status: TaskStatus, steps: &[StepSummary]) -> Result<(), String> {
+    /// Only the live lock-owning lease may update its record. A historic
+    /// record cannot be reopened, resumed or used to dispatch.
+    pub(super) fn update(&self, owner: &HistoryOwner, status: TaskStatus, steps: &[StepSummary]) -> Result<(), String> {
         let _guard = self
             .gate
             .lock()
             .map_err(|_| "Agent history state unavailable.")?;
+        if owner.path != self.path { return Err("Agent history owner mismatch.".into()); }
         let mut history = load(&self.path)?;
+        if has_legacy_active(&history) {
+            return Err("Legacy active Agent history was preserved; no history update was made.".into());
+        }
         let record = history
             .records
             .iter_mut()
-            .find(|r| r.id == id)
+            .find(|r| r.id == owner.id())
             .ok_or("Live Agent history record is unavailable.")?;
-        if !record.status.active() {
+        if !record.ownership_protected || !record.status.active() {
             return Err("Historic Agent tasks cannot be resumed.".into());
         }
         let valid = match record.status {
@@ -467,9 +561,10 @@ mod tests {
         fs::write(&separate_chat, b"untouched chat fixture").unwrap();
         let path = dir.join("agent-task-summaries.json");
         let store = AgentHistoryStore::new(path.clone());
-        let id = store
+        let owner = store
             .begin("افتح WhatsApp and search alice@example.com secret=R4ND0M")
             .unwrap();
+        let id = owner.id();
         let report = super::super::ExecutionReport {
             success: true,
             query: "SECRET_QUERY".into(),
@@ -487,7 +582,7 @@ mod tests {
             }],
         };
         let (status, steps) = summary(&report);
-        store.update(id, status, &steps).unwrap();
+        store.update(&owner, status, &steps).unwrap();
         let raw = fs::read_to_string(&path).unwrap();
         for value in [
             "WhatsApp",
@@ -500,14 +595,17 @@ mod tests {
             assert!(!raw.contains(value), "Sensitive text persisted");
         }
         let restored = AgentHistoryStore::new(path);
+        assert_eq!(restored.list(None).unwrap()[0].status, TaskStatus::AwaitingApproval);
+        assert!(restored.begin("other instance").is_err());
+        drop(owner);
         let records = restored.list(None).unwrap();
         assert_eq!(records[0].status, TaskStatus::Interrupted);
         assert_eq!(records[0].goal, vec![GoalKind::Open, GoalKind::Search]);
         assert_eq!(records[0].steps[0].label, StepLabel::Other);
-        assert!(restored.update(id, TaskStatus::Running, &[]).is_err());
         let next = restored.begin("read file").unwrap();
-        assert!(next > id);
+        assert!(next.id() > id);
         assert_eq!(fs::read(separate_chat).unwrap(), b"untouched chat fixture");
+        drop(next);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -515,11 +613,241 @@ mod tests {
     fn live_record_is_not_interrupted_and_cancellation_cannot_be_replayed() {
         let dir = fixture("live");
         let store = AgentHistoryStore::new(dir.join("agent-task-summaries.json"));
-        let id = store.begin("search").unwrap();
-        assert_eq!(store.list(Some(id)).unwrap()[0].status, TaskStatus::Running);
-        store.update(id, TaskStatus::CancelRequested, &[]).unwrap();
-        store.update(id, TaskStatus::Cancelled, &[]).unwrap();
-        assert!(store.update(id, TaskStatus::Running, &[]).is_err());
+        let owner = store.begin("search").unwrap();
+        assert_eq!(store.list(Some(&owner)).unwrap()[0].status, TaskStatus::Running);
+        store.update(&owner, TaskStatus::CancelRequested, &[]).unwrap();
+        store.update(&owner, TaskStatus::Cancelled, &[]).unwrap();
+        assert!(store.update(&owner, TaskStatus::Running, &[]).is_err());
+        drop(owner);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn busy_history_absent_or_invalid_is_read_only() {
+        let dir = fixture("busy");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("agent-task-summaries.json");
+        let lock = match try_history_lock(&path).unwrap() {
+            HistoryLock::Acquired(lock) => lock,
+            HistoryLock::Busy => panic!("Isolated fixture unexpectedly locked"),
+        };
+        let other = AgentHistoryStore::new(path.clone());
+        assert!(other.list(None).unwrap().is_empty());
+        assert!(!path.exists());
+        assert!(other.begin("open").is_err());
+        fs::write(&path, b"invalid busy fixture").unwrap();
+        assert!(other.list(None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"invalid busy fixture");
+        drop(lock);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_active_record_is_preserved_and_new_task_refused() {
+        let dir = fixture("legacy");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("agent-task-summaries.json");
+        let legacy = History {
+            next_id: 1,
+            records: vec![TaskRecord {
+                id: 1,
+                created_ms: 1,
+                updated_ms: 1,
+                goal: vec![GoalKind::Open],
+                status: TaskStatus::Running,
+                steps: vec![],
+                ownership_protected: false,
+            }],
+        };
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("ownership_protected"));
+        fs::write(&path, &bytes).unwrap();
+        let store = AgentHistoryStore::new(path.clone());
+        assert_eq!(store.list(None).unwrap()[0].status, TaskStatus::Running);
+        assert!(store.begin("new").err().unwrap().contains("legacy active"));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mixed_legacy_and_protected_active_history_is_read_only() {
+        let dir = fixture("mixed-legacy");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("agent-task-summaries.json");
+        let store = AgentHistoryStore::new(path.clone());
+        let owner = store.begin("protected active").unwrap();
+        let mut history = load(&path).unwrap();
+        history.next_id += 1;
+        history.records.push(TaskRecord {
+            id: history.next_id,
+            created_ms: 1,
+            updated_ms: 1,
+            goal: vec![GoalKind::Open],
+            status: TaskStatus::Running,
+            steps: vec![],
+            ownership_protected: false,
+        });
+        let bytes = serde_json::to_vec_pretty(&history).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(store.update(&owner, TaskStatus::Cancelled, &[]).is_err());
+        assert_eq!(store.list(Some(&owner)).unwrap()[1].status, TaskStatus::Running);
+        drop(owner);
+        let records = store.list(None).unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|r| r.status == TaskStatus::Running));
+        assert!(store.begin("new").err().unwrap().contains("legacy active"));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nonregular_history_path_is_rejected_without_replacement() {
+        let dir = fixture("not-regular");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("agent-task-summaries.json");
+        fs::create_dir(&path).unwrap();
+        let marker = path.join("preserve");
+        fs::write(&marker, b"untouched").unwrap();
+        let store = AgentHistoryStore::new(path.clone());
+        assert!(store.list(None).is_err());
+        assert!(store.begin("new").is_err());
+        assert!(save(&path, &History::default()).is_err());
+        assert!(path.is_dir());
+        assert_eq!(fs::read(&marker).unwrap(), b"untouched");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn linked_history_path_is_rejected_without_read_or_replacement() {
+        let dir = fixture("linked");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("agent-task-summaries.json");
+        let target = dir.join("target");
+        let bytes = serde_json::to_vec(&History::default()).unwrap();
+        fs::write(&target, &bytes).unwrap();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&target, &path);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&target, &path);
+        if let Err(error) = linked {
+            #[cfg(windows)]
+            if error.raw_os_error() == Some(1314) {
+                // Windows runners without symlink privilege still execute the
+                // deterministic nonregular-path regression above.
+                eprintln!("Windows symlink privilege unavailable; link fixture not exercised");
+                fs::remove_dir_all(dir).unwrap();
+                return;
+            }
+            panic!("Could not create isolated link fixture: {error}");
+        }
+        let store = AgentHistoryStore::new(path.clone());
+        assert!(store.list(None).is_err());
+        assert!(store.begin("new").is_err());
+        assert!(save(&path, &History::default()).is_err());
+        assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    const OWNER_CHILD_ENV: &str = "SILENTEXEC_AGENT_HISTORY_TEST_ROOT";
+    const OWNER_CHILD_TEST: &str = "agent_history::tests::agent_history_owner_child";
+
+    #[test]
+    #[ignore = "Only spawned by the exact ownership regression parent"]
+    fn agent_history_owner_child() {
+        let Some(root) = std::env::var_os(OWNER_CHILD_ENV) else { return; };
+        let root = PathBuf::from(root);
+        let name = root.file_name().and_then(|n| n.to_str()).unwrap();
+        assert!(name.starts_with("silentexec-agent-history-") && name.ends_with("-child-owner"));
+        let meta = fs::symlink_metadata(&root).unwrap();
+        assert!(meta.is_dir() && !meta.file_type().is_symlink());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            assert_eq!(meta.file_attributes() & 0x400, 0);
+        }
+        assert_eq!(root.parent().unwrap().canonicalize().unwrap(), std::env::temp_dir().canonicalize().unwrap());
+        let store = AgentHistoryStore::new(root.join("agent-task-summaries.json"));
+        let owner = store.begin("open fixture").unwrap();
+        store.update(&owner, TaskStatus::AwaitingApproval, &[StepSummary {
+            label: StepLabel::OpenFolder,
+            status: StepStatus::Dispatched,
+        }]).unwrap();
+        OpenOptions::new().write(true).create_new(true).open(root.join("ready")).unwrap();
+        // Finite fallback; normally the parent deliberately terminates this
+        // exact child to prove OS lock recovery after abrupt owner exit.
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        drop(owner);
+    }
+
+    struct ChildGuard(std::process::Child);
+    impl ChildGuard {
+        fn wait_bounded(&mut self) -> bool {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                match self.0.try_wait() {
+                    Ok(Some(_)) => return true,
+                    Ok(None) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    _ => return false,
+                }
+            }
+        }
+    }
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(None)) {
+                let _ = self.0.kill();
+                let _ = self.wait_bounded();
+            }
+        }
+    }
+
+    #[test]
+    fn other_process_active_history_survives_until_exact_owner_termination() {
+        let dir = fixture("child-owner");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("agent-task-summaries.json");
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.args(["--ignored", "--exact", OWNER_CHILD_TEST, "--test-threads=1"])
+            .env_clear()
+            .env(OWNER_CHILD_ENV, &dir)
+            .env("TEMP", std::env::temp_dir())
+            .env("TMP", std::env::temp_dir())
+            .env("TMPDIR", std::env::temp_dir())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", system_root);
+        }
+        let mut child = ChildGuard(command.spawn().unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !dir.join("ready").is_file() {
+            assert!(child.0.try_wait().unwrap().is_none(), "Fixture owner exited before readiness");
+            assert!(std::time::Instant::now() < deadline, "Fixture owner readiness timed out");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let other = AgentHistoryStore::new(path.clone());
+        let before = fs::read(&path).unwrap();
+        let active = other.list(None).unwrap();
+        assert_eq!(active[0].status, TaskStatus::AwaitingApproval);
+        assert_eq!(active[0].steps.len(), 1);
+        assert!(other.begin("unrelated task").is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(child.0.try_wait().unwrap().is_none());
+        child.0.kill().unwrap();
+        assert!(child.wait_bounded(), "Fixture owner did not exit");
+        let recovered = other.list(None).unwrap();
+        assert_eq!(recovered[0].status, TaskStatus::Interrupted);
+        assert_eq!(recovered[0].id, active[0].id);
+        assert_eq!(recovered[0].steps, active[0].steps);
+        let next = other.begin("new owner").unwrap();
+        assert!(next.id() > recovered[0].id);
+        drop(next);
+        drop(child);
         fs::remove_dir_all(dir).unwrap();
     }
 

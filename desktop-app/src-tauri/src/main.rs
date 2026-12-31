@@ -125,7 +125,7 @@ struct AgentTaskState {
     // An approval is not claimable until its inert history is durably published.
     pending_published: bool,
     // Memory-only association; never persisted as an actionable checkpoint.
-    history_id: Option<u64>,
+    history_owner: Option<agent_history::HistoryOwner>,
 }
 
 struct AgentLease(Arc<Mutex<AgentTaskState>>);
@@ -139,7 +139,7 @@ impl AgentLease {
             }
             task.busy = true;
             task.cancelled = false;
-            task.history_id = None;
+            task.history_owner = None;
             task.pending_published = false;
         }
         Ok(Self(state))
@@ -151,10 +151,10 @@ impl AgentLease {
         goal: &str,
     ) -> Result<(), String> {
         let mut task = self.0.lock().map_err(|_| "Agent state unavailable")?;
-        if task.cancelled || !task.busy || task.history_id.is_some() {
+        if task.cancelled || !task.busy || task.history_owner.is_some() {
             return Err("Agent task no longer admits execution.".to_string());
         }
-        task.history_id = Some(store.begin(goal)?);
+        task.history_owner = Some(store.begin(goal)?);
         Ok(())
     }
 
@@ -163,8 +163,8 @@ impl AgentLease {
         if task.cancelled || !task.busy {
             return Err("Agent approval was cancelled.".to_string());
         }
-        let id = task.history_id.ok_or("No live Agent history record.")?;
-        store.update(id, agent_history::TaskStatus::Running, &[])
+        let owner = task.history_owner.as_ref().ok_or("No live Agent history record.")?;
+        store.update(owner, agent_history::TaskStatus::Running, &[])
     }
 
     fn record_finish(
@@ -185,8 +185,8 @@ impl AgentLease {
     ) -> Result<ExecutionReport, String> {
         use agent_history::TaskStatus;
         let mut task = self.0.lock().map_err(|_| "Agent state unavailable")?;
-        let id = match task.history_id {
-            Some(id) => id,
+        let owner = match task.history_owner.as_ref() {
+            Some(owner) => owner,
             None if task.cancelled => {
                 return Err("Agent cancelled; previous actions may have taken effect.".to_string())
             }
@@ -208,11 +208,11 @@ impl AgentLease {
             // successfully completed preview. Do not fabricate an action step.
             status = TaskStatus::Failed;
         }
-        let saved = store.update(id, status, &steps);
+        let saved = store.update(owner, status, &steps);
         if saved.is_ok() && status == TaskStatus::AwaitingApproval && task.pending.is_some() {
             task.pending_published = true;
         } else {
-            task.history_id = None;
+            task.history_owner = None;
             task.pending = None;
             task.pending_published = false;
         }
@@ -242,7 +242,7 @@ impl AgentLease {
         if task.cancelled {
             return Err("Agent cancelled; approval discarded.".to_string());
         }
-        if !task.busy || task.pending.is_some() {
+        if !task.busy || task.pending.is_some() || task.history_owner.is_none() {
             return Err("No exclusive active agent task for approval.".to_string());
         }
         task.next_approval = task
@@ -264,6 +264,7 @@ impl AgentLease {
             if task.busy
                 || task.cancelled
                 || !task.pending_published
+                || task.history_owner.is_none()
                 || task.pending.as_ref().map(|entry| entry.0) != Some(token)
             {
                 return Err("No matching pending approval; refresh the agent task.".to_string());
@@ -284,7 +285,7 @@ impl Drop for AgentLease {
             if !task.pending_published {
                 // An unwound worker's unpublished approval must not become actionable.
                 task.pending = None;
-                task.history_id = None;
+                task.history_owner = None;
             }
         }
     }
@@ -402,6 +403,19 @@ async fn save_app_config(
     })
     .await
     .map_err(|e| format!("Task execution failed: {}", e))?
+}
+
+fn approval_boundary(message: &str) -> String {
+    format!("{message} Only this approved command will be attempted; any remaining goal will not resume automatically.")
+}
+
+fn approved_command_summary(stage: &str, details: &str) -> String {
+    let outcome = if stage == "dispatched" {
+        format!("Approved command dispatched. {details}")
+    } else {
+        details.to_string()
+    };
+    format!("{outcome} The Agent stopped at the approved command. Any remaining goal did not run. Goal completion was not independently verified.")
 }
 
 fn load_agent_config(path: &std::path::Path) -> Result<AppConfig, String> {
@@ -525,7 +539,7 @@ async fn execute_query(
                                     success: false,
                                     query: query.clone(),
                                     steps: steps_out,
-                                    message: approval,
+                                    message: approval_boundary(&approval),
                                     requires_confirm: true,
                                     pending_step_index: Some(token),
                                 });
@@ -550,7 +564,7 @@ async fn execute_query(
                             success: false,
                             query: query.clone(),
                             steps: steps_out,
-                            message: approval,
+                            message: approval_boundary(&approval),
                             requires_confirm: true,
                             pending_step_index: Some(token),
                         });
@@ -659,7 +673,7 @@ async fn execute_query(
                     success: false,
                     query: query.clone(),
                     steps: steps_out,
-                    message: summary,
+                    message: approval_boundary(&summary),
                     requires_confirm: true,
                     pending_step_index: Some(token),
                 });
@@ -721,7 +735,7 @@ async fn confirm_step(
                     success: false,
                     query: "User skipped".to_string(),
                     steps: steps_out,
-                    message: "Step skipped".to_string(),
+                    message: "Approval declined. The parked command and any remaining goal did not run.".to_string(),
                     requires_confirm: false,
                     pending_step_index: None,
                 });
@@ -738,14 +752,7 @@ async fn confirm_step(
             append_batch_steps(&mut steps_out, step_index, children);
             // Do not lose the dispatch record if cancellation arrived during execution.
             let (stage, details) = format_execution_result(res);
-            let summary_msg = if stage == "dispatched" {
-                format!(
-                    "Confirmed action dispatched; goal completion not independently verified. {}",
-                    details
-                )
-            } else {
-                details.clone()
-            };
+            let summary_msg = approved_command_summary(&stage, &details);
 
             steps_out.push(StepInfo {
                 thought: cmd.thought.clone(),
@@ -753,7 +760,7 @@ async fn confirm_step(
                 total_steps: step_index,
                 stage,
                 description: format!(
-                    "Confirmed and executed '{}'",
+                    "Approved command result: '{}'",
                     action_type_to_str(cmd.action)
                 ),
                 action: Some(action_type_to_str(cmd.action).to_string()),
@@ -1233,16 +1240,19 @@ fn cancel_agent(
     task.pending = None;
     task.pending_published = false;
     if !was_cancelled {
-        if let Some(id) = task.history_id {
+        if let Some(owner) = task.history_owner.as_ref() {
             let stopping = if task.busy && !published {
                 TaskStatus::CancelRequested
             } else {
                 TaskStatus::Cancelled
             };
+            // Keep the OS owner through the terminal write. During active
+            // worker cancellation, retain it until actual worker cleanup.
+            let saved = history.update(owner, stopping, &[]);
             if stopping == TaskStatus::Cancelled {
-                task.history_id = None;
+                task.history_owner = None;
             }
-            history.update(id, stopping, &[]).map_err(|_| {
+            saved.map_err(|_| {
                 "Cancellation applied, but private Agent history could not be updated.".to_string()
             })?;
         }
@@ -1264,12 +1274,7 @@ async fn list_agent_history(
     tauri::async_runtime::spawn_blocking(move || {
         // The lock prevents startup/reconciliation from racing task admission.
         let task = task_state.lock().map_err(|_| "Agent state unavailable")?;
-        let active = if task.busy || task.pending.is_some() {
-            task.history_id
-        } else {
-            None
-        };
-        history.list(active)
+        history.list(task.history_owner.as_ref())
     })
     .await
     .map_err(|_| "Could not load private Agent history.")?
@@ -1562,6 +1567,47 @@ mod agent_task_tests {
             .contains("PRIVATE_BATCH"));
     }
 
+    #[test]
+    fn approval_report_states_remaining_goal_does_not_resume() {
+        let pending = approval_boundary("Confirm create_note");
+        assert!(pending.contains("Only this approved command will be attempted"));
+        assert!(pending.contains("will not resume automatically"));
+        let message = approved_command_summary("dispatched", "Fixture dispatch");
+        assert!(message.contains("Approved command dispatched"));
+        assert!(message.contains("Any remaining goal did not run"));
+        assert!(message.contains("not independently verified"));
+        let failed = approved_command_summary("failed", "Fixture denied");
+        assert!(!failed.contains("Approved command dispatched"));
+        assert!(failed.contains("Any remaining goal did not run"));
+        let fixture = HistoryFixture::new();
+        let history = fixture.store();
+        let other = fixture.store();
+        let state = Arc::new(Mutex::new(AgentTaskState::default()));
+        let lease = AgentLease::begin(state.clone()).unwrap();
+        lease.record_start(&history, "Open fixture then remaining").unwrap();
+        let command = FastRuleRouter::route("open Downloads").expect("existing fast route");
+        let token = lease.park(2, command, ExecutionMode::Interactive).unwrap();
+        lease.record_finish(&history, Ok(approval_report(token)), false).unwrap();
+        drop(lease);
+        assert_eq!(other.list(None).unwrap()[0].status, agent_history::TaskStatus::AwaitingApproval);
+        assert!(other.begin("unrelated").is_err());
+        let (claimed, _, _, _) = AgentLease::claim(state, token).unwrap();
+        claimed.record_resume(&history).unwrap();
+        let mut report = approval_report(0);
+        report.requires_confirm = false;
+        report.message = message;
+        report.pending_step_index = None;
+        let report = claimed.record_finish(&history, Ok(report), false).unwrap();
+        assert!(!report.success);
+        assert!(!report.requires_confirm);
+        assert!(report.message.contains("Any remaining goal did not run"));
+        drop(claimed);
+        let saved = other.list(None).unwrap();
+        assert_eq!(saved[0].status, agent_history::TaskStatus::Unverified);
+        assert_eq!(saved[0].steps.len(), 2);
+        assert!(saved[0].steps.iter().all(|step| step.status == agent_history::StepStatus::Dispatched));
+    }
+
     fn approval_report(token: usize) -> ExecutionReport {
         ExecutionReport {
             success: false,
@@ -1636,13 +1682,16 @@ mod agent_task_tests {
         let state = Arc::new(Mutex::new(AgentTaskState::default()));
         let lease = AgentLease::begin(state.clone()).unwrap();
         lease.record_start(&history, "Open fixture").unwrap();
-        let id = state.lock().unwrap().history_id.unwrap();
+        let id = state.lock().unwrap().history_owner.as_ref().unwrap().id();
         let cmd = FastRuleRouter::route("open Downloads").expect("existing fast route");
         let token = lease.park(1, cmd, ExecutionMode::Interactive).unwrap();
         // Deterministically interleave cancel between park and record_finish.
         cancel_agent(&state, &history).unwrap();
-        assert_eq!(state.lock().unwrap().history_id, Some(id));
-        let requested = history.list(Some(id)).unwrap();
+        let requested = {
+            let task = state.lock().unwrap();
+            assert_eq!(task.history_owner.as_ref().map(|owner| owner.id()), Some(id));
+            history.list(task.history_owner.as_ref()).unwrap()
+        };
         assert_eq!(requested[0].status, TaskStatus::CancelRequested);
         assert!(AgentLease::begin(state.clone()).is_err());
         assert!(lease.record_finish(&history, Ok(approval_report(token)), false).is_err());
@@ -1671,7 +1720,7 @@ mod agent_task_tests {
         lease.record_finish(&history, Ok(approval_report(token)), false).unwrap();
         // Still busy: cancellation must terminate the published approval now.
         cancel_agent(&state, &history).unwrap();
-        assert!(state.lock().unwrap().history_id.is_none());
+        assert!(state.lock().unwrap().history_owner.is_none());
         assert!(AgentLease::claim(state.clone(), token).is_err());
         drop(lease);
         let terminal = history.list(None).unwrap();

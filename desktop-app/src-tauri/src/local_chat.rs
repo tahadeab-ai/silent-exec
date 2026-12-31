@@ -165,7 +165,7 @@ fn history_path() -> PathBuf {
 }
 
 
-fn is_regular_non_reparse(metadata: &fs::Metadata) -> bool {
+pub(super) fn is_regular_non_reparse(metadata: &fs::Metadata) -> bool {
     if !metadata.is_file() || metadata.file_type().is_symlink() { return false; }
     #[cfg(windows)]
     {
@@ -178,7 +178,12 @@ fn is_regular_non_reparse(metadata: &fs::Metadata) -> bool {
 // Cooperating current-version app instances share one persistent OS lock
 // file. Never unlink it: another process could otherwise lock a new inode.
 // Its lifetime covers the complete history read/compare/save transaction.
-fn history_write_lock(path: &Path) -> Result<fs::File, String> {
+pub(super) enum HistoryLock {
+    Acquired(fs::File),
+    Busy,
+}
+
+pub(super) fn try_history_lock(path: &Path) -> Result<HistoryLock, String> {
     let parent = path.parent().ok_or("Invalid chat history location.")?;
     fs::create_dir_all(parent).map_err(|_| "Could not create local chat history directory.")?;
     let parent_meta = fs::symlink_metadata(parent).map_err(|_| "Could not inspect chat history directory.")?;
@@ -225,8 +230,18 @@ fn history_write_lock(path: &Path) -> Result<fs::File, String> {
             return Err("Chat history lock identity changed.".into());
         }
     }
-    lock.try_lock().map_err(|_| "Local chat history is busy or its write lock is unavailable. Retry after the other instance finishes.")?;
-    Ok(lock)
+    match lock.try_lock() {
+        Ok(()) => Ok(HistoryLock::Acquired(lock)),
+        Err(fs::TryLockError::WouldBlock) => Ok(HistoryLock::Busy),
+        Err(fs::TryLockError::Error(_)) => Err("Local chat history is busy or its write lock is unavailable. Retry after the other instance finishes.".into()),
+    }
+}
+
+fn history_write_lock(path: &Path) -> Result<fs::File, String> {
+    match try_history_lock(path)? {
+        HistoryLock::Acquired(lock) => Ok(lock),
+        HistoryLock::Busy => Err("Local chat history is busy or its write lock is unavailable. Retry after the other instance finishes.".into()),
+    }
 }
 
 fn history_snapshot(history: &History) -> Result<Vec<u8>, String> {
