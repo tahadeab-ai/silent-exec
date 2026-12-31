@@ -19,7 +19,7 @@ SOURCE = Path(__file__).resolve(strict=True).parent
 PARENT = SOURCE / "owned_gguf_qualification.py"
 PARENT_SIZE = 9627
 PARENT_SHA = "3a21d085f595e50e89a3d10af7ddadb2e548a3a06ed743101da006300870605f"
-DIAG_BRANCH = "refs/heads/qual/native-real-probe-target-layout-f26fdf-v2"
+DIAG_BRANCH = "refs/heads/qual/native-real-probe-modern-layout-331959-v1"
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
 PROBE_LOG = "native-probe-test.log"
 MAX_LOG = 128 * 1024
@@ -71,12 +71,25 @@ def exact_directory_components(repo, target):
     require(current == target, "TARGET_COMPONENT_DESCENDANT_FAIL")
     return current
 
-def image_check(parent, raw, target, pattern, role):
+def modern_artifact_target(raw, build_root, package, crate):
+    # Pinned Cargo 1.101 compilation_files.rs Metadata::pkg_dir and
+    # c_extra_filename both use the identical 16-hex unit_id for tests.
+    # The emitted filename constrains a single package/unit/out directory;
+    # no search, legacy deps fallback, or arbitrary parent admission.
+    pattern = re.escape(crate) + r"-([0-9a-f]{16})\.exe"
+    match = re.fullmatch(pattern, Path(raw).name)
+    require(match is not None, "MODERN_TEST_BASENAME_FAIL")
+    return build_root / package / match[1] / "out", pattern
+
+def image_check(parent, raw, build_root, package, crate, role):
     # Same exact original admission, with independent component-wise
-    # no-reparse admission of the fixed target triple hierarchy first.
+    # no-reparse admission of Cargo 1.101's proven modern layout.
     path = Path(raw)
     absolute = path.is_absolute()
+    target = None
+    pattern = re.escape(crate) + r"-([0-9a-f]{16})\.exe"
     try:
+        target, pattern = modern_artifact_target(raw, build_root, package, crate)
         expected = exact_directory_components(SOURCE.parents[2], target)
         target_exists = True
         mark(role + "_TARGET_COMPONENTS_PASS")
@@ -216,10 +229,10 @@ def main():
     # Both exact original admissions are independently diagnosed. If only
     # core image admission fails, the independently admitted desktop probe
     # can still be tested safely; overall original gate remains failed.
-    core = image_check(parent, sys.argv[1], repo/"core-rust"/"target"/TARGET_TRIPLE/"debug"/"deps",
-                       r"silent_exec_pc-[0-9a-f]{16}\.exe", "CORE")
-    desktop = image_check(parent, sys.argv[2], repo/"desktop-app"/"src-tauri"/"target"/TARGET_TRIPLE/"debug"/"deps",
-                          r"silent_exec_desktop-[0-9a-f]{16}\.exe", "DESKTOP")
+    core_build = repo/"core-rust"/"target"/TARGET_TRIPLE/"debug"/"build"
+    desktop_build = repo/"desktop-app"/"src-tauri"/"target"/TARGET_TRIPLE/"debug"/"build"
+    core = image_check(parent,sys.argv[1],core_build,"silent-exec-pc","silent_exec_pc","CORE")
+    desktop = image_check(parent,sys.argv[2],desktop_build,"silent-exec-desktop","silent_exec_desktop","DESKTOP")
     require(desktop is not None, "DESKTOP_PROBE_NOT_ADMITTED")
     try:
         holder = parent.load_holder()
@@ -243,8 +256,9 @@ def main():
     # Recheck the same exact directory chain and image immediately before
     # the original supervised synthetic launch. Not a hostile-host lock.
     try:
-        expected = exact_directory_components(repo,repo/"desktop-app"/"src-tauri"/"target"/TARGET_TRIPLE/"debug"/"deps")
-        current = parent.exact_binary(str(desktop),expected,r"silent_exec_desktop-[0-9a-f]{16}\.exe")
+        target, pattern = modern_artifact_target(str(desktop),desktop_build,"silent-exec-desktop","silent_exec_desktop")
+        expected = exact_directory_components(repo,target)
+        current = parent.exact_binary(str(desktop),expected,pattern)
         require(current == desktop,"DESKTOP_PRESPAWN_IMAGE_CHANGED")
     except Exception:
         raise DiagnosticFailure("DESKTOP_PRESPAWN_REVALIDATION_FAIL") from None
