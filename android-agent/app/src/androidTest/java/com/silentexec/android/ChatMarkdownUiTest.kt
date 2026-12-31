@@ -884,6 +884,90 @@ class ChatMarkdownUiTest {
         }
     }
 
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 30)
+    @Test
+    fun workspaceDisclosuresExposeBilingualStateOnActionOwner() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+        val arabic = mutableStateOf(false)
+        val taskExpanded = mutableStateOf(false)
+        val missionExpanded = mutableStateOf(false)
+        val toggles = java.util.concurrent.atomic.AtomicInteger(0)
+        try {
+            inst.runOnMainSync {
+                activity.setContent {
+                    SilentExecTheme(ThemeMode.DARK, arabic.value) {
+                        androidx.compose.foundation.layout.Column(Modifier.statusBarsPadding()) {
+                            com.silentexec.android.ui.screens.AgentWorkspaceDisclosure(
+                                label = if (arabic.value) "إعدادات المهمة" else "Task controls",
+                                expanded = taskExpanded.value,
+                                isArabic = arabic.value,
+                                onToggle = { taskExpanded.value = !taskExpanded.value; toggles.incrementAndGet() }
+                            )
+                            com.silentexec.android.ui.screens.AgentWorkspaceDisclosure(
+                                label = if (arabic.value) "آخر مهمة" else "Last mission",
+                                expanded = missionExpanded.value,
+                                isArabic = arabic.value,
+                                onToggle = { missionExpanded.value = !missionExpanded.value; toggles.incrementAndGet() }
+                            )
+                        }
+                    }
+                }
+            }
+            val minPixels = (48 * activity.resources.displayMetrics.density).toInt()
+            fun awaitDisclosure(label: String, expected: String): AccessibilityNodeInfo {
+                val deadline = SystemClock.uptimeMillis() + 12_000L
+                var previous: Rect? = null
+                while (SystemClock.uptimeMillis() < deadline) {
+                    val candidate = awaitAction(inst, context.packageName, label)
+                    val root = inst.uiAutomation.rootInActiveWindow
+                    if (root != null && root.packageName?.toString() == context.packageName &&
+                        candidate.refresh() && candidate.windowId == root.windowId &&
+                        candidate.packageName?.toString() == context.packageName &&
+                        candidate.contentDescription?.toString() == label &&
+                        candidate.className?.toString() == "android.widget.Button" &&
+                        candidate.isVisibleToUser && candidate.isEnabled && candidate.isClickable &&
+                        candidate.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK } &&
+                        candidate.stateDescription?.toString() == expected) {
+                        val hit = Rect().also(candidate::getBoundsInScreen)
+                        val window = Rect().also(root::getBoundsInScreen)
+                        if (window.contains(hit) && hit.width() >= minPixels && hit.height() >= minPixels) {
+                            if (previous == hit) return candidate
+                            previous = hit
+                        } else previous = null
+                    } else previous = null
+                    SystemClock.sleep(100)
+                }
+                throw AssertionError("Disclosure must expose an owned enabled Button with state: $label / $expected")
+            }
+            for (ar in listOf(false, true)) {
+                inst.runOnMainSync { arabic.value = ar }
+                val task = if (ar) "إعدادات المهمة" else "Task controls"
+                val mission = if (ar) "آخر مهمة" else "Last mission"
+                val collapsed = if (ar) "مغلق" else "Collapsed"
+                val expanded = if (ar) "مفتوح" else "Expanded"
+                val before = toggles.get()
+                for ((label, other) in listOf(task to mission, mission to task)) {
+                    awaitDisclosure(other, collapsed)
+                    tap(inst, awaitDisclosure(label, collapsed))
+                    awaitDisclosure(label, expanded)
+                    awaitDisclosure(other, collapsed)
+                    tap(inst, awaitDisclosure(label, expanded))
+                    awaitDisclosure(label, collapsed)
+                    awaitDisclosure(other, collapsed)
+                    inst.sendStatus(2, Bundle().apply {
+                        putString("workspace_disclosure", "${if (ar) "ar" else "en"}:${if (label == task) "task" else "mission"}")
+                    })
+                }
+                assertEquals(before + 4, toggles.get())
+            }
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
+    }
+
     @Test
     fun interruptedTaskDismissHasAccessibleTouchTargetInBothLanguages() {
         val inst = InstrumentationRegistry.getInstrumentation()

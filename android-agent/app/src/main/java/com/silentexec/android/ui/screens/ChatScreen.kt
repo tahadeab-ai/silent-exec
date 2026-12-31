@@ -1028,6 +1028,7 @@ fun ChatScreen(
                                     AgentWorkspaceDisclosure(
                                         label = if (ar) "آخر مهمة" else "Last mission",
                                         expanded = showLastMission,
+                                        isArabic = ar,
                                         onToggle = { showLastMission = !showLastMission }
                                     )
                                 }
@@ -1050,6 +1051,7 @@ fun ChatScreen(
                                     AgentWorkspaceDisclosure(
                                         label = if (ar) "إعدادات المهمة" else "Task controls",
                                         expanded = showTaskControls,
+                                        isArabic = ar,
                                         onToggle = { showTaskControls = !showTaskControls }
                                     )
                                 }

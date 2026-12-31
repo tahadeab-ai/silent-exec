@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
@@ -136,6 +137,7 @@ private fun WorkspaceControl(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    accessibilityState: String? = null,
     content: @Composable RowScope.() -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -149,6 +151,7 @@ private fun WorkspaceControl(
             .clearAndSetSemantics {
                 contentDescription = label
                 role = Role.Button
+                accessibilityState?.let { stateDescription = it }
                 if (!enabled) disabled()
             }
     ) {
@@ -250,10 +253,16 @@ internal fun AgentWorkspaceModeLanguageSelectors(
 internal fun AgentWorkspaceDisclosure(
     label: String,
     expanded: Boolean,
+    isArabic: Boolean,
     onToggle: () -> Unit
 ) {
+    val disclosureState = if (expanded) {
+        if (isArabic) "مفتوح" else "Expanded"
+    } else {
+        if (isArabic) "مغلق" else "Collapsed"
+    }
     WorkspaceControl(label = label, enabled = true, onClick = onToggle,
-        modifier = Modifier.fillMaxWidth()) {
+        modifier = Modifier.fillMaxWidth(), accessibilityState = disclosureState) {
         Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
             contentDescription = null,
