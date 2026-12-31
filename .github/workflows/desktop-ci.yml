@@ -79,6 +79,14 @@ jobs:
           cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml agent_history::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml local_chat_attachment::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test isolated local Chat stream parser and request tickets
+        # Test-only modules; no production registration, native actions or provider.
+        run: |
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml --test chat_stream_ticket
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output "SILENTEXEC_LOCAL_CHAT_STREAM_TICKET_FIXTURE_PASS"
 
       - name: Verify dependency lockfiles were not changed
         run: git diff --exit-code -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
