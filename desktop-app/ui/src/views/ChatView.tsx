@@ -131,14 +131,34 @@ export function ChatView({ model, isArabic }: Props) {
           type="button"
           disabled={loading || busy}
           onClick={() => void create()}
-          className="w-full rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-300 px-3 py-2.5 flex items-center gap-2 text-sm font-medium disabled:opacity-50"
+          aria-label={t("محادثة جديدة", "New conversation")}
+          className="chat-new-conversation w-full rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-300 px-3 py-2.5 flex items-center gap-2 text-sm font-medium disabled:opacity-50"
         >
           <Plus className="w-4 h-4" aria-hidden="true" />
-          {t("محادثة جديدة", "New conversation")}
+          <span className="chat-new-label">{t("محادثة جديدة", "New conversation")}</span>
         </button>
-        <h2 className="mt-5 mb-2 px-2 text-xs text-slate-400 font-medium">
+        <h2 className="chat-history-heading mt-5 mb-2 px-2 text-xs text-slate-400 font-medium">
           {t("سجل المحادثات المحلية", "Local conversations")}
         </h2>
+        <select
+          className="chat-history-compact min-w-0 flex-1 rounded-lg border border-borderSubtle bg-card px-3 py-2 text-sm text-slate-100 disabled:opacity-60"
+          aria-label={t("سجل المحادثات المحلية", "Local conversations")}
+          disabled={loading || busy || sessions.length === 0}
+          value={selected ?? ""}
+          onChange={(event) => {
+            const id = Number(event.target.value);
+            if (!sessions.some((item) => item.id === id)) return;
+            setSelected(id);
+            setError("");
+          }}
+        >
+          {!selected && <option value="">{t("اختر محادثة", "Choose conversation")}</option>}
+          {sessions.slice().reverse().map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.title || t("محادثة بدون عنوان", "Untitled conversation")}
+            </option>
+          ))}
+        </select>
         <div className="chat-history-list space-y-1">
         {sessions.slice().reverse().map((item) => (
           <button

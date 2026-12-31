@@ -210,9 +210,18 @@ def run(output):
                     "button", name="الدردشة", exact=True
                 ).click()
                 page.set_viewport_size({"width": NARROW[0], "height": NARROW[1]})
-                expect(page.get_by_role("textbox", name="رسالة", exact=True)).to_be_visible()
+                narrow_message = page.get_by_role("textbox", name="رسالة", exact=True)
+                expect(narrow_message).to_be_visible()
+                history = page.get_by_role("combobox", name="سجل المحادثات المحلية", exact=True)
+                expect(history).to_be_visible()
+                box = history.bounding_box()
+                assert box and box["x"] >= 0 and box["x"] + box["width"] <= NARROW[0] and box["y"] >= 0 and box["y"] + box["height"] <= NARROW[1]
+                history.select_option("2")
+                expect(narrow_message).to_have_value("")
+                history.select_option("1")
+                expect(narrow_message).to_have_value("Draft A")
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-                checks.append("rtl-narrow-no-horizontal-overflow")
+                checks.append("rtl-narrow-history-selection-draft-isolation")
                 shot("chat-narrow-light-ar.png")
 
                 calls = page.evaluate("window.__fixtureCalls")
