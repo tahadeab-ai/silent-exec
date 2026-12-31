@@ -70,5 +70,11 @@ jobs:
         # Physical interactive desktop acceptance is outside source CI.
         run: cargo +stable-x86_64-pc-windows-msvc test --locked --workspace --manifest-path core-rust/Cargo.toml -- --skip test_58_live_gui_actions_execution
 
+      - name: Test desktop local chat and task lifecycle
+        run: |
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml local_chat::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml agent_task_tests
+
       - name: Verify dependency lockfiles were not changed
         run: git diff --exit-code -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json

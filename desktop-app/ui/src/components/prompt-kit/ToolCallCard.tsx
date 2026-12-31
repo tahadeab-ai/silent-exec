@@ -7,12 +7,12 @@ interface ToolCallCardProps {
   toolName: string;
   description?: string;
   elapsedMs?: number | null;
-  status: "completed" | "failed" | "running" | "awaiting_confirm" | "blocked";
+  status: "completed" | "failed" | "running" | "awaiting_confirm" | "blocked" | "preview" | "dispatched" | "reply" | "unverified" | "recorded";
   details?: string | null;
 }
 
 export const ToolCallCard: React.FC<ToolCallCardProps> = ({
-  serverName = "Windows-MCP",
+  serverName = "Agent",
   toolName,
   description,
   elapsedMs,

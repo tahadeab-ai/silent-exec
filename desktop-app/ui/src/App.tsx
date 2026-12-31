@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Sidebar, type DesktopTab } from "./components/Sidebar";
+import { ChatView } from "./views/ChatView";
 import { AgentView, type AgentTurn } from "./views/AgentView";
 import { ModelsView } from "./views/ModelsView";
 import { McpToolsView } from "./views/McpToolsView";
@@ -37,7 +38,7 @@ const DEFAULT_CONFIG: AppConfigDto = {
 };
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<DesktopTab>("agent");
+  const [activeTab, setActiveTab] = useState<DesktopTab>("chat");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [config, setConfig] = useState<AppConfigDto>(DEFAULT_CONFIG);
   const [safeMode, setSafeMode] = useState(true);
@@ -47,6 +48,8 @@ export function App() {
   const [composerText, setComposerText] = useState("");
   const [isRunning, setIsRunning] = useState(false);
   const [takeoverReason, setTakeoverReason] = useState<string | null>(null);
+  const [approvalToken, setApprovalToken] = useState<number | null>(null);
+  const stopRequested = React.useRef(false);
 
   const [ollamaModels, setOllamaModels] = useState<string[]>([]);
   const [testResult, setTestResult] = useState<BackendTestResult | null>(null);
@@ -103,7 +106,8 @@ export function App() {
 
   const handleSendGoal = async (overrideQuery?: string) => {
     const query = (overrideQuery ?? composerText).trim();
-    if (!query || isRunning) return;
+    if (!query || isRunning || approvalToken !== null) return;
+    stopRequested.current = false;
     if (!overrideQuery) setComposerText("");
     setTakeoverReason(null);
     setIsRunning(true);
@@ -115,8 +119,9 @@ export function App() {
         ...prev,
         { id: `a-${Date.now()}`, role: "assistant", text: report.message, report },
       ]);
-      if (report.requires_confirm) {
+      if (report.requires_confirm && !stopRequested.current) {
         setTakeoverReason(report.message);
+        setApprovalToken(report.pending_step_index ?? null);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -130,21 +135,36 @@ export function App() {
   };
 
   const handleStop = async () => {
+    stopRequested.current = true;
     try {
       await tauriInvoke("cancel_agent_task");
-    } catch {}
-    setIsRunning(false);
+      setApprovalToken(null);
+      setTakeoverReason(null);
+    } catch (err) {
+      stopRequested.current = false;
+      setTurns((prev) => [...prev, { id: `e-${Date.now()}`, role: "assistant", text: String(err) }]);
+    }
+    // Keep the running indicator until the native operation returns.
   };
 
   const handleApproval = async (approved: boolean) => {
+    if (approvalToken === null || isRunning) return;
+    const token = approvalToken;
+    stopRequested.current = false;
     setTakeoverReason(null);
+    setApprovalToken(null);
+    setIsRunning(true);
     try {
-      const report = await tauriInvoke<ExecutionReport>("approve_tool_call", { approved });
+      const report = await tauriInvoke<ExecutionReport>("approve_tool_call", { approved, approvalToken: token });
       setTurns((prev) => [
         ...prev,
         { id: `c-${Date.now()}`, role: "assistant", text: report.message, report },
       ]);
-    } catch {}
+    } catch (err) {
+      setTurns((prev) => [...prev, { id: `e-${Date.now()}`, role: "assistant", text: String(err) }]);
+    } finally {
+      setIsRunning(false);
+    }
   };
 
   const handleUpdateConfig = async (patch: Partial<AppConfigDto>) => {
@@ -182,6 +202,9 @@ export function App() {
         isArabic={isArabic}
       />
       <main className="flex-1 min-w-0 h-full overflow-hidden">
+        <div className={activeTab === "chat" ? "h-full" : "hidden"}>
+          <ChatView model={config.ollama_model} isArabic={isArabic} />
+        </div>
         {activeTab === "agent" && (
           <AgentView
             turns={turns}
@@ -190,6 +213,10 @@ export function App() {
             onSend={handleSendGoal}
             onStop={handleStop}
             onClear={() => {
+              if (isRunning || approvalToken !== null) {
+                void handleStop();
+                return;
+              }
               setTurns([]);
               setTakeoverReason(null);
             }}
@@ -200,7 +227,7 @@ export function App() {
             takeoverReason={takeoverReason}
             onAllowOnce={() => void handleApproval(true)}
             onDeny={() => void handleApproval(false)}
-            onTakeOver={() => setTakeoverReason(null)}
+            onTakeOver={() => void handleStop()}
             isArabic={isArabic}
           />
         )}

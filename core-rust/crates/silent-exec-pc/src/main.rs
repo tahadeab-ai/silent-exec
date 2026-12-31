@@ -2,9 +2,8 @@
 
 use silent_exec_core::ActionCommand;
 use silent_exec_pc::{
-    ensure_llama_server_running, run_setup, AppConfig, BridgeConfig, BuiltInSkills,
-    ExecutionResult, FastRuleRouter, FileIndexer, LlamaBackend, ModelManager, PcExecutor,
-    RuntimeManager, SelfUpdater,
+    run_setup, AppConfig, BridgeConfig, BuiltInSkills, ExecutionResult, FastRuleRouter,
+    FileIndexer, LlamaBackend, ModelManager, PcExecutor, SelfUpdater,
 };
 use std::fs;
 use std::io::{self, BufRead, Read};
@@ -74,51 +73,20 @@ fn resolve_llama_backend(
     grammar_path: Option<PathBuf>,
 ) -> Result<LlamaBackend, String> {
     if let Some(bin) = llama_bin {
-        let model = model_path.unwrap_or_else(|| {
-            ModelManager::default_cache_dir().join("Qwen2.5-1.5B-Instruct.Q4_K_M.gguf")
-        });
+        let model = model_path.ok_or("An explicit local model path is required for the user-managed CLI.")?;
+        eprintln!("Using the requested local CLI; SilentExec has not verified its binary or model provenance.");
         return Ok(LlamaBackend::new_cli(bin, model, grammar_path));
     }
 
     if let Some(url) = server_url.or_else(|| std::env::var("SILENT_EXEC_SERVER_URL").ok()) {
+        eprintln!("Using an explicitly configured external inference endpoint. Prompts are sent there; SilentExec does not own it or verify its loaded model.");
         let custom_grammar = grammar_path
             .as_ref()
             .and_then(|p| fs::read_to_string(p).ok());
         return Ok(LlamaBackend::new_server(Some(&url), custom_grammar));
     }
 
-    // Auto-setup & managed llama-server path:
-    let model_mgr = ModelManager::new(None).map_err(|e| format!("ModelManager error: {}", e))?;
-    let resolved_model = match model_path {
-        Some(p) => p,
-        None => model_mgr.find_cached_model().ok_or_else(|| {
-            format!(
-                "No model found in '{}'. Please run 'silent-exec-pc setup' or provide --model / --server-url.",
-                model_mgr.cache_dir().display()
-            )
-        })?,
-    };
-
-    let runtime_dir = RuntimeManager::default_runtime_dir();
-    let port = 8080u16;
-
-    let health_url = format!("http://127.0.0.1:{}/health", port);
-    let managed_url =
-        if silent_exec_pc::check_health_http(&health_url, std::time::Duration::from_millis(300)) {
-            format!("http://127.0.0.1:{}", port)
-        } else {
-            ensure_llama_server_running(&resolved_model, &runtime_dir, port).map_err(|e| {
-                format!(
-                "Failed to start managed llama-server: {}. Run 'silent-exec-pc setup' to install.",
-                e
-            )
-            })?
-        };
-
-    let custom_grammar = grammar_path
-        .as_ref()
-        .and_then(|p| fs::read_to_string(p).ok());
-    Ok(LlamaBackend::new_server(Some(&managed_url), custom_grammar))
+    Err("Managed llama-server unavailable: verified model/runtime artifacts and owned child lifecycle are required. Provide --server-url for an external endpoint, or --llama-bin and --model for a user-managed local CLI.".to_string())
 }
 
 fn main() -> ExitCode {
@@ -180,7 +148,7 @@ fn main() -> ExitCode {
         }
         "bar" => {
             let mut dry_run = false;
-            let mut port = 8080u16;
+            let mut external_port: Option<u16> = None;
             let mut server_url = None;
             let mut llama_bin = None;
             let mut model_path = None;
@@ -192,7 +160,7 @@ fn main() -> ExitCode {
                     "--dry-run" => dry_run = true,
                     "--port" if idx + 1 < args.len() => {
                         if let Ok(p) = args[idx + 1].parse::<u16>() {
-                            port = p;
+                            external_port = Some(p);
                         }
                         idx += 1;
                     }
@@ -221,7 +189,10 @@ fn main() -> ExitCode {
                 && std::env::var("SILENT_EXEC_SERVER_URL").is_err()
                 && llama_bin.is_none()
             {
-                server_url = Some(format!("http://127.0.0.1:{}", port));
+                // Only a user-supplied port is an explicit endpoint selection.
+                if let Some(port) = external_port {
+                    server_url = Some(format!("http://127.0.0.1:{}", port));
+                }
             }
 
             let roots = parse_roots(roots_arg);
@@ -501,25 +472,14 @@ fn main() -> ExitCode {
                 idx += 1;
             }
 
-            if server_url.is_none() && std::env::var("SILENT_EXEC_SERVER_URL").is_err() {
-                if let Ok(model_mgr) = ModelManager::new(None) {
-                    if let Some(model) = model_mgr.find_cached_model() {
-                        let runtime_dir = RuntimeManager::default_runtime_dir();
-                        let port = 8080u16;
-                        let health_url = format!("http://127.0.0.1:{}/health", port);
-                        if silent_exec_pc::check_health_http(
-                            &health_url,
-                            std::time::Duration::from_millis(300),
-                        ) {
-                            server_url = Some(format!("http://127.0.0.1:{}", port));
-                        } else if let Ok(managed) =
-                            ensure_llama_server_running(&model, &runtime_dir, port)
-                        {
-                            server_url = Some(managed);
-                        }
-                    }
-                }
+            // Do not let BridgeConfig's absent endpoint imply a default foreign
+            // listener. The external endpoint must be selected by the user.
+            server_url = server_url.or_else(|| std::env::var("SILENT_EXEC_SERVER_URL").ok());
+            if server_url.is_none() {
+                eprintln!("Managed inference unavailable. Provide --server-url for the LAN bridge.");
+                return ExitCode::from(1);
             }
+            eprintln!("Using an explicitly configured external inference endpoint. Prompts are sent there; SilentExec does not own it or verify its loaded model.");
 
             let roots = parse_roots(roots_arg);
             let config = BridgeConfig {

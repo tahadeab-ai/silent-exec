@@ -1,6 +1,6 @@
 import React, { useMemo } from "react";
 import { AssistantRuntimeProvider, useExternalStoreRuntime, type ThreadMessageLike } from "@assistant-ui/react";
-import { Sparkles, CheckCircle2, Trash2 } from "lucide-react";
+import { Sparkles, CheckCircle2, Info, Trash2 } from "lucide-react";
 import type { ExecutionReport } from "../types/tauri";
 import {
   ApprovalBar,
@@ -165,7 +165,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
                           />
                         )}
                         <ToolCallCard
-                          serverName={step.server_name || "Windows-MCP"}
+                          serverName={step.server_name || "Agent"}
                           toolName={step.action || step.stage}
                           description={step.description}
                           elapsedMs={step.elapsed_ms}
@@ -178,18 +178,26 @@ export const AgentView: React.FC<AgentViewProps> = ({
                               ? "blocked"
                               : step.stage === "awaiting_confirm"
                               ? "awaiting_confirm"
-                              : "running"
+                              : step.stage === "preview"
+                              ? "preview"
+                              : step.stage === "dispatched"
+                              ? "dispatched"
+                              : step.stage === "reply"
+                              ? "reply"
+                              : step.stage === "unverified"
+                              ? "unverified"
+                              : "recorded"
                           }
                           details={step.details}
                         />
                       </div>
                     ))}
                     <div className="rounded-2xl border border-borderSubtle bg-card p-4 flex items-start gap-3">
-                      <CheckCircle2
-                        className={`w-5 h-5 shrink-0 mt-0.5 ${
-                          turn.report?.success === false ? "text-rose-400" : "text-emerald-400"
-                        }`}
-                      />
+                      {turn.report?.success === true ? (
+                        <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5 text-emerald-400" />
+                      ) : (
+                        <Info className="w-5 h-5 shrink-0 mt-0.5 text-slate-400" />
+                      )}
                       <div className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
                         {turn.text}
                       </div>

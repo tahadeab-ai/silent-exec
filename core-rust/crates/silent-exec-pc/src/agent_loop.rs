@@ -3,17 +3,15 @@
 //! Implements Observe -> Think -> Act -> Verify (up to 8 turns) with:
 //! - Sub-Goal Progress Checklist (`[DONE]` / `[CURRENT]`)
 //! - Repeat-Action Ban (blocks identical repeated calls and halts cleanly after 2 recovery turns)
-//! - Built-In Pro Tools (`builtin_web_fetch`, `read_file`, `write_file`, `search_files`,
+//! - Built-in actions (`read_file`, `write_file`, `search_files`,
 //!   `launch_app`, `open_folder`, `open_url`, `set_volume`, `copy_to_clipboard`, `memory_save`, `reply`)
-//! - Real MCP tool discovery and execution
+//! - External web, Goose and MCP execution are unavailable pending qualification
 
-use crate::agent_engine::{AgentTurnDecision, GooseAcpRunner, ToolCallingAgent, ToolLoopStep};
+use crate::agent_engine::{AgentTurnDecision, ToolCallingAgent, ToolLoopStep};
 use crate::config::AppConfig;
 use crate::executor::{action_type_to_str, ExecutionResult, PcExecutor};
-use crate::memory::get_relevant_memories_prompt;
-use crate::process_helper::hidden_command;
 use serde_json::json;
-use silent_exec_core::{ActionCommand, ActionType, Platform, SafetyDecision, SafetyGate};
+use silent_exec_core::{ActionCommand, ActionType, ExecutionMode, Platform, SafetyDecision, SafetyGate};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
@@ -86,57 +84,10 @@ impl PcAgentLoop {
             .join(" ")
     }
 
-    /// Executes the built-in `web_fetch` tool via hidden `curl` (no visible console window).
-    pub fn execute_web_fetch(query_or_url: &str) -> Result<String, String> {
-        let trimmed = query_or_url.trim();
-        if trimmed.is_empty() {
-            return Err("web_fetch target cannot be empty".to_string());
-        }
-
-        let url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            trimmed.to_string()
-        } else {
-            let encoded: String = trimmed
-                .bytes()
-                .map(|b| match b {
-                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                        (b as char).to_string()
-                    }
-                    b' ' => "+".to_string(),
-                    other => format!("%{:02X}", other),
-                })
-                .collect();
-            format!("https://duckduckgo.com/html/?q={}", encoded)
-        };
-
-        let output = hidden_command("curl")
-            .args([
-                "-sSfL",
-                "--max-time",
-                "12",
-                "-A",
-                "SilentExec/3.1 (Desktop)",
-                &url,
-            ])
-            .output()
-            .map_err(|e| format!("Failed to run curl for web_fetch: {}", e))?;
-
-        if !output.status.success() {
-            return Err(format!(
-                "web_fetch failed for '{}': {}",
-                url,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-
-        let html = String::from_utf8_lossy(&output.stdout);
-        let stripped = strip_html_to_text(&html);
-        let truncated: String = stripped.chars().take(4000).collect();
-        if truncated.is_empty() {
-            Ok(format!("Fetched {} (empty text body)", url))
-        } else {
-            Ok(truncated)
-        }
+    /// Compatibility entrypoint. No network request is made until URL scopes,
+    /// redirect/SSRF protections and cancellation have been qualified.
+    pub fn execute_web_fetch(_query_or_url: &str) -> Result<String, String> {
+        Err("Agent web fetch is unavailable pending URL and network scope qualification.".to_string())
     }
 
     /// Runs the full ReAct loop for the configured backend (Local GGUF / Ollama / OpenAI / Goose).
@@ -147,24 +98,26 @@ impl PcAgentLoop {
         dry_run: bool,
         max_steps: usize,
     ) -> Result<(Vec<ToolLoopStep>, String, Option<ActionCommand>), String> {
-        if cfg.backend == "goose_acp" {
-            let goose_bin = GooseAcpRunner::find_goose_binary().ok_or_else(|| {
-                "Goose CLI is not installed. Click 'Install Goose ACP' in Settings.".to_string()
-            })?;
-            let out = GooseAcpRunner::run_task(
-                &goose_bin,
-                goal,
-                Some(&cfg.goose_provider),
-                Some(&cfg.goose_model),
-            )?;
-            let step = ToolLoopStep {
-                step_index: 1,
-                thought: Some("Executed via Goose ACP".to_string()),
-                action_label: "goose_acp".to_string(),
-                details: out.clone(),
-                stage: "executed".to_string(),
-            };
-            return Ok((vec![step], out, None));
+        Self::run_controlled(
+            goal, cfg, executor,
+            if dry_run { ExecutionMode::DryRun } else { ExecutionMode::Interactive },
+            max_steps, &|| false,
+        )
+    }
+
+    pub fn run_controlled(
+        goal: &str,
+        cfg: &AppConfig,
+        executor: &PcExecutor,
+        mode: ExecutionMode,
+        max_steps: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Vec<ToolLoopStep>, String, Option<ActionCommand>), String> {
+        ensure_not_cancelled(cancelled)?;
+        let dry_run = mode == ExecutionMode::DryRun;
+        ensure_agent_backend(&cfg.backend, mode)?;
+        if executor.is_dry_run() != dry_run {
+            return Err("Executor mode does not match the agent execution mode.".to_string());
         }
 
         let (endpoint_base, api_key, model_name) = match cfg.backend.as_str() {
@@ -178,22 +131,12 @@ impl PcAgentLoop {
                 cfg.openai_api_key.clone(),
                 cfg.openai_api_model.clone(),
             ),
-            _ => (
-                "http://127.0.0.1:8080".to_string(),
-                String::new(),
-                "local-gguf".to_string(),
-            ),
+            _ => return Err("No qualified desktop agent model endpoint is selected.".to_string()),
         };
 
-        let mut discovered = Vec::new();
-        for srv in cfg.mcp_servers.iter().filter(|s| s.enabled) {
-            let mut client = crate::mcp_bridge::McpClient::new(srv.clone());
-            if client.start().is_ok() && client.initialize().is_ok() {
-                if let Ok(tools) = client.list_tools() {
-                    discovered.push((srv.clone(), tools));
-                }
-            }
-        }
+        // MCP subprocesses and arbitrary tools require a separately qualified,
+        // task-scoped approval and cancellation lifecycle. Do not start them here.
+        let discovered: Vec<(crate::config::McpServerConfig, Vec<crate::mcp_bridge::McpTool>)> = Vec::new();
 
         let mut tool_refs: Vec<(&str, &crate::mcp_bridge::McpTool)> = Vec::new();
         for (srv, tools) in &discovered {
@@ -205,8 +148,8 @@ impl PcAgentLoop {
         let tools_schema = ToolCallingAgent::build_tools_schema(&tool_refs);
         let sub_goals = Self::parse_sub_goals(goal);
         let mut completed_sub_goals = 0usize;
-        let memory_ctx = get_relevant_memories_prompt(goal, 5);
-        let system_prompt = build_pro_system_prompt(&memory_ctx);
+        // Do not automatically attach private saved memories to model-provider requests.
+        let system_prompt = build_pro_system_prompt("");
 
         let mut messages = vec![
             json!({ "role": "system", "content": system_prompt }),
@@ -223,6 +166,7 @@ impl PcAgentLoop {
         let limit = max_steps.clamp(1, 8);
 
         for step_idx in 1..=limit {
+            ensure_not_cancelled(cancelled)?;
             let raw = ToolCallingAgent::run_chat_completion(
                 &endpoint_base,
                 &api_key,
@@ -230,6 +174,7 @@ impl PcAgentLoop {
                 &messages,
                 &tools_schema,
             )?;
+            ensure_not_cancelled(cancelled)?;
             let decision = ToolCallingAgent::parse_response(&raw, &tool_refs)?;
 
             match decision {
@@ -239,109 +184,21 @@ impl PcAgentLoop {
                         thought: None,
                         action_label: "reply".to_string(),
                         details: reply.clone(),
-                        stage: "executed".to_string(),
+                        stage: "reply".to_string(),
                     });
                     return Ok((steps, reply, None));
                 }
                 AgentTurnDecision::McpCall {
                     server_name,
                     tool_name,
-                    arguments,
-                    thought,
+                    arguments: _,
+                    thought: _,
                 } => {
                     if server_name == "builtin" && tool_name == "web_fetch" {
-                        let target = arguments
-                            .get("target")
-                            .or_else(|| arguments.get("url"))
-                            .or_else(|| arguments.get("query"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let norm = Self::normalize_target(Some(target));
-                        if seen_nav.contains(&("web_fetch".to_string(), norm.clone())) {
-                            consecutive_recovery_turns += 1;
-                            if consecutive_recovery_turns >= 2 {
-                                return Ok((
-                                    steps,
-                                    "Stopped cleanly: repeated web_fetch blocked twice."
-                                        .to_string(),
-                                    None,
-                                ));
-                            }
-                            messages.push(json!({
-                                "role": "user",
-                                "content": "BLOCKED REPEAT: You already fetched that URL/query. Use the observation already in context and call reply or done."
-                            }));
-                            continue;
-                        }
-                        seen_nav.insert(("web_fetch".to_string(), norm));
-                        let fetched = Self::execute_web_fetch(target);
-                        let (ok, out_text) = match fetched {
-                            Ok(txt) => (true, txt),
-                            Err(err) => (false, err),
-                        };
-                        steps.push(ToolLoopStep {
-                            step_index: step_idx,
-                            thought,
-                            action_label: "web_fetch".to_string(),
-                            details: out_text.clone(),
-                            stage: if ok {
-                                "executed".to_string()
-                            } else {
-                                "failed".to_string()
-                            },
-                        });
-                        if ok {
-                            consecutive_recovery_turns = 0;
-                            if completed_sub_goals < sub_goals.len() {
-                                completed_sub_goals += 1;
-                            }
-                        }
-                        messages.push(json!({
-                            "role": "assistant",
-                            "content": format!("Called web_fetch({})", target)
-                        }));
-                        messages.push(json!({
-                            "role": "user",
-                            "content": format!(
-                                "Web fetch result (ok={}):\n{}\n\n{}",
-                                ok,
-                                out_text,
-                                format_user_turn_prompt(goal, &sub_goals, completed_sub_goals, None)
-                            )
-                        }));
-                        continue;
+                        return Err("Agent web fetch is unavailable pending URL and network scope qualification.".to_string());
                     }
 
-                    let srv = discovered
-                        .iter()
-                        .map(|(s, _)| s)
-                        .find(|s| s.name == server_name)
-                        .ok_or_else(|| format!("MCP server '{}' not found", server_name))?;
-                    let tool_out = ToolCallingAgent::execute_mcp_tool(
-                        srv,
-                        &tool_name,
-                        arguments.clone(),
-                        dry_run,
-                    )?;
-                    consecutive_recovery_turns = 0;
-                    if completed_sub_goals < sub_goals.len() {
-                        completed_sub_goals += 1;
-                    }
-                    steps.push(ToolLoopStep {
-                        step_index: step_idx,
-                        thought,
-                        action_label: format!("mcp:{}/{}", server_name, tool_name),
-                        details: tool_out.clone(),
-                        stage: "executed".to_string(),
-                    });
-                    messages.push(json!({
-                        "role": "assistant",
-                        "content": format!("Called MCP tool {}/{}", server_name, tool_name)
-                    }));
-                    messages.push(json!({
-                        "role": "user",
-                        "content": format!("Tool observation:\n{}\n\nContinue or finish with action='reply' or 'done'.", tool_out)
-                    }));
+                    return Err(format!("MCP tool {}/{} is unavailable in the agent until task-scoped approval is supported.", server_name, tool_name));
                 }
                 AgentTurnDecision::Action(mut cmd) => {
                     if cmd.platform == Platform::Any {
@@ -354,13 +211,13 @@ impl PcAgentLoop {
                             .target
                             .clone()
                             .or_else(|| cmd.thought.clone())
-                            .unwrap_or_else(|| "Task completed".to_string());
+                            .ok_or_else(|| "Agent supplied no completion summary".to_string())?;
                         steps.push(ToolLoopStep {
                             step_index: step_idx,
                             thought: cmd.thought.clone(),
                             action_label: action_name,
                             details: summary.clone(),
-                            stage: "executed".to_string(),
+                            stage: "unverified".to_string(),
                         });
                         return Ok((steps, summary, None));
                     }
@@ -389,9 +246,9 @@ impl PcAgentLoop {
                                 thought: cmd.thought.clone(),
                                 action_label: action_name,
                                 details: msg.clone(),
-                                stage: "executed".to_string(),
+                                stage: "blocked".to_string(),
                             });
-                            return Ok((steps, msg, None));
+                            return Err(msg);
                         }
 
                         let directive = format!(
@@ -437,6 +294,17 @@ impl PcAgentLoop {
                         _ => {}
                     }
 
+                    ensure_not_cancelled(cancelled)?;
+                    if mode == ExecutionMode::Interactive {
+                        steps.push(ToolLoopStep {
+                            step_index: step_idx,
+                            thought: cmd.thought.clone(),
+                            action_label: action_name,
+                            details: format!("Approve action on target: {}", cmd.target.as_deref().unwrap_or("")),
+                            stage: "awaiting_confirm".to_string(),
+                        });
+                        return Ok((steps, "Confirm this action before it runs.".to_string(), Some(cmd)));
+                    }
                     let exec_res = executor.execute(&cmd, dry_run);
                     let (ok, msg) = match exec_res {
                         ExecutionResult::Success { details, .. } => (true, details),
@@ -467,8 +335,10 @@ impl PcAgentLoop {
                         thought: cmd.thought.clone(),
                         action_label: action_name.clone(),
                         details: msg.clone(),
-                        stage: if ok {
-                            "executed".to_string()
+                        stage: if dry_run && ok {
+                            "preview".to_string()
+                        } else if ok {
+                            "dispatched".to_string()
                         } else {
                             "failed".to_string()
                         },
@@ -492,14 +362,36 @@ impl PcAgentLoop {
             }
         }
 
-        Ok((steps, format!("Completed {} steps", limit), None))
+        Err(format!("Step limit reached ({}); goal completion is not verified", limit))
+    }
+}
+
+fn ensure_not_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    if cancelled() {
+        Err("Agent cancelled; no further action dispatched. Previously started actions may have taken effect.".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+fn ensure_agent_backend(backend: &str, mode: ExecutionMode) -> Result<(), String> {
+    if backend == "goose_acp" {
+        if mode == ExecutionMode::DryRun {
+            Err("Goose cannot run in preview mode.".to_string())
+        } else {
+            Err("Goose agent execution is disabled until task-scoped approval and process cancellation are supported.".to_string())
+        }
+    } else if !matches!(backend, "ollama" | "openai_compat") {
+        Err("No qualified desktop agent model endpoint is selected.".to_string())
+    } else {
+        Ok(())
     }
 }
 
 fn build_pro_system_prompt(memory_ctx: &str) -> String {
     let base = "You are SilentExec Desktop, a problem-solving Windows AI assistant and ReAct OS agent. \
         You can answer questions, write code, draft documents, and explain errors using action='reply' with rich Markdown in 'target'. \
-        You also have built-in tools via execute_pc_action (read_file, write_file, search_files, launch_app, open_folder, open_url, set_volume, copy_to_clipboard, memory_save) and builtin_web_fetch (for web research/search) plus any enabled MCP tools. \
+        You also have built-in tools via execute_pc_action (read_file, write_file, search_files, launch_app, open_folder, open_url, set_volume, copy_to_clipboard, memory_save). Web fetch, Goose and MCP tools are unavailable. \
         Reason briefly in 'thought', never repeat an already-executed launch/open action, and emit 'reply' or 'done' when the goal is complete.";
     if memory_ctx.trim().is_empty() {
         base.to_string()
@@ -569,6 +461,38 @@ fn strip_html_to_text(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_agent_admission_fails_before_dispatch() {
+        assert!(ensure_not_cancelled(&|| true).is_err());
+        assert!(ensure_not_cancelled(&|| false).is_ok());
+    }
+
+    #[test]
+    fn unqualified_goose_is_blocked_in_all_modes_including_preview() {
+        let mut cfg = AppConfig::default();
+        cfg.backend = "goose_acp".to_string();
+        let executor = PcExecutor::new(crate::indexer::FileIndexer::new(vec![]), true);
+        for mode in [ExecutionMode::DryRun, ExecutionMode::Interactive, ExecutionMode::Silent] {
+            assert!(ensure_agent_backend("goose_acp", mode).is_err());
+            assert!(ensure_agent_backend("ollama", mode).is_ok());
+            assert!(ensure_agent_backend("local", mode).is_err());
+        }
+        let result = PcAgentLoop::run_controlled("test", &cfg, &executor, ExecutionMode::DryRun, 1, &|| false);
+        assert!(result.unwrap_err().contains("Goose cannot run in preview"));
+        assert!(PcAgentLoop::execute_web_fetch("http://127.0.0.1").is_err());
+        cfg.backend = "local".to_string();
+        assert!(PcAgentLoop::run_controlled("test", &cfg, &executor, ExecutionMode::Silent, 1, &|| false).is_err());
+    }
+
+    #[test]
+    fn preview_rejects_live_executor_before_model_request() {
+        let mut cfg = AppConfig::default();
+        cfg.backend = "ollama".to_string();
+        let executor = PcExecutor::new(crate::indexer::FileIndexer::new(vec![]), false);
+        let result = PcAgentLoop::run_controlled("test", &cfg, &executor, ExecutionMode::DryRun, 1, &|| false);
+        assert!(result.unwrap_err().contains("Executor mode does not match"));
+    }
 
     #[test]
     fn test_sub_goal_parsing_arabic_and_english() {

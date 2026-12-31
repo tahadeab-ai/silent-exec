@@ -1,7 +1,7 @@
 import React from "react";
-import { Bot, Cpu, Wrench, Settings, PanelRightClose, PanelRightOpen, Zap } from "lucide-react";
+import { Bot, MessageCircle, Cpu, Wrench, Settings, PanelRightClose, PanelRightOpen, Zap } from "lucide-react";
 
-export type DesktopTab = "agent" | "models" | "mcp" | "settings";
+export type DesktopTab = "chat" | "agent" | "models" | "mcp" | "settings";
 
 interface SidebarProps {
   activeTab: DesktopTab;
@@ -23,6 +23,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isArabic,
 }) => {
   const navItems: Array<{ id: DesktopTab; labelAr: string; labelEn: string; icon: React.ReactNode }> = [
+    { id: "chat", labelAr: "الدردشة", labelEn: "Chat", icon: <MessageCircle className="w-4 h-4 shrink-0" /> },
     { id: "agent", labelAr: "الوكيل", labelEn: "Agent", icon: <Bot className="w-4 h-4 shrink-0" /> },
     { id: "models", labelAr: "النماذج", labelEn: "Models", icon: <Cpu className="w-4 h-4 shrink-0" /> },
     { id: "mcp", labelAr: "الأدوات و MCP", labelEn: "Tools & MCP", icon: <Wrench className="w-4 h-4 shrink-0" /> },

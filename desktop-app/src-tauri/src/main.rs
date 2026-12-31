@@ -1,18 +1,19 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod local_chat;
+
 use serde::{Deserialize, Serialize};
 use silent_exec_core::{ActionCommand, ExecutionMode, SafetyDecision, SafetyGate};
 use silent_exec_pc::{
-    action_type_to_str, hidden_command, start_bridge_server, AiBackend, AppConfig, BridgeConfig,
-    ExecutionResult, FastRuleRouter, FileIndexer, GooseAcpRunner, GooseStatus, McpClient, McpHub,
+    action_type_to_str, hidden_command, AiBackend, AppConfig,
+    ExecutionResult, FastRuleRouter, FileIndexer, GooseAcpRunner, GooseStatus, McpHub,
     McpHubServerEntry, McpHubTool, McpServerConfig, McpTool, MemoryItem, ModelDownloadInfo,
     ModelManager, ModelReleaseInfo, PcAgentLoop, PcExecutor, RuntimeManager, SelfUpdater,
     SetupResult,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -106,10 +107,80 @@ type BridgeInstance = (SocketAddr, Arc<AtomicBool>, JoinHandle<()>);
 
 struct AppState {
     bridge_handle: Mutex<Option<BridgeInstance>>,
-    pending_execution: Arc<Mutex<Option<(ActionCommand, ExecutionMode)>>>,
+    agent_task: Arc<Mutex<AgentTaskState>>,
     download_cancellations: Mutex<HashMap<String, Arc<AtomicBool>>>,
     mcp_hub: Arc<McpHub>,
-    task_cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct AgentTaskState {
+    busy: bool,
+    cancelled: bool,
+    pending: Option<(usize, usize, ActionCommand, ExecutionMode)>,
+    next_approval: usize,
+}
+
+struct AgentLease(Arc<Mutex<AgentTaskState>>);
+
+impl AgentLease {
+    fn begin(state: Arc<Mutex<AgentTaskState>>) -> Result<Self, String> {
+        {
+            let mut task = state.lock().map_err(|_| "Agent state unavailable")?;
+            if task.busy || task.pending.is_some() {
+                return Err("Finish, cancel or dismiss the existing agent task first.".to_string());
+            }
+            task.busy = true;
+            task.cancelled = false;
+        }
+        Ok(Self(state))
+    }
+
+    fn cancelled(&self) -> bool {
+        self.0.lock().map(|task| task.cancelled).unwrap_or(true)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.cancelled() {
+            Err("Agent cancelled; no further action dispatched. Previously started actions may have taken effect.".to_string())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn park(&self, step: usize, cmd: ActionCommand, mode: ExecutionMode) -> Result<usize, String> {
+        let mut task = self.0.lock().map_err(|_| "Agent state unavailable")?;
+        if task.cancelled {
+            return Err("Agent cancelled; approval discarded.".to_string());
+        }
+        if !task.busy || task.pending.is_some() {
+            return Err("No exclusive active agent task for approval.".to_string());
+        }
+        task.next_approval = task.next_approval.checked_add(1).ok_or("Approval identifier exhausted")?;
+        let token = task.next_approval;
+        task.pending = Some((token, step, cmd, mode));
+        Ok(token)
+    }
+
+    fn claim(state: Arc<Mutex<AgentTaskState>>, token: usize) -> Result<(Self, usize, ActionCommand, ExecutionMode), String> {
+        let (step, cmd, mode) = {
+            let mut task = state.lock().map_err(|_| "Agent state unavailable")?;
+            if task.busy || task.cancelled || task.pending.as_ref().map(|entry| entry.0) != Some(token) {
+                return Err("No matching pending approval; refresh the agent task.".to_string());
+            }
+            let (_, step, cmd, mode) = task.pending.take().ok_or("No pending approval")?;
+            task.busy = true;
+            (step, cmd, mode)
+        };
+        Ok((Self(state), step, cmd, mode))
+    }
+}
+
+impl Drop for AgentLease {
+    fn drop(&mut self) {
+        if let Ok(mut task) = self.0.lock() {
+            task.busy = false;
+        }
+    }
 }
 
 fn create_default_executor(dry_run: bool) -> PcExecutor {
@@ -119,9 +190,9 @@ fn create_default_executor(dry_run: bool) -> PcExecutor {
 
 fn format_execution_result(res: ExecutionResult) -> (String, String) {
     match res {
-        ExecutionResult::Success { details, .. } => ("completed".to_string(), details),
+        ExecutionResult::Success { details, .. } => ("dispatched".to_string(), details),
         ExecutionResult::DryRun { message, .. } => {
-            ("completed".to_string(), format!("Simulation: {}", message))
+            ("preview".to_string(), format!("Simulation: {}", message))
         }
         ExecutionResult::Error { message, .. } => ("failed".to_string(), message),
         ExecutionResult::Blocked { reason, .. } => ("blocked".to_string(), reason),
@@ -244,8 +315,9 @@ async fn execute_query(
     mode: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<ExecutionReport, String> {
-    let pending_exec = state.pending_execution.clone();
+    let lease = AgentLease::begin(state.agent_task.clone())?;
     tauri::async_runtime::spawn_blocking(move || {
+        lease.check()?;
         let trimmed = query.trim();
         if trimmed.is_empty() {
             return Err("Query cannot be empty".to_string());
@@ -255,7 +327,8 @@ async fn execute_query(
         let exec_mode = match mode.as_deref().unwrap_or(&cfg.mode) {
             "interactive" => ExecutionMode::Interactive,
             "dry_run" => ExecutionMode::DryRun,
-            _ => ExecutionMode::Silent,
+            "silent" => ExecutionMode::Silent,
+            _ => return Err("Unsupported agent execution mode.".to_string()),
         };
 
         let mut steps_out = Vec::new();
@@ -299,7 +372,7 @@ async fn execute_query(
                     }
                     SafetyDecision::RequireConfirm { reason } => {
                         if exec_mode != ExecutionMode::DryRun {
-                            *pending_exec.lock().unwrap() = Some((cmd.clone(), exec_mode));
+                            let token = lease.park(1, cmd.clone(), exec_mode)?;
                             steps_out.push(StepInfo {
                                 step_index: 1,
                                 total_steps: 1,
@@ -311,12 +384,12 @@ async fn execute_query(
                                 thought: cmd.thought.clone(),
                             });
                             return Ok(ExecutionReport {
-                                success: true,
+                                success: false,
                                 query: query.clone(),
                                 steps: steps_out,
                                 message: format!("Confirmation required: {}", reason),
                                 requires_confirm: true,
-                                pending_step_index: Some(1),
+                                pending_step_index: Some(token),
                             });
                         }
                     }
@@ -324,7 +397,7 @@ async fn execute_query(
                 }
 
                 if exec_mode == ExecutionMode::Interactive {
-                    *pending_exec.lock().unwrap() = Some((cmd.clone(), exec_mode));
+                    let token = lease.park(1, cmd.clone(), exec_mode)?;
                     steps_out.push(StepInfo {
                         thought: cmd.thought.clone(),
                         step_index: 1,
@@ -335,18 +408,25 @@ async fn execute_query(
                         details: Some(format!("Target: {}", target_str)),
                     });
                     return Ok(ExecutionReport {
-                        success: true,
+                        success: false,
                         query: query.clone(),
                         steps: steps_out,
                         message: "Interactive mode confirmation".to_string(),
                         requires_confirm: true,
-                        pending_step_index: Some(1),
+                        pending_step_index: Some(token),
                     });
                 }
 
                 let dry_run = exec_mode == ExecutionMode::DryRun;
+                lease.check()?;
                 let result = executor.execute(&cmd, dry_run);
+                lease.check()?;
                 let (stage, details) = format_execution_result(result);
+                // Executor success means dispatch returned successfully, not that
+                // the OS reached the user's requested final state.
+                let summary = if stage == "dispatched" {
+                    format!("Action dispatched; goal completion not independently verified. {}", details)
+                } else { details.clone() };
 
                 steps_out.push(StepInfo {
                     thought: cmd.thought.clone(),
@@ -359,10 +439,10 @@ async fn execute_query(
                 });
 
                 return Ok(ExecutionReport {
-                    success: true,
+                    success: false,
                     query: query.clone(),
                     steps: steps_out,
-                    message: "Completed successfully".to_string(),
+                    message: summary,
                     requires_confirm: false,
                     pending_step_index: None,
                 });
@@ -370,9 +450,9 @@ async fn execute_query(
         }
 
         // 2. Real Problem-Solving Agent Loop (PcAgentLoop: Local GGUF / Ollama / OpenAI / Goose + Pro Tools + MCP)
-        let dry_run = exec_mode == ExecutionMode::DryRun;
         let (loop_steps, summary, pending_cmd) =
-            PcAgentLoop::run(trimmed, &cfg, &executor, dry_run, 8)?;
+            PcAgentLoop::run_controlled(trimmed, &cfg, &executor, exec_mode, 8, &|| lease.cancelled())?;
+        lease.check()?;
 
         let total = loop_steps.len().max(1);
         for s in loop_steps {
@@ -388,22 +468,24 @@ async fn execute_query(
         }
 
         if let Some(cmd) = pending_cmd {
-            *pending_exec.lock().unwrap() = Some((cmd, exec_mode));
+            let token = lease.park(total, cmd, exec_mode)?;
             return Ok(ExecutionReport {
-                success: true,
+                success: false,
                 query,
                 steps: steps_out,
                 message: summary,
                 requires_confirm: true,
-                pending_step_index: Some(total),
+                pending_step_index: Some(token),
             });
         }
 
+        // The model's reply is not evidence that an OS task succeeded.
+        // A model reply may be displayed, but action completion remains unverified.
         Ok(ExecutionReport {
-            success: true,
+            success: false,
             query,
             steps: steps_out,
-            message: summary,
+            message: format!("Goal completion not independently verified. {}", summary),
             requires_confirm: false,
             pending_step_index: None,
         })
@@ -427,13 +509,10 @@ async fn confirm_step(
     proceed: bool,
     state: State<'_, AppState>,
 ) -> Result<ExecutionReport, String> {
-    let pending = state.pending_execution.lock().unwrap().take();
-    let (cmd, mode) = match pending {
-        Some(p) => p,
-        None => return Err("No pending step awaiting confirmation".to_string()),
-    };
+    let (lease, step_index, cmd, mode) = AgentLease::claim(state.agent_task.clone(), step_index)?;
 
     tauri::async_runtime::spawn_blocking(move || {
+        lease.check()?;
         let mut steps_out = Vec::new();
         if !proceed {
             steps_out.push(StepInfo {
@@ -456,12 +535,14 @@ async fn confirm_step(
         }
 
         let executor = create_default_executor(mode == ExecutionMode::DryRun);
-        let dry_run = mode == ExecutionMode::DryRun;
-        let res = executor.execute(&cmd, dry_run);
+        lease.check()?;
+        // The consumed, matching approval permits this exact command. The
+        // executor still evaluates SafetyGate again before acting.
+        let res = executor.execute(&cmd, true);
+        lease.check()?;
         let (stage, details) = format_execution_result(res);
-        let step_ok = stage != "failed" && stage != "blocked";
-        let summary_msg = if step_ok {
-            "Step executed successfully".to_string()
+        let summary_msg = if stage == "dispatched" {
+            format!("Confirmed action dispatched; goal completion not independently verified. {}", details)
         } else {
             details.clone()
         };
@@ -480,7 +561,7 @@ async fn confirm_step(
         });
 
         Ok(ExecutionReport {
-            success: step_ok,
+            success: false,
             query: "Confirmed step".to_string(),
             steps: steps_out,
             message: summary_msg,
@@ -544,94 +625,10 @@ async fn start_model_download(
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<ModelDownloadInfo, String> {
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut cancellations = state.download_cancellations.lock().unwrap();
-        cancellations.insert(tag.clone(), cancel_flag.clone());
-    }
-
-    let tag_clone = tag.clone();
-    let cancel_clone = cancel_flag.clone();
-    let res = tauri::async_runtime::spawn_blocking(move || {
-        let mgr = ModelManager::new(None)?;
-        let models = mgr.list_available_models(None)?;
-        let target_model = models
-            .into_iter()
-            .find(|m| m.tag == tag_clone)
-            .ok_or_else(|| format!("Model with tag {} not found", tag_clone))?;
-
-        let filename = target_model.filename.clone();
-        let (download_url, sha256_val) = if let Some(url) = target_model.download_url {
-            (url, "SKIP".to_string())
-        } else {
-            let base_url = format!(
-                "https://github.com/{}/releases/download/{}",
-                "tahadeab-ai/silent-exec", tag_clone
-            );
-            let dl_url = format!("{}/{}", base_url, filename);
-            let checksums_url = format!("{}/SHA256SUMS.txt", base_url);
-            let out = hidden_command("curl")
-                .args(["-sSfL", &checksums_url])
-                .output()
-                .map_err(|e| format!("Failed to fetch SHA256SUMS.txt: {}", e))?;
-
-            if !out.status.success() {
-                return Err(format!(
-                    "Failed to download checksums from {}",
-                    checksums_url
-                ));
-            }
-
-            let sums_text = String::from_utf8_lossy(&out.stdout);
-            let mut expected_hash = None;
-            for line in sums_text.lines() {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 2 && (parts[1] == filename || parts[1].ends_with(&filename)) {
-                    expected_hash = Some(parts[0].to_string());
-                    break;
-                }
-            }
-
-            let hash = expected_hash.unwrap_or_else(|| "SKIP".to_string());
-            (dl_url, hash)
-        };
-
-        let final_path = mgr.cache_dir().join(&filename);
-        let part_path = mgr.cache_dir().join(format!("{}.part", filename));
-
-        let tag_for_event = tag_clone.clone();
-        let window_clone = window.clone();
-        ModelManager::download_resumable_file(
-            &download_url,
-            &part_path,
-            &final_path,
-            &sha256_val,
-            cancel_clone,
-            move |progress| {
-                let _ =
-                    window_clone.emit(&format!("download-progress:{}", tag_for_event), progress);
-            },
-        )?;
-
-        let size_bytes = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
-        Ok(ModelDownloadInfo {
-            tag: tag_clone,
-            filename,
-            path: final_path,
-            sha256: sha256_val,
-            size_bytes,
-            already_cached: false,
-        })
-    })
-    .await
-    .map_err(|e| format!("Task execution error: {}", e))?;
-
-    {
-        let mut cancellations = state.download_cancellations.lock().unwrap();
-        cancellations.remove(&tag);
-    }
-
-    res
+    // Preserve the public command signature but deny admission before catalog,
+    // checksum, progress, cancellation-map, or filesystem operations.
+    let _ = (tag, window, state);
+    Err("Managed model download unavailable: a trusted pinned artifact manifest is required. Existing model files and partial downloads are unchanged.".into())
 }
 
 #[tauri::command]
@@ -654,28 +651,16 @@ async fn resume_model_download(
 
 #[tauri::command]
 async fn cancel_model_download(tag: String, state: State<'_, AppState>) -> Result<(), String> {
-    {
-        let mut cancellations = state.download_cancellations.lock().unwrap();
-        if let Some(flag) = cancellations.remove(&tag) {
-            flag.store(true, Ordering::SeqCst);
-        }
-    }
-
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Ok(mgr) = ModelManager::new(None) {
-            if let Ok(models) = mgr.list_available_models(None) {
-                if let Some(m) = models.into_iter().find(|m| m.tag == tag) {
-                    let part_path = mgr.cache_dir().join(format!("{}.part", m.filename));
-                    if part_path.exists() {
-                        let _ = std::fs::remove_file(&part_path);
-                    }
-                }
-            }
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    // Signal only an actual owned download. Never re-discover mutable
+    // catalog entries or remove partial files in the disabled-admission lane.
+    let flag = state
+        .download_cancellations
+        .lock()
+        .map_err(|_| "Download state unavailable".to_string())?
+        .remove(&tag)
+        .ok_or_else(|| "No active owned download. Existing partial files are unchanged.".to_string())?;
+    flag.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
 #[tauri::command]
@@ -739,7 +724,11 @@ async fn test_ai_backend() -> Result<BackendTestResult, String> {
                 Some(&cfg.openai_api_model),
                 Some(&cfg.openai_api_key),
             ),
-            _ => AiBackend::new_local_llama(None, None),
+            _ => return Ok(BackendTestResult {
+                success: false,
+                latency_ms: 0,
+                message: "No qualified local GGUF runtime ownership is established; implicit endpoint testing is disabled.".to_string(),
+            }),
         };
 
         match backend.infer("ping") {
@@ -822,21 +811,8 @@ async fn delete_mcp_server(name: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn test_mcp_server(name: String) -> Result<Vec<McpTool>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let cfg = AppConfig::load();
-        let s_cfg = cfg
-            .mcp_servers
-            .into_iter()
-            .find(|s| s.name == name)
-            .ok_or_else(|| format!("Server '{}' not found", name))?;
-
-        let mut client = McpClient::new(s_cfg);
-        client.start()?;
-        let _ = client.initialize()?;
-        client.list_tools()
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = name;
+    Err("MCP process testing is unavailable until safe executable admission and cancellation are qualified.".to_string())
 }
 
 #[tauri::command]
@@ -986,25 +962,7 @@ async fn toggle_lan_bridge(
             });
         }
 
-        let config = BridgeConfig {
-            host: "0.0.0.0".to_string(),
-            port: 8765,
-            token: "silent-exec-secret".to_string(),
-            dry_run: false,
-            server_url: None,
-            roots: vec![PathBuf::from(".")],
-            ws_port: 8081,
-            ..Default::default()
-        };
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let (addr, handle) = start_bridge_server(config, Some(shutdown.clone()))?;
-        *guard = Some((addr, shutdown, handle));
-
-        Ok(BridgeStatusResponse {
-            is_running: true,
-            address: Some(format!("http://{}", addr)),
-            token: Some("silent-exec-secret".to_string()),
-        })
+        Err("LAN bridge is unavailable until authentication, explicit binding and owned model endpoint are qualified.".to_string())
     } else {
         if let Some((_, shutdown, handle)) = guard.take() {
             shutdown.store(true, Ordering::SeqCst);
@@ -1064,21 +1022,8 @@ async fn install_goose_cli() -> Result<GooseStatus, String> {
 
 #[tauri::command]
 async fn list_mcp_tools(server_name: String) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let cfg = AppConfig::load();
-        let srv = cfg
-            .mcp_servers
-            .into_iter()
-            .find(|s| s.name == server_name)
-            .ok_or_else(|| format!("MCP server '{}' not found", server_name))?;
-        let mut client = McpClient::new(srv);
-        client.start()?;
-        client.initialize()?;
-        let tools = client.list_tools()?;
-        Ok(tools.into_iter().map(|t| t.name).collect())
-    })
-    .await
-    .map_err(|e| format!("Task execution failed: {}", e))?
+    let _ = server_name;
+    Err("MCP process discovery is unavailable until safe executable admission and cancellation are qualified.".to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1095,21 +1040,21 @@ async fn toggle_mcp_server(
     name: String,
     enabled: bool,
 ) -> Result<Vec<McpHubServerEntry>, String> {
-    let entries = state.mcp_hub.toggle_server(&name, enabled).await?;
     if enabled {
-        let _ = state.mcp_hub.start_server(&name).await;
+        return Err("MCP process startup is unavailable until safe executable admission and cancellation are qualified.".to_string());
     }
-    Ok(entries)
+    state.mcp_hub.toggle_server(&name, false).await
 }
 
 #[tauri::command]
 async fn restart_mcp_server(state: State<'_, AppState>, name: String) -> Result<(), String> {
-    state.mcp_hub.restart_server(&name).await
+    let _ = (state, name);
+    Err("MCP restart is unavailable until safe executable admission and cancellation are qualified.".to_string())
 }
 
 #[tauri::command]
 async fn list_available_tools(state: State<'_, AppState>) -> Result<Vec<McpHubTool>, String> {
-    state.mcp_hub.ensure_enabled_servers_started().await;
+    // Listing tools must not launch configured subprocesses.
     Ok(state.mcp_hub.list_tools().await)
 }
 
@@ -1119,9 +1064,6 @@ async fn run_agent_task(
     state: State<'_, AppState>,
     query: String,
 ) -> Result<ExecutionReport, String> {
-    state.task_cancelled.store(false, Ordering::SeqCst);
-    let hub = state.mcp_hub.clone();
-    hub.ensure_enabled_servers_started().await;
     let res = execute_query(query.clone(), None, state.clone()).await;
     if let Err(ref err) = res {
         if err.contains("USER_CONTROL") || err.contains("CONTROL_DENIED") {
@@ -1133,7 +1075,9 @@ async fn run_agent_task(
 
 #[tauri::command]
 async fn cancel_agent_task(state: State<'_, AppState>) -> Result<(), String> {
-    state.task_cancelled.store(true, Ordering::SeqCst);
+    let mut task = state.agent_task.lock().map_err(|_| "Agent state unavailable")?;
+    task.cancelled = true;
+    task.pending = None;
     Ok(())
 }
 
@@ -1141,8 +1085,9 @@ async fn cancel_agent_task(state: State<'_, AppState>) -> Result<(), String> {
 async fn approve_tool_call(
     state: State<'_, AppState>,
     approved: bool,
+    approval_token: usize,
 ) -> Result<ExecutionReport, String> {
-    confirm_step(0, approved, state).await
+    confirm_step(approval_token, approved, state).await
 }
 
 #[tauri::command]
@@ -1171,14 +1116,14 @@ fn main() {
     let mcp_hub = Arc::new(McpHub::new_default(cfg.safe_mode));
     let app_state = AppState {
         bridge_handle: Mutex::new(None),
-        pending_execution: Arc::new(Mutex::new(None)),
+        agent_task: Arc::new(Mutex::new(AgentTaskState::default())),
         download_cancellations: Mutex::new(HashMap::new()),
         mcp_hub: mcp_hub.clone(),
-        task_cancelled: Arc::new(AtomicBool::new(false)),
     };
 
     tauri::Builder::default()
         .manage(app_state)
+        .manage(local_chat::ChatStore::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             // Setup Tray Icon & Context Menu
@@ -1250,6 +1195,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            local_chat::local_chat_list,
+            local_chat::local_chat_new,
+            local_chat::local_chat_send,
             get_app_config,
             save_app_config,
             execute_query,
@@ -1299,4 +1247,59 @@ fn main() {
                 });
             }
         });
+}
+
+#[cfg(test)]
+mod agent_task_tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_lease_blocks_overlap_until_worker_returns() {
+        let state = Arc::new(Mutex::new(AgentTaskState::default()));
+        let first = AgentLease::begin(state.clone()).unwrap();
+        assert!(AgentLease::begin(state.clone()).is_err());
+        state.lock().unwrap().cancelled = true;
+        assert!(first.check().is_err());
+        assert!(AgentLease::begin(state.clone()).is_err());
+        drop(first);
+        let second = AgentLease::begin(state.clone()).unwrap();
+        assert!(second.check().is_ok());
+    }
+
+    #[test]
+    fn cancelled_pending_approval_cannot_authorize_a_new_task() {
+        let state = Arc::new(Mutex::new(AgentTaskState::default()));
+        let first = AgentLease::begin(state.clone()).unwrap();
+        let cmd = FastRuleRouter::route("open Downloads").expect("existing fast route");
+        let old_token = first.park(1, cmd.clone(), ExecutionMode::Interactive).unwrap();
+        {
+            let mut task = state.lock().unwrap();
+            task.cancelled = true;
+            task.pending = None;
+        }
+        assert!(first.park(1, cmd.clone(), ExecutionMode::Interactive).is_err());
+        drop(first);
+        let second = AgentLease::begin(state.clone()).unwrap();
+        let new_token = second.park(1, cmd, ExecutionMode::Interactive).unwrap();
+        drop(second);
+        assert_ne!(old_token, new_token);
+        assert!(AgentLease::claim(state.clone(), old_token).is_err());
+        assert!(AgentLease::claim(state.clone(), new_token).is_ok());
+    }
+
+    #[test]
+    fn pending_approval_is_bound_to_exact_token() {
+        let state = Arc::new(Mutex::new(AgentTaskState::default()));
+        let lease = AgentLease::begin(state.clone()).unwrap();
+        let cmd = FastRuleRouter::route("open Downloads").expect("existing fast route");
+        let token = lease.park(1, cmd, ExecutionMode::Interactive).unwrap();
+        drop(lease);
+        assert!(AgentLease::claim(state.clone(), token + 1).is_err());
+        assert!(AgentLease::begin(state.clone()).is_err());
+        let (claimed, step, _, _) = AgentLease::claim(state.clone(), token).unwrap();
+        assert_eq!(step, 1);
+        assert!(AgentLease::claim(state.clone(), token).is_err());
+        drop(claimed);
+        assert!(AgentLease::claim(state.clone(), token).is_err());
+    }
 }
