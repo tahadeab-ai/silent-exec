@@ -23,7 +23,10 @@ interface Props {
 export function ChatView({ model, isArabic }: Props) {
   const [sessions, setSessions] = useState<LocalChatSession[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<Record<number, string>>({});
+  const draftKey = selected ?? 0;
+  const draft = drafts[draftKey] ?? "";
+  const setDraft = (value: string) => setDrafts((previous) => ({ ...previous, [draftKey]: value }));
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -79,7 +82,6 @@ export function ChatView({ model, isArabic }: Props) {
     setError("");
     try {
       putSession(await tauriInvoke<LocalChatSession>("local_chat_new"));
-      setDraft("");
     } catch (err) {
       setError(String(err));
     } finally {
@@ -101,7 +103,10 @@ export function ChatView({ model, isArabic }: Props) {
     setError("");
     try {
       const target = session ?? (await tauriInvoke<LocalChatSession>("local_chat_new"));
-      if (!session) putSession(target);
+      if (!session) {
+        setDrafts((previous) => ({ ...previous, 0: "", [target.id]: draft }));
+        putSession(target);
+      }
       const updated = await tauriInvoke<LocalChatSession>("local_chat_send", {
         sessionId: target.id,
         input,
@@ -109,7 +114,7 @@ export function ChatView({ model, isArabic }: Props) {
         trustedOllama: trusted,
       });
       putSession(updated);
-      setDraft("");
+      setDrafts((previous) => ({ ...previous, [target.id]: "" }));
     } catch (err) {
       // Keep the draft intact; it is not recorded as a successful exchange.
       setError(String(err));
@@ -120,8 +125,8 @@ export function ChatView({ model, isArabic }: Props) {
   }
 
   return (
-    <div className="flex h-full min-h-0">
-      <aside className="w-56 shrink-0 border-e border-borderSubtle bg-card/50 p-3 overflow-y-auto">
+    <div className="chat-workspace flex h-full min-h-0">
+      <aside className="chat-history shrink-0 border-e border-borderSubtle bg-card/50 p-3 overflow-y-auto">
         <button
           type="button"
           disabled={loading || busy}
@@ -134,6 +139,7 @@ export function ChatView({ model, isArabic }: Props) {
         <h2 className="mt-5 mb-2 px-2 text-xs text-slate-400 font-medium">
           {t("سجل المحادثات المحلية", "Local conversations")}
         </h2>
+        <div className="chat-history-list space-y-1">
         {sessions.slice().reverse().map((item) => (
           <button
             type="button"
@@ -142,7 +148,6 @@ export function ChatView({ model, isArabic }: Props) {
             aria-current={item.id === selected ? "true" : undefined}
             onClick={() => {
               setSelected(item.id);
-              setDraft("");
               setError("");
             }}
             className={"w-full rounded-lg px-3 py-2 text-sm text-start truncate disabled:opacity-60 " +
@@ -151,9 +156,10 @@ export function ChatView({ model, isArabic }: Props) {
             {item.title || t("محادثة بدون عنوان", "Untitled conversation")}
           </button>
         ))}
+        </div>
       </aside>
       <section className="flex flex-col flex-1 min-w-0 min-h-0">
-        <header className="p-4 px-6 border-b border-borderSubtle flex items-center justify-between gap-3">
+        <header className="workspace-header border-b border-borderSubtle flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h1 className="font-semibold text-slate-100">{t("الدردشة", "Chat")}</h1>
             <p className="text-xs text-slate-400">{t("اتصال Ollama محلي • بدون أدوات الوكيل", "Loopback Ollama • no agent tools")}</p>
@@ -162,12 +168,12 @@ export function ChatView({ model, isArabic }: Props) {
             {model || t("لم يُحدّد نموذج", "No model selected")}
           </div>
         </header>
-        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5">
+        <div className="workspace-content flex-1 min-h-0 overflow-y-auto py-5">
           {loading ? (
             <p role="status" className="text-sm text-slate-400">{t("جار تحميل السجل...", "Loading history...")}</p>
           ) : !session?.messages.length ? (
             <div className="h-full flex flex-col justify-center items-center text-center gap-3 text-slate-400">
-              <MessageCircle className="w-10 h-10 text-sky-400" aria-hidden="true" />
+              <div className="status-orb"><MessageCircle className="w-8 h-8" aria-hidden="true" /></div>
               <h2 className="text-xl font-semibold text-slate-100">{t("كيف أساعدك؟", "How can I help?")}</h2>
               <p className="text-sm max-w-md">{t("ابدأ محادثة نصية مع نموذج مثبت في Ollama على جهازك.", "Start a text conversation with a model installed in Ollama on this computer.")}</p>
             </div>
@@ -186,7 +192,7 @@ export function ChatView({ model, isArabic }: Props) {
             </div>
           )}
         </div>
-        <form onSubmit={send} className="p-4">
+        <form onSubmit={send} className="workspace-composer">
           <div className="max-w-3xl mx-auto">
             {error && (
               <div role="alert" className="mb-3 rounded-xl border border-rose-500/40 px-3 py-2 text-sm text-rose-200">
@@ -222,8 +228,14 @@ export function ChatView({ model, isArabic }: Props) {
                 disabled={loading || busy}
                 aria-label={t("رسالة", "Message")}
                 onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }}
                 placeholder={t("اكتب رسالتك...", "Write a message...")}
-                className="flex-1 resize-none bg-transparent text-sm text-slate-100 outline-none"
+                className="min-w-0 flex-1 resize-none bg-transparent text-sm text-slate-100 outline-none"
               />
               <button type="submit" disabled={loading || busy || !draft.trim() || !trusted} aria-label={t("إرسال", "Send")}
                 className="rounded-lg bg-sky-600 text-white p-3 disabled:opacity-40">

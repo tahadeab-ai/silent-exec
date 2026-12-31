@@ -547,7 +547,7 @@ async fn execute_query(
                 let token = lease.park(total, cmd, exec_mode)?;
                 return Ok(ExecutionReport {
                     success: false,
-                    query,
+                    query: query.clone(),
                     steps: steps_out,
                     message: summary,
                     requires_confirm: true,
@@ -559,7 +559,7 @@ async fn execute_query(
             // A model reply may be displayed, but action completion remains unverified.
             Ok(ExecutionReport {
                 success: false,
-                query,
+                query: query.clone(),
                 steps: steps_out,
                 message: format!("Goal completion not independently verified. {}", summary),
                 requires_confirm: false,

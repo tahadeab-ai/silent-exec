@@ -1,14 +1,12 @@
 import React, { useState } from "react";
-import { RotateCw, Power, Search, Smartphone, Wrench, ShieldCheck } from "lucide-react";
+import { RotateCw, Power, Search, Smartphone, Wrench } from "lucide-react";
 import type { BridgeStatusResponse, McpHubServerEntry, McpHubTool } from "../types/tauri";
 
 interface McpToolsViewProps {
   servers: McpHubServerEntry[];
   tools: McpHubTool[];
-  safeMode: boolean;
   bridgeStatus: BridgeStatusResponse;
   onToggleServer: (name: string, enabled: boolean) => void;
-  onRestartServer: (name: string) => void;
   onToggleBridge: (start: boolean) => void;
   onRefreshTools: () => void;
   isArabic: boolean;
@@ -17,10 +15,8 @@ interface McpToolsViewProps {
 export const McpToolsView: React.FC<McpToolsViewProps> = ({
   servers,
   tools,
-  safeMode,
   bridgeStatus,
   onToggleServer,
-  onRestartServer,
   onToggleBridge,
   onRefreshTools,
   isArabic,
@@ -34,7 +30,7 @@ export const McpToolsView: React.FC<McpToolsViewProps> = ({
   );
 
   return (
-    <div className="h-full overflow-y-auto p-6 space-y-6">
+    <div className="h-full overflow-y-auto workspace-page space-y-5">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-lg font-bold text-slate-100">
@@ -42,8 +38,8 @@ export const McpToolsView: React.FC<McpToolsViewProps> = ({
           </h1>
           <p className="text-xs text-slate-400">
             {isArabic
-              ? "إدارة Windows-MCP و Playwright و Mobile MCP وجسر الهاتف"
-              : "Manage Windows-MCP, Playwright, Mobile MCP & Android LAN Bridge"}
+              ? "عرض إعدادات الأدوات؛ التشغيل وإعادة التشغيل معلقان حتى التحقق الأمني."
+              : "Inspect tool configuration; startup and restart are held pending security qualification."}
           </p>
         </div>
         <button
@@ -52,7 +48,7 @@ export const McpToolsView: React.FC<McpToolsViewProps> = ({
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold transition-colors"
         >
           <RotateCw className="w-3.5 h-3.5" />
-          <span>{isArabic ? "فحص الأدوات" : "Discover Tools"}</span>
+          <span>{isArabic ? "عرض الأدوات" : "List available tools"}</span>
         </button>
       </div>
 
@@ -76,7 +72,7 @@ export const McpToolsView: React.FC<McpToolsViewProps> = ({
                       : "bg-slate-800 text-slate-400 border-borderSubtle"
                   }`}
                 >
-                  {srv.enabled ? (isArabic ? "مفعّل" : "Enabled") : isArabic ? "معطّل" : "Disabled"}
+                  {srv.enabled ? (isArabic ? "مفعّل في الإعدادات" : "Configured enabled") : isArabic ? "معطّل" : "Disabled"}
                 </span>
               </div>
 
@@ -84,38 +80,25 @@ export const McpToolsView: React.FC<McpToolsViewProps> = ({
 
               <div className="flex flex-wrap items-center gap-2">
                 <span dir="ltr" className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-canvas border border-borderSubtle text-slate-300">
-                  {srv.command} {srv.args.join(" ")}
+                  {isArabic ? "إعدادات التشغيل غير معروضة" : "Launch arguments hidden"}
                 </span>
                 <span dir="ltr" className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-sky-500/10 text-sky-400 border border-sky-500/30">
                   {toolCount} tools
                 </span>
-                {srv.name === "windows-mcp" && safeMode && (
-                  <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                    <ShieldCheck className="w-3 h-3" />
-                    <span dir="ltr" className="font-mono">--exclude-tools PowerShell,Registry</span>
-                  </span>
-                )}
+
               </div>
 
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => onToggleServer(srv.name, !srv.enabled)}
+                  disabled={!srv.enabled}
+                  onClick={() => onToggleServer(srv.name, false)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-borderSubtle bg-canvas hover:bg-slate-800 text-xs text-slate-200 transition-colors"
                 >
                   <Power className="w-3.5 h-3.5" />
-                  <span>{srv.enabled ? (isArabic ? "إيقاف" : "Disable") : isArabic ? "تفعيل" : "Enable"}</span>
+                  <span>{srv.enabled ? (isArabic ? "إيقاف" : "Disable") : isArabic ? "التشغيل معلق" : "Startup held"}</span>
                 </button>
-                {srv.enabled && (
-                  <button
-                    type="button"
-                    onClick={() => onRestartServer(srv.name)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-borderSubtle bg-canvas hover:bg-slate-800 text-xs text-sky-400 transition-colors"
-                  >
-                    <RotateCw className="w-3.5 h-3.5" />
-                    <span>{isArabic ? "إعادة تشغيل" : "Restart"}</span>
-                  </button>
-                )}
+
               </div>
             </div>
           );
@@ -142,18 +125,19 @@ export const McpToolsView: React.FC<McpToolsViewProps> = ({
           </div>
           <p className="text-xs text-slate-400">
             {isArabic
-              ? "اقتران آمن عبر الشبكة المحلية للتحكم بين الهاتف والحاسوب"
-              : "Secure LAN pairing for cross-device Android & Desktop control"}
+              ? "بدء الجسر معلق حتى تأهيل المصادقة والربط."
+              : "Bridge startup is held until authentication and binding are qualified."}
           </p>
           {bridgeStatus.is_running && (
             <div dir="ltr" className="font-mono text-xs bg-canvas border border-borderSubtle rounded-xl p-2.5 text-slate-200 space-y-1">
               <div>URL: {bridgeStatus.address}</div>
-              <div>Token: {bridgeStatus.token}</div>
+              <div>{isArabic ? "الرمز مخفي" : "Token hidden"}</div>
             </div>
           )}
           <button
             type="button"
-            onClick={() => onToggleBridge(!bridgeStatus.is_running)}
+            disabled={!bridgeStatus.is_running}
+            onClick={() => onToggleBridge(false)}
             className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
               bridgeStatus.is_running
                 ? "bg-rose-600/80 hover:bg-rose-500 text-white"
@@ -165,8 +149,8 @@ export const McpToolsView: React.FC<McpToolsViewProps> = ({
                 ? "إيقاف الجسر"
                 : "Stop Bridge"
               : isArabic
-              ? "تشغيل الجسر"
-              : "Start Bridge"}
+              ? "تشغيل الجسر معلق"
+              : "Startup held"}
           </button>
         </div>
       </div>
@@ -183,6 +167,7 @@ export const McpToolsView: React.FC<McpToolsViewProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              aria-label={isArabic ? "بحث في الأدوات" : "Search tools"}
               placeholder={isArabic ? "بحث في الأدوات..." : "Search tools..."}
               className="w-full ps-8 pe-3 py-1.5 rounded-xl bg-canvas border border-borderSubtle text-xs text-slate-100 focus:outline-none focus:border-sky-500"
             />

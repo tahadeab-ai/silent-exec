@@ -36,12 +36,25 @@ const DEFAULT_CONFIG: AppConfigDto = {
   bridge_token: null,
 };
 
+export type Appearance = "system" | "light" | "dark";
+
+function initialAppearance(): Appearance {
+  try {
+    const value = localStorage.getItem("silentexec-appearance");
+    return value === "light" || value === "dark" ? value : "system";
+  } catch {
+    return "system";
+  }
+}
+
 export function App() {
   const [activeTab, setActiveTab] = useState<DesktopTab>("chat");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [config, setConfig] = useState<AppConfigDto>(DEFAULT_CONFIG);
-  const [safeMode, setSafeMode] = useState(true);
-  const [piiMasking, setPiiMasking] = useState(true);
+  const [safeMode, setSafeMode] = useState<boolean | null>(null);
+  const [appearance, setAppearance] = useState<Appearance>(initialAppearance);
+  const [settingsError, setSettingsError] = useState(false);
+  const configWriteQueue = React.useRef<Promise<void>>(Promise.resolve());
 
   const [turns, setTurns] = useState<AgentTurn[]>([]);
   const [composerText, setComposerText] = useState("");
@@ -55,6 +68,7 @@ export function App() {
   const historyRequest = React.useRef(0);
 
   const [ollamaModels, setOllamaModels] = useState<string[]>([]);
+  const [modelDiscovery, setModelDiscovery] = useState<"loading" | "ready" | "error">("loading");
   const [testResult, setTestResult] = useState<BackendTestResult | null>(null);
   const [isTesting, setIsTesting] = useState(false);
 
@@ -70,27 +84,46 @@ export function App() {
     document.documentElement.dir = isArabic ? "rtl" : "ltr";
   }, [isArabic]);
 
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      document.documentElement.dataset.theme = appearance === "system" ? (media.matches ? "dark" : "light") : appearance;
+    };
+    apply();
+    media.addEventListener("change", apply);
+    try { localStorage.setItem("silentexec-appearance", appearance); } catch {}
+    return () => media.removeEventListener("change", apply);
+  }, [appearance]);
+
+  const refreshModels = async () => {
+    setModelDiscovery("loading");
+    try {
+      setOllamaModels(await tauriInvoke<string[]>("list_ollama_models"));
+      setModelDiscovery("ready");
+    } catch {
+      setModelDiscovery("error");
+    }
+  };
+
   const refreshSystemState = async () => {
     try {
       const cfg = await tauriInvoke<AppConfigDto>("get_app_config");
       setConfig(cfg);
+      setSettingsError(false);
       setBridgeStatus({
         is_running: cfg.bridge_running,
         address: cfg.bridge_url,
         token: cfg.bridge_token,
       });
     } catch {
-      // Browser preview fallback
+      setSettingsError(true);
     }
     try {
       const health = await tauriInvoke<SystemHealthDto>("check_system_health");
       setSafeMode(health.safe_mode);
       setMcpServers(health.mcp_servers);
     } catch {}
-    try {
-      const models = await tauriInvoke<string[]>("list_ollama_models");
-      setOllamaModels(models);
-    } catch {}
+    await refreshModels();
   };
 
   useEffect(() => {
@@ -191,25 +224,23 @@ export function App() {
     }
   };
 
-  const handleUpdateConfig = async (patch: Partial<AppConfigDto>) => {
-    const next = { ...config, ...patch };
-    setConfig(next);
-    try {
-      await tauriInvoke("save_app_config", {
-        language: next.language,
-        mode: next.mode,
-        fastRouterEnabled: next.fast_router_enabled,
-        disableThinking: next.disable_thinking,
-        omniparserUrl: next.omniparser_url,
-        disabledTools: next.disabled_tools,
-        backend: next.backend,
-        ollamaUrl: next.ollama_url,
-        ollamaModel: next.ollama_model,
-      });
-    } catch {}
+  const handleUpdateConfig = (patch: Partial<AppConfigDto>) => {
+    configWriteQueue.current = configWriteQueue.current.then(async () => {
+      try {
+        await tauriInvoke("save_app_config", {
+          language: patch.language, mode: patch.mode,
+          fastRouterEnabled: patch.fast_router_enabled, disableThinking: patch.disable_thinking,
+          omniparserUrl: patch.omniparser_url, disabledTools: patch.disabled_tools,
+          backend: patch.backend, ollamaUrl: patch.ollama_url, ollamaModel: patch.ollama_model,
+        });
+        setConfig((previous) => ({ ...previous, ...patch }));
+        setSettingsError(false);
+        setTestResult(null);
+      } catch {
+        setSettingsError(true);
+      }
+    });
   };
-
-  const windowsMcpConnected = mcpServers.some((s) => s.name === "windows-mcp" && s.enabled);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-canvas text-slate-100">
@@ -219,10 +250,11 @@ export function App() {
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         activeModel={config.ollama_model}
-        windowsMcpConnected={windowsMcpConnected}
         isArabic={isArabic}
       />
-      <main className="flex-1 min-w-0 h-full overflow-hidden">
+      <main className="flex-1 min-w-0 h-full overflow-hidden flex flex-col">
+        {settingsError && <p role="alert" className="shrink-0 text-sm text-rose-400 px-4 py-2 border-b border-borderSubtle">{isArabic ? "تعذر تحميل أو حفظ الإعدادات. لم يتم تأكيد التغيير." : "Settings could not be loaded or saved. The change was not confirmed."}</p>}
+        <div className="flex-1 min-h-0 overflow-hidden">
         <div className={activeTab === "chat" ? "h-full" : "hidden"}>
           <ChatView model={config.ollama_model} isArabic={isArabic} />
         </div>
@@ -250,9 +282,7 @@ export function App() {
               setTakeoverReason(null);
             }}
             isRunning={isRunning}
-            safeMode={safeMode}
-            disableThinking={config.disable_thinking}
-            onToggleThinking={() => void handleUpdateConfig({ disable_thinking: !config.disable_thinking })}
+            mode={config.mode}
             takeoverReason={takeoverReason}
             onAllowOnce={() => void handleApproval(true)}
             onDeny={() => void handleApproval(false)}
@@ -264,10 +294,10 @@ export function App() {
           <ModelsView
             ollamaModels={ollamaModels}
             activeModel={config.ollama_model}
-            onSelectModel={(m) => void handleUpdateConfig({ ollama_model: m, backend: "ollama" })}
-            onRefreshModels={() =>
-              void tauriInvoke<string[]>("list_ollama_models").then(setOllamaModels).catch(() => {})
-            }
+            discovery={modelDiscovery}
+            backend={config.backend}
+            onSelectModel={(m) => handleUpdateConfig({ ollama_model: m, backend: "ollama" })}
+            onRefreshModels={() => void refreshModels()}
             onTestBackend={() => {
               setIsTesting(true);
               void tauriInvoke<BackendTestResult>("test_ai_backend")
@@ -286,18 +316,14 @@ export function App() {
           <McpToolsView
             servers={mcpServers}
             tools={mcpTools}
-            safeMode={safeMode}
             bridgeStatus={bridgeStatus}
             onToggleServer={(name, enabled) =>
               void tauriInvoke<McpHubServerEntry[]>("toggle_mcp_server", { name, enabled })
                 .then(setMcpServers)
                 .catch(() => {})
             }
-            onRestartServer={(name) =>
-              void tauriInvoke("restart_mcp_server", { name }).catch(() => {})
-            }
             onToggleBridge={(start) =>
-              void tauriInvoke<BridgeStatusResponse>("toggle_lan_bridge", { start })
+              void tauriInvoke<BridgeStatusResponse>("toggle_lan_bridge", { enable: start })
                 .then(setBridgeStatus)
                 .catch(() => {})
             }
@@ -311,17 +337,18 @@ export function App() {
           <SettingsView
             config={config}
             safeMode={safeMode}
-            piiMasking={piiMasking}
+            appearance={appearance}
+            onAppearanceChange={setAppearance}
+            settingsError={settingsError}
             updateInfo={updateInfo}
             onUpdateConfig={(patch) => void handleUpdateConfig(patch)}
-            onToggleSafeMode={setSafeMode}
-            onTogglePiiMasking={setPiiMasking}
             onCheckUpdates={() =>
               void tauriInvoke<UpdateInfoDto>("check_app_update").then(setUpdateInfo).catch(() => {})
             }
             isArabic={isArabic}
           />
         )}
+        </div>
       </main>
     </div>
   );

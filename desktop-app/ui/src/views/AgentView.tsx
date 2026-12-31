@@ -29,9 +29,7 @@ interface AgentViewProps {
   historyLocked: boolean;
   onSelectHistory: (id: number | null) => void;
   isRunning: boolean;
-  safeMode: boolean;
-  disableThinking: boolean;
-  onToggleThinking: () => void;
+  mode: string;
   takeoverReason: string | null;
   onAllowOnce: () => void;
   onDeny: () => void;
@@ -52,9 +50,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
   historyLocked,
   onSelectHistory,
   isRunning,
-  safeMode,
-  disableThinking,
-  onToggleThinking,
+  mode,
   takeoverReason,
   onAllowOnce,
   onDeny,
@@ -82,18 +78,8 @@ export const AgentView: React.FC<AgentViewProps> = ({
     record.goal.map((kind) => goalLabels[kind][languageIndex]).join(" · ");
   const formatTime = (ms: number) => new Date(ms).toLocaleString(isArabic ? "ar" : "en");
   const starterTasks = isArabic
-    ? [
-        "رتّب ملفات سطح المكتب",
-        "افتح المتصفح وابحث عن...",
-        "تحقق من استهلاك الذاكرة والعمليات",
-        "نفّذ مهمة على الهاتف المتصل",
-      ]
-    : [
-        "Organize desktop files",
-        "Open browser and search for...",
-        "Check memory usage and processes",
-        "Run a task on connected phone",
-      ];
+    ? ["افتح الآلة الحاسبة", "افتح الإعدادات"]
+    : ["Open Calculator", "Open Settings"];
 
   const externalMessages = useMemo<ThreadMessageLike[]>(
     () =>
@@ -121,7 +107,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
     <AssistantRuntimeProvider runtime={runtime}>
       <div className="flex flex-col h-full">
         {/* Top Bar */}
-        <header className="px-6 py-3.5 border-b border-borderSubtle bg-card/50 flex items-center justify-between">
+        <header className="workspace-header border-b border-borderSubtle bg-card/50 flex items-center justify-between">
           <div className="min-w-0">
             <h1 className="text-base font-bold text-slate-100">
               {isArabic ? "مساحة عمل الوكيل" : "Agent Workspace"}
@@ -143,7 +129,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
           </button>
         </header>
 
-        <div className="px-6 py-2 border-b border-borderSubtle flex flex-col gap-1">
+        <div className="workspace-content py-2 border-b border-borderSubtle flex flex-col gap-1">
           <label className="text-xs text-slate-400" htmlFor="agent-history-select">
             {isArabic ? "سجل خاص (آخر 100 ملخص، وليس نص المحادثة)" : "Private history (latest 100 summaries, not transcripts)"}
           </label>
@@ -169,7 +155,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
         </div>
 
         {/* Thread Area */}
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
+        <div className="workspace-content flex-1 min-h-0 overflow-y-auto py-5 space-y-4">
           {viewingHistory ? (
             <section className="max-w-3xl mx-auto space-y-4">
               <p className="text-xs text-slate-400">
@@ -200,26 +186,28 @@ export const AgentView: React.FC<AgentViewProps> = ({
             </section>
           ) : turns.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center max-w-xl mx-auto space-y-5">
-              <div className="w-14 h-14 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400">
+              <div className="status-orb">
                 <Sparkles className="w-7 h-7" />
               </div>
               <div className="space-y-1.5">
                 <h2 className="text-xl font-bold text-slate-100">
-                  {isArabic ? "مرحباً بك في SilentExec v5.0" : "Welcome to SilentExec v5.0"}
+                  {isArabic ? "صف المهمة" : "Describe a task"}
                 </h2>
                 <p className="text-sm text-slate-400">
                   {isArabic
-                    ? "اختر مهمة سريعة أو اكتب أمرك لتنفيذه محلياً بأمان وخصوصية تامة"
-                    : "Choose a starter task or type your command for private local execution"}
+                    ? "اكتب هدفك. قد يتوقف الوكيل أو يطلب تأكيدًا؛ إرسال الإجراء لا يثبت اكتماله."
+                    : "Enter your goal. The agent may stop or request confirmation; dispatch does not prove completion."}
                 </p>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full">
+              <p className="text-xs text-slate-400">{isArabic ? "أمثلة لإدراج النص فقط" : "Examples fill the composer only"}</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full">
                 {starterTasks.map((task) => (
                   <button
                     key={task}
                     type="button"
-                    onClick={() => onSend(task)}
-                    className="text-start px-4 py-3 rounded-2xl border border-borderSubtle bg-card hover:border-sky-500/40 hover:bg-slate-800/50 text-sm text-slate-200 transition-colors"
+                    disabled={historyLocked || Boolean(composerText.trim())}
+                    onClick={() => onComposerChange(task)}
+                    className="text-start px-4 py-3 rounded-xl disabled:opacity-40 border border-borderSubtle bg-card hover:border-sky-500/40 hover:bg-slate-800/50 text-sm text-slate-200 transition-colors"
                   >
                     {task}
                   </button>
@@ -302,7 +290,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
         </div>
 
         {/* Composer Dock */}
-        {!viewingHistory && <div className="px-6 pb-5 pt-2">
+        {!viewingHistory && <div className="workspace-composer">
           <div className="max-w-3xl mx-auto">
             <PromptInput
               value={composerText}
@@ -310,9 +298,8 @@ export const AgentView: React.FC<AgentViewProps> = ({
               onSubmit={() => onSend()}
               onStop={onStop}
               isRunning={isRunning}
-              safeMode={safeMode}
-              disableThinking={disableThinking}
-              onToggleThinking={onToggleThinking}
+              approvalPending={historyLocked && !isRunning}
+              mode={mode}
               isArabic={isArabic}
             />
           </div>
