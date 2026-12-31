@@ -18,6 +18,7 @@ from playwright.sync_api import expect, sync_playwright
 EXPECTED_BROWSER = "151.0.7922.34"
 WIDE = (1280, 800)
 NARROW = (680, 640)
+ATTACHMENT_SHORT = (480, 420)
 EXPECTED_SCREENSHOTS = {
     "chat-dark-en.png": WIDE,
     "agent-dark-en.png": WIDE,
@@ -30,13 +31,18 @@ EXPECTED_SCREENSHOTS = {
     "chat-narrow-light-ar.png": NARROW,
 }
 
-# Read-only fixture responses plus fake process-local preference updates.
+# Read-only fixture responses plus fake process-local preference/chat updates.
 ALLOWED_CALLS = {
     "get_app_config",
     "save_app_config",
     "check_system_health",
     "list_ollama_models",
     "local_chat_list",
+    "local_chat_temporary_new",
+    "local_chat_attachment_add",
+    "local_chat_attachment_remove",
+    "local_chat_temporary_close",
+    "local_chat_send",
     "list_agent_history",
     "list_available_tools",
     "plugin:event|listen",
@@ -51,12 +57,17 @@ MOCK = r"""
    {id:1,title:"Project discussion",messages:[{role:"user", content:"Explain the difference between local and remote inference."},{role:"assistant",content:"Local inference executes on your computer. Remote inference sends approved inputs to a provider. The interface must report which runtime it actually uses."}],last_omitted_pairs:0},
    {id:2,title:"مراجعة المشروع",messages:[{role:"user",content:"ما الذي يجب اختباره؟"},{role:"assistant",content:"اختبر الواجهة والسياق ومسار الاستدلال قبل نشر أي إصدار."}],last_omitted_pairs:1}
  ];
- const calls=[];
+ let nextTemporary=2**52, nextAttachment=0, failNext=true;
+ const evidence=new Map();
+ const calls=[], syntheticChatCalls=[];
  window.__fixtureCalls=calls;
+ window.__fixtureChatCalls=syntheticChatCalls;
  window.__TAURI_INTERNALS__={
   transformCallback:()=>1, unregisterCallback:()=>{},
   invoke:async(cmd,args={})=>{
    calls.push(cmd);
+   if(cmd.startsWith("local_chat_") && cmd !== "local_chat_list") syntheticChatCalls.push({cmd,args:structuredClone(args)});
+   const target=sessions.find(s=>s.id===args.sessionId);
    switch(cmd) {
     case "get_app_config": return config;
     case "save_app_config":
@@ -66,7 +77,40 @@ MOCK = r"""
       return null;
     case "check_system_health": return {safe_mode:true,ollama_reachable:true,mcp_servers:[{name:"windows-mcp",enabled:false,command:"fixture hidden command",args:["synthetic-hidden-arg"],env:{},description:"Configured Windows tools; startup held."}]};
     case "list_ollama_models": return ["fixture-local:2b","fixture-local:4b"];
-    case "local_chat_list": return sessions;
+    case "local_chat_list": return structuredClone(sessions);
+    case "local_chat_temporary_new": {
+      const session={id:nextTemporary++,title:"",messages:[],last_omitted_pairs:0,temporary:true,attachments:[],last_attachment:null};
+      sessions.push(session); return structuredClone(session);
+    }
+    case "local_chat_attachment_add": {
+      if(!target?.temporary || !/\.txt$/i.test(args.basename) || args.bytes.length>16384 || target.attachments.length>=4) throw new Error("Fixture rejects attachment");
+      const reference={session_id:target.id,attachment_id:++nextAttachment};
+      evidence.set(reference.attachment_id,new TextDecoder().decode(new Uint8Array(args.bytes)));
+      target.attachments.push({reference,basename:args.basename,kind:"plain_text",source_bytes:args.bytes.length,text_bytes:args.bytes.length});
+      return structuredClone(target);
+    }
+    case "local_chat_send": {
+      if (!target?.temporary || !args.trustedOllama || args.selectedModel!==config.ollama_model) throw new Error("Fixture refuses non-temporary/untrusted generation");
+      if (args.attachment && (args.attachment.session_id!==target.id || !target.attachments.some(a=>a.reference.attachment_id===args.attachment.attachment_id))) throw new Error("Fixture refuses stale/cross-session attachment");
+      if(failNext) {failNext=false;throw new Error("Synthetic failed generation");}
+      const text=args.attachment ? evidence.get(args.attachment.attachment_id) : null;
+      target.title=target.title || args.input;
+      target.messages.push({role:"user",content:args.input},{role:"assistant",content:text ? "Synthetic reply: "+text : "No directly selected file"});
+      target.last_attachment=args.attachment ? {reference:args.attachment,included_text_bytes:new TextEncoder().encode(text).length,source_text_bytes:new TextEncoder().encode(text).length} : null;
+      return structuredClone(target);
+    }
+    case "local_chat_attachment_remove": {
+      if(!target?.temporary || args.reference.session_id!==target.id || !target.attachments.some(a=>a.reference.attachment_id===args.reference.attachment_id)) throw new Error("Fixture refuses stale/cross-session removal");
+      target.attachments=target.attachments.filter(a=>a.reference.attachment_id!==args.reference.attachment_id);
+      evidence.delete(args.reference.attachment_id);
+      return structuredClone(target);
+    }
+    case "local_chat_temporary_close": {
+      if(!target?.temporary) throw new Error("Fixture refuses closing durable conversation");
+      for(const attachment of target.attachments) evidence.delete(attachment.reference.attachment_id);
+      sessions.splice(sessions.indexOf(target),1);
+      return null;
+    }
     case "list_agent_history": return [{id:1,created_ms:1798512000000,updated_ms:1798512001000,goal:["open"],status:"preview",steps:[{label:"open_app",status:"preview"}]}];
     case "list_available_tools": return [];
     case "plugin:event|listen": return 1;
@@ -224,8 +268,91 @@ def run(output):
                 checks.append("rtl-narrow-history-selection-draft-isolation")
                 shot("chat-narrow-light-ar.png")
 
-                calls = page.evaluate("window.__fixtureCalls")
-                # Reject *any* native mutation or execution attempt, even if app caught fixture error.
+                # Temporary evidence uses synthetic in-memory IPC only. Use four long
+                # UTF-8-safe basenames, actual HTML file picker and a short RTL viewport.
+                expect(page.get_by_text("لا يحفظ SilentExec المحادثة المؤقتة في سجل الدردشة.", exact=False)).to_be_visible()
+                page.get_by_role("checkbox").check()  # Ordinary chat trust is not file trust.
+                page.get_by_role("button", name="محادثة ملفات مؤقتة", exact=True).click()
+                expect(narrow_message).to_have_value("")
+                expect(page.get_by_role("checkbox")).not_to_be_checked()
+                picker = page.locator("input[type=file]")
+                picker.set_input_files({"name":"invalid.pdf", "mimeType":"application/pdf", "buffer":b"%PDF-fixture"})
+                expect(page.get_by_role("alert")).to_contain_text("PDF")
+                assert not any(c["cmd"] == "local_chat_attachment_add" for c in page.evaluate("window.__fixtureChatCalls"))
+                names = [f"{i}-" + "ملف"*20 + "a"*24 + ".txt" for i in range(4)]
+                assert all(len(name.encode()) <= 160 for name in names)
+                for name in names:
+                    picker.set_input_files({"name":name,"mimeType":"text/plain","buffer":b"synthetic-9021"})
+                    expect(page.get_by_role("button",name=f"{name} (14 B)",exact=True)).to_have_count(1)
+                first=page.get_by_role("button",name=f"{names[0]} (14 B)",exact=True)
+                expect(first).to_have_attribute("aria-pressed","false")
+                expect(page.get_by_text("synthetic-9021",exact=False)).to_have_count(0)
+                first.click()
+                page.get_by_role("checkbox").check()
+                narrow_message.fill("سؤال اختباري")
+                page.get_by_role("button",name="إرسال",exact=True).click()
+                expect(page.get_by_role("alert")).to_contain_text("Synthetic failed generation")
+                expect(narrow_message).to_have_value("سؤال اختباري")
+                expect(first).to_have_attribute("aria-pressed","true")
+                page.get_by_role("button",name="إرسال",exact=True).click()
+                expect(page.get_by_text("Synthetic reply: synthetic-9021",exact=True)).to_be_visible()
+                expect(first).to_have_attribute("aria-pressed","false")
+                expect(narrow_message).to_have_value("")
+                first.click()
+                narrow_message.fill("متابعة")
+                page.get_by_role("button",name="إرسال",exact=True).click()
+                expect(page.get_by_text("Synthetic reply: synthetic-9021",exact=True)).to_have_count(2)
+                expect(page.get_by_text("نص الملف المرسل في آخر طلب (بايت): 14/14",exact=True)).to_have_count(1)
+                # Four long filenames, receipt, warning, draft, short screen,
+                # and RTL: composer/send must be fully inside the viewport.
+                narrow_message.fill("مسودة مؤقتة لا تضيع")
+                page.set_viewport_size({"width":ATTACHMENT_SHORT[0], "height":ATTACHMENT_SHORT[1]})
+                panel=page.get_by_role("region",name="إعدادات الملفات والثقة")
+                expect(panel).to_be_visible()
+                assert panel.evaluate("(el) => el.scrollHeight > el.clientHeight"), "Panel must scroll"
+                assert not panel.evaluate("(el) => el.scrollWidth > el.clientWidth + 1"), "Panel must not overflow horizontally"
+                for control in (narrow_message,page.get_by_role("button",name="إرسال",exact=True)):
+                    box=control.bounding_box()
+                    assert box and box["x"] >= 0 and box["x"]+box["width"] <= ATTACHMENT_SHORT[0] and box["y"] >= 0 and box["y"]+box["height"] <= ATTACHMENT_SHORT[1], box
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                checks.append("temporary-four-long-filenames-rtl-short-composer")
+                # Cancel must preserve both files and unsent draft, without IPC.
+                prior=page.evaluate("window.__fixtureChatCalls.length")
+                page.once("dialog",lambda dialog:dialog.dismiss())
+                page.get_by_role("button",name="إغلاق المحادثة المؤقتة",exact=True).click()
+                expect(narrow_message).to_have_value("مسودة مؤقتة لا تضيع")
+                assert page.evaluate("window.__fixtureChatCalls.length")==prior
+                # A durable session cannot see temporary attachment controls, and
+                # normal draft remains exactly unchanged.
+                tmp_value=history.input_value()
+                history.select_option("1")
+                expect(narrow_message).to_have_value("Draft A")
+                expect(first).to_have_count(0)
+                history.select_option(tmp_value)
+                expect(narrow_message).to_have_value("مسودة مؤقتة لا تضيع")
+                expect(first).to_have_count(1)
+                first.click()
+                page.get_by_role("button",name="إزالة "+names[0],exact=True).click()
+                expect(first).to_have_count(0)
+                expect(narrow_message).to_have_value("مسودة مؤقتة لا تضيع")
+                expect(page.get_by_text("Synthetic reply: synthetic-9021",exact=True)).to_have_count(2)
+                synthetic=page.evaluate("window.__fixtureChatCalls")
+                sends=[c for c in synthetic if c["cmd"]=="local_chat_send"]
+                assert len(sends)==3 and all(c["args"]["attachment"]["session_id"]==int(tmp_value) for c in sends)
+                assert all(c["args"]["attachment"]["attachment_id"]==1 for c in sends)
+                assert not any(c["cmd"]=="local_chat_temporary_close" for c in synthetic)
+                checks += ["temporary-explicit-selection-retry-followup", "temporary-cancel-remove-draft-isolation"]
+                # Reload while temporary chat still exists in the mock. This resets
+                # synthetic process-local data, not a real Tauri native process.
+                old_calls=page.evaluate("window.__fixtureCalls")
+                page.reload(wait_until="domcontentloaded")
+                expect(page.get_by_role("heading",name="Chat",exact=True)).to_be_visible()
+                expect(page.get_by_role("combobox",name="Local conversations",exact=True)).to_have_value("2")
+                expect(page.get_by_text("[Temporary]",exact=False)).to_have_count(0)
+                expect(page.get_by_text("synthetic-9021",exact=False)).to_have_count(0)
+                checks.append("synthetic-process-reset-temporary-not-in-durable-history")
+                calls = old_calls + page.evaluate("window.__fixtureCalls")
+                # Every allowed mutation above is mock-only; reject any other IPC.
                 assert set(calls) <= ALLOWED_CALLS, "Unexpected synthetic IPC command"
                 assert set(("get_app_config", "local_chat_list", "list_agent_history",
                             "list_ollama_models", "save_app_config")) <= set(calls), "Fixture not exercised"

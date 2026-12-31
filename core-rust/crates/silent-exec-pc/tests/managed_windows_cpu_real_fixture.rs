@@ -33,7 +33,9 @@ fn ci_stage_exact_approved_pair() {
         &source.join("llama-b13368-bin-win-cpu-x64.zip"),
     )
     .expect("Exact approved pair must stage without activation");
-    assert!(result.directory().starts_with(manager.cache_dir().canonicalize().unwrap()));
+    assert!(result
+        .directory()
+        .starts_with(manager.cache_dir().canonicalize().unwrap()));
     assert!(result.model_path().is_file());
     assert!(result.runtime_archive_path().is_file());
     assert!(source.join("qwen2.5-0.5b-instruct-q4_k_m.gguf").is_file());

@@ -3,6 +3,7 @@
 
 mod agent_history;
 mod local_chat;
+mod local_chat_attachment;
 
 use serde::{Deserialize, Serialize};
 use silent_exec_core::{ActionCommand, ExecutionMode, SafetyDecision, SafetyGate};
@@ -1330,6 +1331,10 @@ fn main() {
             local_chat::local_chat_list,
             local_chat::local_chat_new,
             local_chat::local_chat_send,
+            local_chat::local_chat_temporary_new,
+            local_chat::local_chat_attachment_add,
+            local_chat::local_chat_attachment_remove,
+            local_chat::local_chat_temporary_close,
             get_app_config,
             save_app_config,
             execute_query,

@@ -1,5 +1,6 @@
 //! Local-only text chat. It does not use the agent executor or cloud providers.
 use serde::{Deserialize, Serialize};
+use crate::local_chat_attachment::{AttachmentMetadata, AttachmentPrompt, AttachmentRef, AttachmentSet, validate_history_evidence};
 use serde_json::{json, Value};
 use std::{
     fs::{self, OpenOptions},
@@ -51,8 +52,111 @@ struct History {
 }
 
 /// The renderer never receives paths, provider credentials or arbitrary network access.
+// Temporary chats use an independent ID namespace within JS safe integers and
+// are never passed to the existing disk history writer.
+const TEMP_ID_BASE: u64 = 1 << 52;
+const MAX_TEMP_SESSIONS: usize = 8;
+const MAX_TEMP_TURNS: usize = 100;
 #[derive(Default)]
-pub struct ChatStore(Mutex<()>);
+pub struct ChatStore(Mutex<TemporaryChats>);
+#[derive(Default)]
+struct TemporaryChats {
+    entries: Vec<TemporaryChat>,
+    next_id: u64,
+}
+struct TemporaryChat {
+    session: ChatSession,
+    evidence: AttachmentSet,
+    last_attachment: Option<AttachmentReceipt>,
+}
+#[derive(Clone, Serialize)]
+struct AttachmentReceipt {
+    reference: AttachmentRef,
+    included_text_bytes: usize,
+    source_text_bytes: usize,
+}
+/// Explicit IPC projection: no private AttachmentSet or raw selected bytes.
+#[derive(Serialize)]
+pub struct ChatSessionDto {
+    id: u64,
+    title: String,
+    messages: Vec<ChatMessage>,
+    last_omitted_pairs: usize,
+    temporary: bool,
+    attachments: Vec<AttachmentMetadata>,
+    last_attachment: Option<AttachmentReceipt>,
+}
+fn session_dto(session: &ChatSession, temp: Option<&TemporaryChat>) -> Result<ChatSessionDto, String> {
+    Ok(ChatSessionDto {
+        id: session.id,
+        title: session.title.clone(),
+        messages: session.messages.clone(),
+        last_omitted_pairs: session.last_omitted_pairs,
+        temporary: temp.is_some(),
+        attachments: temp.map(|t| t.evidence.metadata(session.id)).transpose()?.unwrap_or_default(),
+        last_attachment: temp.and_then(|t| t.last_attachment.clone()),
+    })
+}
+impl TemporaryChats {
+    fn create(&mut self) -> Result<ChatSessionDto, String> {
+        if self.entries.len() >= MAX_TEMP_SESSIONS {
+            return Err("Temporary conversation limit reached (8). Close a conversation or restart the app.".into());
+        }
+        // The renderer cannot retain a temporary conversation through process exit.
+        // IDs are never reused within this process.
+        let id = TEMP_ID_BASE.checked_add(self.next_id).filter(|id| *id < (1 << 53))
+            .ok_or("Temporary conversation ID exhausted.")?;
+        self.next_id += 1;
+        let session = ChatSession {id, title: String::new(), messages: vec![], last_omitted_pairs: 0};
+        let entry = TemporaryChat {session, evidence: AttachmentSet::new(id)?, last_attachment: None};
+        self.entries.push(entry);
+        let entry = self.entries.last().unwrap();
+        session_dto(&entry.session, Some(entry))
+    }
+    fn find_mut(&mut self, id: u64) -> Result<&mut TemporaryChat, String> {
+        self.entries.iter_mut().find(|entry| entry.session.id == id)
+            .ok_or_else(|| "Temporary conversation not found.".into())
+    }
+    fn add(&mut self, id: u64, basename: &str, bytes: &[u8]) -> Result<ChatSessionDto, String> {
+        let entry = self.find_mut(id)?;
+        let mut candidate = entry.evidence.clone();
+        candidate.insert(id, basename, bytes)?;
+        validate_history_evidence(self.entries.iter().map(|item| {
+            (item.session.id, if item.session.id == id { &candidate } else { &item.evidence })
+        }))?;
+        let entry = self.find_mut(id)?;
+        entry.evidence = candidate;
+        session_dto(&entry.session, Some(entry))
+    }
+    fn remove(&mut self, id: u64, reference: AttachmentRef) -> Result<ChatSessionDto, String> {
+        let entry = self.find_mut(id)?;
+        entry.evidence.remove(id, reference)?;
+        session_dto(&entry.session, Some(entry))
+    }
+    fn close(&mut self, id: u64) -> Result<(), String> {
+        let index = self.entries.iter().position(|entry| entry.session.id == id)
+            .ok_or("Temporary conversation not found.")?;
+        self.entries.remove(index);
+        Ok(())
+    }
+    fn send<F>(&mut self, id: u64, model: &str, input: &str, reference: Option<AttachmentRef>, generate: F)
+        -> Result<ChatSessionDto, String>
+    where F: FnOnce(&Value) -> Result<String, String> {
+        let entry = self.find_mut(id)?;
+        if entry.session.messages.len() / 2 >= MAX_TEMP_TURNS {
+            return Err("Temporary conversation turn limit reached (100).".into());
+        }
+        let attachment = reference.map(|r| entry.evidence.prepare_prompt(id, r, input, MAX_CONTEXT)).transpose()?;
+        let (payload, omitted_pairs) = request_with_attachment(model, &entry.session, input, attachment.as_ref())?;
+        let answer = generate(&payload)?;
+        // Do not persist even assistant replies: they can quote file content.
+        record_exchange(&mut entry.session, input, answer, omitted_pairs);
+        entry.last_attachment = attachment.map(|p| AttachmentReceipt {
+            reference: p.reference(), included_text_bytes: p.included_text_bytes(), source_text_bytes: p.source_text_bytes(),
+        });
+        session_dto(&entry.session, Some(entry))
+    }
+}
 
 fn history_path() -> PathBuf {
     silent_exec_pc::AppConfig::default_config_dir().join("local-chat-history.json")
@@ -71,7 +175,11 @@ fn load(path: &Path) -> Result<History, String> {
     if bytes.len() as u64 > MAX_FILE {
         return Err("Local chat history exceeds the supported size.".into());
     }
-    serde_json::from_slice(&bytes).map_err(|_| "Local chat history is invalid; it has not been reset.".into())
+    let history: History = serde_json::from_slice(&bytes).map_err(|_| "Local chat history is invalid; it has not been reset.")?;
+    if history.next_id >= TEMP_ID_BASE || history.sessions.iter().any(|s| s.id >= TEMP_ID_BASE) {
+        return Err("Local chat history contains an invalid conversation ID; it has not been reset.".into());
+    }
+    Ok(history)
 }
 
 fn save(path: &Path, history: &History) -> Result<(), String> {
@@ -113,13 +221,17 @@ fn create_session(history: &mut History) -> Result<ChatSession, String> {
     if history.sessions.len() >= MAX_SESSIONS {
         return Err("The local conversation limit has been reached.".into());
     }
-    history.next_id = history.next_id.checked_add(1).ok_or("Conversation ID exhausted.")?;
+    history.next_id = history.next_id.checked_add(1).filter(|id| *id < TEMP_ID_BASE).ok_or("Conversation ID exhausted.")?;
     let session = ChatSession { id: history.next_id, title: String::new(), messages: vec![], last_omitted_pairs: 0 };
     history.sessions.push(session.clone());
     Ok(session)
 }
 
 fn request(model: &str, session: &ChatSession, input: &str) -> Result<(Value, usize), String> {
+    request_with_attachment(model, session, input, None)
+}
+
+fn request_with_attachment(model: &str, session: &ChatSession, input: &str, attachment: Option<&AttachmentPrompt>) -> Result<(Value, usize), String> {
     if model.trim().is_empty() || model.len() > 256 {
         return Err("Select an installed local Ollama model first.".into());
     }
@@ -134,8 +246,8 @@ fn request(model: &str, session: &ChatSession, input: &str) -> Result<(Value, us
     }) {
         return Err("Local conversation has invalid turn ordering; it was not modified.".into());
     }
-    let mut total = input.len();
-    let mut selected_messages = 1;
+    let mut total = attachment.map_or(input.len(), AttachmentPrompt::content_bytes);
+    let mut selected_messages = if attachment.is_some() { 2 } else { 1 };
     let mut start = session.messages.len();
     for pair in session.messages.chunks_exact(2).rev() {
         let pair_size = pair[0].content.len().saturating_add(pair[1].content.len());
@@ -147,8 +259,12 @@ fn request(model: &str, session: &ChatSession, input: &str) -> Result<(Value, us
         start -= 2;
     }
     let omitted_pairs = start / 2;
-    let mut messages = session.messages[start..].to_vec();
-    messages.push(ChatMessage { role: Role::User, content: input.to_owned() });
+    let mut messages = Vec::new();
+    if let Some(attachment) = attachment {
+        messages.push(json!({"role":"system", "content":attachment.system_content()}));
+    }
+    messages.extend(session.messages[start..].iter().map(|m| json!(m)));
+    messages.push(json!({"role":"user", "content": attachment.map_or(input, AttachmentPrompt::user_content)}));
     Ok((json!({
         "model": model,
         "messages": messages,
@@ -286,6 +402,11 @@ where F: FnOnce(&Value) -> Result<String, String> {
     let session = history.sessions.iter_mut().find(|s| s.id == id).ok_or("Conversation not found.")?;
     let (payload, omitted_pairs) = request(model, session, input)?;
     let answer = generate(&payload)?;
+    record_exchange(session, input, answer, omitted_pairs);
+    Ok(session.clone())
+}
+
+fn record_exchange(session: &mut ChatSession, input: &str, answer: String, omitted_pairs: usize) {
     // A failed request never corrupts the durable history or inserts an assistant error.
     if session.title.is_empty() {
         session.title = input.chars().take(64).collect();
@@ -293,21 +414,25 @@ where F: FnOnce(&Value) -> Result<String, String> {
     session.messages.push(ChatMessage { role: Role::User, content: input.to_owned() });
     session.messages.push(ChatMessage { role: Role::Assistant, content: answer });
     session.last_omitted_pairs = omitted_pairs;
-    Ok(session.clone())
 }
 
 #[tauri::command]
-pub async fn local_chat_list(app: tauri::AppHandle) -> Result<Vec<ChatSession>, String> {
+pub async fn local_chat_list(app: tauri::AppHandle) -> Result<Vec<ChatSessionDto>, String> {
     use tauri::Manager;
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<ChatStore>();
-        let _guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
-        Ok(load(&history_path())?.sessions)
+        let guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+        let history = load(&history_path())?;
+        let mut result = history.sessions.iter().map(|s| session_dto(s, None)).collect::<Result<Vec<_>, _>>()?;
+        for item in &guard.entries {
+            result.push(session_dto(&item.session, Some(item))?);
+        }
+        Ok(result)
     }).await.map_err(|_| "Local chat history task failed.")?
 }
 
 #[tauri::command]
-pub async fn local_chat_new(app: tauri::AppHandle) -> Result<ChatSession, String> {
+pub async fn local_chat_new(app: tauri::AppHandle) -> Result<ChatSessionDto, String> {
     use tauri::Manager;
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<ChatStore>();
@@ -316,36 +441,159 @@ pub async fn local_chat_new(app: tauri::AppHandle) -> Result<ChatSession, String
         let mut history = load(&path)?;
         let session = create_session(&mut history)?;
         save(&path, &history)?;
-        Ok(session)
+        session_dto(&session, None)
     }).await.map_err(|_| "Local chat history task failed.")?
 }
 
 #[tauri::command]
 pub async fn local_chat_send(
     app: tauri::AppHandle, session_id: u64, input: String, selected_model: String, trusted_ollama: bool,
-) -> Result<ChatSession, String> {
+    attachment: Option<AttachmentRef>,
+) -> Result<ChatSessionDto, String> {
     if !trusted_ollama {
         return Err("Confirm that you trust your local Ollama server and have disabled its cloud features.".into());
     }
     use tauri::Manager;
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<ChatStore>();
-        let _guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
-        let path = history_path();
-        let mut history = load(&path)?;
+        let mut guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
         let model = silent_exec_pc::AppConfig::load().ollama_model;
         if model != selected_model {
             return Err("The selected model changed. Review and confirm the model again.".into());
         }
+        if session_id >= TEMP_ID_BASE {
+            return guard.send(session_id, &model, &input, attachment, complete);
+        }
+        if attachment.is_some() {
+            return Err("Attachments require a separate temporary conversation.".into());
+        }
+        let path = history_path();
+        let mut history = load(&path)?;
         let session = exchange(&mut history, session_id, &model, &input, complete)?;
         save(&path, &history)?;
-        Ok(session)
+        session_dto(&session, None)
     }).await.map_err(|_| "Local chat request task failed.")?
+}
+
+#[tauri::command]
+pub async fn local_chat_temporary_new(app: tauri::AppHandle) -> Result<ChatSessionDto, String> {
+    use tauri::Manager;
+    let store = app.state::<ChatStore>();
+    let mut guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+    guard.create()
+}
+#[tauri::command]
+pub async fn local_chat_attachment_add(app: tauri::AppHandle, session_id: u64, basename: String, bytes: Vec<u8>) -> Result<ChatSessionDto, String> {
+    use tauri::Manager;
+    let store = app.state::<ChatStore>();
+    let mut guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+    guard.add(session_id, &basename, &bytes)
+}
+#[tauri::command]
+pub async fn local_chat_attachment_remove(app: tauri::AppHandle, session_id: u64, reference: AttachmentRef) -> Result<ChatSessionDto, String> {
+    use tauri::Manager;
+    let store = app.state::<ChatStore>();
+    let mut guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+    guard.remove(session_id, reference)
+}
+#[tauri::command]
+pub async fn local_chat_temporary_close(app: tauri::AppHandle, session_id: u64) -> Result<(), String> {
+    use tauri::Manager;
+    let store = app.state::<ChatStore>();
+    let mut guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+    guard.close(session_id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_attachment_isolation_followup_failure_and_restart() {
+        let mut history = History::default();
+        let durable = create_session(&mut history).unwrap().id;
+        exchange(&mut history, durable, "model", "Saved question", |_| Ok("Saved answer".into())).unwrap();
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("silentexec-temporary-chat-test-{}-{stamp}", std::process::id()));
+        // Fresh isolated directory only; never use AppConfig/history_path here.
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("fixture-history.json");
+        save(&path, &history).unwrap();
+        let saved = fs::read(&path).unwrap();
+        let mut temporary = TemporaryChats::default();
+        let first = temporary.create().unwrap().id;
+        let second = temporary.create().unwrap().id;
+        let source = b"Synthetic invoice: sample-only-9021";
+        let dto = temporary.add(first, "sample.txt", source).unwrap();
+        let reference = dto.attachments[0].reference;
+        let projection = serde_json::to_string(&dto).unwrap();
+        assert!(!projection.contains("sample-only-9021"));
+        assert!(projection.contains("sample.txt"));
+        assert!(temporary.add(durable, "sample.txt", source).is_err());
+        assert!(temporary.add(first, "sample.pdf", source).is_err());
+        assert!(temporary.add(first, "sample.png", source).is_err());
+        assert!(temporary.send(second, "model", "wrong", Some(reference), |_| panic!("wrong session must never generate")).is_err());
+        assert!(temporary.send(first, "model", "failed", Some(reference), |_| Err("synthetic failure".into())).is_err());
+        let restored = temporary.find_mut(first).unwrap();
+        assert!(restored.session.messages.is_empty());
+        assert_eq!(restored.evidence.metadata(first).unwrap().len(), 1);
+        for question in ["What is the invoice ID?", "Repeat the invoice ID?"] {
+            let response = temporary.send(first, "model", question, Some(reference), |payload| {
+                let messages = payload["messages"].as_array().unwrap();
+                assert_eq!(messages[0]["role"], "system");
+                let request: Value = serde_json::from_str(messages.last().unwrap()["content"].as_str().unwrap()).unwrap();
+                assert_eq!(request["question"], question);
+                assert_eq!(request["attachment"]["text"], "Synthetic invoice: sample-only-9021");
+                assert!(payload.get("tools").is_none());
+                let bytes: usize = messages.iter().map(|m| m["content"].as_str().unwrap().len()).sum();
+                assert!(bytes <= MAX_CONTEXT && messages.len() <= MAX_MESSAGES);
+                Ok("sample-only-9021".into())
+            }).unwrap();
+            assert!(response.temporary);
+            assert_eq!(response.last_attachment.unwrap().reference, reference);
+        }
+        temporary.send(first, "model", "Unselected", None, |payload| {
+            assert_eq!(payload["messages"].as_array().unwrap().last().unwrap()["content"], "Unselected");
+            Ok("No direct file selection".into())
+        }).unwrap();
+        temporary.remove(first, reference).unwrap();
+        assert!(temporary.send(first, "model", "stale", Some(reference), |_| panic!("stale must never generate")).is_err());
+        let newer = temporary.add(first, "sample.txt", source).unwrap().attachments[0].reference;
+        assert_ne!(newer, reference);
+        temporary.close(first).unwrap();
+        assert!(temporary.find_mut(first).is_err());
+        assert_eq!(serde_json::to_vec(&history).unwrap(), saved);
+        let after_restart = TemporaryChats::default();
+        assert!(after_restart.entries.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.sessions[0].messages.len(), 2);
+        assert!(!String::from_utf8(saved).unwrap().contains("sample-only-9021"));
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn temporary_limits_preserve_evidence() {
+        let mut temporary = TemporaryChats::default();
+        let id = temporary.create().unwrap().id;
+        for index in 0..4 {
+            temporary.add(id, &format!("fixture{index}.md"), b"text").unwrap();
+        }
+        assert!(temporary.add(id, "fifth.txt", b"text").is_err());
+        let second = temporary.create().unwrap().id;
+        assert!(temporary.add(second, "large.txt", &vec![b'a';16385]).is_err());
+        assert_eq!(temporary.find_mut(second).unwrap().evidence.metadata(second).unwrap().len(), 0);
+        for _ in 2..MAX_TEMP_SESSIONS { temporary.create().unwrap(); }
+        assert!(temporary.create().is_err());
+        assert_eq!(temporary.find_mut(id).unwrap().evidence.metadata(id).unwrap().len(), 4);
+        temporary.find_mut(id).unwrap().session.messages = (0..MAX_TEMP_TURNS).flat_map(|_| [
+            ChatMessage {role: Role::User, content: "question".into()},
+            ChatMessage {role: Role::Assistant, content: "answer".into()},
+        ]).collect();
+        assert!(temporary.send(id, "model", "over limit", None, |_| panic!("turn cap must never generate")).is_err());
+    }
 
     #[test]
     fn exact_multiturn_context_and_isolation() {
