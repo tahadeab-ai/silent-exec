@@ -9,7 +9,7 @@ use std::{
 };
 
 const MAX_RECORDS: usize = 100;
-const MAX_STEPS: usize = 16;
+const MAX_STEPS: usize = silent_exec_pc::executor::MAX_AGENT_TASK_RECORDS;
 const MAX_BYTES: u64 = 512 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -9,7 +9,10 @@
 
 use crate::agent_engine::{AgentTurnDecision, ToolCallingAgent, ToolLoopStep};
 use crate::config::AppConfig;
-use crate::executor::{action_type_to_str, ExecutionResult, PcExecutor};
+use crate::executor::{
+    action_type_to_str, agent_command_record_cost, agent_preflight, approval_text,
+    ExecutionResult, PcExecutor, MAX_AGENT_TASK_RECORDS,
+};
 use serde_json::json;
 use silent_exec_core::{
     ActionCommand, ActionType, ExecutionMode, Platform, SafetyDecision, SafetyGate,
@@ -227,6 +230,9 @@ impl PcAgentLoop {
 
         for step_idx in 1..=limit {
             ensure_not_cancelled(cancelled)?;
+            if steps.len() >= MAX_AGENT_TASK_RECORDS {
+                return Err("Agent task record budget exhausted; no further action dispatched.".to_string());
+            }
             let raw = ToolCallingAgent::run_chat_completion(
                 &endpoint_base,
                 &api_key,
@@ -330,6 +336,17 @@ impl PcAgentLoop {
                         continue;
                     }
 
+                    if let Some(reason) = agent_preflight(&cmd, dry_run) {
+                        steps.push(ToolLoopStep {
+                            step_index: step_idx,
+                            thought: None,
+                            action_label: action_name,
+                            details: reason.clone(),
+                            stage: "blocked".to_string(),
+                        });
+                        return Err(reason);
+                    }
+                    ensure_record_budget(steps.len(), &cmd)?;
                     match SafetyGate::evaluate(&cmd) {
                         SafetyDecision::Block { reason } => {
                             steps.push(ToolLoopStep {
@@ -342,39 +359,50 @@ impl PcAgentLoop {
                             return Err(format!("Blocked by SafetyGate: {}", reason));
                         }
                         SafetyDecision::RequireConfirm { reason } if !dry_run => {
+                            let approval = format!("{}: {}", approval_text(&cmd), reason);
                             steps.push(ToolLoopStep {
                                 step_index: step_idx,
                                 thought: cmd.thought.clone(),
                                 action_label: action_name,
-                                details: reason.clone(),
+                                details: approval.clone(),
                                 stage: "awaiting_confirm".to_string(),
                             });
-                            return Ok((format!("Confirm: {}", reason), Some(cmd)));
+                            return Ok((approval, Some(cmd)));
                         }
                         _ => {}
                     }
 
                     ensure_not_cancelled(cancelled)?;
                     if mode == ExecutionMode::Interactive {
+                        let approval = approval_text(&cmd);
                         steps.push(ToolLoopStep {
                             step_index: step_idx,
                             thought: cmd.thought.clone(),
                             action_label: action_name,
-                            details: format!(
-                                "Approve action on target: {}",
-                                cmd.target.as_deref().unwrap_or("")
-                            ),
+                            details: approval.clone(),
                             stage: "awaiting_confirm".to_string(),
                         });
-                        return Ok(("Confirm this action before it runs.".to_string(), Some(cmd)));
+                        return Ok((approval, Some(cmd)));
                     }
-                    let exec_res = executor.execute(&cmd, dry_run);
-                    let (ok, msg) = match exec_res {
-                        ExecutionResult::Success { details, .. } => (true, details),
-                        ExecutionResult::DryRun { message, .. } => (true, message),
-                        ExecutionResult::Error { message, .. } => (false, message),
-                        ExecutionResult::Blocked { reason, .. } => (false, reason),
-                        ExecutionResult::ConfirmationRequired { reason, .. } => (false, reason),
+                    let (exec_res, children) = executor.execute_controlled(&cmd, dry_run, cancelled);
+                    let batch_has_child_records = !children.is_empty();
+                    for child in children {
+                        steps.push(ToolLoopStep {
+                            step_index: step_idx,
+                            thought: None,
+                            action_label: child.action,
+                            details: "Batch child result; goal completion not verified.".to_string(),
+                            stage: child.stage.to_string(),
+                        });
+                    }
+                    let (ok, msg, stage) = match exec_res {
+                        ExecutionResult::Success { details, .. } => (true, details, "dispatched"),
+                        ExecutionResult::DryRun { message, .. } => (true, message, "preview"),
+                        ExecutionResult::Error { message, .. } => (false, message, "failed"),
+                        ExecutionResult::Blocked { reason, .. } => (false, reason, "blocked"),
+                        ExecutionResult::ConfirmationRequired { reason, .. } => {
+                            (false, reason, "failed")
+                        }
                     };
 
                     if is_nav && ok {
@@ -398,14 +426,15 @@ impl PcAgentLoop {
                         thought: cmd.thought.clone(),
                         action_label: action_name.clone(),
                         details: msg.clone(),
-                        stage: if dry_run && ok {
-                            "preview".to_string()
-                        } else if ok {
-                            "dispatched".to_string()
-                        } else {
-                            "failed".to_string()
-                        },
+                        stage: stage.to_string(),
                     });
+
+                    // A partially attempted batch is not safe to retry or
+                    // replan automatically: earlier children may have acted.
+                    ensure_not_cancelled(cancelled)?;
+                    if !ok && batch_has_child_records {
+                        return Err("Batch stopped after a child result; previous actions may have taken effect.".to_string());
+                    }
 
                     messages.push(json!({
                         "role": "assistant",
@@ -430,6 +459,16 @@ impl PcAgentLoop {
             limit
         ))
     }
+}
+
+fn ensure_record_budget(used: usize, cmd: &ActionCommand) -> Result<(), String> {
+    let required = agent_command_record_cost(cmd)?;
+    // Reserve the parked approval record as well as the eventual result; a
+    // conservative reservation for non-interactive actions avoids truncation.
+    if used.saturating_add(required).saturating_add(1) > MAX_AGENT_TASK_RECORDS {
+        return Err("Agent task record budget exhausted; no further action dispatched.".to_string());
+    }
+    Ok(())
 }
 
 fn ensure_not_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), String> {
@@ -527,6 +566,21 @@ mod tests {
         assert!(failure
             .message
             .contains("previous actions may have taken effect"));
+    }
+
+    #[test]
+    fn batch_record_budget_reserves_for_approval_and_every_leaf_result() {
+        let batch: ActionCommand = serde_json::from_value(json!({
+            "action":"batch_actions","actions":[
+                {"action":"create_note","target":"one"},
+                {"action":"create_note","target":"two"},
+                {"action":"create_note","target":"three"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(agent_command_record_cost(&batch).unwrap(), 4);
+        assert!(ensure_record_budget(MAX_AGENT_TASK_RECORDS - 5, &batch).is_ok());
+        assert!(ensure_record_budget(MAX_AGENT_TASK_RECORDS - 4, &batch).is_err());
     }
 
     #[test]

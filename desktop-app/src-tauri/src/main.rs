@@ -7,6 +7,10 @@ mod local_chat_attachment;
 
 use serde::{Deserialize, Serialize};
 use silent_exec_core::{ActionCommand, ExecutionMode, SafetyDecision, SafetyGate};
+use silent_exec_pc::executor::{
+    agent_command_record_cost, agent_preflight, approval_text, BatchStep,
+    MAX_AGENT_TASK_RECORDS,
+};
 use silent_exec_pc::{
     action_type_to_str, hidden_command, AiBackend, AppConfig, ExecutionResult, FastRuleRouter,
     FileIndexer, GooseAcpRunner, GooseStatus, McpHub, McpHubServerEntry, McpHubTool,
@@ -400,6 +404,25 @@ async fn save_app_config(
     .map_err(|e| format!("Task execution failed: {}", e))?
 }
 
+fn load_agent_config(path: &std::path::Path) -> Result<AppConfig, String> {
+    AppConfig::load_for_edit(path)
+        .map_err(|_| "Agent settings unavailable; no action was dispatched.".to_string())
+}
+
+fn append_batch_steps(steps: &mut Vec<StepInfo>, index: usize, children: Vec<BatchStep>) {
+    for child in children {
+        steps.push(StepInfo {
+            thought: None,
+            step_index: index,
+            total_steps: index,
+            stage: child.stage.to_string(),
+            description: format!("Batch child: {}", child.action),
+            action: Some(child.action),
+            details: Some("Batch child result; goal completion not verified.".to_string()),
+        });
+    }
+}
+
 #[tauri::command]
 async fn execute_query(
     query: String,
@@ -418,7 +441,7 @@ async fn execute_query(
         let mut partial_stopped = false;
         let result = (|| {
             lease.check()?;
-            let cfg = AppConfig::load();
+            let cfg = load_agent_config(&AppConfig::default_config_path())?;
             let exec_mode = match mode.as_deref().unwrap_or(&cfg.mode) {
                 "interactive" => ExecutionMode::Interactive,
                 "dry_run" => ExecutionMode::DryRun,
@@ -443,6 +466,25 @@ async fn execute_query(
                         details: Some(format!("Target: {}", target_str)),
                     });
 
+                    if let Some(reason) = agent_preflight(&cmd, exec_mode == ExecutionMode::DryRun) {
+                        steps_out.push(StepInfo {
+                            thought: None,
+                            step_index: 1,
+                            total_steps: 1,
+                            stage: "blocked".to_string(),
+                            description: "Blocked before action admission".to_string(),
+                            action: Some(action_type_to_str(cmd.action).to_string()),
+                            details: Some(reason.clone()),
+                        });
+                        return Ok(ExecutionReport {
+                            success: false,
+                            query: query.clone(),
+                            steps: steps_out,
+                            message: reason,
+                            requires_confirm: false,
+                            pending_step_index: None,
+                        });
+                    }
                     let decision = SafetyGate::evaluate(&cmd);
                     match decision {
                         SafetyDecision::Block { reason } => {
@@ -467,6 +509,7 @@ async fn execute_query(
                         }
                         SafetyDecision::RequireConfirm { reason } => {
                             if exec_mode != ExecutionMode::DryRun {
+                                let approval = format!("{}: {}", approval_text(&cmd), reason);
                                 let token = lease.park(1, cmd.clone(), exec_mode)?;
                                 steps_out.push(StepInfo {
                                     step_index: 1,
@@ -474,7 +517,7 @@ async fn execute_query(
                                     stage: "awaiting_confirm".to_string(),
                                     description: "User confirmation required".to_string(),
                                     action: Some(action_type_to_str(cmd.action).to_string()),
-                                    details: Some(reason.clone()),
+                                    details: Some(approval.clone()),
 
                                     thought: cmd.thought.clone(),
                                 });
@@ -482,7 +525,7 @@ async fn execute_query(
                                     success: false,
                                     query: query.clone(),
                                     steps: steps_out,
-                                    message: format!("Confirmation required: {}", reason),
+                                    message: approval,
                                     requires_confirm: true,
                                     pending_step_index: Some(token),
                                 });
@@ -492,6 +535,7 @@ async fn execute_query(
                     }
 
                     if exec_mode == ExecutionMode::Interactive {
+                        let approval = approval_text(&cmd);
                         let token = lease.park(1, cmd.clone(), exec_mode)?;
                         steps_out.push(StepInfo {
                             thought: cmd.thought.clone(),
@@ -500,13 +544,13 @@ async fn execute_query(
                             stage: "awaiting_confirm".to_string(),
                             description: "Interactive mode: Confirm step".to_string(),
                             action: Some(action_type_to_str(cmd.action).to_string()),
-                            details: Some(format!("Target: {}", target_str)),
+                            details: Some(approval.clone()),
                         });
                         return Ok(ExecutionReport {
                             success: false,
                             query: query.clone(),
                             steps: steps_out,
-                            message: "Interactive mode confirmation".to_string(),
+                            message: approval,
                             requires_confirm: true,
                             pending_step_index: Some(token),
                         });
@@ -514,7 +558,9 @@ async fn execute_query(
 
                     let dry_run = exec_mode == ExecutionMode::DryRun;
                     lease.check()?;
-                    let result = executor.execute(&cmd, dry_run);
+                    let (result, children) =
+                        executor.execute_controlled(&cmd, dry_run, &|| lease.cancelled());
+                    append_batch_steps(&mut steps_out, 1, children);
                     // record_finish records the inert dispatch result even if cancellation
                     // arrived while the executor was returning.
                     let (stage, details) = format_execution_result(result);
@@ -681,11 +727,15 @@ async fn confirm_step(
                 });
             }
 
+            if step_index.saturating_add(agent_command_record_cost(&cmd)?) > MAX_AGENT_TASK_RECORDS {
+                return Err("Agent task record budget exhausted; no further action dispatched.".to_string());
+            }
             let executor = create_default_executor(mode == ExecutionMode::DryRun);
             lease.check()?;
             // The consumed, matching approval permits this exact command. The
             // executor still evaluates SafetyGate again before acting.
-            let res = executor.execute(&cmd, true);
+            let (res, children) = executor.execute_controlled(&cmd, true, &|| lease.cancelled());
+            append_batch_steps(&mut steps_out, step_index, children);
             // Do not lose the dispatch record if cancellation arrived during execution.
             let (stage, details) = format_execution_result(res);
             let summary_msg = if stage == "dispatched" {
@@ -1451,6 +1501,65 @@ mod agent_task_tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn agent_config_read_fails_closed_without_rewriting_saved_settings() {
+        let fixture = HistoryFixture::new();
+        let path = fixture.0.join("config.json");
+        let missing = load_agent_config(&path).unwrap();
+        assert_eq!(missing.mode, AppConfig::default().mode);
+        let cfg = AppConfig {
+            mode: "dry_run".into(),
+            ..AppConfig::default()
+        };
+        cfg.save_to(&path).unwrap();
+        assert_eq!(load_agent_config(&path).unwrap().mode, "dry_run");
+        let malformed = br#"{"mode":"interactive","broken":"#;
+        std::fs::write(&path, malformed).unwrap();
+        assert!(load_agent_config(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), malformed);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(load_agent_config(&path).is_err());
+    }
+
+    #[test]
+    fn cancelled_confirmed_batch_keeps_inert_child_dispatch_in_history() {
+        use agent_history::{StepLabel, StepStatus, TaskStatus};
+        let fixture = HistoryFixture::new();
+        let history = fixture.store();
+        let state = Arc::new(Mutex::new(AgentTaskState::default()));
+        let lease = AgentLease::begin(state.clone()).unwrap();
+        lease.record_start(&history, "Fixture batch").unwrap();
+        let mut steps = Vec::new();
+        append_batch_steps(
+            &mut steps,
+            1,
+            vec![BatchStep {
+                action: "create_note".into(),
+                stage: "dispatched",
+            }],
+        );
+        cancel_agent(&state, &history).unwrap();
+        let report = ExecutionReport {
+            success: false,
+            query: "PRIVATE_BATCH_QUERY".into(),
+            steps,
+            message: "PRIVATE_BATCH_OUTPUT".into(),
+            requires_confirm: false,
+            pending_step_index: None,
+        };
+        assert!(lease.record_finish(&history, Ok(report), false).is_err());
+        drop(lease);
+        let saved = history.list(None).unwrap();
+        assert_eq!(saved[0].status, TaskStatus::Cancelled);
+        assert_eq!(saved[0].steps.len(), 1);
+        assert_eq!(saved[0].steps[0].label, StepLabel::CreateNote);
+        assert_eq!(saved[0].steps[0].status, StepStatus::Dispatched);
+        assert!(!std::fs::read_to_string(fixture.0.join("history.json"))
+            .unwrap()
+            .contains("PRIVATE_BATCH"));
     }
 
     fn approval_report(token: usize) -> ExecutionReport {
