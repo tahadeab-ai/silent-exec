@@ -43,6 +43,7 @@ internal sealed interface ExplicitAppIdentityResult {
 internal object ExplicitAppIdentitySelector {
     private const val MAX_GOAL_CHARS = 256
     private const val MAX_ROWS = 2048
+    private const val MAX_CHOICES = 8
     private val openPhrase = Regex("""(?:open|launch|[اأ]فتح|شغل)\p{Zs}+(.+)""", RegexOption.IGNORE_CASE)
     private val packagePattern = Regex("""[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+""")
     private val classPattern = Regex("""[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)+""")
@@ -130,6 +131,69 @@ internal object ExplicitAppIdentitySelector {
             return ExplicitAppIdentityResult.ExistingTypedRoute
         return null
     }
+
+    /**
+     * Ambiguous labels may offer a bounded list of *package-name draft choices*,
+     * never an app launch decision. Use the same complete snapshot; do not
+     * narrow by guessing or pick the first row. A choice is eligible only if
+     * its whole package would independently resolve to one available launcher,
+     * with no aliases/conflicting metadata anywhere in the authorized rows.
+     *
+     * Choosing a package only edits the draft. A fresh Send, package-scoped
+     * lookup, reviewed stamp and current one-shot consent remain mandatory.
+     */
+    fun ambiguousPackageDraftChoices(
+        goal: String,
+        offline: Boolean,
+        interactive: Boolean,
+        fastEnabled: Boolean,
+        freshUserSend: Boolean,
+        hostPackage: String,
+        snapshotComplete: Boolean,
+        candidates: List<LocalLauncherCandidate>
+    ): List<String> {
+        if (select(goal, offline, interactive, fastEnabled, freshUserSend,
+                hostPackage, snapshotComplete, candidates) != ExplicitAppIdentityResult.Ambiguous)
+            return emptyList()
+        val name = parseName(goal) ?: return emptyList()
+        // A package request already names the package. Multiple launcher
+        // components within it cannot be disambiguated by another package draft.
+        if (validPackage(name)) return emptyList()
+        val expectedLabel = normalizeLabel(name) ?: return emptyList()
+        val matchingPackages = candidates.asSequence()
+            .filter { normalizeLabel(it.label) == expectedLabel }
+            .map { it.packageName }
+            .distinct()
+            .toList()
+        if (matchingPackages.size > MAX_CHOICES) return emptyList()
+        return matchingPackages.sorted().filter { pkg ->
+            if (!validPackage(pkg) || preflight("open $pkg", true, true, true, true) != null) false
+            else {
+                val result = select("open $pkg", offline, interactive, fastEnabled, freshUserSend,
+                    hostPackage, true, candidates.filter { it.packageName == pkg })
+                result is ExplicitAppIdentityResult.Candidate
+            }
+        }
+    }
+
+    private fun validDraftPackages(packages: List<String>): Boolean =
+        packages.size in 1..MAX_CHOICES && packages.distinct().size == packages.size &&
+            packages.all { validPackage(it) && it !in selfPackages &&
+                preflight("open $it", true, true, true, true) == null }
+
+    /** Freeze the complete, bounded review list before opening any dialog. */
+    fun freezePackageDraftChoices(offeredPackages: List<String>, hostPackage: String): List<String>? {
+        if (!validPackage(hostPackage) || offeredPackages.size !in 1..MAX_CHOICES) return null
+        val copy = offeredPackages.toList()
+        if (!validDraftPackages(copy) || hostPackage in copy) return null
+        return java.util.Collections.unmodifiableList(copy)
+    }
+
+    /** Draft-only selection; no consent, launch authorization or implicit Send. */
+    fun draftForPackageChoice(packageName: String, offeredPackages: List<String>): String? =
+        if (validDraftPackages(offeredPackages) && packageName in offeredPackages)
+            "open $packageName"
+        else null
 
     /**
      * Only a fresh, explicitly sent OFFLINE INTERACTIVE request with Fast Path

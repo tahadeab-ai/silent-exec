@@ -3,6 +3,7 @@ package com.silentexec.android.ui
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.exec.LocalLauncherReviewStamp
+import com.silentexec.android.exec.ExplicitAppIdentitySelector
 
 /**
  * A current, Activity-owned snapshot; not saved state. The owner object must
@@ -43,6 +44,26 @@ internal class LocalLauncherConfirmationScope(
 
     override fun toString() = "LocalLauncherConfirmationScope(redacted)"
 }
+
+/**
+ * A package-list choice only edits the current draft. The caller owns the
+ * exact dialog/focus fence and must invalidate its review synchronously.
+ * No LocalLauncherConfirmation is issued here; a new Send is mandatory.
+ */
+internal fun currentLocalPackageDraftChoice(
+    origin: LocalLauncherConfirmationScope,
+    current: LocalLauncherConfirmationScope,
+    selectedPackage: String,
+    offeredPackages: List<String>,
+    exactDialogFocused: Boolean,
+    openedAtMs: Long,
+    nowMs: Long
+): String? =
+    if (exactDialogFocused && openedAtMs >= 0L && nowMs >= openedAtMs &&
+        nowMs - openedAtMs < LocalLauncherConfirmation.CONFIRM_WINDOW_MS &&
+        current.matchesOrigin(origin))
+        ExplicitAppIdentitySelector.draftForPackageChoice(selectedPackage, offeredPackages)
+    else null
 
 /**
  * One ephemeral selected-launch consent, independent of Android, IO or dispatch.
