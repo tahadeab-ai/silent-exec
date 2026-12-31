@@ -349,6 +349,27 @@ fn stage_existing_pair(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_FIXTURE_NONCE: AtomicU64 = AtomicU64::new(0);
+
+    // Windows clock ticks can repeat across parallel tests. Reserve each
+    // directory exclusively with a process-wide nonce; a stale or occupied
+    // path must never be reused or removed by a different fixture.
+    fn create_unique_fixture_root(base: &Path, prefix: &str, counter: &AtomicU64) -> PathBuf {
+        for _ in 0..128 {
+            let nonce = counter.fetch_add(1, Ordering::Relaxed);
+            let root = base.join(format!("{prefix}-{nonce}"));
+            match fs::create_dir(&root) {
+                Ok(()) => return root,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    panic!("Could not create managed-admission fixture directory: {error}");
+                }
+            }
+        }
+        panic!("Could not reserve a unique managed-admission fixture directory");
+    }
 
     const MODEL: &[u8] = b"GGUFfixture-not-a-real-model";
     const ZIP: &[u8] = b"PK\x03\x04fixture-not-a-real-archive";
@@ -372,15 +393,16 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            let base = std::env::temp_dir().canonicalize().unwrap();
+            let prefix = format!(
                 "silentexec-managed-admission-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
                     .as_nanos()
-            ));
-            fs::create_dir(&root).unwrap();
+            );
+            let root = create_unique_fixture_root(&base, &prefix, &NEXT_FIXTURE_NONCE);
             let source = root.join("selected");
             fs::create_dir(&source).unwrap();
             let model = source.join("local.gguf");
@@ -406,6 +428,41 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn parallel_fixture_roots_skip_occupied_name_without_reuse() {
+        let fixture = Fixture::new();
+        let base = &fixture.root;
+        let occupied = base.join("collision-0");
+        fs::create_dir(&occupied).unwrap();
+        let sentinel = occupied.join("sentinel.txt");
+        fs::write(&sentinel, b"keep").unwrap();
+        let counter = AtomicU64::new(0);
+        let start = std::sync::Barrier::new(2);
+
+        let (first, second) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                start.wait();
+                create_unique_fixture_root(base, "collision", &counter)
+            });
+            let b = scope.spawn(|| {
+                start.wait();
+                create_unique_fixture_root(base, "collision", &counter)
+            });
+            (a.join().unwrap(), b.join().unwrap())
+        });
+
+        assert_ne!(first, second);
+        assert_ne!(first, occupied);
+        assert_ne!(second, occupied);
+        assert!(first.is_dir() && second.is_dir());
+        assert_eq!(first.parent(), Some(base.as_path()));
+        assert_eq!(second.parent(), Some(base.as_path()));
+        assert_eq!(fs::read_dir(&first).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&second).unwrap().count(), 0);
+        assert_eq!(fs::read(&sentinel).unwrap(), b"keep".as_slice());
+        assert_eq!(counter.load(Ordering::Relaxed), 3);
     }
 
     #[test]

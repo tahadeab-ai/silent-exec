@@ -629,7 +629,12 @@ def run(output):
                 # Reload while temporary chat still exists in the mock. This resets
                 # synthetic process-local data, not a real Tauri native process.
                 old_calls=page.evaluate("window.__fixtureCalls")
+                # Stream lifecycle checks above used WIDE; restore the
+                # compact layout required by this original reload assertion.
+                page.set_viewport_size({"width": NARROW[0], "height": NARROW[1]})
+                assert page.evaluate("[window.innerWidth, window.innerHeight]")==list(NARROW)
                 page.reload(wait_until="domcontentloaded")
+                assert page.evaluate("[window.innerWidth, window.innerHeight]")==list(NARROW)
                 expect(page.get_by_role("heading",name="Chat",exact=True)).to_be_visible()
                 expect(page.get_by_role("combobox",name="Local conversations",exact=True)).to_have_value("2")
                 expect(page.get_by_text("[Temporary]",exact=False)).to_have_count(0)
