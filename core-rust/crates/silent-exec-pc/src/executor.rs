@@ -141,7 +141,10 @@ fn agent_unbound_reason(cmd: &ActionCommand, dry_run: bool) -> Option<String> {
     if !dry_run {
         match cmd.action {
             ActionType::DeleteFile => {
-                return Some("Agent deletion is unavailable: the exact file has not been bound to approval.".to_string());
+                return Some(
+                    "Agent deletion is unavailable: the exact file has not been bound to approval."
+                        .to_string(),
+                );
             }
             ActionType::UiClick | ActionType::UiType => {
                 return Some("Agent click/type is unavailable: the cursor or focused element has not been bound to approval.".to_string());
@@ -219,10 +222,16 @@ pub fn approval_text(cmd: &ActionCommand) -> String {
             ActionType::UiScroll | ActionType::UiBack | ActionType::UiHome => {
                 text.push_str(" (current desktop; no window binding)");
             }
-            ActionType::OpenFolder | ActionType::OpenFile | ActionType::DeleteFile
-            | ActionType::MoveFile | ActionType::ReadFile => {
+            ActionType::OpenFolder
+            | ActionType::OpenFile
+            | ActionType::DeleteFile
+            | ActionType::MoveFile
+            | ActionType::ReadFile => {
                 if let Some(target) = &cmd.target {
-                    text.push_str(&format!(" (requested target: {:?}; resolution not bound)", target));
+                    text.push_str(&format!(
+                        " (requested target: {:?}; resolution not bound)",
+                        target
+                    ));
                 }
             }
             ActionType::BatchActions => {
@@ -318,8 +327,13 @@ impl PcExecutor {
         let mut result = self.execute_inner(cmd, confirm_flag, cancelled, &mut steps, false);
         if self.dry_run {
             if let ExecutionResult::DryRun { message, .. } = &mut result {
-                if matches!(cmd.action, ActionType::DeleteFile | ActionType::UiClick | ActionType::UiType) {
-                    message.push_str(" Agent live execution is unavailable until the target is bound.");
+                if matches!(
+                    cmd.action,
+                    ActionType::DeleteFile | ActionType::UiClick | ActionType::UiType
+                ) {
+                    message.push_str(
+                        " Agent live execution is unavailable until the target is bound.",
+                    );
                 }
             }
         }
@@ -338,8 +352,9 @@ impl PcExecutor {
         if cancelled() {
             return ExecutionResult::Error {
                 action: action_name,
-                message: "Cancelled before action dispatch; previous actions may have taken effect."
-                    .to_string(),
+                message:
+                    "Cancelled before action dispatch; previous actions may have taken effect."
+                        .to_string(),
             };
         }
 
@@ -373,8 +388,9 @@ impl PcExecutor {
         if cancelled() {
             return ExecutionResult::Error {
                 action: action_name,
-                message: "Cancelled before action dispatch; previous actions may have taken effect."
-                    .to_string(),
+                message:
+                    "Cancelled before action dispatch; previous actions may have taken effect."
+                        .to_string(),
             };
         }
         let result = if self.dry_run {
@@ -861,7 +877,8 @@ impl PcExecutor {
                 if success {
                     ExecutionResult::Success {
                         action: action_name,
-                        details: "Click dispatched at current cursor; no element verified".to_string(),
+                        details: "Click dispatched at current cursor; no element verified"
+                            .to_string(),
                         target_resolved: None,
                     }
                 } else {
@@ -882,7 +899,8 @@ impl PcExecutor {
                 if success {
                     ExecutionResult::Success {
                         action: action_name,
-                        details: "Text dispatched to current focus; no element verified".to_string(),
+                        details: "Text dispatched to current focus; no element verified"
+                            .to_string(),
                         target_resolved: None,
                     }
                 } else {
@@ -1186,7 +1204,9 @@ mod controlled_batch_tests {
     #[test]
     fn nested_batch_stop_before_dispatch_never_creates_a_note() {
         let fixture = Fixture::new();
-        let (result, children) = fixture.executor().execute_controlled(&batch(), false, &|| true);
+        let (result, children) = fixture
+            .executor()
+            .execute_controlled(&batch(), false, &|| true);
         assert!(matches!(result, ExecutionResult::Error { .. }));
         assert!(children.is_empty());
         assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
@@ -1204,7 +1224,9 @@ mod controlled_batch_tests {
             ]
         }))
         .unwrap();
-        let (result, children) = fixture.executor().execute_controlled(&cmd, false, &|| false);
+        let (result, children) = fixture
+            .executor()
+            .execute_controlled(&cmd, false, &|| false);
         assert!(matches!(result, ExecutionResult::Error { .. }));
         assert_eq!(
             children,
@@ -1240,7 +1262,11 @@ mod controlled_batch_tests {
         for command in [&click, &typing] {
             let (result, records) = preview.execute_controlled(command, true, &|| false);
             match result {
-                ExecutionResult::DryRun { target_resolved, message, .. } => {
+                ExecutionResult::DryRun {
+                    target_resolved,
+                    message,
+                    ..
+                } => {
                     assert!(target_resolved.is_none());
                     assert!(message.contains("not bound"));
                     assert!(message.contains("live execution is unavailable"));
@@ -1257,8 +1283,7 @@ mod controlled_batch_tests {
         indexer.build_index().unwrap();
         let executor = PcExecutor::new(indexer, false);
         let delete: ActionCommand =
-            serde_json::from_value(json!({"action":"delete_file","target":"fixture.txt"}))
-                .unwrap();
+            serde_json::from_value(json!({"action":"delete_file","target":"fixture.txt"})).unwrap();
         assert!(approval_text(&delete).contains("resolution not bound"));
         let (result, records) = executor.execute_controlled(&delete, true, &|| false);
         assert!(matches!(result, ExecutionResult::Blocked { .. }));
@@ -1266,7 +1291,10 @@ mod controlled_batch_tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "retain this fixture");
         // An explicitly confirmed direct executor call remains supported.
         // This deletes only our isolated synthetic fixture file.
-        assert!(matches!(executor.execute(&delete, true), ExecutionResult::Success { .. }));
+        assert!(matches!(
+            executor.execute(&delete, true),
+            ExecutionResult::Success { .. }
+        ));
         assert!(!path.exists());
     }
 
@@ -1301,12 +1329,18 @@ mod controlled_batch_tests {
         }))
         .unwrap();
         // This is exactly the prior early RequireConfirm masking the sibling.
-        assert!(matches!(SafetyGate::evaluate(&cmd), SafetyDecision::RequireConfirm { .. }));
+        assert!(matches!(
+            SafetyGate::evaluate(&cmd),
+            SafetyDecision::RequireConfirm { .. }
+        ));
         let executor = fixture.executor();
         let (result, records) = executor.execute_controlled(&cmd, true, &|| false);
         assert!(matches!(result, ExecutionResult::Blocked { .. }));
         assert!(records.is_empty());
-        assert!(matches!(executor.execute(&cmd, true), ExecutionResult::Blocked { .. }));
+        assert!(matches!(
+            executor.execute(&cmd, true),
+            ExecutionResult::Blocked { .. }
+        ));
         assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 0);
     }
 

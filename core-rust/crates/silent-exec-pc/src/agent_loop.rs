@@ -10,8 +10,8 @@
 use crate::agent_engine::{AgentTurnDecision, ToolCallingAgent, ToolLoopStep};
 use crate::config::AppConfig;
 use crate::executor::{
-    action_type_to_str, agent_command_record_cost, agent_preflight, approval_text,
-    ExecutionResult, PcExecutor, MAX_AGENT_TASK_RECORDS,
+    action_type_to_str, agent_command_record_cost, agent_preflight, approval_text, ExecutionResult,
+    PcExecutor, MAX_AGENT_TASK_RECORDS,
 };
 use serde_json::json;
 use silent_exec_core::{
@@ -231,7 +231,9 @@ impl PcAgentLoop {
         for step_idx in 1..=limit {
             ensure_not_cancelled(cancelled)?;
             if steps.len() >= MAX_AGENT_TASK_RECORDS {
-                return Err("Agent task record budget exhausted; no further action dispatched.".to_string());
+                return Err(
+                    "Agent task record budget exhausted; no further action dispatched.".to_string(),
+                );
             }
             let raw = ToolCallingAgent::run_chat_completion(
                 &endpoint_base,
@@ -384,14 +386,16 @@ impl PcAgentLoop {
                         });
                         return Ok((approval, Some(cmd)));
                     }
-                    let (exec_res, children) = executor.execute_controlled(&cmd, dry_run, cancelled);
+                    let (exec_res, children) =
+                        executor.execute_controlled(&cmd, dry_run, cancelled);
                     let batch_has_child_records = !children.is_empty();
                     for child in children {
                         steps.push(ToolLoopStep {
                             step_index: step_idx,
                             thought: None,
                             action_label: child.action,
-                            details: "Batch child result; goal completion not verified.".to_string(),
+                            details: "Batch child result; goal completion not verified."
+                                .to_string(),
                             stage: child.stage.to_string(),
                         });
                     }
@@ -466,7 +470,9 @@ fn ensure_record_budget(used: usize, cmd: &ActionCommand) -> Result<(), String> 
     // Reserve the parked approval record as well as the eventual result; a
     // conservative reservation for non-interactive actions avoids truncation.
     if used.saturating_add(required).saturating_add(1) > MAX_AGENT_TASK_RECORDS {
-        return Err("Agent task record budget exhausted; no further action dispatched.".to_string());
+        return Err(
+            "Agent task record budget exhausted; no further action dispatched.".to_string(),
+        );
     }
     Ok(())
 }
