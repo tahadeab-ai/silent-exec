@@ -40,6 +40,7 @@ jobs:
           android-agent/app/src/main/java/com/silentexec/android/exec/StrictSingleClickTransaction.kt
           android-agent/tools/build_strict_click_fixture_apks.sh
           android-agent/tools/run_strict_click_real_fixture.sh
+          android-agent/tools/verify_strict_click_fixture_apk.py
           EXACT
           diff -u "$RUNNER_TEMP/strict-click-expected.txt" "$RUNNER_TEMP/strict-click-changed.txt"
           test "$(git rev-parse 'HEAD:android-agent/app/build.gradle.kts')" = 02dd182da743d8e8a0d8b9079b9fd0418ab54298
@@ -49,8 +50,9 @@ jobs:
           test "$(git rev-parse 'HEAD:android-agent/app/src/debug/java/com/silentexec/android/StrictClickFixtureActivity.kt')" = b0d68a46fbae101374e1199c7783036a9be50fa1
           test "$(git rev-parse 'HEAD:android-agent/app/src/debug/AndroidManifest.xml')" = b8927d86bf7c25aed28be6035a3a690cedb341a1
           test "$(git rev-parse 'HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/StrictClickRealFixtureTest.kt')" = e85ee60c574ff9ed6eb5e6ddb9ed9cfc4e95a110
-          test "$(git rev-parse 'HEAD:android-agent/tools/build_strict_click_fixture_apks.sh')" = c516d42e5779e1adf8de589938fea2f85ca092e1
-          test "$(git rev-parse 'HEAD:android-agent/tools/run_strict_click_real_fixture.sh')" = 253053cef73284c4396521a7ae13970640f0a0a1
+          test "$(git rev-parse 'HEAD:android-agent/tools/build_strict_click_fixture_apks.sh')" = ff0975afb7aad4b464da1081ae0fe0dc406d42ec
+          test "$(git rev-parse 'HEAD:android-agent/tools/run_strict_click_real_fixture.sh')" = 867f8bd983c4c144a496f5d134ac582ffd4f5978
+          test "$(git rev-parse 'HEAD:android-agent/tools/verify_strict_click_fixture_apk.py')" = e2db7e43588cec6eaea532010e9f59c5adcdf081
           echo 'REVIEWED_STRICT_CLICK_SOURCE_MATCH'
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:

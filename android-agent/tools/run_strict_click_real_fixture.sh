@@ -37,9 +37,8 @@ signer="$(cat "$fixture/signer.sha256")"
 for suffix in alpha beta; do
     apk="$fixture/$suffix.apk"
     [[ -f "$apk" && ! -L "$apk" ]]
-    digest="$("$build_tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
-    [[ "$digest" == "$signer" ]]
     target="com.silentexec.fixture.strictclick.$suffix"
+    python3 "$(dirname "$0")/verify_strict_click_fixture_apk.py" "$build_tools" "$apk" "$signer" "$target"
     if adb shell pm path "$target" | grep -q '^package:'; then
         echo 'Existing fixture package: never overwrite' >&2; exit 1
     fi

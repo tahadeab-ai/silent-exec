@@ -1,17 +1,29 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+stage=preflight
+suffix=none
+trap 'printf "STRICT_CLICK_BUILD stage=%s fixture=%s exit=%s\n" "$stage" "$suffix" "$?" >&2' ERR
+mark() { stage="$1"; printf "STRICT_CLICK_BUILD stage=%s fixture=%s\n" "$stage" "$suffix"; }
 # Disposable qualification APKs: no product signer, permission, account, or upload.
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 out="${1:?New fixture output directory}"
 mkdir -m 700 "$out"
 build_tools="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+printf 'STRICT_CLICK_BUILD build_tools=%s\n' "$(basename "$build_tools")"
 for tool in aapt2 zipalign apksigner d8; do test -x "$build_tools/$tool"; done
 jar="$sdk/platforms/android-35/android.jar"
 test -s "$jar"
+mark key_generation
 keytool -genkeypair -noprompt -alias fixture -keyalg RSA -keysize 2048 -validity 2 \
   -dname 'CN=Disposable StrictClick Fixture' -keystore "$out/ephemeral.jks" \
   -storepass fixtureonly -keypass fixtureonly >/dev/null
+mark certificate_export
+keytool -exportcert -alias fixture -keystore "$out/ephemeral.jks" -storepass fixtureonly -file "$out/ephemeral.der" >/dev/null
+test -s "$out/ephemeral.der"
+expected="$(sha256sum "$out/ephemeral.der" | cut -d ' ' -f 1)"
+[[ "$expected" =~ ^[a-f0-9]{64}$ ]]
 for suffix in alpha beta; do
+  mark source_generation
   pkg="com.silentexec.fixture.strictclick.$suffix"
   dir="$out/$suffix"
   mkdir -p "$dir/res/values" "$dir/generated" "$dir/classes" "$dir/dex"
@@ -73,19 +85,29 @@ public class ToggleActivity extends Activity {
     }
 }
 EOF
+  mark resource_compile
   "$build_tools/aapt2" compile --dir "$dir/res" -o "$dir/compiled.zip"
+  mark resource_link
   "$build_tools/aapt2" link -I "$jar" --manifest "$dir/AndroidManifest.xml" \
     --java "$dir/generated" -o "$dir/unsigned.apk" "$dir/compiled.zip"
+  mark java_compile
   javac -source 8 -target 8 -classpath "$jar" -d "$dir/classes" \
     "$dir/ToggleActivity.java" "$dir/generated/${pkg//./\/}/R.java"
+  mark dex_compile
   find "$dir/classes" -type f -name '*.class' -print0 | xargs -0 "$build_tools/d8" \
     --lib "$jar" --min-api 26 --output "$dir/dex"
+  test -s "$dir/dex/classes.dex"
+  mark dex_insertion
   (cd "$dir/dex" && zip -q -j "../unsigned.apk" classes.dex)
+  mark zip_alignment
   "$build_tools/zipalign" -p -f 4 "$dir/unsigned.apk" "$dir/aligned.apk"
+  mark apk_sign
   "$build_tools/apksigner" sign --ks "$out/ephemeral.jks" --ks-key-alias fixture \
     --ks-pass pass:fixtureonly --key-pass pass:fixtureonly --out "$out/$suffix.apk" "$dir/aligned.apk"
-  sha="$("$build_tools/apksigner" verify --print-certs "$out/$suffix.apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
-  [[ "$sha" =~ ^[a-f0-9]{64}$ ]]
-  if [[ -f "$out/signer.sha256" ]]; then [[ "$(cat "$out/signer.sha256")" == "$sha" ]]
-  else printf '%s\n' "$sha" > "$out/signer.sha256"; fi
+  mark signed_apk_verification
+  python3 "$(dirname "$0")/verify_strict_click_fixture_apk.py" "$build_tools" "$out/$suffix.apk" "$expected" "$pkg"
+  mark verified_fixture
 done
+
+printf '%s\n' "$expected" > "$out/signer.sha256"
+mark complete
