@@ -32,9 +32,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -62,6 +67,20 @@ fun PermissionsHubSheet(
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
+        // Material3 1.3 derives dialog bars from the system theme, which may
+        // differ from the app-selected palette. Set only this dialog window.
+        val view = LocalView.current
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        val lightStatusBar = MaterialTheme.colorScheme.background.luminance() > 0.5f
+        val lightNavigationBar = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+        SideEffect {
+            if (dialogWindow != null) {
+                WindowCompat.getInsetsController(dialogWindow, view).apply {
+                    isAppearanceLightStatusBars = lightStatusBar
+                    isAppearanceLightNavigationBars = lightNavigationBar
+                }
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()

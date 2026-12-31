@@ -137,6 +137,44 @@ class Queue2UiAndContextFixesTest {
     }
 
     @Test
+    fun slice3_enabledFormOutlinesContrastWithActualFormSurfaces() {
+        val light = SilentExecThemeTokens.lightColorScheme()
+        val dark = SilentExecThemeTokens.darkColorScheme()
+
+        // These are the observed skill-dialog background colors from the
+        // actual proof, in addition to the current theme's surface roles.
+        for ((name, scheme, sampledDialog) in listOf(
+            Triple("Light", light, Color(0xFFE4E7EF)),
+            Triple("Dark", dark, Color(0xFF1D2330))
+        )) {
+            val outline = DesignTokens.formFieldOutlineColor(scheme)
+            assertEquals("Use the opaque secondary foreground role for forms",
+                scheme.onSurfaceVariant, outline)
+            assertEquals(1f, outline.alpha, 0f)
+            val focusedOutline = DesignTokens.focusedFormFieldOutlineColor(scheme)
+            assertEquals(scheme.primary, focusedOutline)
+            assertEquals(1f, focusedOutline.alpha, 0f)
+            val adjacentSurfaces = mapOf(
+                "background" to scheme.background,
+                "surface" to scheme.surface,
+                "surfaceVariant" to scheme.surfaceVariant,
+                "surfaceContainerLow" to scheme.surfaceContainerLow,
+                "surfaceContainer" to scheme.surfaceContainer,
+                "surfaceContainerHigh" to scheme.surfaceContainerHigh,
+                "sampled dialog" to sampledDialog
+            )
+            for ((surfaceName, surface) in adjacentSurfaces) {
+                val ratio = contrastRatio(outline, surface)
+                assertTrue("$name enabled unfocused form border / $surfaceName must be >= 3:1; was $ratio",
+                    ratio >= 3.0)
+                val focusedRatio = contrastRatio(focusedOutline, surface)
+                assertTrue("$name focused form border / $surfaceName must be >= 3:1; was $focusedRatio",
+                    focusedRatio >= 3.0)
+            }
+        }
+    }
+
+    @Test
     fun slice3_lightAndDarkColorSchemesMeetWcag45ContrastAndCompactNavMinimum() {
         val light = SilentExecThemeTokens.lightColorScheme()
         val dark = SilentExecThemeTokens.darkColorScheme()
