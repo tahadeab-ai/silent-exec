@@ -159,8 +159,9 @@ impl PcAgentLoop {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(Vec<ToolLoopStep>, String, Option<ActionCommand>), AgentLoopFailure> {
         let mut steps = Vec::new();
-        match Self::run_controlled_inner(goal, cfg, executor, mode, max_steps, cancelled, &mut steps)
-        {
+        match Self::run_controlled_inner(
+            goal, cfg, executor, mode, max_steps, cancelled, &mut steps,
+        ) {
             Ok((summary, pending)) => Ok((steps, summary, pending)),
             Err(error) => Err(partial_failure(steps, error)),
         }
@@ -365,10 +366,7 @@ impl PcAgentLoop {
                             ),
                             stage: "awaiting_confirm".to_string(),
                         });
-                        return Ok((
-                            "Confirm this action before it runs.".to_string(),
-                            Some(cmd),
-                        ));
+                        return Ok(("Confirm this action before it runs.".to_string(), Some(cmd)));
                     }
                     let exec_res = executor.execute(&cmd, dry_run);
                     let (ok, msg) = match exec_res {
@@ -526,7 +524,9 @@ mod tests {
         assert_eq!(failure.steps[0].action_label, "create_note");
         assert!(failure.steps.iter().all(|step| step.thought.is_none()));
         assert!(!format!("{failure:?}").contains("secret"));
-        assert!(failure.message.contains("previous actions may have taken effect"));
+        assert!(failure
+            .message
+            .contains("previous actions may have taken effect"));
     }
 
     #[test]
