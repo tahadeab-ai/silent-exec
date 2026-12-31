@@ -52,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.core.content.ContextCompat
@@ -271,6 +272,95 @@ class MainActivity : AppCompatActivity() {
     private var localLaunchLookupWork: Job? = null
     private var activeExplicitLaunchConsent: AtomicBoolean? = null
     private var activeExplicitLaunchStop: AtomicBoolean? = null
+    // Isolated draft-only chooser: no production entry or execution route.
+    private var productLauncherChooser: ProductLauncherDraftChooser? = null
+    private var productLauncherDraft by mutableStateOf<ProductLauncherDraftSelection?>(null)
+    private var productAppOpenReview: ProductAppOpenReview.Controller? = null
+    private var productAppOpenApproval by mutableStateOf<ProductAppOpenReview?>(null)
+    // Default-off until actual open/observe and distinct control approval are qualified.
+    private var productQualificationEnabled by mutableStateOf(false)
+
+    private fun cancelProductLauncherDraft() {
+        productAppOpenApproval = null
+        productAppOpenReview?.cancel()
+        productLauncherDraft = null
+        productLauncherChooser?.cancel()
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun enableProductReviewQualificationForTest(): Boolean {
+        if (!BuildConfig.DEBUG || packageName != "com.silentexec.android.debug" ||
+            Build.VERSION.SDK_INT != 31 || !Build.SUPPORTED_ABIS.contains("x86_64") ||
+            !ownedActivityInitialized || !hasWindowFocus()) return false
+        productQualificationEnabled = true
+        return true
+    }
+
+    private fun openProductChooserFromWorkspace() {
+        if (productQualificationEnabled) openProductLauncherDraftChooserForTest()
+    }
+
+    private fun openProductReviewFromWorkspace() {
+        if (!productQualificationEnabled || productLauncherChooser?.blocksAgent == true ||
+            productAppOpenReview?.blocksAgent == true || productAppOpenApproval != null ||
+            uiState.activeTab != AgentTab.AGENT || !hasWindowFocus()) return
+        val selection = productLauncherDraft ?: return
+        val controller = productAppOpenReview ?: ProductAppOpenReview.Controller(this, ::localLaunchScope,
+            sessionVm.agentModelWork, { productLauncherDraft }, { productQualificationEnabled &&
+                uiState.activeTab == AgentTab.AGENT && pendingLocalLaunchReview == null &&
+                productLauncherChooser?.blocksAgent != true && localLaunchLookupWork?.isCompleted != false },
+            { uiState.isArabic }) { approval ->
+                if (hasWindowFocus() && productLauncherDraft === approval.selection &&
+                    approval.currentFor(localLaunchScope(), productLauncherDraft, SystemClock.elapsedRealtime())) {
+                    productAppOpenApproval = approval
+                    lifecycleScope.launch {
+                        val remaining = (120_000L - (SystemClock.elapsedRealtime() - approval.selection.staged.stagedAtMs)).coerceAtLeast(0L)
+                        delay(remaining)
+                        if (productAppOpenApproval === approval) cancelProductLauncherDraft()
+                    }
+                }
+            }.also { productAppOpenReview = it }
+        controller.open(selection)
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun productAppOpenApprovalForTest(): ProductAppOpenReview? = productAppOpenApproval?.takeIf {
+        productQualificationEnabled && hasWindowFocus() &&
+            it.currentFor(localLaunchScope(), productLauncherDraft, SystemClock.elapsedRealtime())
+    }
+
+    /** Actual modal is available only to the isolated API31 emulator UI test. */
+    @androidx.annotation.VisibleForTesting
+    internal fun openProductLauncherDraftChooserForTest(testHold: ProductChooserReadHold? = null): Boolean {
+        if (!BuildConfig.DEBUG || packageName != "com.silentexec.android.debug" ||
+            Build.VERSION.SDK_INT != 31 || !Build.SUPPORTED_ABIS.contains("x86_64") ||
+            !ownedActivityInitialized || pendingLocalLaunchReview != null ||
+            localLaunchLookupWork?.isCompleted == false || productLauncherChooser?.blocksAgent == true ||
+            productAppOpenReview?.blocksAgent == true ||
+            uiState.activeTab != AgentTab.AGENT ||
+            !localLaunchScope().isEligible() || !hasWindowFocus()) return false
+        productAppOpenApproval = null
+        productLauncherDraft = null
+        val controller = productLauncherChooser ?: ProductLauncherDraftChooser(
+            this, ::localLaunchScope, sessionVm.agentModelWork, { uiState.activeTab == AgentTab.AGENT &&
+                pendingLocalLaunchReview == null && localLaunchLookupWork?.isCompleted != false },
+            { uiState.isArabic }) { result ->
+                if (hasWindowFocus() && uiState.activeTab == AgentTab.AGENT &&
+                    localLaunchScope().matchesOrigin(result.origin)) productLauncherDraft = result
+            }.also { productLauncherChooser = it }
+        return controller.open(testHold, monitorScrollForTest = true)
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun productChooserScrollStateForTest(): ProductChooserScrollState? =
+        productLauncherChooser?.scrollStateForTest()
+
+    @androidx.annotation.VisibleForTesting
+    internal fun productLauncherDraftForTest(): ProductLauncherDraftSelection? =
+        productLauncherDraft?.takeIf {
+            BuildConfig.DEBUG && hasWindowFocus() &&
+                localLaunchScope().matchesOrigin(it.origin)
+        }
 
     private fun activeRuntimeEngine(): ModelRuntimeEngine {
         return when {
@@ -541,6 +631,11 @@ class MainActivity : AppCompatActivity() {
                     onOpenOverlay = { beforeLocalLaunchScopeMutation(); openOverlaySettings() },
                     onSendGoal = { goal -> submitAgentUiGoal(goal, freshComposerSend = false) },
                     onSendComposerGoal = { goal -> submitAgentUiGoal(goal, freshComposerSend = true) },
+                    productReviewQualification = productQualificationEnabled,
+                    productSelectedApp = productLauncherDraft?.stamp?.displayedLabel,
+                    productReviewApproved = productAppOpenApproval != null,
+                    onProductSelectApp = ::openProductChooserFromWorkspace,
+                    onProductReviewApp = ::openProductReviewFromWorkspace,
                     onBeforeScopeMutation = ::beforeLocalLaunchScopeMutation,
                     onStop = { stopAgent() },
                     onVoiceClick = { onVoiceButtonClicked() },
@@ -886,6 +981,12 @@ class MainActivity : AppCompatActivity() {
         // Admission is not retained after leaving our actual host window.
         // A target launch may itself remove focus only after the core claim.
         if (!hasFocus) invalidateExplicitLaunchConsent()
+        if (!hasFocus && productLauncherChooser?.blocksAgent != true && productAppOpenReview?.blocksAgent != true) {
+            productLauncherDraft = null
+            productAppOpenApproval = null
+        }
+        productLauncherChooser?.hostFocusChanged(hasFocus)
+        productAppOpenReview?.hostFocusChanged(hasFocus)
         pendingLocalLaunchReview?.let { review ->
             if (!review.focusFence.hostFocusChanged(hasFocus))
                 releaseLocalLaunchReview(review, cancelWork = true)
@@ -1126,6 +1227,7 @@ class MainActivity : AppCompatActivity() {
     // All admissions and setting mutations run on the main thread; workers
     // keep their leases until actual completion, including after UI cancellation.
     private fun warnIfRuntimeBusy(): Boolean {
+        if (productLauncherChooser?.blocksAgent == true || productAppOpenReview?.blocksAgent == true) return true
         if (!sessionVm.hasRuntimeAdmission()) return true
         if (!sessionVm.agentModelWork.blocksRuntimeMutation(
                 uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork
@@ -1140,6 +1242,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun submitAgentUiGoal(goal: String, freshComposerSend: Boolean): Boolean {
+        if (productLauncherChooser?.blocksAgent == true || productAppOpenReview?.blocksAgent == true || productLauncherDraft != null) return false
         // Keep Ara-Reason a chat-only model. A new explicit app launch must
         // never silently turn into a chat request/model fallback.
         val localExplicit = settings.inferenceSource == InferenceSource.OFFLINE &&
@@ -1151,7 +1254,7 @@ class MainActivity : AppCompatActivity() {
         return runAgentGoal(goal, freshComposerSend = freshComposerSend)
     }
 
-    private fun localLaunchScope(): LocalLauncherConfirmationScope {
+    private fun localLaunchScope(ownChooserRead: AgentModelWork.ChooserReadToken? = null): LocalLauncherConfirmationScope {
         val checkpoint = when (TaskStateStore.freshLocalLaunchAdmission(this)) {
             FreshLocalLaunchAdmission.EMPTY -> LocalLauncherConfirmationScope.Checkpoint.EMPTY
             FreshLocalLaunchAdmission.OCCUPIED -> LocalLauncherConfirmationScope.Checkpoint.OCCUPIED
@@ -1173,7 +1276,7 @@ class MainActivity : AppCompatActivity() {
             composerModeReviewed = !chatState.requiresComposerModeReview,
             attachmentsEmpty = chatState.pendingAttachments.isEmpty(),
             runtimeIdle = !uiState.isRunning && activeEngine == null &&
-                !sessionVm.agentModelWork.blocksRuntimeMutation(false,
+                !sessionVm.agentModelWork.blocksRuntimeMutationForChooserRead(this, ownChooserRead, false,
                     chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork) &&
                 sessionVm.pendingIncomingDraft.review == null &&
                 incomingReviewDialog?.isShowing != true && cloudAttachmentConfirmation?.isShowing != true &&
@@ -1206,6 +1309,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun cancelPendingLocalLaunchReview() {
+        cancelProductLauncherDraft()
         pendingLocalLaunchReview?.let { releaseLocalLaunchReview(it, cancelWork = true) }
     }
 
@@ -1639,6 +1743,7 @@ class MainActivity : AppCompatActivity() {
         freshComposerSend: Boolean = false,
         confirmedLaunch: ConfirmedExplicitAppLaunch? = null
     ): Boolean {
+        if (productLauncherChooser?.blocksAgent == true || productAppOpenReview?.blocksAgent == true || productLauncherDraft != null) return false
         if (!sessionVm.hasRuntimeAdmission()) return false
         // Do not admit a new Agent while this Activity is isolating its checkpoint.
         if (checkpointIsolationJob?.isCompleted == false) return false
@@ -4128,7 +4233,12 @@ private fun SilentExecApp(
     voiceController: VoiceController? = null,
     onReadAloud: (String) -> Unit = {},
     onSendComposerGoal: (String) -> Boolean = onSendGoal,
-    onBeforeScopeMutation: () -> Unit = {}
+    onBeforeScopeMutation: () -> Unit = {},
+    productReviewQualification: Boolean = false,
+    productSelectedApp: String? = null,
+    productReviewApproved: Boolean = false,
+    onProductSelectApp: () -> Unit = {},
+    onProductReviewApp: () -> Unit = {}
 ) {
     val ar = state.isArabic
     val foregroundPrompt = state.activeTakeOverPrompt.takeIf { showForegroundAgentApproval && state.isRunning }
@@ -4166,6 +4276,20 @@ private fun SilentExecApp(
         modifier = Modifier.imePadding(),
         topBar = {
             if (state.isRunning && !stopInChatToolbar) CompactAgentStopBar(isArabic = ar, onStop = onStop)
+            else if (productReviewQualification && selectedTab == AgentTab.AGENT && !blockingModal) {
+                FilledTonalButton(
+                    onClick = if (productSelectedApp == null || productReviewApproved) onProductSelectApp else onProductReviewApp,
+                    modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp)
+                        .testTag(if (productSelectedApp == null || productReviewApproved) "product_select_app" else "product_review_app"),
+                    enabled = !chatState.isStreaming && !chatState.isModelLoading
+                ) {
+                    Text(when {
+                        productReviewApproved -> if (ar) "تمت الموافقة للمراجعة فقط • اختيار آخر" else "Review approved only • Select another"
+                        productSelectedApp != null -> if (ar) "مراجعة فتح التطبيق" else "Review selected app"
+                        else -> if (ar) "اختيار تطبيق" else "Select app"
+                    })
+                }
+            }
         },
         bottomBar = {
             // The composer keeps its space when the IME is visible.
