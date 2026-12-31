@@ -234,6 +234,19 @@ where F: FnMut(String) -> Result<(), Failure>, V: FnOnce() -> Result<(), String>
 fn run_until<F, V>(temp: &mut TemporaryChats, path: &Path, ctl: &StreamControl,
     ticket: Ticket, port: u16, preview: F, revalidate_model: V, deadline: Instant) -> Result<StreamResult, String>
 where F: FnMut(String) -> Result<(), Failure>, V: FnOnce() -> Result<(), String> {
+    run_with_generator(temp, path, ctl, ticket, revalidate_model, deadline,
+        |slot, payload, model, rx, deadline| tauri::async_runtime::block_on(
+            generate(slot, port, payload, model, rx, deadline, preview)))
+}
+
+// Internal engine seam: the existing reservation, cancellation, transport
+// ownership slot and commit fence remain shared. The only production caller
+// above still uses the existing local Ollama generator. No native llama
+// admission, provider selection or extra IPC is introduced here.
+fn run_with_generator<G, V>(temp: &mut TemporaryChats, path: &Path, ctl: &StreamControl,
+    ticket: Ticket, revalidate_model: V, deadline: Instant, generate_once: G) -> Result<StreamResult, String>
+where G: FnOnce(&mut TransferSlot, Value, &str, &mut watch::Receiver<bool>, Instant) -> Result<String, String>,
+      V: FnOnce() -> Result<(), String> {
     let reserved = ctl.reservation(ticket)?;
     let result = (|| {
         if WallInstant::now() >= reserved.expires { return Err("Local stream reservation expired.".into()); }
@@ -247,7 +260,7 @@ where F: FnMut(String) -> Result<(), Failure>, V: FnOnce() -> Result<(), String>
         ctl.registry.begin(ticket, reserved.snapshot)?;
         let mut slot = ctl.slot.try_lock().map_err(|_| "Local stream cleanup in progress.")?;
         let mut rx = reserved.cancel.subscribe();
-        let answer = tauri::async_runtime::block_on(generate(&mut slot, port, payload, &reserved.model, &mut rx, deadline, preview))?;
+        let answer = generate_once(&mut slot, payload, &reserved.model, &mut rx, deadline)?;
         if slot.retained() { return Err("Owned child has not exited.".into()); }
         drop(slot);
         check_deadline(deadline)?;
@@ -778,6 +791,95 @@ mod tests {
         assert!(registry.begin_commit_checked(ticket, snapshot, || false).is_err());
         assert_eq!(registry.cancel(ticket).unwrap(), StopResult::Accepted);
         assert_eq!(registry.settle_failure(ticket).unwrap().outcome, Outcome::Cancelled);
+    }
+
+    #[test]
+    fn generator_bridge_uses_existing_chatstore_commit_and_failure_fences() {
+        // Synthetic generator only: this proves the shared native ChatStore
+        // transaction, not model quality, transport, renderer IPC or runtime
+        // ownership. The existing real curl fixtures exercise Ollama unchanged.
+        let dir = FixtureDir::new();
+        let path = dir.path();
+        let mut h = History::default();
+        let id = create_session(&mut h).unwrap().id;
+        save(&path, &h).unwrap();
+        let store = ChatStore::default();
+        let mut temp = store.0.lock().unwrap();
+        let ctl = &store.1;
+
+        let ticket = reserve(&mut temp, &path, ctl, id, "first".into(), MODEL.into(), None).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut revalidated = false;
+        let result = run_with_generator(&mut temp, &path, ctl, ticket, || {
+            revalidated = true;
+            Ok(())
+        }, deadline, |slot, payload, model, rx, exact_deadline| {
+            assert_eq!(model, MODEL);
+            assert_eq!(exact_deadline, deadline);
+            assert!(!slot.retained() && !*rx.borrow());
+            assert_eq!(payload["model"], MODEL);
+            assert_eq!(payload["messages"], json!([{"role":"user","content":"first"}]));
+            assert_eq!(payload["options"], json!({"num_ctx":4096,"num_predict":512}));
+            Ok("first answer".into())
+        }).unwrap();
+        assert!(revalidated);
+        assert_eq!(result.receipt.outcome, Outcome::Committed);
+        assert_eq!(result.session.id, id);
+        assert_eq!(result.session.messages.len(), 2);
+        assert_eq!(result.session.messages[1].content, "first answer");
+        let saved = fs::read(&path).unwrap();
+        assert_eq!(load(&path).unwrap().sessions[0].messages.len(), 2);
+        assert_eq!(ctl.registry.last_receipt(ticket).unwrap().unwrap().outcome, Outcome::Committed);
+
+        let ticket = reserve(&mut temp, &path, ctl, id, "follow up".into(), MODEL.into(), None).unwrap();
+        assert!(run_with_generator(&mut temp, &path, ctl, ticket, || Ok(()),
+            Instant::now() + Duration::from_secs(10), |slot, payload, _, rx, _| {
+                assert!(!slot.retained() && !*rx.borrow());
+                assert_eq!(payload["messages"], json!([
+                    {"role":"user","content":"first"},
+                    {"role":"assistant","content":"first answer"},
+                    {"role":"user","content":"follow up"}
+                ]));
+                assert_eq!(cancel_request(ctl, ticket).unwrap(), StopResult::Accepted);
+                assert!(*rx.borrow());
+                // Even a generator returning a complete answer after Stop
+                // cannot cross the shared commit fence.
+                Ok("must not save".into())
+            }).is_err());
+        assert_eq!(ctl.registry.last_receipt(ticket).unwrap().unwrap().outcome, Outcome::Cancelled);
+        assert_eq!(fs::read(&path).unwrap(), saved);
+
+        let ticket = reserve(&mut temp, &path, ctl, id, "capped".into(), MODEL.into(), None).unwrap();
+        let result = run_with_generator(&mut temp, &path, ctl, ticket,
+            || panic!("An incomplete response must not reach revalidation or commit"),
+            Instant::now() + Duration::from_secs(10), |_, _, _, _, _| Err(parser::LENGTH_LIMIT.into()));
+        assert_eq!(result.err().unwrap(), parser::LENGTH_LIMIT);
+        assert_eq!(ctl.registry.last_receipt(ticket).unwrap().unwrap().outcome, Outcome::LengthLimited);
+        assert_eq!(fs::read(&path).unwrap(), saved);
+
+        let ticket = reserve(&mut temp, &path, ctl, id, "stale model".into(), MODEL.into(), None).unwrap();
+        let result = run_with_generator(&mut temp, &path, ctl, ticket,
+            || Err("Synthetic model identity changed.".into()),
+            Instant::now() + Duration::from_secs(10), |_, _, _, _, _| Ok("must not save".into()));
+        assert!(result.is_err());
+        assert_eq!(ctl.registry.last_receipt(ticket).unwrap().unwrap().outcome, Outcome::Failed);
+        assert_eq!(fs::read(&path).unwrap(), saved);
+
+        let ticket = reserve(&mut temp, &path, ctl, id, "stale session".into(), MODEL.into(), None).unwrap();
+        {
+            let _second_writer = history_write_lock(&path).unwrap();
+            let mut external = load(&path).unwrap();
+            exchange(&mut external, id, MODEL, "external edit", |_| Ok("preserve".into())).unwrap();
+            save(&path, &external).unwrap();
+        }
+        let external = fs::read(&path).unwrap();
+        assert!(run_with_generator(&mut temp, &path, ctl, ticket,
+            || panic!("Stale request must not reach model revalidation"),
+            Instant::now() + Duration::from_secs(10), |_, _, _, _, _|
+            panic!("Stale request must not dispatch a generator")).is_err());
+        assert_eq!(ctl.registry.last_receipt(ticket).unwrap().unwrap().outcome, Outcome::Failed);
+        assert_eq!(fs::read(&path).unwrap(), external);
+        assert!(!ctl.slot.lock().unwrap().retained());
     }
 
 }
