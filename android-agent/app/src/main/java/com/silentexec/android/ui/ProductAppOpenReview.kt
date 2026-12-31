@@ -41,6 +41,47 @@ internal class ProductAppOpenReview private constructor(
             approvedAtMs >= selection.staged.stagedAtMs && nowMs >= approvedAtMs &&
             nowMs - selection.staged.stagedAtMs < 120_000L
 
+    private val issuedPermit = AtomicReference<Permit?>(null)
+
+    /** The actual owned workspace may consume this review only once. */
+    internal fun issueOpenPermit(current: LocalLauncherConfirmationScope,
+                                 exactSelection: ProductLauncherDraftSelection?,
+                                 host: MainActivity, runtimeOwner: Any, nowMs: Long): Permit? {
+        if (Looper.myLooper() !== Looper.getMainLooper() || host !== selection.origin.owner ||
+            MainActivity.activeInstance !== host || host.isDestroyed || host.isFinishing || !host.hasWindowFocus() ||
+            host.lifecycle.currentState != androidx.lifecycle.Lifecycle.State.RESUMED ||
+            !currentFor(current, exactSelection, nowMs)) return null
+        val permit = Permit(this, runtimeOwner)
+        return permit.takeIf { issuedPermit.compareAndSet(null, permit) }
+    }
+
+    /** Actual review-owned one-use launch/observe only. No model or action authority. */
+    internal class Permit internal constructor(private val approval: ProductAppOpenReview,
+                                                private val runtimeOwner: Any) {
+        val selection get() = approval.selection
+        private val fence = ProductOpenPermitFence()
+        private fun genuine() = approval.issuedPermit.get() === this
+        private fun deadlineCurrent(): Boolean = SystemClock.elapsedRealtime().let { now ->
+            now >= approval.approvedAtMs && now - selection.staged.stagedAtMs < 120_000L
+        }
+        internal fun current(): Boolean = genuine() && deadlineCurrent() && fence.current()
+        internal fun bindEngine(engine: Any, owner: Any, lock: Any, service: Any): Boolean = genuine() &&
+            deadlineCurrent() && owner === runtimeOwner && fence.bind(engine, lock, service)
+        internal fun hostFocused(): Boolean = genuine() && deadlineCurrent() && fence.hostFocused()
+        internal fun focusChanged(hasFocus: Boolean) = fence.focusChanged(hasFocus)
+        internal fun claimedLaunch(): Boolean = fence.claimedLaunch()
+        internal fun serviceCurrent(service: Any?): Boolean = fence.serviceCurrent(service)
+        internal fun claimUnderLock(engine: Any, lock: Any, service: Any?): Boolean {
+            if (!genuine() || !deadlineCurrent()) return false
+            val snapshot = fence.captureClaim(engine, lock, service) ?: return false
+            if (!deadlineCurrent()) { fence.revoke(); return false }
+            return fence.commitClaim(engine, lock, service, snapshot)
+        }
+        internal fun revoke() = fence.revoke()
+        internal fun finish() = fence.finish()
+        override fun toString() = "ProductAppOpenReview.Permit(redacted)"
+    }
+
     override fun toString() = "ProductAppOpenReview(redacted)"
 
     internal class Controller(

@@ -189,6 +189,24 @@ internal class AndroidExplicitAppLaunchDriver(
         } catch (_: Exception) { null }
 
         /**
+         * Typed selected-component driver for a separately issued app-open
+         * permit. No lexical request, no control action. The originating
+         * engine still owns actual admission and Stop.
+         */
+        internal fun forProductStagedSelection(
+            context: Context,
+            lookup: LocalLauncherLookup,
+            selected: LocalLauncherStagedSelection,
+            exactService: SilentExecAccessibilityService,
+            hostOwnedAndFocused: () -> Boolean,
+            cancelled: () -> Boolean
+        ): AndroidExplicitAppLaunchDriver {
+            val app = context.applicationContext
+            val p = AndroidExplicitLaunchPlatform(app, null, hostOwnedAndFocused, lookup to selected, exactService)
+            return AndroidExplicitAppLaunchDriver(selected.stamp, app.packageName, p, cancelled)
+        }
+
+        /**
          * Construct only after the caller has independently bound the reviewed
          * stamp to human approval and the current unmodified task. This method
          * does not itself verify approval or dispatch anything.
@@ -209,17 +227,27 @@ internal class AndroidExplicitAppLaunchDriver(
 
 private class AndroidExplicitLaunchPlatform(
     private val app: Context,
-    private val request: LocalLauncherLookupRequest,
-    private val hostOwnedAndFocused: () -> Boolean
+    private val request: LocalLauncherLookupRequest?,
+    private val hostOwnedAndFocused: () -> Boolean,
+    private val typedSelection: Pair<LocalLauncherLookup, LocalLauncherStagedSelection>? = null,
+    private val exactService: SilentExecAccessibilityService? = null
 ) : ExplicitAppLaunchPlatform {
+    init {
+        require((request != null) != (typedSelection != null))
+        require((typedSelection != null) == (exactService != null))
+    }
     private val lookup = LocalLauncherLookup.forApplication(app)
 
     override fun stillEligible(identity: LocalLauncherIdentity): Boolean =
-        lookup.stillEligibleSelectedComponent(request, identity)
+        typedSelection?.let { (source, selected) ->
+            identity == selected.stamp.identity && source.stillEligibleProductStage(selected)
+        } ?: request?.let { lookup.stillEligibleSelectedComponent(it, identity) } ?: false
 
     override fun readReviewStamp(identity: LocalLauncherIdentity): LocalLauncherReviewStamp? =
-        readStamp(app, identity)?.takeIf {
-            ExplicitAppIdentitySelector.matchesReviewedName(request.goal, it.identity, it.displayedLabel)
+        readStamp(app, identity)?.takeIf { stamp ->
+            typedSelection?.let { (_, selected) -> stamp == selected.stamp }
+                ?: request?.let { original -> ExplicitAppIdentitySelector.matchesReviewedName(original.goal, stamp.identity, stamp.displayedLabel) }
+                ?: false
         }
 
     private fun activeHostRoot(
@@ -245,8 +273,11 @@ private class AndroidExplicitLaunchPlatform(
         return ExplicitLaunchHostWindow(pkg, window.id, orientation) to root
     }
 
+    private fun currentService(): SilentExecAccessibilityService? =
+        SilentExecAccessibilityService.get()?.takeIf { exactService == null || it === exactService }
+
     override fun safeHostWindow(): ExplicitLaunchHostWindow? {
-        val service = SilentExecAccessibilityService.get() ?: return null
+        val service = currentService() ?: return null
         val (identity, root) = activeHostRoot(service) ?: return null
         // Structural-only traversal: any partial/foreign node or stale window
         // is unavailable. The existing strict launch observer then performs
@@ -280,7 +311,7 @@ private class AndroidExplicitLaunchPlatform(
     }
 
     override fun strictActivePackage(): String? {
-        val service = SilentExecAccessibilityService.get() ?: return null
+        val service = currentService() ?: return null
         val pkg = service.verifyFastLaunchActivePackage()
         return pkg.takeIf { it.isNotBlank() && SilentExecAccessibilityService.get() === service }
     }
