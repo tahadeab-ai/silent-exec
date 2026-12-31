@@ -4,6 +4,7 @@ import android.app.Instrumentation
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
@@ -11,6 +12,12 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.ui.Modifier
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.os.LocaleListCompat
@@ -20,8 +27,10 @@ import com.silentexec.android.core.AppSettings
 import com.silentexec.android.core.SkillManifest
 import com.silentexec.android.core.ThemeMode
 import com.silentexec.android.ui.MainActivity
+import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.SilentExecSessionViewModel
 import com.silentexec.android.ui.components.PermissionsHubSheet
+import com.silentexec.android.ui.components.CompactNavigationBar
 import com.silentexec.android.ui.components.SkillsManagerSheet
 import com.silentexec.android.ui.screens.SettingsScreen
 import com.silentexec.android.ui.theme.SilentExecTheme
@@ -45,46 +54,85 @@ class SettingsCompactUiFixtureTest {
             val copied = AtomicInteger()
             val permissionsOpened = AtomicInteger()
             val accessRequests = AtomicInteger()
+            val themeChanges = AtomicInteger()
+            val modeChanges = AtomicInteger()
+            val contextChanges = AtomicInteger()
+            val skillOpenings = AtomicInteger()
+            val updateChecks = AtomicInteger()
+            val cleanupRetries = AtomicInteger()
+            val bridgeSaves = AtomicInteger()
+            val directAccessRequests = AtomicInteger()
+            val requestedContext = mutableStateOf(32768)
             val text = if (arabic) Labels(
-                "متقدم", "المطور", "بسيط", "إدارة الأذونات", "ليس الآن",
-                "مطلوب للتحكم بالشاشة", "قواعد GBNF الصارمة", "تحديث التشخيص",
-                "نسخ تقرير التشخيص"
+                "إعدادات متقدمة", "التشخيص والأداء", "التشغيل التجريبي",
+                "المظهر", "الدردشة والنموذج", "ضبط النموذج", "سلوك الوكيل",
+                "الأذونات والمهارات", "حول التطبيق والتحديثات", "رجوع",
+                "إدارة الأذونات", "ليس الآن", "مطلوب للتحكم بالشاشة",
+                "قواعد GBNF الصارمة", "تحديث التشخيص", "نسخ تقرير التشخيص"
             ) else Labels(
-                "Advanced", "Developer", "Simple", "Manage permissions", "Not now",
-                "For screen control", "Strict GBNF Grammar", "Refresh diagnostics",
-                "Copy Diagnostic Report"
+                "Advanced settings", "Diagnostics & performance", "Experimental runtime",
+                "Appearance", "Chat & model", "Model tuning", "Agent behavior",
+                "Permissions & skills", "About & updates", "Back",
+                "Manage permissions", "Not now", "For screen control",
+                "Strict GBNF Grammar", "Refresh diagnostics", "Copy Diagnostic Report"
             )
             inst.runOnMainSync {
                 val state = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java].uiState
                 state.isArabic = arabic
                 state.showPermissionsHub = false
                 state.accessibilityEnabled = false
+                state.themeMode = ThemeMode.SYSTEM
+                state.executionMode = com.silentexec.android.core.ExecutionMode.DRY_RUN
+                state.isRunning = false
+                state.isCheckingUpdate = false
+                state.updateDownloadProgress = null
+                state.updateReady = false
+                state.updateCleanupRequired = false
+                state.availableRelease = null
+                state.bridgeToken = "synthetic-settings-token"
                 activity.setContent {
                     SilentExecTheme(if (dark) ThemeMode.DARK else ThemeMode.LIGHT, arabic) {
-                        SettingsScreen(
-                            state = state,
-                            onSetLanguage = {},
-                            onSetTheme = {},
-                            onSetExecutionMode = {},
-                            onSetExecutionEngine = {},
-                            onSetThinkingMode = {},
-                            onSetSafeMode = {},
-                            onSetFastRouterEnabled = { state.fastRouterEnabled = it },
-                            contextWindowSize = 32768,
-                            observedLocalContextSize = 4096,
-                            onRefreshDiagnostics = { refreshed.incrementAndGet() },
-                            onCopyDiagnosticReport = { copied.incrementAndGet() },
-                            onRequestShizuku = {},
-                            onSaveBridgeConfig = {},
-                            onOpenAccessibilitySettings = {},
-                            onOpenOverlaySettings = {},
-                            onOpenPermissionsHub = {
-                                permissionsOpened.incrementAndGet()
-                                hubOpen.value = true
-                            },
-                            onCheckForUpdate = {},
-                            onInstallUpdate = {}
-                        )
+                        // Match the idle production Scaffold, including real bottom navigation
+                        // and its edge-to-edge inset contract. Callbacks remain synthetic.
+                        Scaffold(
+                            modifier = Modifier.imePadding(),
+                            bottomBar = {
+                                CompactNavigationBar(
+                                    activeTab = AgentTab.SETTINGS,
+                                    isArabic = arabic,
+                                    onSelect = {}
+                                )
+                            }
+                        ) { innerPadding ->
+                            SettingsScreen(
+                                state = state,
+                                onSetLanguage = {},
+                                onSetTheme = { state.themeMode = it; themeChanges.incrementAndGet() },
+                                onSetExecutionMode = { state.executionMode = it; modeChanges.incrementAndGet() },
+                                onSetExecutionEngine = {},
+                                onSetThinkingMode = {},
+                                onSetSafeMode = {},
+                                onSetFastRouterEnabled = { state.fastRouterEnabled = it },
+                                contextWindowSize = requestedContext.value,
+                                onSetContextWindow = { requestedContext.value = it; contextChanges.incrementAndGet() },
+                                observedLocalContextSize = 4096,
+                                onRefreshDiagnostics = { refreshed.incrementAndGet() },
+                                onCopyDiagnosticReport = { copied.incrementAndGet() },
+                                onRequestShizuku = {},
+                                onSaveBridgeConfig = { bridgeSaves.incrementAndGet() },
+                                onOpenAccessibilitySettings = { directAccessRequests.incrementAndGet() },
+                                onOpenOverlaySettings = {},
+                                onOpenPermissionsHub = {
+                                    permissionsOpened.incrementAndGet()
+                                    hubOpen.value = true
+                                },
+                                onOpenSkillsManager = { skillOpenings.incrementAndGet() },
+                                onCheckForUpdate = { updateChecks.incrementAndGet() },
+                                onInstallUpdate = {},
+                                onCancelUpdate = { cleanupRetries.incrementAndGet() },
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                        }
                         if (hubOpen.value) {
                             PermissionsHubSheet(
                                 state = state,
@@ -102,24 +150,89 @@ class SettingsCompactUiFixtureTest {
             }
             val pkg = inst.targetContext.packageName
             val density = activity.resources.displayMetrics.density
-            clickTarget(inst, pkg, text.advanced, density)
-            awaitLabel(inst, pkg, text.grammar, direction = 1)
-            screenshot(inst, "settings-advanced", arabic, dark)
+            // Compact category index: no actionable settings are exposed until their page opens.
+            assertTrue(visibleLabel(inst, pkg, text.refresh) == null)
+            assertTrue(visibleLabel(inst, pkg, text.permissions) == null)
+            fun backOnePage() {
+                clickTarget(inst, pkg, text.back, density)
+            }
 
-            clickTarget(inst, pkg, text.developer, density, direction = -1)
-            // Verify the actual tier transition before searching through its scroll content.
-            awaitLabel(inst, pkg, if (arabic) "لوحة قياس الأداء (4 مقاييس)" else "4-Metric Performance Dashboard", direction = 1)
+            clickTarget(inst, pkg, text.appearance, density, direction = 1)
+            clickTarget(inst, pkg, if (arabic) "فاتح" else "Light", density, direction = 1)
+            awaitCondition(inst, "One actual theme callback") { themeChanges.get() == 1 }
+            backOnePage()
+
+            clickTarget(inst, pkg, text.chat, density, direction = 1)
+            awaitLabel(inst, pkg, if (arabic) "النموذج ووضع التشغيل" else "Active Model & Preset", direction = 1)
+            clickTarget(inst, pkg, if (arabic) "السرعة (4K)" else "Speed (4K)", density, direction = 1)
+            awaitCondition(inst, "One actual context preset callback") { contextChanges.get() == 1 }
+            inst.runOnMainSync { assertEquals(4096, requestedContext.value) }
+            clickTarget(inst, pkg, text.tuning, density, direction = 1)
+            awaitLabel(inst, pkg, if (arabic) "نافذة السياق المطلوبة" else "Requested context window", direction = 1)
+            // The system Back action, not just the toolbar, returns to the correct parent.
+            inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            awaitLabel(inst, pkg, if (arabic) "النموذج ووضع التشغيل" else "Active Model & Preset", direction = 1)
+            backOnePage()
+
+            clickTarget(inst, pkg, text.agent, density, direction = 1)
+            clickTarget(inst, pkg, activity.getString(R.string.agent_mode_interactive), density, direction = 1)
+            awaitCondition(inst, "One actual execution-mode callback") { modeChanges.get() == 1 }
+            backOnePage()
+
+            clickTarget(inst, pkg, text.advanced, density, direction = 1)
+            clickTarget(inst, pkg, text.experimental, density, direction = 1)
+            awaitLabel(inst, pkg, text.grammar, direction = 1)
+            assertReadableSettingsTitle(inst, activity, pkg, text.experimental, dark)
+            screenshot(inst, "settings-advanced", arabic, dark)
+            backOnePage()
+
+            clickTarget(inst, pkg, text.diagnostics, density, direction = 1)
             clickTarget(inst, pkg, text.refresh, density, direction = 1)
             awaitCondition(inst, "Refresh callback exactly once") { refreshed.get() == 1 }
             clickTarget(inst, pkg, text.copy, density, direction = 1)
             awaitCondition(inst, "Copy callback exactly once") { copied.get() == 1 }
+            assertReadableSettingsTitle(inst, activity, pkg, text.diagnostics, dark)
             screenshot(inst, "settings-diagnostics", arabic, dark)
+            val performanceTitle = if (arabic) "لوحة قياس الأداء (4 مقاييس)" else "4-Metric Performance Dashboard"
+            awaitLabel(inst, pkg, performanceTitle, direction = 1)
+            assertReadableSettingsTitle(inst, activity, pkg, performanceTitle, dark)
+            backOnePage() // Diagnostics -> Advanced
 
-            clickTarget(inst, pkg, text.simple, density, direction = -1)
-            awaitLabel(inst, pkg, if (arabic) "النموذج ووضع التشغيل" else "Active Model & Preset", direction = 1)
-            clickTarget(inst, pkg, text.permissions, density, direction = 1)
+            clickTarget(inst, pkg, if (arabic) "جسر الحاسوب" else "Desktop bridge", density, direction = 1)
+            val bridgeToken = awaitEditable(inst, pkg, if (arabic) "رمز الاقتران" else "Pairing Token",
+                direction = 1, density = density)
+            assertTrue("Pairing token must be a password field", bridgeToken.isPassword)
+            assertTrue("Raw pairing token must not appear as a visible label",
+                visibleLabel(inst, pkg, "synthetic-settings-token") == null)
+            clickTarget(inst, pkg, if (arabic) "حفظ إعدادات الجسر" else "Save Bridge Pairing", density, direction = 1)
+            awaitCondition(inst, "One synthetic bridge save") { bridgeSaves.get() == 1 }
+            backOnePage() // Desktop bridge -> Advanced
+            backOnePage() // Advanced -> Settings
+
+            clickTarget(inst, pkg, text.about, density, direction = 1)
+            clickTarget(inst, pkg, if (arabic) "فحص التحديث" else "Check Update", density, direction = 1)
+            awaitCondition(inst, "One actual update-check callback") { updateChecks.get() == 1 }
+            inst.runOnMainSync {
+                ViewModelProvider(activity)[SilentExecSessionViewModel::class.java].uiState.updateCleanupRequired = true
+            }
+            val blockedCheck = awaitTarget(inst, pkg, if (arabic) "فحص التحديث" else "Check Update", density, enabled = false)
+            assertTrue("Update check remains disabled during required cleanup", !blockedCheck.node.isEnabled)
+            clickTarget(inst, pkg, if (arabic) "إعادة محاولة التنظيف" else "Retry cleanup", density, direction = 1)
+            awaitCondition(inst, "One actual cleanup retry callback") { cleanupRetries.get() == 1 }
+            backOnePage()
+
+            clickTarget(inst, pkg, text.privacy, density, direction = 1)
+            clickTarget(inst, pkg, if (arabic) "إدارة" else "Manage", density, direction = 1)
+            awaitCondition(inst, "One actual skills manager callback") { skillOpenings.get() == 1 }
+            clickTarget(inst, pkg, if (arabic) "تفاصيل أذونات النظام" else "System permission details", density, direction = 1)
+            assertEquals("Opening the page cannot request screen control", 0, directAccessRequests.get())
+            clickTarget(inst, pkg, if (arabic) "تفعيل الوصول" else "Enable A11y", density, direction = 1)
+            awaitCondition(inst, "One explicit accessibility settings callback") { directAccessRequests.get() == 1 }
+            backOnePage()
+            clickTarget(inst, pkg, text.permissions, density, direction = -1)
             awaitCondition(inst, "Permission sheet opened exactly once") { permissionsOpened.get() == 1 }
             awaitLabel(inst, pkg, text.permissionHelp, direction = 1)
+            assertReadablePermissionStatusBar(inst, activity, dark)
             screenshot(inst, "settings-permissions", arabic, dark)
             clickTarget(inst, pkg, text.dismiss, density, direction = -1)
             awaitCondition(inst, "Permission dismiss callback and closed sheet") {
@@ -248,7 +361,9 @@ class SettingsCompactUiFixtureTest {
     }
 
     private data class Labels(
-        val advanced: String, val developer: String, val simple: String,
+        val advanced: String, val diagnostics: String, val experimental: String,
+        val appearance: String, val chat: String, val tuning: String, val agent: String,
+        val privacy: String, val about: String, val back: String,
         val permissions: String, val dismiss: String, val permissionHelp: String,
         val grammar: String, val refresh: String, val copy: String
     )
@@ -309,6 +424,67 @@ class SettingsCompactUiFixtureTest {
         try {
             File(inst.targetContext.filesDir, "$stem-${if (arabic) "ar" else "en"}-${if (dark) "dark" else "light"}.png")
                 .outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally { bitmap.recycle() }
+    }
+
+    // Real rendered pixels, not just a semantics label or theoretical palette.
+    private fun statusInset(activity: MainActivity): Int =
+        checkNotNull(ViewCompat.getRootWindowInsets(activity.window.decorView))
+            .getInsets(WindowInsetsCompat.Type.statusBars()).top
+
+    private fun relativeLuminance(pixel: Int): Double {
+        fun linear(channel: Int): Double {
+            val s = channel / 255.0
+            return if (s <= 0.04045) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(Color.red(pixel)) + 0.7152 * linear(Color.green(pixel)) +
+            0.0722 * linear(Color.blue(pixel))
+    }
+
+    private fun assertPixelContrast(bitmap: Bitmap, area: Rect, dark: Boolean, message: String) {
+        val crop = Rect(area)
+        assertTrue("$message: nonempty screenshot region", crop.intersect(0, 0, bitmap.width, bitmap.height))
+        val pixels = IntArray(crop.width() * crop.height())
+        bitmap.getPixels(pixels, 0, crop.width(), crop.left, crop.top, crop.width(), crop.height())
+        // The flat background is the most frequent pixel in these isolated
+        // title/status regions. Check actual foreground polarity and >=4.5:1
+        // contrast; antialiased edge pixels alone cannot satisfy this.
+        val backdrop = pixels.asIterable().groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+            ?: error("$message: missing background")
+        val bg = relativeLuminance(backdrop)
+        assertTrue("$message: theme background polarity", if (dark) bg < 0.5 else bg > 0.3)
+        val distinctInk = pixels.count { pixel ->
+            val fg = relativeLuminance(pixel)
+            val contrast = (maxOf(bg, fg) + 0.05) / (minOf(bg, fg) + 0.05)
+            contrast >= 4.5 && (if (dark) fg > bg else fg < bg)
+        }
+        assertTrue("$message: actual readable foreground pixels ($distinctInk)", distinctInk >= 12)
+    }
+
+    private fun assertReadableSettingsTitle(
+        inst: Instrumentation, activity: MainActivity, pkg: String, label: String, dark: Boolean
+    ) {
+        inst.waitForIdleSync()
+        val title = awaitLabel(inst, pkg, label)
+        val area = bounds(title)
+        val top = statusInset(activity)
+        assertTrue("$label: must not overlap the status bar ($area, inset=$top)", area.top >= top)
+        val bitmap = checkNotNull(inst.uiAutomation.takeScreenshot())
+        try { assertPixelContrast(bitmap, area, dark, label) } finally { bitmap.recycle() }
+    }
+
+    private fun assertReadablePermissionStatusBar(inst: Instrumentation, activity: MainActivity, dark: Boolean) {
+        inst.waitForIdleSync()
+        // Let the sheet's actual dialog appear and finish its transition.
+        SystemClock.sleep(400)
+        val top = statusInset(activity)
+        assertTrue("Visible status bar inset", top > 0)
+        val bitmap = checkNotNull(inst.uiAutomation.takeScreenshot())
+        try {
+            // Actual status-bar glyphs, excluding app content below its inset.
+            // The sheet scrims the activity background, so use the actual
+            // sampled backdrop rather than comparing to a hard-coded color.
+            assertPixelContrast(bitmap, Rect(0, 0, bitmap.width, top), dark, "Permission status bar")
         } finally { bitmap.recycle() }
     }
 
@@ -467,27 +643,63 @@ class SettingsCompactUiFixtureTest {
         throw AssertionError("No stable fully visible 48dp ${if (enabled) "enabled" else "disabled"} target: $label ($observed)")
     }
 
-    private fun awaitEditable(inst: Instrumentation, pkg: String, label: String): AccessibilityNodeInfo {
-        val deadline = SystemClock.uptimeMillis() + 15_000
+    private fun awaitEditable(
+        inst: Instrumentation, pkg: String, label: String,
+        direction: Int = 0, density: Float? = null
+    ): AccessibilityNodeInfo {
+        val deadline = SystemClock.uptimeMillis() + (if (direction == 0) 15_000L else 30_000L)
+        val minimum = density?.let { 48f * it - 1f }
+        var nextScroll = SystemClock.uptimeMillis() + 900L
+        var reverse = false
+        var scrolls = 0
         while (SystemClock.uptimeMillis() < deadline) {
             val root = activeRoot(inst, pkg)
             if (root != null) {
                 val all = nodes(root, pkg)
-                val named = all.filter { matchesLabel(it, label) }.mapNotNull { node ->
-                    generateSequence(node) { it.parent }.firstOrNull { it.isEditable }
+                val labels = all.filter { matchesLabel(it, label) }
+                val named = labels.mapNotNull { node ->
+                    generateSequence(node) { it.parent }.firstOrNull {
+                        it.packageName?.toString() == pkg && it.isVisibleToUser && it.isEditable && it.isEnabled
+                    }
                 }.distinctBy { bounds(it) }
-                if (named.size == 1) return named.single()
-                // The unfilled name field is first in dialog order and may expose
-                // its label as a separate merged semantic node.
-                val firstEditable = all.firstOrNull { it.isEditable && it.isEnabled }
-                if (firstEditable != null && all.any { matchesLabel(it, label) }) {
-                    val nameRect = all.first { matchesLabel(it, label) }.let { bounds(it) }
-                    if (Rect.intersects(bounds(firstEditable), nameRect)) return firstEditable
+                val labelNode = if (direction == 0) labels.firstOrNull()
+                    else labels.distinctBy { bounds(it) }.singleOrNull()
+                var candidate = named.singleOrNull()
+                if (candidate == null && labelNode != null && (direction == 0 || named.isEmpty())) {
+                    val labelRect = bounds(labelNode)
+                    // Compose may expose a separate label node. On a scrolling
+                    // form, require exactly one editable intersecting that actual
+                    // label, not just the first field in the screen.
+                    candidate = if (direction != 0) {
+                        all.filter { it.isEditable && it.isEnabled && Rect.intersects(bounds(it), labelRect) }
+                            .distinctBy { bounds(it) }.singleOrNull()
+                    } else {
+                        // Retain the existing dialog-name behavior for the skills fixture.
+                        all.firstOrNull { it.isEditable && it.isEnabled }
+                            ?.takeIf { Rect.intersects(bounds(it), labelRect) }
+                    }
+                }
+                val r = candidate?.let { bounds(it) }
+                if (candidate != null && r != null && !r.isEmpty &&
+                    (minimum == null || (r.width() >= minimum && r.height() >= minimum))) {
+                    return candidate
+                }
+                if (direction != 0 && scrolls < 30 && SystemClock.uptimeMillis() >= nextScroll) {
+                    val near = candidate ?: labelNode
+                    val viewport = near?.let { node ->
+                        generateSequence(node) { it.parent }.firstOrNull { it.isScrollable }?.let { bounds(it) }
+                    } ?: bounds(root)
+                    val toward = if (r != null && minimum != null && r.height() < minimum) {
+                        if (r.centerY() > viewport.centerY()) 1 else -1
+                    } else if (reverse) -direction else direction
+                    if (!scroll(inst, root, pkg, toward, near)) reverse = !reverse
+                    scrolls++
+                    nextScroll = SystemClock.uptimeMillis() + 500L
                 }
             }
             SystemClock.sleep(150)
         }
-        throw AssertionError("Exact editable field not found: $label")
+        throw AssertionError("Exact visible editable field not found: $label")
     }
 
     private fun awaitCondition(inst: Instrumentation, message: String, predicate: () -> Boolean) {

@@ -1,0 +1,381 @@
+name: RC39 integrated Android UI acceptance
+on:
+  push:
+    branches: [test/android-rc39-integrated-ui-proof-20261230]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-rc39-ui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/feat/android-v6.8-product-overhaul' }}
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-31;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          gradle_log="$RUNNER_TEMP/silentexec-emulator-gradle.log"
+          assemble() {
+            ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon 2>&1 | tee "$gradle_log"
+          }
+          if assemble; then
+            echo 'Emulator APK assembly passed'
+          else
+            status=$?
+            if ! grep -Eq 'https://repo\.maven\.apache\.org/maven2/.*(status code 429|429 Too Many Requests)' "$gradle_log"; then
+              exit "$status"
+            fi
+            echo 'Maven Central rate-limited dependency resolution; waiting 45 seconds before one retry.'
+            sleep 45
+            assemble
+          fi
+          apk=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          if grep -q '^lib/arm64-v8a/' "$RUNNER_TEMP/silentexec-apk-files.txt"; then
+            echo 'Unexpected release ABI in isolated emulator fixture'
+            exit 1
+          fi
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          test_apk=$(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+      - name: Verify initial activity on a fresh offline emulator
+        id: ui_proof
+        env:
+          RUN_LOCAL_MODEL_FIXTURE: 'false'
+          RUN_LARGER_LOCAL_MODEL_FIXTURE: 'false'
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          emulator_log="$RUNNER_TEMP/silentexec-emulator.log"
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on > "$emulator_log" 2>&1 &
+          emulator_pid=$!
+          cleanup() {
+            status=$?
+            if (( status != 0 )); then
+              if [[ "$RUN_LOCAL_MODEL_FIXTURE" == true || "$RUN_LARGER_LOCAL_MODEL_FIXTURE" == true ]]; then
+                timeout 8 "$adb_bin" -s emulator-5554 logcat -d -s SilentExecLlama:I \
+                  | grep -E 'JSON timing: (entered|prefill_started|prefill_finished|first_token_sampled|json_closed|loop_finished|cancelled) elapsed_ms=[0-9]+$' || true
+              fi
+              "$adb_bin" devices -l || true
+              tail -n 60 "$emulator_log" || true
+            fi
+            kill "$emulator_pid" 2>/dev/null || true
+            return "$status"
+          }
+          trap cleanup EXIT
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          for attempt in $(seq 1 90); do
+            kill -0 "$emulator_pid" 2>/dev/null || { echo 'Emulator process exited before ADB connected'; exit 1; }
+            if [[ "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null || true)" == device ]]; then break; fi
+            sleep 2
+          done
+          test "$(timeout 5 "$adb_bin" -s emulator-5554 get-state 2>/dev/null)" = device
+          echo 'Emulator connected to ADB; waiting for Android boot'
+          for attempt in $(seq 1 90); do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == '1' ]]; then break; fi
+            sleep 2
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          # Network state may be temporarily absent while Android services settle.
+          # Require successful disable commands plus three consecutive independent
+          # readbacks, never enabling a radio or accepting missing service output.
+          read_setting() {
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings get "$1" "$2" |
+              tr -d '\r'
+          }
+          verify_offline_once() {
+            local airplane wifi_setting wifi_status mobile default_state accessibility
+            local airplane_ok=false wifi_ok=false mobile_ok=false default_ok=false accessibility_ok=false
+            if airplane=$(read_setting global airplane_mode_on) && [[ "$airplane" == 1 ]]; then airplane_ok=true; fi
+            if wifi_setting=$(read_setting global wifi_on) && [[ "$wifi_setting" == 0 || "$wifi_setting" == 3 ]] &&
+               wifi_status=$(timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi status | tr -d '\r') &&
+               grep -Eixq 'Wi-?fi is disabled' <<< "$wifi_status"; then wifi_ok=true; fi
+            if mobile=$(read_setting global mobile_data) && [[ "$mobile" == 0 ]]; then mobile_ok=true; fi
+            if default_state=$(timeout 8 "$adb_bin" -s emulator-5554 shell dumpsys connectivity | tr -d '\r') &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$default_state" || true)" == 1 ]] &&
+               [[ "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$default_state" || true)" == 1 ]]; then default_ok=true; fi
+            if accessibility=$(read_setting secure enabled_accessibility_services) &&
+               [[ -n "$accessibility" && "$accessibility" != *com.silentexec.android.debug* ]]; then accessibility_ok=true; fi
+            printf 'OFFLINE_READBACK airplane=%s wifi=%s mobile=%s default_none=%s no_app_accessibility=%s\n' \
+              "$airplane_ok" "$wifi_ok" "$mobile_ok" "$default_ok" "$accessibility_ok"
+            [[ "$airplane_ok" == true && "$wifi_ok" == true && "$mobile_ok" == true &&
+               "$default_ok" == true && "$accessibility_ok" == true ]]
+          }
+          disable_radios_once() {
+            # Only disabling operations on this disposable emulator.
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell settings put global mobile_data 0 >/dev/null 2>&1 &&
+            timeout 8 "$adb_bin" -s emulator-5554 shell svc data disable >/dev/null 2>&1
+          }
+          establish_offline() {
+            local consecutive=0 attempt reassert=true
+            # Android's boot/unlock and radio transitions may briefly undo an
+            # earlier disable. Reassert within the same bounded stabilization
+            # window after any failed reading. Do not disturb successful samples.
+            for attempt in $(seq 1 18); do
+              if [[ "$reassert" == true ]]; then
+                if disable_radios_once; then
+                  echo "OFFLINE_DISABLE_OK attempt=$attempt"
+                  reassert=false
+                  sleep 3
+                else
+                  echo "OFFLINE_DISABLE_WAIT attempt=$attempt"
+                  consecutive=0
+                  sleep 3
+                  continue
+                fi
+              fi
+              if verify_offline_once; then
+                consecutive=$((consecutive+1))
+                echo "OFFLINE_STABLE_SAMPLE consecutive=$consecutive attempt=$attempt"
+              else
+                consecutive=0
+                reassert=true
+                echo "OFFLINE_REASSERT_NEEDED attempt=$attempt"
+              fi
+              if (( consecutive >= 3 )); then echo 'OFFLINE_VERIFIED consecutive=3'; return 0; fi
+              sleep 2
+            done
+            echo 'OFFLINE_UNVERIFIED'; return 1
+          }
+          establish_offline
+          adb install --no-streaming "$SMOKE_APK"
+          adb install -t --no-streaming "$SMOKE_TEST_APK"
+          establish_offline
+          adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -Fx '31'
+          adb shell getprop ro.product.cpu.abi | tr -d '\r' | grep -Fx 'x86_64'
+          instrumentation=com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+          adb shell pm list instrumentation | grep -F "$instrumentation"
+          app=com.silentexec.android.debug
+          evidence="$RUNNER_TEMP/rc39-ui-evidence"
+          mkdir -p "$evidence"
+          pull_png() {
+            local name="$1" dest="$2"
+            mkdir -p "$(dirname "$dest")"
+            timeout 15 "$adb_bin" -s emulator-5554 exec-out run-as "$app" cat "files/$name" > "$dest"
+            python3 - "$dest" <<'PY'
+          from pathlib import Path
+          import sys
+          b=Path(sys.argv[1]).read_bytes()
+          assert b[:8]==b'\x89PNG\r\n\x1a\n' and len(b)>1024
+          assert b[-12:]==b'\x00\x00\x00\x00IEND\xaeB\x60\x82'
+          PY
+            sha256sum "$dest"
+          }
+          adb shell wm density 160
+          density_readback="$(adb shell wm density | tr -d '\r')"
+          if grep -q '^Override density:' <<< "$density_readback"; then
+            grep -Fx 'Override density: 160' <<< "$density_readback"
+          else
+            grep -Fx 'Physical density: 160' <<< "$density_readback"
+          fi
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          run_fixture() {
+            local out="$1" count="$2"; shift 2
+            adb shell am force-stop "$app"
+            timeout 300 "$adb_bin" -s emulator-5554 shell am instrument -w -r "$@" "$instrumentation" \
+              | tr -d '\r' | tee "$out"
+            grep -Fx "OK ($count $(if [[ "$count" = 1 ]]; then echo test; else echo tests; fi))" "$out"
+            grep -Fx 'INSTRUMENTATION_CODE: -1' "$out"
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$out"; then return 1; fi
+            establish_offline
+          }
+          set_viewport() {
+            local size="$1" scale="$2"
+            adb shell wm size "$size"
+            adb shell settings put system font_scale "$scale"
+            adb shell wm size | tr -d '\r' | grep -Fx "Override size: $size"
+            test "$(adb shell settings get system font_scale | tr -d '\r')" = "$scale"
+          }
+          for shape in tall compact; do
+            if [[ "$shape" = tall ]]; then
+              set_viewport 480x960 1.0
+              scale=1.0
+              compact=false
+            else
+              set_viewport 480x420 1.3
+              scale=1.3
+              compact=true
+            fi
+            for theme in light dark; do
+              out="$RUNNER_TEMP/agent-$shape-$theme.txt"
+              run_fixture "$out" 1 -e workspaceTheme "$theme" -e expectFontScale "$scale" \
+                -e expectCompactIme "$compact" -e captureRc39UiEvidence true \
+                -e class com.silentexec.android.AgentWorkspaceUiTest
+              for lang in en ar; do
+                for stage in review-preserves-draft stale-mode-send-disabled real-model-and-mode-controls freeform-draft-no-presets start-denied-draft-preserved permissions-hub-skip ime-send-and-draft global-stop-from-chat; do
+                  test "$(grep -Fxc "INSTRUMENTATION_STATUS: agent_workspace=$lang:$theme:$stage" "$out")" = 1
+                done
+                if [[ "$compact" == true ]]; then
+                  test "$(grep -Fxc "INSTRUMENTATION_STATUS: agent_workspace=$lang:$theme:compact-pinned-start-geometry" "$out")" = 1
+                fi
+              done
+              fs=100
+              if [[ "$compact" = true ]]; then fs=130; fi
+              for lang in en ar; do
+                for stage in idle freeform-draft synthetic-recovery ime synthetic-running-stop; do
+                  name="rc39-agent-$lang-$theme-$shape-fs$fs-$stage.png"
+                  pull_png "$name" "$evidence/agent-$shape-$theme/$name"
+                done
+              done
+              echo "RC39_AGENT_MATRIX_PASS $shape $theme bilingual"
+            done
+          done
+          # All four Agent cohorts, their exact bilingual markers, and all
+          # 40 expected PNGs have passed. This output never marks Chat/Settings
+          # or the complete suite as accepted.
+          test "$(find "$evidence" -type f -name 'rc39-agent-*.png' | wc -l | tr -d '[:space:]')" = 40
+          verify_offline_once
+          printf 'agent_matrix_verified=true\n' >> "$GITHUB_OUTPUT"
+          set_viewport 480x960 1.0
+          out="$RUNNER_TEMP/thinking.txt"
+          run_fixture "$out" 1 -e class com.silentexec.android.ChatThinkingComposerFixtureTest
+          for lang in en ar; do
+            for stage in toggle-setting-only ime-visible unknown-disabled agent-absent; do
+              test "$(grep -Fxc "INSTRUMENTATION_STATUS: chat_thinking=$lang:$stage" "$out")" = 1
+            done
+          done
+          # The real shell must retain every full semantic destination label,
+          # actual route and 48dp target, including the narrow 200% case.
+          for scale in 1.0 1.3 2.0; do
+            set_viewport 360x640 "$scale"
+            out="$RUNNER_TEMP/navigation-$scale.txt"
+            run_fixture "$out" 1 -e expectFontScale "$scale" -e class com.silentexec.android.CompactNavigationUiTest
+            for lang in en ar; do
+              for route in 'CHAT->AGENT' 'AGENT->MODELS' 'MODELS->SETTINGS' 'SETTINGS->CHAT'; do
+                test "$(grep -Fxc "INSTRUMENTATION_STATUS: compact_nav=$lang:$route" "$out")" = 1
+              done
+            done
+            echo "RC39_REAL_NAV_MATRIX_PASS 360x640 160dpi $scale bilingual"
+          done
+          for scale in 1.3 2.0; do
+            set_viewport 360x640 "$scale"
+            for theme in light dark; do
+              out="$RUNNER_TEMP/settings-$scale-$theme.txt"
+              run_fixture "$out" 2 -e settingsTheme "$theme" -e expectFontScale "$scale" \
+                -e captureUiEvidence true -e class com.silentexec.android.SettingsCompactUiFixtureTest
+              for lang in en ar; do
+                for stage in settings skills; do
+                  test "$(grep -Fxc "INSTRUMENTATION_STATUS: settings_compact_fixture=$stage:$lang" "$out")" = 1
+                done
+              done
+              for lang in en ar; do
+                for stem in settings-advanced settings-diagnostics settings-permissions settings-skills settings-skill-create; do
+                  name="$stem-$lang-$theme.png"
+                  pull_png "$name" "$evidence/settings-$scale-$theme/$name"
+                done
+              done
+              echo "RC39_SETTINGS_MATRIX_PASS $scale $theme bilingual"
+            done
+          done
+          # The existing Settings fixture renders the real compact navigation
+          # inside the production-equivalent idle Scaffold. Reuse its 200%
+          # Advanced screenshot for visual review, without an extra matrix.
+          # Route/touch acceptance above is the genuine MainActivity test;
+          # these visual captures retain synthetic settings state only.
+          python3 - "$evidence" <<'PY'
+          from pathlib import Path
+          import struct
+          import sys
+          root = Path(sys.argv[1])
+          for theme in ('light', 'dark'):
+              for lang in ('en', 'ar'):
+                  for stem in ('settings-advanced', 'settings-diagnostics'):
+                      path = root / f'settings-2.0-{theme}' / f'{stem}-{lang}-{theme}.png'
+                      data = path.read_bytes()
+                      assert data[:8] == b'\x89PNG\r\n\x1a\n' and data[12:16] == b'IHDR', path
+                      assert struct.unpack('>II', data[16:24]) == (360, 640), path
+                      print(f'RC39_NAV_VISUAL_REVIEW_REQUIRED {path.relative_to(root)} 360x640')
+          assert len(list(root.glob('settings-*/*.png'))) == 40
+          PY
+          verify_offline_once
+      - name: Upload independently verified Agent matrix review evidence
+        if: always() && steps.ui_proof.outputs.agent_matrix_verified == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rc39-verified-agent-matrix-evidence
+          path: ${{ runner.temp }}/rc39-ui-evidence/agent-*/*.png
+          if-no-files-found: error
+          retention-days: 1
+      - name: Verified combined workspace acceptance
+        run: echo 'Actual bilingual Agent, Chat, Settings navigation and compact/large-text fixture assertions passed.'
+      - name: Upload synthetic UI review evidence only
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rc39-synthetic-ui-review-evidence
+          path: ${{ runner.temp }}/rc39-ui-evidence/**/*.png
+          if-no-files-found: error
+          retention-days: 1

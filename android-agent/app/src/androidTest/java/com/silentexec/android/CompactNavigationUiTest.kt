@@ -53,12 +53,12 @@ class CompactNavigationUiTest {
                     Tab("محادثة", AgentTab.CHAT, "محادثة SilentExec"),
                     Tab("الوكيل", AgentTab.AGENT, "وكيل SilentExec"),
                     Tab("النماذج", AgentTab.MODELS, "النماذج المحلية (بدون إنترنت)"),
-                    Tab("الإعدادات", AgentTab.SETTINGS, "بسيط")
+                    Tab("الإعدادات", AgentTab.SETTINGS, "المظهر")
                 ) else listOf(
                     Tab("Chat", AgentTab.CHAT, "SilentExec Chat"),
                     Tab("Agent", AgentTab.AGENT, "SilentExec Agent"),
                     Tab("Models", AgentTab.MODELS, "On-Device Edge Models"),
-                    Tab("Settings", AgentTab.SETTINGS, "Simple")
+                    Tab("Settings", AgentTab.SETTINGS, "Appearance")
                 )
                 // Set both the persisted and Android app locale before the Activity
                 // applies it; a UI flag alone does not exercise Android RTL resources.
@@ -110,6 +110,11 @@ class CompactNavigationUiTest {
                             if (activity.resources.configuration.fontScale <= 1.3f) {
                                 val compactMaxPx = (70 * activity.resources.displayMetrics.density).roundToInt()
                                 assertTrue("Normal-font navigation became oversized: $bounds", bounds.height() <= compactMaxPx + 1)
+                            } else if (activity.resources.configuration.fontScale >= 1.7f &&
+                                activity.resources.configuration.screenWidthDp <= 400) {
+                                val oneLineMaxPx = (90 * activity.resources.displayMetrics.density).roundToInt()
+                                assertTrue("Extreme-font navigation label wrapped into an oversized tab: $bounds",
+                                    bounds.height() <= oneLineMaxPx + 1)
                             }
                         }
                         row.indices.forEach { i ->
