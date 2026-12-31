@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Hosted disposable API31 x86_64 single-case event diagnosis only. No user device, model, release,
+# Hosted disposable API31 x86_64 visual fixture only. No user device, model, release,
 # external package fixture or network is allowed.
 [[ "${GITHUB_ACTIONS:-}" == true && "${AGENT_REVIEW_DISPOSABLE_EMULATOR:-}" == true ]]
 [[ "$#" == 0 ]]
@@ -229,8 +229,9 @@ old_font="$(read_setting system font_scale)"
 [[ "$old_size" =~ ^Physical\ size:\ [0-9]+x[0-9]+$ ]]
 [[ "$old_density" =~ ^[1-9][0-9]{0,9}$ ]]
 [[ "$old_font" == null || "$old_font" == 1.0 ]]
-# Diagnosis must never copy any screenshot or produce an upload directory.
-[[ ! -e "$RUNNER_TEMP/agent-review-visual-artifact" ]]
+artifact="$RUNNER_TEMP/agent-review-visual-artifact"
+[[ ! -e "$artifact" ]]
+mkdir -m 700 "$artifact"
 installed_app=false
 installed_test=false
 owned_app=false
@@ -268,6 +269,23 @@ cleanup() {
     [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]] || status=1
     [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]] || status=1
     rm -f "$RUNNER_TEMP/agent-review-events.txt" "$RUNNER_TEMP/agent-review-instrumentation.txt" || status=1
+    # Never retain a partial matrix in the job-owned artifact directory.
+    # Remove only the exact enumerated synthetic outputs; no recursive
+    # deletion and no unknown files admitted for upload.
+    if (( status != 0 )) && [[ -d "$artifact" && ! -L "$artifact" ]]; then
+        local language theme scale part
+        for language in en ar; do
+            for theme in light dark; do
+                for scale in 100 200; do
+                    for part in top identity current state; do
+                        rm -f -- "$artifact/agent-review-$language-$theme-$scale-$part.png" || status=1
+                    done
+                done
+            done
+        done
+        rm -f -- "$artifact/manifest.json" || status=1
+        rmdir -- "$artifact" || status=1
+    fi
     trap - EXIT
     exit "$status"
 }
@@ -295,9 +313,9 @@ adb shell wm density 160
 adb shell wm size | tr -d '\r' | grep -Fx 'Override size: 360x640'
 density_probe effective "$old_density"
 font_changed=true
-for locale in en; do
-    for theme in light; do
-        for scale in 100; do
+for locale in en ar; do
+    for theme in light dark; do
+        for scale in 100 200; do
             if [[ "$scale" == 100 ]]; then font=1.0; else font=2.0; fi
             adb shell am force-stop "$pkg"
             adb shell pm clear "$pkg" | tr -d '\r' | grep -Fx Success
@@ -408,14 +426,102 @@ except OSError:
     raise SystemExit(1)
 print(f"AGENT_REVIEW_CREATION_EVENT result=PASS category=host_only validated_records={count} host_seen=1")
 PY
-            # No copy/export/upload even after a passing event gate.
-            [[ ! -e "$RUNNER_TEMP/agent-review-visual-artifact" ]]
+            for part in top identity current state; do
+                name="agent-review-$locale-$theme-$scale-$part.png"
+                [[ ! -e "$artifact/$name" ]]
+                timeout 15 "$adb_bin" -s "$serial" exec-out run-as "$pkg" cat "files/$name" > "$artifact/$name"
+                [[ -s "$artifact/$name" && ! -L "$artifact/$name" ]]
+            done
             offline
             [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]]
             [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]]
-            printf 'AGENT_REVIEW_EVENT_DIAG_CASE_PASS locale=%s theme=%s font=%s\n' "$locale" "$theme" "$scale"
+            printf 'AGENT_REVIEW_VISUAL_CASE_PASS locale=%s theme=%s font=%s\n' "$locale" "$theme" "$scale"
         done
     done
 done
-[[ ! -e "$RUNNER_TEMP/agent-review-visual-artifact" ]]
-echo 'AGENT_REVIEW_EVENT_DIAG_PASS cases=1 screenshots_exported=0'
+# Exact synthetic screenshots only. Validate PNG structure, CRC, dimensions,
+# bounded decompression and pixel variation; no raw screenshots in logs.
+python3 - "$artifact" <<'PY'
+from pathlib import Path
+import hashlib, json, struct, sys, zlib
+root = Path(sys.argv[1])
+expected = {f"agent-review-{language}-{theme}-{scale}-{part}.png" for language in ("en", "ar")
+            for theme in ("light", "dark") for scale in ("100", "200") for part in ("top", "identity", "current", "state")}
+if {p.name for p in root.iterdir()} != expected:
+    raise SystemExit("AGENT_REVIEW_PNG unexpected_files")
+manifest = []
+for name in sorted(expected):
+    path = root / name
+    if path.is_symlink() or not path.is_file(): raise SystemExit("AGENT_REVIEW_PNG invalid_path")
+    data = path.read_bytes()
+    if not 1024 <= len(data) <= 2_000_000 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise SystemExit("AGENT_REVIEW_PNG invalid_header")
+    offset = 8
+    idat = bytearray()
+    header = None
+    ended = False
+    while offset < len(data):
+        if offset + 12 > len(data): raise SystemExit("AGENT_REVIEW_PNG truncated_chunk")
+        length, kind = struct.unpack_from(">I4s", data, offset)
+        end = offset + 12 + length
+        if end > len(data): raise SystemExit("AGENT_REVIEW_PNG chunk_length")
+        body = data[offset + 8:offset + 8 + length]
+        crc, = struct.unpack_from(">I", data, offset + 8 + length)
+        if zlib.crc32(kind + body) & 0xffffffff != crc: raise SystemExit("AGENT_REVIEW_PNG chunk_crc")
+        if kind == b"IHDR":
+            if header is not None or offset != 8 or length != 13: raise SystemExit("AGENT_REVIEW_PNG ihdr")
+            header = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            if header is None or ended: raise SystemExit("AGENT_REVIEW_PNG idat_order")
+            idat += body
+        elif kind == b"IEND":
+            if length != 0 or end != len(data): raise SystemExit("AGENT_REVIEW_PNG iend")
+            ended = True
+        elif not kind[0] & 32:
+            raise SystemExit("AGENT_REVIEW_PNG unexpected_critical_chunk")
+        offset = end
+    if not ended or header is None or not idat:
+        raise SystemExit("AGENT_REVIEW_PNG incomplete")
+    width, height, depth, color, compression, filtering, interlace = header
+    if (width, height, depth, compression, filtering, interlace) != (360, 640, 8, 0, 0, 0) or color not in (2, 6):
+        raise SystemExit("AGENT_REVIEW_PNG dimensions_or_format")
+    channels = 3 if color == 2 else 4
+    stride = width * channels
+    bound = (stride + 1) * height
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(idat, bound + 1)
+    if len(raw) != bound or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+        raise SystemExit("AGENT_REVIEW_PNG decompression_bound")
+    # Reconstruct actual pixels to reject a blank/near-empty capture.
+    prev = bytearray(stride)
+    colors = set()
+    for y in range(height):
+        start = y * (stride + 1)
+        f = raw[start]
+        row = bytearray(raw[start + 1:start + 1 + stride])
+        if f > 4: raise SystemExit("AGENT_REVIEW_PNG filter")
+        for i in range(stride):
+            a = row[i-channels] if i >= channels else 0
+            b = prev[i]
+            c = prev[i-channels] if i >= channels else 0
+            if f == 1: p = a
+            elif f == 2: p = b
+            elif f == 3: p = (a+b)//2
+            elif f == 4:
+                q = a+b-c
+                pa,pb,pc = abs(q-a),abs(q-b),abs(q-c)
+                p = a if pa <= pb and pa <= pc else b if pb <= pc else c
+            else: p = 0
+            row[i] = (row[i] + p) & 255
+        if len(colors) < 256:
+            for i in range(0, stride, channels):
+                colors.add(bytes(row[i:i+3]))
+                if len(colors) >= 256: break
+        prev = row
+    if len(colors) < 16: raise SystemExit("AGENT_REVIEW_PNG near_blank")
+    manifest.append({"file":name, "bytes":len(data), "sha256":hashlib.sha256(data).hexdigest(),
+                     "width":width, "height":height})
+(root / "manifest.json").write_text(json.dumps({"screenshots":manifest}, indent=2) + "\n")
+print("AGENT_REVIEW_VISUAL_ARTIFACT_OK screenshots=32")
+PY
+echo 'AGENT_REVIEW_VISUAL_MATRIX_PASS cases=8'
