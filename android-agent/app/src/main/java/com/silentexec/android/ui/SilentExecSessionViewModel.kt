@@ -707,17 +707,31 @@ class SilentExecSessionViewModel : ViewModel() {
 internal class AgentModelWork(private val reserve: (() -> AutoCloseable?)? = null) {
     private val lock = Any()
     private val outstanding = mutableSetOf<Job>()
+    // Exact Activity-owned read reservation in the same retained/process
+    // lane. A token is not a runtime or execution grant.
+    internal class ChooserReadToken internal constructor(
+        internal val owner: Any, internal val job: Job
+    )
+    private val chooserReads = mutableMapOf<Job, ChooserReadToken>()
     private val _outstandingState = MutableStateFlow(false)
     internal val outstandingState = _outstandingState.asStateFlow()
 
     /** Reserve the actual worker before dispatching it. */
-    fun track(job: Job): Boolean {
+    fun track(job: Job): Boolean = trackOwned(job, null)
+
+    internal fun trackChooserRead(owner: Any, job: Job): ChooserReadToken? {
+        val token = ChooserReadToken(owner, job)
+        return token.takeIf { trackOwned(job, token) }
+    }
+
+    private fun trackOwned(job: Job, chooser: ChooserReadToken?): Boolean {
         val lease: AutoCloseable?
         synchronized(lock) {
-            if (job in outstanding) return true
+            if (job in outstanding) return chooser == null
             lease = reserve?.invoke()
             if (reserve != null && lease == null) return false
             outstanding.add(job)
+            if (chooser != null) chooserReads[job] = chooser
             _outstandingState.value = true
         }
         job.invokeOnCompletion {
@@ -726,6 +740,7 @@ internal class AgentModelWork(private val reserve: (() -> AutoCloseable?)? = nul
             } finally {
                 synchronized(lock) {
                     outstanding.remove(job)
+                    if (chooserReads[job] === chooser) chooserReads.remove(job)
                     _outstandingState.value = outstanding.isNotEmpty()
                 }
             }
@@ -743,6 +758,24 @@ internal class AgentModelWork(private val reserve: (() -> AutoCloseable?)? = nul
 
     fun blocksRuntimeMutation(agentRunning: Boolean, chatBusy: Boolean, chatWork: AgentModelWork): Boolean =
         blocksDiagnostic(agentRunning) || chatBusy || chatWork.hasOutstandingWork()
+
+    /**
+     * ONLY the currently registered chooser's own read can be ignored for
+     * its read-only scope check. Normal Agent/Chat/native admissions use
+     * blocksRuntimeMutation/blocksDiagnostic and see all outstanding jobs.
+     * A foreign Activity, stale/forged token or exact-token replay after
+     * completion has no exemption. No IO/callback under this lock.
+     */
+    internal fun blocksRuntimeMutationForChooserRead(owner: Any, token: ChooserReadToken?,
+        agentRunning: Boolean, chatBusy: Boolean, chatWork: AgentModelWork): Boolean {
+        if (agentRunning || chatBusy || chatWork.hasOutstandingWork()) return true
+        return synchronized(lock) {
+            val exact = token?.takeIf {
+                it.owner === owner && chooserReads[it.job] === it && it.job in outstanding
+            }
+            outstanding.any { it !== exact?.job }
+        }
+    }
 
     fun blocksAraReasonSelection(filename: String, agentRunning: Boolean): Boolean =
         ModelCatalog.isAraReasonGguf(filename) && (agentRunning || hasOutstandingWork())

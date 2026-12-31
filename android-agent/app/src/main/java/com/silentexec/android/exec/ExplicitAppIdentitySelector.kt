@@ -29,6 +29,15 @@ internal data class LocalLauncherIdentity(val packageName: String, val activityN
     override fun toString(): String = "LocalLauncherIdentity(redacted)"
 }
 
+/** Presentation-only choice; not an execution capability or signer stamp. */
+internal class LocalLauncherChoice internal constructor(
+    internal val row: LocalLauncherCandidate
+) {
+    val identity: LocalLauncherIdentity get() = LocalLauncherIdentity(row.packageName, row.activityName)
+    val displayedLabel: String get() = row.label
+    override fun toString() = "LocalLauncherChoice(redacted)"
+}
+
 internal sealed interface ExplicitAppIdentityResult {
     data object NotEligible : ExplicitAppIdentityResult
     data object NotExplicitLaunch : ExplicitAppIdentityResult
@@ -100,6 +109,52 @@ internal object ExplicitAppIdentitySelector {
             normalizeLabel(row.label) != null &&
             row.launcher && row.currentProfile && row.applicationEnabled &&
             row.activityEnabled && row.exported && !row.suspended && !row.requiresPermission
+
+    /**
+     * Shared exact-component selection, with no natural-language parsing or
+     * fast-route dispatch. The caller owns authorization, complete
+     * launcher snapshot provenance and later signer-stamp checks.
+     */
+    internal fun exactComponent(
+        expected: LocalLauncherIdentity,
+        hostPackage: String,
+        snapshotComplete: Boolean,
+        candidates: List<LocalLauncherCandidate>,
+        rejectDuplicateRows: Boolean
+    ): LocalLauncherCandidate? {
+        if (!snapshotComplete || !isAddressableIdentity(expected, hostPackage) ||
+            candidates.size > MAX_ROWS) return null
+        if (rejectDuplicateRows && candidates.groupBy {
+                LocalLauncherIdentity(it.packageName, it.activityName)
+            }.values.any { it.size != 1 }) return null
+        val matches = candidates.filter {
+            it.packageName == expected.packageName && it.activityName == expected.activityName
+        }
+        val unique = if (rejectDuplicateRows) matches.singleOrNull() else matches.distinct().singleOrNull()
+        return unique?.takeIf { allowed(it, hostPackage) }
+    }
+
+    /**
+     * Read-only presentation list for a separately authorized local picker.
+     * Different components are separate exact choices (including aliases);
+     * duplicate/conflicting rows for one exact identity make the snapshot
+     * unavailable, never silently choose the first. Ineligible rows are not
+     * shown. No parser/known-app route lookup or model input is involved.
+     */
+    internal fun freezeChooserChoices(
+        hostPackage: String,
+        snapshotComplete: Boolean,
+        candidates: List<LocalLauncherCandidate>
+    ): List<LocalLauncherChoice>? {
+        if (!snapshotComplete || !validPackage(hostPackage) || candidates.size > MAX_ROWS) return null
+        val grouped = candidates.groupBy { LocalLauncherIdentity(it.packageName, it.activityName) }
+        if (grouped.values.any { it.size != 1 }) return null
+        val choices = candidates.filter { allowed(it, hostPackage) }
+            .sortedWith(compareBy<LocalLauncherCandidate> { normalizeLabel(it.label) }
+                .thenBy { it.packageName }.thenBy { it.activityName })
+            .map(::LocalLauncherChoice)
+        return java.util.Collections.unmodifiableList(choices)
+    }
 
     /** Pure package scope for a request that has already passed preflight.
      * A whole label requires an all-launcher lookup; a valid package never does. */

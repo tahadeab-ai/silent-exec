@@ -260,4 +260,148 @@ class StrictGenericReviewCheckpointTest {
         }
         assertFalse(TaskStateStore.strictGenericReviewRequiredFromPreferences(backing.prefs))
     }
+
+    @Test fun ownedStrictLeaseBlocksNormalRecoveryAndReplacementUntilDrain() {
+        val backing = MemoryPrefs()
+        val marker = strictGenericReviewCheckpoint()
+        val token = requireNotNull(TaskStateStore.beginStrictClickCheckpointFromPreferences(backing.prefs, marker))
+        try {
+            val raw = backing.values[local]
+            val edits = backing.edits
+            assertEquals(marker, json.decodeFromString<PersistedTaskState>(raw as String))
+            assertNull(TaskStateStore.loadFromPreferences(backing.prefs))
+            assertNull(TaskStateStore.unreadableRecoveryFromPreferences(backing.prefs))
+            assertNull(TaskStateStore.cleanupRetryFromPreferences(backing.prefs))
+            assertTrue(TaskStateStore.strictGenericReviewRequiredFromPreferences(backing.prefs))
+            assertEquals(FreshLocalLaunchAdmission.OCCUPIED,
+                TaskStateStore.freshLocalLaunchAdmissionFromPreferences(backing.prefs))
+            assertFalse(TaskStateStore.saveToPreferences(backing.prefs, ordinaryTask()))
+            assertEquals(EmptyTaskSaveResult.OCCUPIED,
+                TaskStateStore.saveIfEmptyToPreferences(backing.prefs, ordinaryTask()))
+            assertNull(TaskStateStore.beginStrictClickCheckpointFromPreferences(backing.prefs, strictGenericReviewCheckpoint()))
+            assertFalse(TaskStateStore.claimIfCurrentFromPreferences(backing.prefs, marker) { fail("ordinary claim") })
+            assertFalse(TaskStateStore.retireFromPreferences(backing.prefs, marker))
+            assertFalse(TaskStateStore.releaseStrictClickCheckpointAfterDrain(StrictClickCheckpointLease()))
+            assertEquals(edits, backing.edits)
+            assertEquals(raw, backing.values[local])
+        } finally {
+            assertTrue(TaskStateStore.releaseStrictClickCheckpointAfterDrain(token))
+        }
+        assertEquals(marker, TaskStateStore.loadFromPreferences(backing.prefs))
+        assertTrue(TaskStateStore.retireFromPreferences(backing.prefs, marker))
+    }
+
+    @Test fun exactLeaseRetirementDoesNotUnblockWritesBeforeWorkerDrain() {
+        val backing = MemoryPrefs()
+        val token = requireNotNull(TaskStateStore.beginStrictClickCheckpointFromPreferences(
+            backing.prefs, strictGenericReviewCheckpoint()))
+        try {
+            var claims = 0
+            assertFalse(TaskStateStore.claimStrictClickCheckpoint(StrictClickCheckpointLease()) { fail("foreign claim") })
+            assertTrue(TaskStateStore.claimStrictClickCheckpoint(token) { claims++ })
+            assertEquals(1, claims)
+            assertTrue(TaskStateStore.retireStrictClickCheckpoint(token))
+            assertTrue(backing.values.isEmpty())
+            assertFalse(TaskStateStore.claimStrictClickCheckpoint(token) { fail("retired claim") })
+            assertFalse(TaskStateStore.retireStrictClickCheckpoint(token))
+            assertTrue(TaskStateStore.strictGenericReviewRequiredFromPreferences(backing.prefs))
+            assertEquals(EmptyTaskSaveResult.OCCUPIED,
+                TaskStateStore.saveIfEmptyToPreferences(backing.prefs, ordinaryTask()))
+        } finally {
+            assertTrue(TaskStateStore.releaseStrictClickCheckpointAfterDrain(token))
+        }
+        assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmissionFromPreferences(backing.prefs))
+        val next = requireNotNull(TaskStateStore.beginStrictClickCheckpointFromPreferences(
+            backing.prefs, strictGenericReviewCheckpoint()))
+        try {
+            assertFalse(TaskStateStore.releaseStrictClickCheckpointAfterDrain(token))
+            assertTrue(TaskStateStore.retireStrictClickCheckpoint(next))
+        } finally {
+            assertTrue(TaskStateStore.releaseStrictClickCheckpointAfterDrain(next))
+        }
+    }
+
+    @Test fun losingExactMarkerPermanentlyRevokesLeaseEvenAfterRawAba() {
+        val backing = MemoryPrefs()
+        val marker = strictGenericReviewCheckpoint()
+        val token = requireNotNull(TaskStateStore.beginStrictClickCheckpointFromPreferences(backing.prefs, marker))
+        try {
+            val raw = requireNotNull(backing.values[local])
+            backing.values[local] = json.encodeToString(marker.copy(updatedAtMs = marker.updatedAtMs + 1))
+            assertFalse(TaskStateStore.claimStrictClickCheckpoint(token) { fail("changed claim") })
+            backing.values[local] = raw
+            assertFalse(TaskStateStore.claimStrictClickCheckpoint(token) { fail("ABA claim") })
+            assertFalse(TaskStateStore.retireStrictClickCheckpoint(token))
+            assertEquals(raw, backing.values[local])
+        } finally {
+            assertTrue(TaskStateStore.releaseStrictClickCheckpointAfterDrain(token))
+        }
+        assertTrue(TaskStateStore.retireFromPreferences(backing.prefs, marker))
+    }
+
+    @Test fun foreignThreadCannotClaimRetireOrReleaseActualToken() {
+        val backing = MemoryPrefs()
+        val marker = strictGenericReviewCheckpoint()
+        val token = requireNotNull(TaskStateStore.beginStrictClickCheckpointFromPreferences(backing.prefs, marker))
+        try {
+            val result = java.util.concurrent.FutureTask {
+                listOf(
+                    TaskStateStore.claimStrictClickCheckpoint(token) { fail("foreign worker") },
+                    TaskStateStore.retireStrictClickCheckpoint(token),
+                    TaskStateStore.releaseStrictClickCheckpointAfterDrain(token)
+                )
+            }
+            Thread(result).start()
+            assertEquals(listOf(false, false, false),
+                result.get(3, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(TaskStateStore.claimStrictClickCheckpoint(token) {})
+        } finally {
+            assertTrue(TaskStateStore.releaseStrictClickCheckpointAfterDrain(token))
+        }
+        assertTrue(TaskStateStore.retireFromPreferences(backing.prefs, marker))
+    }
+
+    @Test fun reservationPrecedesSaveAndReentrantReleaseCannotOutliveRetirement() {
+        val backing = MemoryPrefs()
+        val marker = strictGenericReviewCheckpoint()
+        val token = requireNotNull(TaskStateStore.beginStrictClickCheckpointFromPreferences(backing.prefs, marker) {
+            assertTrue(TaskStateStore.strictGenericReviewRequiredFromPreferences(backing.prefs))
+            assertFalse(TaskStateStore.saveToPreferences(backing.prefs, ordinaryTask()))
+            assertFalse(TaskStateStore.retireFromPreferences(backing.prefs, marker))
+            it.commit()
+        })
+        try {
+            assertTrue(TaskStateStore.claimStrictClickCheckpoint(token) {
+                assertFalse(TaskStateStore.retireStrictClickCheckpoint(token))
+                assertFalse(TaskStateStore.releaseStrictClickCheckpointAfterDrain(token))
+            })
+            assertTrue(TaskStateStore.retireStrictClickCheckpoint(token) {
+                assertFalse(TaskStateStore.claimStrictClickCheckpoint(token) { fail("reentrant claim") })
+                assertFalse(TaskStateStore.releaseStrictClickCheckpointAfterDrain(token))
+                it.commit()
+            })
+            assertTrue(TaskStateStore.strictGenericReviewRequiredFromPreferences(backing.prefs))
+        } finally {
+            assertTrue(TaskStateStore.releaseStrictClickCheckpointAfterDrain(token))
+        }
+        assertFalse(TaskStateStore.strictGenericReviewRequiredFromPreferences(backing.prefs))
+    }
+
+    @Test fun failedExactRetirementExposesCleanupOnlyAfterWorkerDrain() {
+        val backing = MemoryPrefs()
+        val token = requireNotNull(TaskStateStore.beginStrictClickCheckpointFromPreferences(
+            backing.prefs, strictGenericReviewCheckpoint()))
+        try {
+            assertFalse(TaskStateStore.retireStrictClickCheckpoint(token) { it.commit(); false })
+            assertTrue(backing.values.isEmpty())
+            assertNull(TaskStateStore.cleanupRetryFromPreferences(backing.prefs))
+            assertTrue(TaskStateStore.strictGenericReviewRequiredFromPreferences(backing.prefs))
+            assertFalse(TaskStateStore.saveToPreferences(backing.prefs, ordinaryTask()))
+        } finally {
+            assertTrue(TaskStateStore.releaseStrictClickCheckpointAfterDrain(token))
+        }
+        val handle = requireNotNull(TaskStateStore.cleanupRetryFromPreferences(backing.prefs))
+        assertEquals(TaskCleanupResult.CLEARED, TaskStateStore.retryCleanupFromPreferences(backing.prefs, handle))
+        assertFalse(TaskStateStore.strictGenericReviewRequiredFromPreferences(backing.prefs))
+    }
 }

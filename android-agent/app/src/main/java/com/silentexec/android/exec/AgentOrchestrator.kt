@@ -18,6 +18,9 @@ import com.silentexec.android.core.SafetyDecision
 import com.silentexec.android.core.SafetyGate
 import com.silentexec.android.core.ScreenJournal
 import com.silentexec.android.core.TaskStateStore
+import com.silentexec.android.core.StrictClickCheckpointLease
+import com.silentexec.android.core.strictGenericReviewCheckpoint
+import com.silentexec.android.ui.ProductAppOpenReview
 import com.silentexec.android.core.explicitAppLaunchReviewCheckpoint
 import com.silentexec.android.core.EXPLICIT_APP_LAUNCH_REVIEW_GOAL
 import com.silentexec.android.core.STRICT_GENERIC_REVIEW_GOAL
@@ -291,8 +294,10 @@ class AgentOrchestrator(
     private val inferenceClockNanos: () -> Long = System::nanoTime,
     // Test seam only: production retains the existing LAN client.
     private val lanExecuteOverride: ((String, Boolean) -> Result<String>)? = null,
-    private val explicitAppLaunch: ConfirmedExplicitAppLaunch? = null
+    private val explicitAppLaunch: ConfirmedExplicitAppLaunch? = null,
+    private val productOpenOnly: Boolean = false
 ) {
+    private val productOpenInvoked = AtomicBoolean(false)
     private enum class StepApproval { NOT_REQUIRED, APPROVED, DENIED }
 
     @Volatile
@@ -357,7 +362,7 @@ class AgentOrchestrator(
         goal: String,
         onEvent: (AgentTraceEvent) -> Unit
     ) {
-        if (isCancelled) return
+        if (isCancelled || productOpenOnly) return
         val cleanGoal = goal.trim()
         if (cleanGoal.isEmpty()) return
 
@@ -586,6 +591,130 @@ class AgentOrchestrator(
             } else fail("Search dispatched and YouTube is visible. Search results were not verified." + reviewEn,
                 "أُرسل طلب البحث وظهر يوتيوب. لم يتم التحقق من نتائج البحث." + reviewAr)
         }
+    }
+
+    internal enum class ProductOpenOutcome { NO_DISPATCH, APP_OBSERVED, REVIEW_ONLY, CLEANUP_UNCERTAIN }
+
+    /**
+     * Exact typed product first open/observe only. Never enters run(), a
+     * model, an action executor, or whole-goal completion. Existing engine
+     * Stop lock owns the durable review marker and possible start claim.
+     */
+    internal fun runProductOpenObserve(permit: ProductAppOpenReview.Permit,
+                                       runtimeOwner: Any,
+                                       afterVisibleForTest: (() -> Unit)? = null): ProductOpenOutcome {
+        val ctx = context ?: return ProductOpenOutcome.NO_DISPATCH
+        val service = SilentExecAccessibilityService.get() ?: return ProductOpenOutcome.NO_DISPATCH
+        if (!productOpenOnly || !productOpenInvoked.compareAndSet(false, true) ||
+            !permit.bindEngine(this, runtimeOwner, checkpointLock, service)) return ProductOpenOutcome.NO_DISPATCH
+        val selection = permit.selection
+        val identity = selection.stamp.identity
+        if (afterVisibleForTest != null &&
+            (!com.silentexec.android.BuildConfig.DEBUG || ctx.packageName != "com.silentexec.android.debug" ||
+                android.os.Build.VERSION.SDK_INT != 31 || !android.os.Build.SUPPORTED_ABIS.contains("x86_64") ||
+                identity.packageName != "${ctx.packageName}.test" ||
+                identity.activityName != "com.silentexec.android.ProductChooserFixtureActivity")) {
+            permit.revoke()
+            permit.finish()
+            return ProductOpenOutcome.NO_DISPATCH
+        }
+        var lease: StrictClickCheckpointLease? = null
+        fun enabled() = settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE &&
+            settings.executionMode == ExecutionMode.INTERACTIVE
+        fun connected(): Boolean {
+            val current = SilentExecAccessibilityService.get()
+            return permit.serviceCurrent(current) && current === service
+        }
+        fun stopped() = isCancelled || Thread.currentThread().isInterrupted || !permit.current() || !enabled() || !connected()
+        val cmd = ActionCommand(ActionType.OPEN_ANDROID_APP, target = identity.packageName,
+            platform = Platform.ANDROID, confidence = 1.0)
+        fun policyAllows() = SafetyGate.evaluate(cmd) !is SafetyDecision.Block
+        fun safeHost(): ScreenObservation? = runCatching {
+            if (!connected()) return null
+            val observed = service.observeFastLaunchForeground(expectedPackage = ctx.packageName)
+            if (!connected()) return null
+            val host = ctx.packageName
+            val window = observed.signatureHash.removePrefix("$host|").toIntOrNull()
+            observed.takeIf {
+                permit.hostFocused() && it.packageName == host && it.signatureHash.startsWith("$host|") &&
+                    window != null && window >= 0 && it.elements.isEmpty() &&
+                    it.planningWindow == null && it.indexedTargets == null &&
+                    SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = it.elements) == null
+            }
+        }.getOrNull()
+
+        fun observeTarget(): Boolean {
+            if (!connected()) return false
+            fun frame() = runCatching {
+                service.observeStrictGenericDetailed("", StrictGenericObservationBudget(externalCheck = {
+                    check(!stopped() && connected())
+                }), expectedPackage = identity.packageName) as? StrictGenericDetailedResult.Ready<android.view.accessibility.AccessibilityNodeInfo>
+            }.getOrNull()
+            val first = frame() ?: return false
+            val fresh = frame() ?: return false
+            val w = fresh.planningWindow
+            return first !== fresh && first.planningWindow == w && w.packageName == identity.packageName &&
+                w.windowId >= 0 && w.orientation in 1..2 && w.elements.isNotEmpty() && !stopped() &&
+                connected()
+        }
+
+        var result = ProductOpenOutcome.NO_DISPATCH
+        try {
+            if (stopped() || !connected() || !policyAllows() || !permit.hostFocused()) return result
+            val before = safeHost() ?: return result
+            val driver = AndroidExplicitAppLaunchDriver.forProductStagedSelection(ctx, selection.lookup,
+                selection.staged, service, permit::hostFocused, ::stopped)
+            if (!driver.stillEligible(identity) || stopped()) return result
+            lease = synchronized(checkpointLock) {
+                if (stopped() || !permit.hostFocused()) null
+                else TaskStateStore.beginStrictClickCheckpoint(ctx, strictGenericReviewCheckpoint())
+            }
+            val owned = lease ?: return ProductOpenOutcome.REVIEW_ONLY
+            val outcome = ExplicitAppLaunchDispatch(identity, ctx.packageName).run(driver,
+                claimAdmission = { selected ->
+                    val fresh = if (!stopped()) safeHost() else null
+                    val serviceReady = connected()
+                    val eligible = fresh != null && fresh.signatureHash == before.signatureHash && policyAllows()
+                    synchronized(checkpointLock) {
+                        if (!eligible || !serviceReady || !connected() || stopped() || selected != identity) return@synchronized false
+                        var claimed = false
+                        val current = TaskStateStore.claimStrictClickCheckpoint(owned) {
+                            claimed = permit.claimUnderLock(this, checkpointLock, SilentExecAccessibilityService.get())
+                            if (claimed) explicitLaunchAdmittedOrUncertain = true
+                        }
+                        current && claimed
+                    }
+                }, cancelled = ::stopped)
+            // Only a signed synthetic debug target may hold after the real
+            // native launch proof. No engine/store lock is held here.
+            if (outcome == ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE) afterVisibleForTest?.invoke()
+            val observed = outcome == ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE && !stopped() &&
+                observeTarget() && driver.stillEligible(identity) && !stopped() && connected()
+            result = synchronized(checkpointLock) {
+                val clean = !permit.claimedLaunch() && outcome in setOf(
+                    ExplicitAppLaunchDispatch.Outcome.NOT_ELIGIBLE,
+                    ExplicitAppLaunchDispatch.Outcome.CANCELLED_BEFORE_DISPATCH,
+                    ExplicitAppLaunchDispatch.Outcome.UNAVAILABLE_BEFORE_DISPATCH)
+                val verified = permit.claimedLaunch() && observed && !stopped() && connected() &&
+                    permit.settleVerifiedUnderLock(this, checkpointLock, SilentExecAccessibilityService.get())
+                if (clean || verified) {
+                    if (!TaskStateStore.retireStrictClickCheckpoint(owned)) ProductOpenOutcome.CLEANUP_UNCERTAIN
+                    else if (verified) ProductOpenOutcome.APP_OBSERVED else ProductOpenOutcome.NO_DISPATCH
+                } else ProductOpenOutcome.REVIEW_ONLY
+            }
+        } catch (_: Exception) {
+            result = if (lease == null && !permit.claimedLaunch()) ProductOpenOutcome.NO_DISPATCH
+                else ProductOpenOutcome.REVIEW_ONLY
+        } finally {
+            // No model/native inference worker exists in this route. Release
+            // only on this actual synchronous worker, not an Activity callback.
+            val owned = lease
+            if (owned != null && !synchronized(checkpointLock) {
+                    TaskStateStore.releaseStrictClickCheckpointAfterDrain(owned)
+                }) result = ProductOpenOutcome.CLEANUP_UNCERTAIN
+            permit.finish()
+        }
+        return result
     }
 
     /** Optional, confirmed exact app launch only. Never enter the model loop. */

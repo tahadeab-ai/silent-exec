@@ -442,9 +442,10 @@ class SilentExecAccessibilityService : AccessibilityService() {
 
     /** Local direct-driver input only; raw handles must not enter model, cache or logs. */
     internal fun observeStrictGenericDetailed(
-        goal: String = "", time: StrictGenericObservationBudget = StrictGenericObservationBudget()
+        goal: String = "", time: StrictGenericObservationBudget = StrictGenericObservationBudget(),
+        expectedPackage: String? = null
     ): StrictGenericDetailedResult<AccessibilityNodeInfo> =
-        withStrictGenericRead<StrictGenericDetailedResult<AccessibilityNodeInfo>>(time, { StrictGenericDetailedResult.Unavailable(it) }) { read, expected, root, budget ->
+        withStrictGenericRead<StrictGenericDetailedResult<AccessibilityNodeInfo>>(time, { StrictGenericDetailedResult.Unavailable(it) }, expectedPackage) { read, expected, root, budget ->
             StrictGenericPlanningCollector.collectDetailed(root, expected, read, goal,
                 resources.displayMetrics.heightPixels, time = budget)
         }
@@ -452,9 +453,10 @@ class SilentExecAccessibilityService : AccessibilityService() {
     private fun <T> withStrictGenericRead(
         time: StrictGenericObservationBudget,
         unavailable: (StrictGenericPlanningResult.Unavailable) -> T,
+        expectedPackage: String? = null,
         collect: (StrictGenericRead, StrictGenericWindowIdentity, AccessibilityNodeInfo, StrictGenericObservationBudget) -> T
     ): T {
-        val read = StrictGenericRead(time)
+        val read = StrictGenericRead(time, expectedPackage)
         val (expected, root) = try {
             read.acquire() ?: return unavailable(StrictGenericPlanningResult.Unavailable(
                 StrictGenericPlanningResult.Denial.WINDOW_UNAVAILABLE))
@@ -467,7 +469,8 @@ class SilentExecAccessibilityService : AccessibilityService() {
     // Each read session owns the same monotonic deadline and exact root
     // identity. No field is retained on the service instance.
     private inner class StrictGenericRead(
-        private val time: StrictGenericObservationBudget
+        private val time: StrictGenericObservationBudget,
+        private val expectedPackage: String? = null
     ) : StrictGenericTreeSource<AccessibilityNodeInfo> {
         private val selfPackages = setOf(applicationContext.packageName, "com.silentexec.android", "com.silentexec.android.debug")
         private var acquiredRoot: AccessibilityNodeInfo? = null
@@ -485,20 +488,27 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 // Every potentially remote acquisition is a separate bounded
                 // call under the same collector deadline.
                 val root = time.call { rootInActiveWindow } ?: return null
+                // Product app-open may inspect only its exact approved package.
+                // Reject foreign identity before child count or detailed collection.
+                if (expectedPackage != null && root.packageName?.toString() != expectedPackage) return null
                 val ownWindow = time.call { root.window } ?: return null
                 val orientation = resources.configuration.orientation
                 val entries = time.call { windows.orEmpty() }
                 val active = entries.singleOrNull { it.isActive } ?: return null
                 if (ownWindow.id != root.windowId || ownWindow.id != active.id ||
                     ownWindow.type != AccessibilityWindowInfo.TYPE_APPLICATION || !ownWindow.isActive ||
-                    !root.isVisibleToUser || time.call { root.childCount } == 0) return null
+                    !root.isVisibleToUser ||
+                    (expectedPackage == null && time.call { root.childCount } == 0)) return null
                 val activeRoot = time.call { active.root } ?: return null
                 val identity = StrictGenericWindowIdentity(root.packageName?.toString().orEmpty(), root.windowId, orientation)
                 val activeIdentity = StrictGenericWindowIdentity(activeRoot.packageName?.toString().orEmpty(),
                     activeRoot.windowId, orientation)
-                if (activeRoot != root || !StrictGenericWindowGate.accepts(identity, activeIdentity, entries.map {
+                if ((expectedPackage != null &&
+                        (identity.packageName != expectedPackage || activeIdentity.packageName != expectedPackage)) ||
+                    activeRoot != root || !StrictGenericWindowGate.accepts(identity, activeIdentity, entries.map {
                         StrictGenericWindowEntry(it.id, it.type == AccessibilityWindowInfo.TYPE_APPLICATION, it.isActive)
                     }, selfPackages)) return null
+                if (expectedPackage != null && time.call { root.childCount } == 0) return null
                 time.check()
                 return identity to root
             } catch (timeout: StrictGenericObservationBudget.Exceeded) {
@@ -809,7 +819,9 @@ class SilentExecAccessibilityService : AccessibilityService() {
      * a non-active window. Never use that fallback as proof of launch foreground.
      * Only return package/window identity and a local signature, not screen text.
      */
-    fun observeFastLaunchForeground(): ScreenObservation {
+    fun observeFastLaunchForeground(): ScreenObservation = observeFastLaunchForeground(null)
+
+    internal fun observeFastLaunchForeground(expectedPackage: String?): ScreenObservation {
         var outcome = Observation.OBSERVATION_ERROR
         val result = runCatching {
             val unavailable = ScreenObservation("", emptyList())
@@ -818,11 +830,15 @@ class SilentExecAccessibilityService : AccessibilityService() {
                 return unavailable
             }
             val root = rootInActiveWindow ?: return@runCatching reject(Observation.ROOT_UNAVAILABLE)
+            if (expectedPackage != null && root.packageName?.toString() != expectedPackage)
+                return@runCatching reject(Observation.PACKAGE_IDENTITY_UNAVAILABLE)
             val win = root.window ?: return@runCatching reject(Observation.WINDOW_UNAVAILABLE)
             val pkg = root.packageName?.toString().orEmpty()
             if (pkg.isBlank()) return@runCatching reject(Observation.PACKAGE_IDENTITY_UNAVAILABLE)
             if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) return@runCatching reject(Observation.NON_APPLICATION_WINDOW)
             if (!win.isActive) return@runCatching reject(Observation.INACTIVE_WINDOW)
+            if (expectedPackage != null && !scopedFastLaunchRootCurrent(expectedPackage, win.id, root))
+                return@runCatching reject(Observation.WINDOW_UNAVAILABLE)
             if (root.childCount == 0) return@runCatching reject(Observation.EMPTY_ROOT)
 
             val queue = ArrayDeque<AccessibilityNodeInfo>()
@@ -832,6 +848,12 @@ class SilentExecAccessibilityService : AccessibilityService() {
             while (queue.isNotEmpty()) {
                 if (++visited > 256) return@runCatching reject(Observation.TREE_LIMIT)
                 val node = queue.removeFirst()
+                // Product-only: never read or traverse a node outside the
+                // selected host package/window, even if the active root raced.
+                if (expectedPackage != null &&
+                    (!scopedFastLaunchNodeMatches(node, expectedPackage, win.id) || !node.refresh() ||
+                        !scopedFastLaunchNodeMatches(node, expectedPackage, win.id)))
+                    return@runCatching reject(Observation.WINDOW_UNAVAILABLE)
                 if (!node.isVisibleToUser) continue
                 if (node.isPassword) return@runCatching reject(Observation.SENSITIVE_OR_PASSWORD)
                 val text = node.text?.toString().orEmpty()
@@ -843,7 +865,21 @@ class SilentExecAccessibilityService : AccessibilityService() {
                     isScrollable = node.isScrollable, bounds = Rect(),
                     resourceId = node.viewIdResourceName.orEmpty()
                 ))
-                for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+                if (expectedPackage == null) {
+                    for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+                } else {
+                    if (!scopedFastLaunchNodeMatches(node, expectedPackage, win.id))
+                        return@runCatching reject(Observation.WINDOW_UNAVAILABLE)
+                    val count = node.childCount
+                    if (count !in 0..256 || queue.size + visited + count > 256)
+                        return@runCatching reject(Observation.TREE_LIMIT)
+                    for (i in 0 until count) {
+                        val child = node.getChild(i) ?: return@runCatching reject(Observation.WINDOW_UNAVAILABLE)
+                        if (!scopedFastLaunchNodeMatches(child, expectedPackage, win.id))
+                            return@runCatching reject(Observation.WINDOW_UNAVAILABLE)
+                        queue.add(child)
+                    }
+                }
             }
             if (visible.isEmpty()) return@runCatching reject(Observation.EMPTY_TREE)
             if (SensitiveScreenGuard.evaluate(1, null, null, uiElements = visible) != null) {
@@ -851,6 +887,8 @@ class SilentExecAccessibilityService : AccessibilityService() {
             }
             // This launch never targets screen coordinates or node IDs. The window
             // identity is sufficient; the sensitive-content guard runs again before dispatch.
+            if (expectedPackage != null && !scopedFastLaunchRootCurrent(expectedPackage, win.id, root))
+                return@runCatching reject(Observation.WINDOW_UNAVAILABLE)
             ScreenObservation(pkg, emptyList(), signatureHash = "$pkg|${win.id}")
                 .also { outcome = Observation.IDENTITY_READY }
         }.getOrElse {
@@ -863,16 +901,46 @@ class SilentExecAccessibilityService : AccessibilityService() {
         return result
     }
 
+    private fun scopedFastLaunchNodeMatches(node: AccessibilityNodeInfo, expectedPackage: String,
+                                            expectedWindow: Int): Boolean =
+        expectedWindow >= 0 && node.windowId == expectedWindow &&
+            node.packageName?.toString() == expectedPackage
+
+    /**
+     * Reproof of an exact active root, with no text or child enumeration.
+     * Unlike the legacy fast observer, product reads never accept another
+     * package/root or ambiguous active window, before or after their scan.
+     */
+    private fun scopedFastLaunchRootCurrent(expectedPackage: String, expectedWindow: Int,
+                                            original: AccessibilityNodeInfo): Boolean {
+        if (get() !== this || !scopedFastLaunchNodeMatches(original, expectedPackage, expectedWindow)) return false
+        val fresh = rootInActiveWindow ?: return false
+        if (!scopedFastLaunchNodeMatches(fresh, expectedPackage, expectedWindow) || fresh != original) return false
+        val freshWindow = fresh.window ?: return false
+        val active = windows.orEmpty().singleOrNull { it.isActive } ?: return false
+        if (freshWindow.id != expectedWindow || freshWindow.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+            !freshWindow.isActive || active.id != expectedWindow ||
+            active.type != AccessibilityWindowInfo.TYPE_APPLICATION || !fresh.isVisibleToUser) return false
+        val activeRoot = active.root ?: return false
+        return scopedFastLaunchNodeMatches(activeRoot, expectedPackage, expectedWindow) &&
+            activeRoot == fresh && get() === this
+    }
+
     /**
      * Read identity only for the terminal postcondition of a launch-only action.
      * No text, node enumeration, screenshots or fallback to an inactive window.
      * Never use this to authorize dispatch or further interactions.
      */
-    fun verifyFastLaunchActivePackage(): String = runCatching {
+    fun verifyFastLaunchActivePackage(): String = verifyFastLaunchActivePackage(null)
+
+    internal fun verifyFastLaunchActivePackage(expectedPackage: String?): String = runCatching {
         val root = rootInActiveWindow ?: return ""
+        if (expectedPackage != null && root.packageName?.toString() != expectedPackage) return ""
         val win = root.window ?: return ""
         if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION || !win.isActive ||
+            (expectedPackage != null && !scopedFastLaunchRootCurrent(expectedPackage, win.id, root)) ||
             root.childCount == 0) return ""
+        if (expectedPackage != null && !scopedFastLaunchRootCurrent(expectedPackage, win.id, root)) return ""
         root.packageName?.toString().orEmpty()
     }.getOrDefault("")
 

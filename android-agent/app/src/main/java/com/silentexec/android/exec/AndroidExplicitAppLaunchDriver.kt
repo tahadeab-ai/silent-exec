@@ -148,6 +148,65 @@ internal class AndroidExplicitAppLaunchDriver(
         } catch (_: Exception) { null }
 
         /**
+         * Draft-only typed chooser stamp. Requery the actual issued draft
+         * through its owning lookup both sides of the install/signer read.
+         * This does not mint launch/action consent or prepare an Intent.
+         */
+        internal fun captureChooserDraftReviewStamp(
+            context: Context,
+            lookup: LocalLauncherLookup,
+            scope: LocalLauncherChooserScope,
+            draft: LocalLauncherGoalDraft
+        ): LocalLauncherReviewStamp? = try {
+            val app = context.applicationContext
+            if (lookup.revalidateChooserDraft(scope, draft) !== draft) null
+            else AndroidExplicitLaunchPlatform.readStamp(app, draft.choice.identity)?.takeIf {
+                it.valid() && it.identity == draft.choice.identity &&
+                    it.displayedLabel == draft.choice.displayedLabel &&
+                    lookup.revalidateChooserDraft(scope, draft) === draft
+            }
+        } catch (_: Exception) { null }
+
+        /** Actual typed chooser stamp, staged without retaining the inventory. */
+        internal fun captureStagedChooserSelection(
+            context: Context,
+            lookup: LocalLauncherLookup,
+            scope: LocalLauncherChooserScope,
+            draft: LocalLauncherGoalDraft
+        ): LocalLauncherStagedSelection? = try {
+            val stamp = captureChooserDraftReviewStamp(context, lookup, scope, draft)
+            if (stamp == null) null else lookup.stageChooserDraft(scope, draft, stamp)
+        } catch (_: Exception) { null }
+
+        /** Fresh actual platform stamp for a distinct app-open review; no approval. */
+        internal fun captureOpenReviewCandidate(
+            context: Context,
+            lookup: LocalLauncherLookup,
+            scope: LocalLauncherOpenReviewScope
+        ): LocalLauncherOpenReviewCandidate? = try {
+            val app = context.applicationContext
+            lookup.prepareOpenReview(scope) { identity -> AndroidExplicitLaunchPlatform.readStamp(app, identity) }
+        } catch (_: Exception) { null }
+
+        /**
+         * Typed selected-component driver for a separately issued app-open
+         * permit. No lexical request, no control action. The originating
+         * engine still owns actual admission and Stop.
+         */
+        internal fun forProductStagedSelection(
+            context: Context,
+            lookup: LocalLauncherLookup,
+            selected: LocalLauncherStagedSelection,
+            exactService: SilentExecAccessibilityService,
+            hostOwnedAndFocused: () -> Boolean,
+            cancelled: () -> Boolean
+        ): AndroidExplicitAppLaunchDriver {
+            val app = context.applicationContext
+            val p = AndroidExplicitLaunchPlatform(app, null, hostOwnedAndFocused, lookup to selected, exactService)
+            return AndroidExplicitAppLaunchDriver(selected.stamp, app.packageName, p, cancelled)
+        }
+
+        /**
          * Construct only after the caller has independently bound the reviewed
          * stamp to human approval and the current unmodified task. This method
          * does not itself verify approval or dispatch anything.
@@ -168,17 +227,27 @@ internal class AndroidExplicitAppLaunchDriver(
 
 private class AndroidExplicitLaunchPlatform(
     private val app: Context,
-    private val request: LocalLauncherLookupRequest,
-    private val hostOwnedAndFocused: () -> Boolean
+    private val request: LocalLauncherLookupRequest?,
+    private val hostOwnedAndFocused: () -> Boolean,
+    private val typedSelection: Pair<LocalLauncherLookup, LocalLauncherStagedSelection>? = null,
+    private val exactService: SilentExecAccessibilityService? = null
 ) : ExplicitAppLaunchPlatform {
+    init {
+        require((request != null) != (typedSelection != null))
+        require((typedSelection != null) == (exactService != null))
+    }
     private val lookup = LocalLauncherLookup.forApplication(app)
 
     override fun stillEligible(identity: LocalLauncherIdentity): Boolean =
-        lookup.stillEligibleSelectedComponent(request, identity)
+        typedSelection?.let { (source, selected) ->
+            identity == selected.stamp.identity && source.stillEligibleProductStage(selected)
+        } ?: request?.let { lookup.stillEligibleSelectedComponent(it, identity) } ?: false
 
     override fun readReviewStamp(identity: LocalLauncherIdentity): LocalLauncherReviewStamp? =
-        readStamp(app, identity)?.takeIf {
-            ExplicitAppIdentitySelector.matchesReviewedName(request.goal, it.identity, it.displayedLabel)
+        readStamp(app, identity)?.takeIf { stamp ->
+            typedSelection?.let { (_, selected) -> stamp == selected.stamp }
+                ?: request?.let { original -> ExplicitAppIdentitySelector.matchesReviewedName(original.goal, stamp.identity, stamp.displayedLabel) }
+                ?: false
         }
 
     private fun activeHostRoot(
@@ -191,21 +260,26 @@ private class AndroidExplicitLaunchPlatform(
         val pkg = root.packageName?.toString() ?: return null
         if (pkg != app.packageName || root.windowId < 0 || window.id != root.windowId ||
             window.type != AccessibilityWindowInfo.TYPE_APPLICATION || !window.isActive ||
-            !root.isVisibleToUser || root.childCount == 0) return null
+            !root.isVisibleToUser || (typedSelection == null && root.childCount == 0)) return null
         val active = service.windows.orEmpty().filter {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive
         }.singleOrNull() ?: return null
         val activeRoot = active.root ?: return null
         if (active.id != window.id || activeRoot.windowId != active.id ||
-            activeRoot.packageName?.toString() != pkg) return null
+            activeRoot.packageName?.toString() != pkg ||
+            (typedSelection != null && (activeRoot != root || root.childCount == 0 ||
+                SilentExecAccessibilityService.get() !== service))) return null
         val orientation = service.resources.configuration.orientation
         if (orientation != android.content.res.Configuration.ORIENTATION_PORTRAIT &&
             orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE) return null
         return ExplicitLaunchHostWindow(pkg, window.id, orientation) to root
     }
 
+    private fun currentService(): SilentExecAccessibilityService? =
+        SilentExecAccessibilityService.get()?.takeIf { exactService == null || it === exactService }
+
     override fun safeHostWindow(): ExplicitLaunchHostWindow? {
-        val service = SilentExecAccessibilityService.get() ?: return null
+        val service = currentService() ?: return null
         val (identity, root) = activeHostRoot(service) ?: return null
         // Structural-only traversal: any partial/foreign node or stale window
         // is unavailable. The existing strict launch observer then performs
@@ -218,11 +292,21 @@ private class AndroidExplicitLaunchPlatform(
             val node = queue.removeFirst()
             if (node.windowId != identity.windowId || node.packageName?.toString() != identity.packageName)
                 return null
+            if (typedSelection != null && (!node.refresh() || node.windowId != identity.windowId ||
+                    node.packageName?.toString() != identity.packageName)) return null
             if (!node.isVisibleToUser) continue
             if (node.isPassword) return null
-            for (i in 0 until node.childCount) queue.add(node.getChild(i) ?: return null)
+            val children = node.childCount
+            if (typedSelection != null && (children !in 0..256 || queue.size + visits + children > 256)) return null
+            for (i in 0 until children) {
+                val child = node.getChild(i) ?: return null
+                if (typedSelection != null && (child.windowId != identity.windowId ||
+                        child.packageName?.toString() != identity.packageName)) return null
+                queue.add(child)
+            }
         }
-        val observed = service.observeFastLaunchForeground()
+        val observed = if (typedSelection != null) service.observeFastLaunchForeground(expectedPackage = app.packageName)
+            else service.observeFastLaunchForeground()
         if (observed.packageName != identity.packageName || observed.elements.isNotEmpty() ||
             observed.signatureHash != "${identity.packageName}|${identity.windowId}") return null
         return identity.takeIf { activeHostRoot(service)?.first == identity }
@@ -239,8 +323,10 @@ private class AndroidExplicitLaunchPlatform(
     }
 
     override fun strictActivePackage(): String? {
-        val service = SilentExecAccessibilityService.get() ?: return null
-        val pkg = service.verifyFastLaunchActivePackage()
+        val service = currentService() ?: return null
+        val pkg = if (typedSelection != null)
+            service.verifyFastLaunchActivePackage(expectedPackage = typedSelection.second.stamp.identity.packageName)
+            else service.verifyFastLaunchActivePackage()
         return pkg.takeIf { it.isNotBlank() && SilentExecAccessibilityService.get() === service }
     }
 

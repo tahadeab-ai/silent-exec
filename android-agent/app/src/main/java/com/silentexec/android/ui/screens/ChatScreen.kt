@@ -82,6 +82,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DropdownMenu
@@ -299,7 +300,16 @@ fun ChatScreen(
     onSetAgentExecutionMode: (ExecutionMode) -> Unit = {},
     onSetAgentLanguage: (Boolean) -> Unit = {},
     showToolbarAgentStop: Boolean = false,
-    drawerState: DrawerState = rememberDrawerState(DrawerValue.Closed)
+    drawerState: DrawerState = rememberDrawerState(DrawerValue.Closed),
+    appOpenAvailable: Boolean = false,
+    appOpenRunning: Boolean = false,
+    appOpenNotice: String? = null,
+    appOpenSelectedLabel: String? = null,
+    appOpenApproved: Boolean = false,
+    onAppOpenSelect: () -> Unit = {},
+    onAppOpenReview: () -> Unit = {},
+    onAppOpenLaunch: () -> Unit = {},
+    onAppOpenCancelSelection: () -> Unit = {}
 ) {
     val ar = agentState.isArabic
     val renderedDestination = agentState.activeTab
@@ -1022,7 +1032,13 @@ fun ChatScreen(
                         if (hasAgentRecovery) {
                             item(key = "agent_recovery") { AgentRecoveryNotice() }
                         }
-                        if (hasAgentCard) {
+                        if (appOpenRunning && isRunningForThisSession) {
+                            item(key = "app_open_running") {
+                                Text(appOpenNotice ?: if (ar) "جارٍ فتح التطبيق والتحقق منه فقط…" else "Opening and verifying the app only…",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    modifier = Modifier.testTag("product_open_running"))
+                            }
+                        } else if (hasAgentCard) {
                             if (hasAgentRecovery) {
                                 item(key = "agent_last_mission_toggle") {
                                     AgentWorkspaceDisclosure(
@@ -1043,6 +1059,54 @@ fun ChatScreen(
                             item(key = "agent_running_elsewhere") {
                                 Text(if (ar) "مهمة تعمل في جلسة أخرى" else "Task running in another session",
                                     style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        // A separate, model-free app-open capability. Each item
+                        // can scroll independently at large font sizes.
+                        if (appOpenAvailable && !agentState.isRunning) {
+                            appOpenNotice?.let { notice ->
+                                item(key = "app_open_notice") {
+                                    Text(notice, style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.testTag("product_open_notice"))
+                                }
+                            }
+                        }
+                        if (appOpenAvailable && !agentState.isRunning && !hasAgentRecovery && !modeReview) {
+                            appOpenSelectedLabel?.let { label ->
+                                item(key = "app_open_selected") {
+                                    Text(label, style = MaterialTheme.typography.titleSmall,
+                                        modifier = Modifier.testTag("product_selected_app"))
+                                }
+                            }
+                            item(key = "app_open_action") {
+                                FilledTonalButton(
+                                    onClick = {
+                                        if (canUseAgentControls()) when {
+                                            appOpenApproved -> onAppOpenLaunch()
+                                            appOpenSelectedLabel != null -> onAppOpenReview()
+                                            else -> onAppOpenSelect()
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                        .testTag(when {
+                                            appOpenApproved -> "product_open_app"
+                                            appOpenSelectedLabel != null -> "product_review_app"
+                                            else -> "product_select_app"
+                                        }),
+                                    enabled = canUseAgentControls()
+                                ) {
+                                    Text(when {
+                                        appOpenApproved -> if (ar) "فتح التطبيق المحدد" else "Open selected app"
+                                        appOpenSelectedLabel != null -> if (ar) "مراجعة فتح التطبيق" else "Review selected app"
+                                        else -> if (ar) "فتح تطبيق" else "Open an app"
+                                    })
+                                }
+                            }
+                            if (appOpenSelectedLabel != null) item(key = "app_open_cancel") {
+                                TextButton(onClick = onAppOpenCancelSelection,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("product_cancel_selection")) {
+                                    Text(if (ar) "إلغاء الاختيار" else "Cancel selection")
+                                }
                             }
                         }
                         if (!imeVisible && !agentState.isRunning) {

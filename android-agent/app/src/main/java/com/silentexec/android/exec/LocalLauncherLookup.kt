@@ -8,8 +8,12 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
+import android.os.SystemClock
 import android.os.UserHandle
 import android.os.UserManager
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.lang.ref.WeakReference
 
 /** Explicit local lookup authorization is separate from future launch authorization. */
 internal data class LocalLauncherLookupRequest(
@@ -86,14 +90,197 @@ internal class LocalLauncherReviewResolution(
 }
 
 /**
+ * Read-only chooser prerequisite, never launch/click consent. Future
+ * MainActivity issuer must bind [current] to the actual visible/pending
+ * chooser owner, current session, draft revision and settings. A model,
+ * imported message or background task cannot be an issuer. No such product
+ * UI issuer is wired yet; this is an internal dependency only.
+ */
+internal data class LocalLauncherChooserCurrent(
+    val owner: Any,
+    val sessionId: String,
+    val draftRevision: Long,
+    val ownerCurrent: Boolean,
+    val chooserVisible: Boolean,
+    val offline: Boolean,
+    val interactive: Boolean,
+    val fastEnabled: Boolean
+) {
+    override fun toString() = "LocalLauncherChooserCurrent(redacted)"
+}
+
+internal class LocalLauncherChooserScope(
+    val owner: Any,
+    val sessionId: String,
+    val draftRevision: Long,
+    val openedAtMs: Long,
+    val offline: Boolean,
+    val interactive: Boolean,
+    val fastEnabled: Boolean,
+    val userOpenedPicker: Boolean,
+    val localLookupApproved: Boolean,
+    private val current: () -> LocalLauncherChooserCurrent?
+) {
+    private val snapshotClaimed = AtomicBoolean(false)
+
+    internal fun valid(nowMs: Long): Boolean {
+        if (sessionId.isBlank() || draftRevision < 0 || openedAtMs < 0 ||
+            nowMs < openedAtMs || nowMs - openedAtMs >= 120_000L ||
+            !offline || !interactive || !fastEnabled || !userOpenedPicker || !localLookupApproved) return false
+        val live = runCatching { current() }.getOrNull() ?: return false
+        return live.owner === owner && live.sessionId == sessionId &&
+            live.draftRevision == draftRevision && live.ownerCurrent && live.chooserVisible &&
+            live.offline && live.interactive && live.fastEnabled
+    }
+
+    internal fun claimSnapshot(nowMs: Long): Boolean =
+        valid(nowMs) && snapshotClaimed.compareAndSet(false, true)
+    internal fun hasSnapshotClaim(): Boolean = snapshotClaimed.get()
+    override fun toString() = "LocalLauncherChooserScope(redacted)"
+}
+
+internal class LocalLauncherChooserSnapshot internal constructor(
+    internal val scope: LocalLauncherChooserScope,
+    choices: List<LocalLauncherChoice>
+) {
+    val choices: List<LocalLauncherChoice> =
+        java.util.Collections.unmodifiableList(choices.toList())
+    override fun toString() = "LocalLauncherChooserSnapshot(redacted)"
+}
+
+internal class LocalLauncherGoalDraft internal constructor(
+    internal val snapshot: LocalLauncherChooserSnapshot,
+    val choice: LocalLauncherChoice,
+    val exactGoal: String
+) {
+    override fun toString() = "LocalLauncherGoalDraft(redacted)"
+}
+
+private fun validProductGoal(goal: String): Boolean =
+    goal.isNotBlank() && goal.length <= 256 && goal.none { c ->
+        Character.isISOControl(c) || Character.getType(c) == Character.FORMAT.toInt() ||
+            Character.getType(c) == Character.LINE_SEPARATOR.toInt() ||
+            Character.getType(c) == Character.PARAGRAPH_SEPARATOR.toInt() || c == '<' || c == '>'
+    }
+
+/**
+ * Ephemeral typed selection, not an Intent or consent. The originating lookup
+ * records the exact issued referent; copied/constructed values cannot reprove.
+ * Retains only the selected row, not the inventory or closed chooser scope.
+ */
+internal class LocalLauncherStagedSelection internal constructor(
+    internal val owner: Any,
+    internal val sessionId: String,
+    internal val draftRevision: Long,
+    val exactGoal: String,
+    internal val row: LocalLauncherCandidate,
+    val stamp: LocalLauncherReviewStamp,
+    internal val stagedAtMs: Long
+) {
+    override fun toString() = "LocalLauncherStagedSelection(redacted)"
+}
+
+/** Facts sampled by the actual Activity; never read Compose from IO. */
+internal data class LocalLauncherOpenReviewCurrent(
+    val stagedSelection: LocalLauncherStagedSelection,
+    val owner: Any,
+    val sessionId: String,
+    val draftRevision: Long,
+    val exactGoal: String,
+    val ownerCurrent: Boolean,
+    val reviewVisible: Boolean,
+    val offline: Boolean,
+    val interactive: Boolean,
+    val fastEnabled: Boolean,
+    val historyReady: Boolean,
+    val runtimeIdle: Boolean,
+    val checkpointEmpty: Boolean,
+    val attachmentsEmpty: Boolean,
+    val serviceConnected: Boolean
+) {
+    override fun toString() = "LocalLauncherOpenReviewCurrent(redacted)"
+}
+
+/**
+ * Distinct first app-open REVIEW scope, not approval. A future actual modal
+ * issuer must bind [current] to the exact shown dialog and current staged
+ * Activity selection. This scope cannot start an app or click a control.
+ */
+internal class LocalLauncherOpenReviewScope(
+    internal val selection: LocalLauncherStagedSelection,
+    internal val openedAtMs: Long,
+    private val current: () -> LocalLauncherOpenReviewCurrent?
+) {
+    private val proofClaim = AtomicBoolean(false)
+    private val revoked = AtomicBoolean(false)
+    private val lastObserved = AtomicLong(openedAtMs)
+    internal fun revoke() { revoked.set(true) }
+    private fun reject(): Boolean { revoke(); return false }
+    internal fun valid(nowMs: Long): Boolean {
+        if (revoked.get()) return false
+        if (selection.stagedAtMs < 0 || openedAtMs < selection.stagedAtMs ||
+            nowMs < openedAtMs || nowMs - openedAtMs >= 120_000L ||
+            nowMs - selection.stagedAtMs >= 120_000L) return reject()
+        while (true) {
+            val previous = lastObserved.get()
+            if (nowMs < previous) return reject()
+            if (lastObserved.compareAndSet(previous, nowMs)) break
+        }
+        val c = runCatching { current() }.getOrNull() ?: return reject()
+        val matches = c.stagedSelection === selection && c.owner === selection.owner &&
+            c.sessionId == selection.sessionId && c.draftRevision == selection.draftRevision &&
+            c.exactGoal == selection.exactGoal && c.ownerCurrent && c.reviewVisible &&
+            c.offline && c.interactive && c.fastEnabled && c.historyReady && c.runtimeIdle &&
+            c.checkpointEmpty && c.attachmentsEmpty && c.serviceConnected
+        return if (matches) !revoked.get() else reject()
+    }
+    internal fun claimProof(nowMs: Long): Boolean = valid(nowMs) && proofClaim.compareAndSet(false, true)
+    override fun toString() = "LocalLauncherOpenReviewScope(redacted)"
+}
+
+/** One actual reviewed stamp candidate. Deliberately no approval/dispatch API. */
+internal class LocalLauncherOpenReviewCandidate internal constructor(
+    internal val scope: LocalLauncherOpenReviewScope,
+    val selection: LocalLauncherStagedSelection
+) {
+    val stamp get() = selection.stamp
+    override fun toString() = "LocalLauncherOpenReviewCandidate(redacted)"
+}
+
+/**
  * Local lookup only. No model, Intent launch, network, cache or persistence.
  * Ineligible or known typed requests do not touch the platform source.
  * Ambiguous exact labels may yield bounded draft-only package choices.
  */
 internal class LocalLauncherLookup(
     private val hostPackage: String,
-    private val source: LocalLauncherMetadataSource
+    private val source: LocalLauncherMetadataSource,
+    private val nowMs: () -> Long
 ) {
+    constructor(hostPackage: String, source: LocalLauncherMetadataSource) :
+        this(hostPackage, source, SystemClock::elapsedRealtime)
+
+    private fun chooserCurrent(scope: LocalLauncherChooserScope): Boolean =
+        runCatching { scope.valid(nowMs()) }.getOrDefault(false)
+
+    // Only this lookup's actual successful source read can register a
+    // snapshot. An internal constructor/copy is not issued provenance.
+    // One weak reference avoids retaining an abandoned Activity/chooser.
+    // No platform query, current-owner callback or UI operation in this lock.
+    private val chooserPublicationLock = Any()
+    private var chooserAttempt: Any? = null
+    private var issuedChooser: WeakReference<LocalLauncherChooserSnapshot>? = null
+    private var chooserDraftAttempt: Any? = null
+    private var issuedChooserDraft: WeakReference<LocalLauncherGoalDraft>? = null
+    private var stagedDraftConsumed = false
+    private var issuedStage: WeakReference<LocalLauncherStagedSelection>? = null
+    private var openReviewAttempt: Any? = null
+    private var issuedOpenReview: WeakReference<LocalLauncherOpenReviewCandidate>? = null
+
+    private fun isIssuedChooser(scope: LocalLauncherChooserScope, snapshot: LocalLauncherChooserSnapshot): Boolean =
+        snapshot.scope === scope && scope.hasSnapshotClaim() &&
+            synchronized(chooserPublicationLock) { issuedChooser?.get() === snapshot }
+
     private fun preflight(request: LocalLauncherLookupRequest): ExplicitAppIdentityResult? {
         if (!request.localLookupApproved) return ExplicitAppIdentityResult.NotEligible
         return ExplicitAppIdentitySelector.preflight(
@@ -131,6 +318,189 @@ internal class LocalLauncherLookup(
     }
 
     /**
+     * Complete bounded current-profile ACTION_MAIN/CATEGORY_LAUNCHER rows
+     * via the EXISTING Android source only after a future explicit chooser
+     * issuer. No broad package-manager inventory, launch, or model call.
+     * Null is unavailable, not an empty successful list.
+     */
+    internal fun chooserSnapshot(scope: LocalLauncherChooserScope): LocalLauncherChooserSnapshot? {
+        if (!runCatching { scope.claimSnapshot(nowMs()) }.getOrDefault(false) ||
+            !chooserCurrent(scope)) return null
+        val attempt = Any()
+        synchronized(chooserPublicationLock) {
+            chooserAttempt = attempt
+            issuedChooser = null
+            chooserDraftAttempt = null
+            issuedChooserDraft = null
+            stagedDraftConsumed = false
+            issuedStage = null
+            openReviewAttempt = null
+            issuedOpenReview = null
+        }
+        val snapshot = rows(null) ?: return null
+        val choices = ExplicitAppIdentitySelector.freezeChooserChoices(hostPackage, true, snapshot) ?: return null
+        if (!chooserCurrent(scope)) return null
+        val result = LocalLauncherChooserSnapshot(scope, choices)
+        return synchronized(chooserPublicationLock) {
+            if (chooserAttempt !== attempt || !scope.hasSnapshotClaim()) return@synchronized null
+            issuedChooser = WeakReference(result)
+            result
+        }
+    }
+
+    /**
+     * A selected displayed row and user-entered free goal become a draft
+     * only after exact current scoped revalidation. No implicit Send.
+     */
+    internal fun chooseDraft(scope: LocalLauncherChooserScope,
+                             snapshot: LocalLauncherChooserSnapshot,
+                             choice: LocalLauncherChoice,
+                             userGoal: String): LocalLauncherGoalDraft? {
+        if (!chooserCurrent(scope) || !isIssuedChooser(scope, snapshot) ||
+            !snapshot.choices.any { it === choice } || !validProductGoal(userGoal)) return null
+        val attempt = Any()
+        synchronized(chooserPublicationLock) {
+            if (issuedChooser?.get() !== snapshot) return null
+            chooserDraftAttempt = attempt
+            issuedChooserDraft = null
+            stagedDraftConsumed = false
+            issuedStage = null
+            openReviewAttempt = null
+            issuedOpenReview = null
+        }
+        val draft = LocalLauncherGoalDraft(snapshot, choice, userGoal)
+        if (!validateChooserDraft(scope, draft)) return null
+        return synchronized(chooserPublicationLock) {
+            if (issuedChooser?.get() !== snapshot || chooserDraftAttempt !== attempt) return@synchronized null
+            issuedChooserDraft = WeakReference(draft)
+            draft
+        }
+    }
+
+    /**
+     * Fresh package-scoped revalidation against the exact earlier
+     * presentation row. The UI must still own the same chooser scope.
+     * A changed label, eligibility, identity, duplicate or expiry fails.
+     * Returning a draft grants NO app launch or checked-action consent.
+     */
+    internal fun revalidateChooserDraft(scope: LocalLauncherChooserScope,
+                                        draft: LocalLauncherGoalDraft): LocalLauncherGoalDraft? {
+        fun issued(): Boolean = synchronized(chooserPublicationLock) {
+            issuedChooser?.get() === draft.snapshot && issuedChooserDraft?.get() === draft
+        }
+        if (!issued() || !validateChooserDraft(scope, draft)) return null
+        return draft.takeIf { issued() }
+    }
+
+    private fun validateChooserDraft(scope: LocalLauncherChooserScope, draft: LocalLauncherGoalDraft): Boolean {
+        if (!chooserCurrent(scope) || !isIssuedChooser(scope, draft.snapshot) ||
+            !draft.snapshot.choices.any { it === draft.choice } || !validProductGoal(draft.exactGoal)) return false
+        val expected = draft.choice.identity
+        if (!ExplicitAppIdentitySelector.isAddressableIdentity(expected, hostPackage)) return false
+        val fresh = rows(expected.packageName) ?: return false
+        val selected = ExplicitAppIdentitySelector.exactComponent(expected, hostPackage, true,
+            fresh, rejectDuplicateRows = true) ?: return false
+        return chooserCurrent(scope) && selected == draft.choice.row && isIssuedChooser(scope, draft.snapshot)
+    }
+
+    /**
+     * Stage exactly the actual chooser-issued draft after a platform stamp
+     * capture. The caller is a draft-only modal; no approval is minted here.
+     * A draft may be staged once, and newer actual chooser work revokes it.
+     */
+    internal fun stageChooserDraft(scope: LocalLauncherChooserScope,
+                                   draft: LocalLauncherGoalDraft,
+                                   stamp: LocalLauncherReviewStamp): LocalLauncherStagedSelection? {
+        if (!stamp.valid() || stamp.identity != draft.choice.identity ||
+            stamp.displayedLabel != draft.choice.displayedLabel ||
+            revalidateChooserDraft(scope, draft) !== draft) return null
+        val now = runCatching { nowMs() }.getOrNull() ?: return null
+        if (!scope.valid(now)) return null
+        val staged = LocalLauncherStagedSelection(scope.owner, scope.sessionId, scope.draftRevision,
+            draft.exactGoal, draft.choice.row, stamp, now)
+        return synchronized(chooserPublicationLock) {
+            if (issuedChooser?.get() !== draft.snapshot || issuedChooserDraft?.get() !== draft ||
+                stagedDraftConsumed) return@synchronized null
+            stagedDraftConsumed = true
+            issuedStage = WeakReference(staged)
+            staged
+        }
+    }
+
+    private fun stagedCurrent(scope: LocalLauncherOpenReviewScope): Boolean =
+        runCatching { scope.valid(nowMs()) }.getOrDefault(false) &&
+            synchronized(chooserPublicationLock) { issuedStage?.get() === scope.selection }
+
+    private fun reproveSelectedRow(scope: LocalLauncherOpenReviewScope): Boolean {
+        if (!stagedCurrent(scope)) return false
+        val selection = scope.selection
+        val identity = selection.stamp.identity
+        if (!selection.stamp.valid() ||
+            !ExplicitAppIdentitySelector.isAddressableIdentity(identity, hostPackage)) return false
+        val fresh = rows(identity.packageName) ?: return false
+        val selected = ExplicitAppIdentitySelector.exactComponent(identity, hostPackage, true,
+            fresh, rejectDuplicateRows = true) ?: return false
+        return selected == selection.row && stagedCurrent(scope)
+    }
+
+    /**
+     * Read-only exact staged component reproof for a separately approved
+     * typed app opening. This is NOT consent; the actual issuer/engine must
+     * own the stage and its one-use permit. Never parse the free goal.
+     */
+    internal fun stillEligibleProductStage(selection: LocalLauncherStagedSelection): Boolean {
+        fun issued() = synchronized(chooserPublicationLock) { issuedStage?.get() === selection }
+        if (!issued() || !selection.stamp.valid() ||
+            !ExplicitAppIdentitySelector.isAddressableIdentity(selection.stamp.identity, hostPackage)) return false
+        val identity = selection.stamp.identity
+        val fresh = rows(identity.packageName) ?: return false
+        val exact = ExplicitAppIdentitySelector.exactComponent(identity, hostPackage, true,
+            fresh, rejectDuplicateRows = true) ?: return false
+        return exact == selection.row && issued()
+    }
+
+    /**
+     * Obtain fresh current-profile exact component metadata on both sides
+     * of the actual install/signer read, for a separate visible review.
+     * The original arbitrary goal is never parsed as an app-open command.
+     * A candidate is not a human approval. No Intent, model or action here.
+     */
+    internal fun prepareOpenReview(scope: LocalLauncherOpenReviewScope,
+                                   readStamp: (LocalLauncherIdentity) -> LocalLauncherReviewStamp?): LocalLauncherOpenReviewCandidate? {
+        if (!stagedCurrent(scope) || !runCatching { scope.claimProof(nowMs()) }.getOrDefault(false)) return null
+        val attempt = Any()
+        synchronized(chooserPublicationLock) {
+            if (issuedStage?.get() !== scope.selection) return null
+            openReviewAttempt = attempt
+            issuedOpenReview = null
+        }
+        if (!reproveSelectedRow(scope)) return null
+        val stamp = try { readStamp(scope.selection.stamp.identity) } catch (_: Exception) { null }
+        if (stamp != scope.selection.stamp || !reproveSelectedRow(scope)) return null
+        val candidate = LocalLauncherOpenReviewCandidate(scope, scope.selection)
+        return synchronized(chooserPublicationLock) {
+            if (issuedStage?.get() !== scope.selection || openReviewAttempt !== attempt) return@synchronized null
+            issuedOpenReview = WeakReference(candidate)
+            candidate
+        }
+    }
+
+    /**
+     * One-use review-candidate identity handoff only. The future actual
+     * modal issuer must separately prove its positive user action. Taking
+     * this referent alone grants NO app opening or control action.
+     */
+    internal fun takeOpenReviewCandidate(scope: LocalLauncherOpenReviewScope,
+                                         candidate: LocalLauncherOpenReviewCandidate): Boolean {
+        if (candidate.scope !== scope || candidate.selection !== scope.selection || !stagedCurrent(scope)) return false
+        return synchronized(chooserPublicationLock) {
+            if (issuedStage?.get() !== scope.selection || issuedOpenReview?.get() !== candidate) return@synchronized false
+            issuedOpenReview = null
+            true
+        }
+    }
+
+    /**
      * Exact component requery after a future explicit user choice. This is not
      * a proof of consent or continued install identity and cannot itself issue
      * a launch. A changed/unavailable/ambiguous exact row returns false.
@@ -145,14 +515,12 @@ internal class LocalLauncherLookup(
         if (!ExplicitAppIdentitySelector.isAddressableIdentity(expected, hostPackage)) return false
 
         val current = rows(expected.packageName) ?: return false
-        val exactRows = current.filter {
-            it.packageName == expected.packageName && it.activityName == expected.activityName
-        }
-        val result = ExplicitAppIdentitySelector.select(
-            exactGoal, request.offline, request.interactive, request.fastEnabled,
-            request.freshUserSend, hostPackage, snapshotComplete = true, candidates = exactRows
-        )
-        return (result as? ExplicitAppIdentityResult.Candidate)?.identity == expected
+        // Preserve the original legacy exact-goal preflight, including
+        // ExistingTypedRoute rejection. Only component matching is shared.
+        if (ExplicitAppIdentitySelector.preflight(exactGoal, request.offline, request.interactive,
+                request.fastEnabled, request.freshUserSend) != null) return false
+        return ExplicitAppIdentitySelector.exactComponent(expected, hostPackage, true,
+            current, rejectDuplicateRows = false) != null
     }
 
     companion object {
