@@ -148,7 +148,7 @@ class ModelsNavigationFixtureTest {
                 }
             }
         }
-        fun footerPin(): androidx.compose.ui.unit.DpRect {
+        fun footerPinOnce(): androidx.compose.ui.unit.DpRect {
             val footer = compose.onNodeWithTag("provider_submit_footer").assertIsDisplayed()
             val area = footer.getBoundsInRoot()
             assertEquals(footer.getUnclippedBoundsInRoot(), area)
@@ -168,6 +168,46 @@ class ModelsNavigationFixtureTest {
             }
             assertTrue("Provider controls overlap", buttons[0].right <= buttons[1].left || buttons[1].right <= buttons[0].left)
             return area
+        }
+        fun footerPin(): androidx.compose.ui.unit.DpRect {
+            // Section changes and real keyboard focus release can reflow the
+            // root between separate Compose geometry queries. Keep every
+            // original full-layout assertion, but require a stable *fresh*
+            // positive observation rather than a one-frame transition sample.
+            // No extra user action, focus changes, or retry of a callback.
+            val deadline = android.os.SystemClock.uptimeMillis() + 8_000L
+            var prior: androidx.compose.ui.unit.DpRect? = null
+            var since = 0L
+            var samples = 0
+            var rejected = 0
+            var lastFailure: AssertionError? = null
+            while (android.os.SystemClock.uptimeMillis() < deadline) {
+                compose.waitForIdle()
+                val sample = try {
+                    footerPinOnce()
+                } catch (failure: AssertionError) {
+                    lastFailure = failure
+                    rejected++
+                    null
+                }
+                val now = android.os.SystemClock.uptimeMillis()
+                if (sample == null || sample != prior) {
+                    prior = sample
+                    since = now
+                    samples = if (sample == null) 0 else 1
+                } else {
+                    samples++
+                }
+                if (sample != null && samples >= 3 && now - since >= 300 &&
+                    android.os.SystemClock.uptimeMillis() < deadline) {
+                    inst.sendStatus(2, Bundle().apply {
+                        putString("models_footer_stable_observation", "samples=$samples,rejected=$rejected")
+                    })
+                    return sample
+                }
+                android.os.SystemClock.sleep(100)
+            }
+            throw AssertionError("Provider footer never established stable full geometry within the deadline", lastFailure)
         }
         fun assertStatusDetails(ar: Boolean, label: String, message: String) {
             val button = compose.onNodeWithTag("provider_status_details")

@@ -274,6 +274,7 @@ jobs:
               echo "RC39_FORM_SKILLS_PASS $scale $theme bilingual"
             done
           done
+          printf 'skills_verified=true\n' >> "$GITHUB_OUTPUT"
           set_viewport 480x960 1.0
           for theme in light dark; do
             out="$RUNNER_TEMP/models-tall-$theme.txt"
@@ -286,6 +287,7 @@ jobs:
                 pull_png "$name" "$evidence/models-$theme/$name"
               done
             done
+            test "$(grep -Fc 'INSTRUMENTATION_STATUS: models_footer_stable_observation=' "$out")" -ge 8
             echo "RC39_FORM_MODELS_PASS tall $theme bilingual"
           done
           python3 - "$evidence" <<'PY'
@@ -302,6 +304,14 @@ jobs:
               assert struct.unpack('>II', data[16:24]) == expected, f
           PY
           verify_offline_once
+      - name: Preserve verified skill form evidence even if later Models proof fails
+        if: always() && steps.ui_proof.outputs.skills_verified == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rc39-skill-form-contrast-evidence
+          path: ${{ runner.temp }}/rc39-form-contrast-evidence/skills-*/*.png
+          if-no-files-found: error
+          retention-days: 1
       - name: Upload changed form screenshots for independent contrast review
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
