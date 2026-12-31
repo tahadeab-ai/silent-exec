@@ -1,0 +1,130 @@
+name: Replay exact public llama.cpp runtime inventory artifact
+
+# Metadata ZIP only (6,322 bytes), no official runtime/model asset transfer,
+# binary extraction, process launch, credentials or signed URL output.
+on:
+  push:
+    branches:
+      - 'qual/runtime-inventory-replay-ab6a8190-v1'
+    paths:
+      - 'desktop-app/tests/local-runtime/runtime_inventory_replay.py'
+      - '.github/workflows/desktop-runtime-inventory-replay-ci.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  replay-inventory:
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/runtime-inventory-replay-ab6a8190-v1' && github.event.sender.login == github.repository_owner
+    runs-on: windows-2022
+    timeout-minutes: 5
+    concurrency:
+      group: silentexec-runtime-inventory-replay-ab6a8190-v1
+      cancel-in-progress: false
+    steps:
+      - name: Checkout exact reviewed revision without persistent credentials
+        id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify exact successful inventory parent and reviewed replay source
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          $base = 'ab6a819040dfe50a8de8a5693775667815ef0675'
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Exact replay head required' }
+          $parent = (git rev-list --parents -n 1 HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne "$head $base") { throw 'Exact successful inventory direct parent required' }
+          $allowed = @(
+            "A`t.github/workflows/desktop-runtime-inventory-replay-ci.yml",
+            "A`tdesktop-app/tests/local-runtime/runtime_inventory_replay.py"
+          )
+          $observed = @(git diff --name-status --no-renames $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
+              @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object) -CaseSensitive).Count -ne 0) {
+            throw 'Unexpected replay source changes'
+          }
+          $expected = [ordered]@{
+            'desktop-app/tests/local-runtime/runtime_archive_inventory.py' = 'c42dc47a5dbe224f32b51387c815e23896db8976'
+            '.github/workflows/desktop-runtime-archive-inventory-ci.yml' = 'ac9275647d841237344be47666721bc9c482d11c'
+            'core-rust/Cargo.lock' = '61c56b66d5645cfe89b640b736c85d04967a54db'
+            'desktop-app/src-tauri/Cargo.lock' = '34443b606a4ad74602d36213b2f3173665f394f3'
+            'desktop-app/ui/package-lock.json' = 'c7c63e347bde1938254570a1752163cd0460c8e2'
+            'desktop-app/tests/local-runtime/runtime_inventory_replay.py' = '584ce5a817bb1977f6687a2a6795effd21b9ca50'
+          }
+          foreach ($entry in $expected.GetEnumerator()) {
+            $actual = (git rev-parse --verify "HEAD:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $entry.Value) { throw 'Exact replay source blob mismatch' }
+            $worktree = (git hash-object --path="$($entry.Key)" "$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $worktree -cne $entry.Value) { throw 'Exact reviewed working source mismatch' }
+          }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_RUNTIME_REPLAY_EXACT_SOURCE_GATE_PASS'
+
+      - name: Replay only hash-pinned existing metadata artifact
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+          if ((& $python --version).Trim() -cne 'Python 3.12.10' -or $LASTEXITCODE -ne 0) { throw 'Unexpected hosted Python version' }
+          $output = @(& $python -I -B desktop-app/tests/local-runtime/runtime_inventory_replay.py 2>&1)
+          $code = $LASTEXITCODE
+          Remove-Item Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+          $lines = @($output | ForEach-Object { $_.ToString() })
+          $prefix = @(
+            'SILENTEXEC_RUNTIME_REPLAY_PROVENANCE_PASS',
+            'SILENTEXEC_RUNTIME_REPLAY_ZIP_HASH_PASS',
+            'SILENTEXEC_RUNTIME_REPLAY_JSON_HASH_PASS'
+          )
+          # Independently classify the fixed marker sequence and row format
+          # before any member lines are emitted. A failure prints only the
+          # already validated safe progress prefix, never raw child output.
+          $prefixCount = 0
+          foreach ($expected in $prefix) {
+            if ($prefixCount -ge $lines.Count -or $lines[$prefixCount] -cne $expected) { break }
+            Write-Output $expected
+            $prefixCount++
+          }
+          if ($code -ne 0 -or $prefixCount -ne 3 -or $lines.Count -ne 57 -or
+              $lines[3] -cnotmatch '\ASILENTEXEC_RUNTIME_REPLAY_COUNTS 52 30 1 [0-9]{1,9}\z' -or
+              $lines[56] -cne 'SILENTEXEC_RUNTIME_REPLAY_MANIFEST_PASS') {
+            throw 'Exact inventory replay result not proven (unclassified output suppressed)'
+          }
+          $component = '[A-Za-z0-9][A-Za-z0-9._-]{0,126}'
+          $name = "(?:$component/){0,7}$component/?"
+          $pattern = '\ASILENTEXEC_RUNTIME_REPLAY_MEMBER ([0-9]{2}) (regular|directory) (server|dll|ignore) [0-9]{1,9} [0-9]{1,9} [0-9a-f]{64} [0-9a-f]{8} (stored|deflate) [0-9]{1,5} [0-9]{1,10} [0-9]{1,3} [0-9]{1,9} [0-9]{1,5} [0-9a-f]{64} (PE32\+_AMD64_EXE|PE32\+_AMD64_DLL|-) [01] (' + $component + '|-) ' + $name + '\z'
+          $validated = @()
+          for ($i = 0; $i -lt 52; $i++) {
+            $line = $lines[$i + 4]
+            $match = [regex]::Match($line,$pattern,[Text.RegularExpressions.RegexOptions]::CultureInvariant)
+            if (!$match.Success -or $match.Groups[1].Value -cne ('{0:D2}' -f $i)) {
+              throw 'Inventory member row not admitted (unclassified output suppressed)'
+            }
+            $validated += $line
+          }
+          Write-Output $lines[3]
+          $validated | Write-Output
+          Write-Output 'SILENTEXEC_RUNTIME_REPLAY_MANIFEST_PASS'
+          Write-Output 'SILENTEXEC_RUNTIME_REPLAY_EXACT_52_MEMBER_GATE_PASS'
+
+      - name: Verify tracked source and dependency locks unchanged
+        if: always() && steps.checkout.outcome == 'success'
+        shell: pwsh
+        run: |
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code ab6a819040dfe50a8de8a5693775667815ef0675 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_RUNTIME_REPLAY_LOCKS_TRACKED_SOURCE_UNCHANGED'
