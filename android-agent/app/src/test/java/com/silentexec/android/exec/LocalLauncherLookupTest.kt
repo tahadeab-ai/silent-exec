@@ -71,6 +71,27 @@ class LocalLauncherLookupTest {
             LocalLauncherLookup(host, LocalLauncherMetadataSource { throw SecurityException("private fixture") }).resolve(req))
     }
 
+    @Test fun ambiguousReviewChoicesUseOneSnapshotAndFreshPackageLookupStillRevalidates() {
+        val other = row.copy(packageName = "com.example.other",
+            activityName = "com.example.other.MainActivity")
+        val scopes = mutableListOf<String?>()
+        var current = listOf(row, other)
+        val lookup = LocalLauncherLookup(host, LocalLauncherMetadataSource { scope ->
+            scopes.add(scope)
+            if (scope == null) current else current.filter { it.packageName == scope }
+        })
+        val review = lookup.resolveForReview(req)
+        assertEquals(ExplicitAppIdentityResult.Ambiguous, review.result)
+        assertEquals(listOf(row.packageName, other.packageName).sorted(), review.packageDraftChoices)
+        assertEquals(listOf<String?>(null), scopes)
+        val draft = checkNotNull(ExplicitAppIdentitySelector.draftForPackageChoice(other.packageName, review.packageDraftChoices))
+        // Merely choosing the draft made no extra query, and no driver exists.
+        assertEquals(listOf<String?>(null), scopes)
+        current = listOf(row) // app disappeared after the user had reviewed the ambiguity
+        assertEquals(ExplicitAppIdentityResult.NoExactMatch, lookup.resolve(req.copy(goal = draft)))
+        assertEquals(listOf(null, other.packageName), scopes)
+    }
+
     @Test fun exactPackageInitialLookupIsScopedAndNeverFallsBackToAllLaunchers() {
         val scopes = mutableListOf<String?>()
         val lookup = LocalLauncherLookup(host, LocalLauncherMetadataSource { scope ->

@@ -3,12 +3,14 @@ run-name: ${{ inputs.warm_gguf == true && 'Android warm GGUF only' || 'Android c
 
 on:
   push:
-    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, fix/android-adaptive-reviewed, fix/android-provider-verified, fix/android-rc39-unified-ui]
+    branches: [main, fix/android-product-recovery, feat/android-v6.8-product-overhaul, release/android-v6.8.0, ui/android-v68-visual-finish, test/android-composer-acceptance, fix/android-adaptive-reviewed, fix/android-provider-verified, fix/android-rc39-unified-ui, fix/android-ambiguity-picker]
     paths:
       - .github/workflows/android-emulator-smoke.yml
       - 'android-agent/app/src/main/**'
       - schemas/validate_schemas.py
       - 'android-agent/app/src/androidTest/**'
+      - 'android-agent/tools/build_local_picker_fixture_apks.sh'
+      - 'android-agent/tools/run_local_picker_ui_fixture.sh'
       - android-agent/app/build.gradle.kts
       - 'android-agent/*.gradle.kts'
       - android-agent/gradle.properties
@@ -1049,6 +1051,22 @@ jobs:
             adb shell am force-stop com.silentexec.android.debug
             adb shell pm clear com.silentexec.android.debug | tr -d '\r' | grep -Fx Success
             establish_offline
+          fi
+
+          # Separate synthetic-owned launcher ambiguity fixture, after all
+          # service-OFF baseline checks. No user device, model or third-party app.
+          if [[ "$GITHUB_REF_NAME" == 'main' || "$GITHUB_REF_NAME" == 'fix/android-ambiguity-picker' ]]; then
+            assert_screen_control_off
+            verify_offline_once
+            adb shell am force-stop com.silentexec.android.debug
+            adb shell wm size 360x640
+            adb shell wm density 160
+            adb shell settings put system font_scale 1.0
+            LOCAL_PICKER_DISPOSABLE_EMULATOR=true LOCAL_PICKER_EMULATOR_SERIAL=emulator-5554 \
+              bash android-agent/tools/run_local_picker_ui_fixture.sh
+            assert_screen_control_off
+            verify_offline_once
+            assert_no_app_failure
           fi
 
       - name: Attach synthetic Android UI screenshots

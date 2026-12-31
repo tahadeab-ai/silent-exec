@@ -80,6 +80,50 @@ class StrictGenericPlanningCollectorTest {
         if (stage != null) assertEquals(stage, denied.stage)
     }
 
+    @Test fun explicitBootstrapRequiresUniqueSelectionAndNewStrictStableExternalWindow() {
+        val root = Node(children = mutableListOf(Node(label = "Search", clickable = true)))
+        val source = Source(active)
+        val first = collect(root, source)
+        val fresh = collect(root, source)
+        assertTrue(first is StrictGenericPlanningResult.Ready)
+        val candidate = LocalLauncherCandidate(active.packageName, "fixture.external.Main", "Budget",
+            launcher = true, currentProfile = true, applicationEnabled = true, activityEnabled = true,
+            exported = true, suspended = false, requiresPermission = false)
+        val host = "com.silentexec.android.debug"
+        fun select(rows: List<LocalLauncherCandidate>) =
+            ExplicitAppIdentitySelector.select("open Budget", true, true, true, true, host, true, rows)
+        val unique = select(listOf(candidate))
+        val duplicate = candidate.copy(packageName = "fixture.second", activityName = "fixture.second.Main")
+        val ambiguous = select(listOf(candidate, duplicate))
+        assertEquals(ExplicitAppIdentityResult.Ambiguous, ambiguous)
+        fun fence(selection: ExplicitAppIdentityResult = unique,
+                  outcome: ExplicitAppLaunchDispatch.Outcome = ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE) =
+            StrictGenericBootstrapReadFence(selection, host, outcome)
+        // Synthetic launch outcome only: this test never starts an app, a model, or a UI action.
+        val accepted = fence()
+        val plan = accepted.claimPlanningSnapshot(first, fresh, true, true, true, false)
+        assertEquals(active.packageName, plan?.packageName)
+        assertEquals(active.windowId, plan?.windowId)
+        assertEquals(null, accepted.claimPlanningSnapshot(first, fresh, true, true, true, false))
+        assertEquals(null, fence().claimPlanningSnapshot(first, first, true, true, true, false))
+        assertEquals(null, fence(ambiguous).claimPlanningSnapshot(first, fresh, true, true, true, false))
+        assertEquals(null, fence(outcome = ExplicitAppLaunchDispatch.Outcome.DISPATCHED_UNVERIFIED)
+            .claimPlanningSnapshot(first, fresh, true, true, true, false))
+        assertEquals(null, fence(select(listOf(duplicate))).claimPlanningSnapshot(first, fresh, true, true, true, false))
+        assertEquals(null, fence().claimPlanningSnapshot(first, fresh, false, true, true, false))
+        assertEquals(null, fence().claimPlanningSnapshot(first, fresh, true, false, true, false))
+        assertEquals(null, fence().claimPlanningSnapshot(first, fresh, true, true, false, false))
+        val stopped = fence()
+        assertEquals(null, stopped.claimPlanningSnapshot(first, fresh, true, true, true, true))
+        assertEquals(null, stopped.claimPlanningSnapshot(first, fresh, true, true, true, false))
+        root.children.single()!!.label = "Changed search"
+        val changed = collect(root, source)
+        assertEquals(null, fence().claimPlanningSnapshot(first, changed, true, true, true, false))
+        source.window = active.copy(windowId = 9)
+        val unavailable = collect(root, source)
+        assertEquals(null, fence().claimPlanningSnapshot(first, unavailable, true, true, true, false))
+    }
+
     @Test fun safeActiveTreeOffersFrozenSnapshotAndNeverOffersDisabledAction() {
         val first = Node(label = "Catalog", clickable = true)
         val disabled = Node(label = "Disabled", clickable = true)

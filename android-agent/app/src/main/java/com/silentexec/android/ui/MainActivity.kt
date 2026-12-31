@@ -1292,8 +1292,8 @@ class MainActivity : AppCompatActivity() {
         val work = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             val response = withTimeoutOrNull(8_000L) {
                 withContext(Dispatchers.IO) {
-                    val result = LocalLauncherLookup.forApplication(app).resolve(request)
-                    val stamp = (result as? ExplicitAppIdentityResult.Candidate)?.let {
+                    val result = LocalLauncherLookup.forApplication(app).resolveForReview(request)
+                    val stamp = (result.result as? ExplicitAppIdentityResult.Candidate)?.let {
                         AndroidExplicitAppLaunchDriver.captureReviewStamp(app, request, it.identity)
                     }
                     result to stamp
@@ -1308,9 +1308,14 @@ class MainActivity : AppCompatActivity() {
                 return@launch
             }
             val stamp = response?.second
+            val choices = response?.first?.packageDraftChoices.orEmpty()
+            if (response?.first?.result == ExplicitAppIdentityResult.Ambiguous && choices.isNotEmpty()) {
+                showLocalLaunchDraftChoices(review, choices)
+                return@launch
+            }
             if (stamp == null) {
                 releaseLocalLaunchReview(review, cancelWork = false)
-                when (response?.first) {
+                when (response?.first?.result) {
                     ExplicitAppIdentityResult.Ambiguous -> localLaunchNotice(
                         "More than one launcher matches. Use the exact package name or open the app manually.",
                         "يوجد أكثر من تطبيق مطابق. استخدم اسم الحزمة الدقيق أو افتح التطبيق يدويًا.")
@@ -1339,6 +1344,121 @@ class MainActivity : AppCompatActivity() {
             }
         }
         work.start()
+    }
+
+    /**
+     * The ambiguity dialog is only a draft editor. A choice is not a
+     * confirmation and cannot reach runAgentGoal, a model or a driver.
+     * The user must send the exact package draft separately; the ordinary
+     * local lookup, stamp confirmation and strict launch path then run fresh.
+     */
+    private fun showLocalLaunchDraftChoices(review: PendingLocalLaunchReview, choices: List<String>) {
+        val shownChoices = ExplicitAppIdentitySelector.freezePackageDraftChoices(choices, packageName)
+        if (pendingLocalLaunchReview !== review ||
+            !localLaunchScope().matchesOrigin(review.origin) || !hasWindowFocus() ||
+            shownChoices == null || !review.focusFence.beginOwnDialog()) {
+            releaseLocalLaunchReview(review, cancelWork = false)
+            localLaunchReviewChanged()
+            return
+        }
+        val ar = uiState.isArabic
+        val openedAtMs = SystemClock.elapsedRealtime()
+        val builder = AlertDialog.Builder(this)
+        val adapter = object : android.widget.ArrayAdapter<String>(
+            builder.context, android.R.layout.simple_list_item_1, shownChoices
+        ) {
+            override fun getView(position: Int, convertView: android.view.View?,
+                                 parent: android.view.ViewGroup): android.view.View {
+                val row = super.getView(position, convertView, parent)
+                (row as? android.widget.TextView)?.apply {
+                    setSingleLine(false)
+                    setHorizontallyScrolling(false)
+                    maxLines = Int.MAX_VALUE
+                    ellipsize = null
+                    breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
+                    textDirection = android.view.View.TEXT_DIRECTION_LTR
+                    contentDescription = shownChoices[position]
+                }
+                return row
+            }
+        }
+        val dialog = builder
+            .setTitle(if (ar) "اختر حزمة التطبيق (تعديل المسودة فقط)" else "Choose an app package (draft only)")
+            .setAdapter(adapter, null)
+            .setNegativeButton(if (ar) "إلغاء" else "Cancel", null)
+            .create()
+        review.dialog = dialog
+        val decor = dialog.window?.decorView
+        if (decor == null) {
+            releaseLocalLaunchReview(review, cancelWork = false)
+            return
+        }
+        val listener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+            if (pendingLocalLaunchReview === review && review.dialog === dialog &&
+                !review.focusFence.ownDialogFocusChanged(focused)) {
+                releaseLocalLaunchReview(review, cancelWork = true)
+            }
+        }
+        review.dialogFocusView = decor
+        review.dialogFocusListener = listener
+        try {
+            val observer = decor.viewTreeObserver
+            if (!observer.isAlive) {
+                releaseLocalLaunchReview(review, cancelWork = false)
+                return
+            }
+            observer.addOnWindowFocusChangeListener(listener)
+        } catch (_: Exception) {
+            releaseLocalLaunchReview(review, cancelWork = false)
+            return
+        }
+        dialog.setOnDismissListener {
+            if (pendingLocalLaunchReview === review && review.dialog === dialog)
+                releaseLocalLaunchReview(review, cancelWork = true)
+        }
+        try {
+            dialog.show()
+        } catch (_: Exception) {
+            releaseLocalLaunchReview(review, cancelWork = false)
+            return
+        }
+        if (pendingLocalLaunchReview !== review) return
+        if (decor.hasWindowFocus()) review.focusFence.ownDialogFocusChanged(true)
+        val list = dialog.listView
+        if (list == null) {
+            releaseLocalLaunchReview(review, cancelWork = true)
+            localLaunchReviewChanged()
+            return
+        }
+        list.setOnItemClickListener { _, _, position, _ ->
+            if (pendingLocalLaunchReview !== review || review.dialog !== dialog) return@setOnItemClickListener
+            val selected = shownChoices.getOrNull(position)
+            val focused = decor.hasWindowFocus()
+            val draft = selected?.let {
+                currentLocalPackageDraftChoice(review.origin, localLaunchScope(), it, shownChoices,
+                    focused, openedAtMs, SystemClock.elapsedRealtime())
+            }
+            if (draft == null || !review.focusFence.approveOwnDialog(focused)) {
+                releaseLocalLaunchReview(review, cancelWork = true)
+                localLaunchReviewChanged()
+                return@setOnItemClickListener
+            }
+            releaseLocalLaunchReview(review, cancelWork = false)
+            beforeLocalLaunchScopeMutation()
+            // This path only applies to whole app-open requests. No compound
+            // action is truncated, and this mutation never submits the draft.
+            chatState.composerText = draft
+            localLaunchNotice(
+                "Package added to your draft. Press Send to look up and review the exact app. No app was opened.",
+                "أُضيفت الحزمة إلى المسودة. اضغط إرسال لمراجعة التطبيق المحدد. لم يُفتح أي تطبيق.")
+        }
+        review.expiry = lifecycleScope.launch {
+            delay(LocalLauncherConfirmation.CONFIRM_WINDOW_MS)
+            if (pendingLocalLaunchReview === review && review.dialog === dialog) {
+                releaseLocalLaunchReview(review, cancelWork = true)
+                localLaunchReviewChanged()
+            }
+        }
     }
 
     private fun showLocalLaunchReview(review: PendingLocalLaunchReview, stamp: LocalLauncherReviewStamp) {

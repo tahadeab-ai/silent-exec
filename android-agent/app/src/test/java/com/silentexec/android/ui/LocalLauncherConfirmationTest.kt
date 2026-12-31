@@ -56,6 +56,29 @@ class LocalLauncherConfirmationTest {
         now: Long = 300L
     ) = token.consumeAfterDismiss(scope, focused, fresh, now)
 
+    @Test fun ambiguousChoiceOnlyEditsAStillCurrentFocusedDraft() {
+        val origin = scope(draft = "open Budget")
+        val packages = listOf("com.fixture.first", "com.fixture.second")
+        fun choose(current: LocalLauncherConfirmationScope, focused: Boolean = true,
+                   selected: String = packages[1], opened: Long = 100L, now: Long = 101L) =
+            currentLocalPackageDraftChoice(origin, current, selected, packages, focused, opened, now)
+        assertEquals("open com.fixture.second", choose(scope(draft = "open Budget")))
+        assertNull(choose(scope(draft = "open Budget"), focused = false))
+        val boundary = 100L + LocalLauncherConfirmation.CONFIRM_WINDOW_MS
+        assertEquals("open com.fixture.second", choose(scope(draft = "open Budget"), now = boundary - 1L))
+        assertNull(choose(scope(draft = "open Budget"), now = boundary))
+        assertNull(choose(scope(draft = "open Budget"), now = boundary + 1L))
+        assertNull(choose(scope(draft = "open Budget"), now = 99L))
+        assertNull(choose(scope(draft = "open Budget"), opened = -1L))
+        assertNull(choose(scope(draft = "open Budget and search")))
+        assertNull(choose(scope(draft = "open Budget", revision = 1L)))
+        assertNull(choose(scope(draft = "open Budget", owner = Any())))
+        assertNull(choose(scope(draft = "open Budget", checkpoint = Checkpoint.OCCUPIED)))
+        assertNull(choose(scope(draft = "open Budget", connected = false)))
+        assertNull(choose(scope(draft = "open Budget"), selected = "com.fixture.unoffered"))
+        assertEquals("open Budget", origin.exactDraft)
+    }
+
     @Test fun oneExplicitApprovalRequiresDismissalHostFocusAndFreshExactChoice() {
         val token = begin()
         assertTrue(token.approve(scope(), dialogFocused = true, nowMs = 200L))

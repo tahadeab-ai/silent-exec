@@ -87,6 +87,54 @@ class ExplicitAppIdentitySelectorTest {
         assertCandidate(select("open Notes", listOf(notes, notes.copy())), notes)
     }
 
+    @Test fun indistinguishableBudgetLabelsYieldDraftChoicesButNeverASelectedIdentity() {
+        val first = row("com.fixture.first", "Budget")
+        val second = row("com.fixture.second", "Budget")
+        val matching = listOf(second, first)
+        assertEquals(ExplicitAppIdentityResult.Ambiguous, select("open Budget", matching))
+        val choices = ExplicitAppIdentitySelector.ambiguousPackageDraftChoices(
+            "open Budget", true, true, true, true, "com.silentexec.android.debug", true, matching)
+        assertEquals(listOf(first.packageName, second.packageName), choices)
+        assertEquals("open com.fixture.second",
+            ExplicitAppIdentitySelector.draftForPackageChoice(second.packageName, choices))
+        assertNull(ExplicitAppIdentitySelector.draftForPackageChoice("com.fixture.unoffered", choices))
+        assertNull(ExplicitAppIdentitySelector.draftForPackageChoice("com.fixture.second and search", choices))
+        assertNull(ExplicitAppIdentitySelector.draftForPackageChoice(first.packageName, choices + first.packageName))
+        val mutableChoices = choices.toMutableList()
+        val frozen = checkNotNull(ExplicitAppIdentitySelector.freezePackageDraftChoices(
+            mutableChoices, "com.silentexec.android.debug"))
+        mutableChoices.clear()
+        assertEquals(choices, frozen)
+        assertTrue(runCatching { (frozen as MutableList<String>).clear() }.isFailure)
+        assertNull(ExplicitAppIdentitySelector.freezePackageDraftChoices(emptyList(), "com.silentexec.android.debug"))
+        assertNull(ExplicitAppIdentitySelector.freezePackageDraftChoices(choices + first.packageName, "com.silentexec.android.debug"))
+        assertNull(ExplicitAppIdentitySelector.freezePackageDraftChoices(choices + "bad/package", "com.silentexec.android.debug"))
+        assertNull(ExplicitAppIdentitySelector.freezePackageDraftChoices(choices + "com.fixture.host", "com.fixture.host"))
+        assertNull(ExplicitAppIdentitySelector.freezePackageDraftChoices((1..9).map { "com.fixture.app$it" }, "com.silentexec.android.debug"))
+        // A real syntactically valid long package is preserved without ellipsis or mutation.
+        val longPackage = "com.fixture." + "a".repeat(230)
+        assertEquals(listOf(longPackage), ExplicitAppIdentitySelector.freezePackageDraftChoices(
+            listOf(longPackage), "com.silentexec.android.debug"))
+    }
+
+    @Test fun ambiguityChoicesNeverNarrowAnIncompleteSnapshotOrCompoundGoal() {
+        val first = row("com.fixture.first", "Budget")
+        val second = row("com.fixture.second", "Budget")
+        val alias = second.copy(activityName = "com.fixture.second.Other", label = "Other launcher")
+        fun choices(goal: String, rows: List<LocalLauncherCandidate>, complete: Boolean = true,
+                    offline: Boolean = true) =
+            ExplicitAppIdentitySelector.ambiguousPackageDraftChoices(
+                goal, offline, true, true, true, "com.silentexec.android.debug", complete, rows)
+        assertEquals(listOf(first.packageName), choices("open Budget", listOf(first, second, alias)))
+        assertEquals(listOf(first.packageName), choices("open Budget", listOf(first, second.copy(exported = false))))
+        assertTrue(choices("open Budget and search groceries", listOf(first, second)).isEmpty())
+        assertTrue(choices("افتح Budget ثم ابحث", listOf(first, second)).isEmpty())
+        assertTrue(choices("open Budget", listOf(first, second), complete = false).isEmpty())
+        assertTrue(choices("open Budget", listOf(first, second), offline = false).isEmpty())
+        assertTrue(choices("open com.fixture.second", listOf(second, alias)).isEmpty())
+        assertTrue(choices("open Budget", (1..9).map { row("com.fixture.app$it", "Budget") }).isEmpty())
+    }
+
     @Test fun disallowedOrMalformedComponentsNeverBecomeProposals() {
         val n = row()
         for (blocked in listOf(
