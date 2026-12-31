@@ -1,6 +1,10 @@
 //! Test-only OpenAI SSE adapter candidate. Compiled only from the native
 //! local Chat test module. No real runtime ownership proof, credentials,
 //! renderer registration, provider activation, or downloads.
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[path = "chat_llama_owned_win.rs"]
+mod owned_win;
+
 use super::*;
 use std::{net::{Ipv4Addr, TcpListener}, sync::atomic::{AtomicBool, Ordering as AtomicOrdering}};
 
