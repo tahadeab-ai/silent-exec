@@ -18,6 +18,8 @@ if (emulatorSmoke) {
 // Only a disposable x86_64 API31 debug qualification build may contain
 // an active strict-click fixture. Normal debug/release are hard-disabled.
 val strictClickFixture = providers.gradleProperty("silentexecStrictClickFixture").orNull == "true"
+val strictClickInferenceDiagnostic = providers.gradleProperty("silentexecStrictClickInferenceDiagnostic").orNull == "true"
+require(!strictClickInferenceDiagnostic || strictClickFixture) { "Inference diagnostic requires the strict synthetic fixture profile" }
 val strictClickSigner = providers.gradleProperty("silentexecStrictClickSigner").orNull.orEmpty()
 if (strictClickFixture) {
     require(emulatorSmoke && gradle.startParameter.taskNames ==
@@ -49,6 +51,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CACTUS_TELEMETRY", "\"0\"")
         buildConfigField("boolean", "STRICT_CLICK_FIXTURE", strictClickFixture.toString())
+        buildConfigField("boolean", "STRICT_CLICK_INFERENCE_DIAGNOSTIC", strictClickInferenceDiagnostic.toString())
         buildConfigField("String", "STRICT_CLICK_FIXTURE_SIGNER", "\"$strictClickSigner\"")
 
         ndk {

@@ -23,6 +23,9 @@ internal object StrictClickFixtureProfile {
         Build.VERSION.SDK_INT == 31 && Build.SUPPORTED_ABIS.contains("x86_64") &&
         BuildConfig.STRICT_CLICK_FIXTURE_SIGNER.matches(Regex("[0-9a-f]{64}"))
 
+    fun inferenceDiagnosticEnabled(context: Context): Boolean =
+        BuildConfig.STRICT_CLICK_INFERENCE_DIAGNOSTIC && enabled(context)
+
     fun allowedIdentity(identity: LocalLauncherIdentity): Boolean =
         identity.packageName in packages && identity.activityName == identity.packageName + ".ToggleActivity"
 
@@ -122,5 +125,13 @@ internal data class StrictClickFixtureEvidence(
     val offeredCount: Int,
     val selectedId: Int?,
     val finish: StrictSingleClickOrder.Finish?,
-    val exactLeaseReleased: Boolean
+    val exactLeaseReleased: Boolean,
+    val inferenceDiagnostic: StrictClickInferenceDiagnostic? = null
+)
+
+/** Synthetic-only terminal result; no raw prompt, output or user data. */
+internal data class StrictClickInferenceDiagnostic(
+    val rawReturned: Boolean,
+    val focusId: Int?,
+    val decoyId: Int?
 )

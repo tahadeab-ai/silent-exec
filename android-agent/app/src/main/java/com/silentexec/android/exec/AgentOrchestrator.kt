@@ -388,6 +388,7 @@ class AgentOrchestrator(
         var offeredCount = 0
         var selectedId: Int? = null
         var terminal: StrictSingleClickOrder.Terminal? = null
+        var diagnostic: StrictClickInferenceDiagnostic? = null
         try {
             if (!transaction.launch() || expired()) terminal = transaction.finishWithoutAction()
             else {
@@ -406,7 +407,15 @@ class AgentOrchestrator(
                     val proposal = if (raw != null && !expired() && !transaction.modelCancelled())
                         StrictSingleClickProposal.fromFixtureModelOutput(prompt, raw) else null
                     selectedId = proposal?.id
-                    terminal = if (proposal == null) transaction.finishWithoutAction()
+                    if (StrictClickFixtureProfile.inferenceDiagnosticEnabled(ctx)) {
+                        // Dedicated signed synthetic diagnosis only. No click
+                        // driver can be reached, even for a valid proposal.
+                        terminal = transaction.finishWithoutAction()
+                        diagnostic = StrictClickInferenceDiagnostic(
+                            rawReturned = raw != null,
+                            focusId = prompt.actualLabelIds["Focus mode"],
+                            decoyId = prompt.actualLabelIds["Compact view"])
+                    } else terminal = if (proposal == null) transaction.finishWithoutAction()
                         else transaction.execute(proposal)
                 }
             }
@@ -416,7 +425,7 @@ class AgentOrchestrator(
         // The actual synchronous model invocation has returned. Hold the
         // lease until the outer tracked fixture worker also unloads/drains.
         return StrictClickFixtureEvidence(inferred, offeredCount, selectedId,
-            terminal?.finish, false)
+            terminal?.finish, false, diagnostic)
     }
 
     internal fun markStoppedDuringStrictClickFixturePreparation(): Boolean =
