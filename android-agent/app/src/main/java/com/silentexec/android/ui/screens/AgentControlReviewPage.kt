@@ -2,10 +2,8 @@ package com.silentexec.android.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -131,18 +129,18 @@ internal fun AgentControlReviewPage(
                     item(key = "control") {
                         ReviewSection(tr("Proposed control", "العنصر المقترح"), "agent_review_control") {
                             Text(preview.control, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                                // Stack on all compact widths and large type; no truncated labels.
-                                val sideBySide = maxWidth >= 440.dp
-                                if (sideBySide) Row(horizontalArrangement = Arrangement.spacedBy(DesignTokens.SpacingSm)) {
-                                    ReviewState(tr("Current", "الحالة الحالية"), tr("Off", "متوقف"), false, Modifier.weight(1f))
-                                    ReviewState(tr("Proposed", "الحالة المقترحة"), tr("On", "مفعّل"), true, Modifier.weight(1f))
-                                } else Column(verticalArrangement = Arrangement.spacedBy(DesignTokens.SpacingXs)) {
-                                    ReviewState(tr("Current", "الحالة الحالية"), tr("Off", "متوقف"), false, Modifier.fillMaxWidth())
-                                    ReviewState(tr("Proposed", "الحالة المقترحة"), tr("On", "مفعّل"), true, Modifier.fillMaxWidth())
-                                }
-                            }
                         }
+                    }
+                    // Each state is independently reachable in the one
+                    // lazy scroll surface, even when large text makes the
+                    // former combined control card taller than the viewport.
+                    item(key = "current_state") {
+                        ReviewState(tr("Current", "الحالة الحالية"), tr("Off", "متوقف"),
+                            false, Modifier.fillMaxWidth())
+                    }
+                    item(key = "proposed_state") {
+                        ReviewState(tr("Proposed", "الحالة المقترحة"), tr("On", "مفعّل"),
+                            true, Modifier.fillMaxWidth())
                     }
                 } else item(key = "terminal") {
                     ReviewSection(
