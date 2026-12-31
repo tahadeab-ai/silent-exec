@@ -4,6 +4,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewTreeObserver
+import android.widget.AbsListView
 import android.widget.ArrayAdapter
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -48,6 +49,30 @@ internal class ProductChooserReadHold {
     internal fun hasExited() = exited.count == 0L
 }
 
+/** Isolated fixture observation only; no chooser or action authority. */
+internal class ProductChooserScrollState(
+    val exactMonitor: Any,
+    val generation: Int,
+    val idle: Boolean
+)
+
+private class ProductChooserScrollMonitor : AbsListView.OnScrollListener {
+    // A new ListView has not scrolled. Only actual native callbacks
+    // advance the generation or report idle after a scroll.
+    private var generation = 0
+    private var idle = true
+    override fun onScrollStateChanged(view: AbsListView, state: Int) {
+        if (state == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) {
+            idle = true
+        } else {
+            if (idle) generation++
+            idle = false
+        }
+    }
+    override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) = Unit
+    fun snapshot() = ProductChooserScrollState(this, generation, idle)
+}
+
 /**
  * Private Activity-owned result for a later product route. Not launch or
  * action consent, not saved in a VM/Bundle, and never passed to the model.
@@ -77,7 +102,7 @@ internal class ProductLauncherDraftChooser(
 
     private class Review(val origin: LocalLauncherConfirmationScope, val openedAt: Long,
                           val lookup: LocalLauncherLookup, val ar: Boolean,
-                          val testHold: ProductChooserReadHold?) {
+                          val testHold: ProductChooserReadHold?, val scrollMonitor: ProductChooserScrollMonitor?) {
         val focusFence = LocalLauncherReviewFocusFence()
         val live = AtomicReference<LocalLauncherChooserCurrent?>(null)
         lateinit var dialog: AlertDialog
@@ -143,9 +168,9 @@ internal class ProductLauncherDraftChooser(
         choice.displayedLabel + "\n\u2066" + choice.identity.packageName +
             "\u2069\n\u2066" + choice.identity.activityName + "\u2069"
 
-    fun open(testHold: ProductChooserReadHold? = null): Boolean {
+    fun open(testHold: ProductChooserReadHold? = null, monitorScrollForTest: Boolean = false): Boolean {
         mainThread()
-        if (testHold != null && (!BuildConfig.DEBUG || host.packageName != "com.silentexec.android.debug" ||
+        if ((testHold != null || monitorScrollForTest) && (!BuildConfig.DEBUG || host.packageName != "com.silentexec.android.debug" ||
                 android.os.Build.VERSION.SDK_INT != 31 || !android.os.Build.SUPPORTED_ABIS.contains("x86_64"))) return false
         if (blocksAgent || readWork.hasOutstandingWork() || !host.hasWindowFocus() || !eligibleContext()) return false
         val origin = currentScope(null)
@@ -154,7 +179,8 @@ internal class ProductLauncherDraftChooser(
                 Character.getType(c) == Character.FORMAT.toInt() ||
                 Character.getType(c) == Character.LINE_SEPARATOR.toInt() ||
                 Character.getType(c) == Character.PARAGRAPH_SEPARATOR.toInt() || c == '<' || c == '>' }) return false
-        val r = Review(origin, SystemClock.elapsedRealtime(), LocalLauncherLookup.forApplication(host), arabic(), testHold)
+        val r = Review(origin, SystemClock.elapsedRealtime(), LocalLauncherLookup.forApplication(host), arabic(), testHold,
+            if (monitorScrollForTest) ProductChooserScrollMonitor() else null)
         if (r.openedAt < 0L || !r.focusFence.beginOwnDialog()) return false
         val content = LinearLayout(host).apply {
             orientation = LinearLayout.VERTICAL
@@ -173,6 +199,9 @@ internal class ProductLauncherDraftChooser(
         r.list = ListView(host).apply {
             choiceMode = ListView.CHOICE_MODE_SINGLE
             visibility = View.GONE
+            // Fresh ListView has no existing listener. This read-only
+            // monitor is installed only by the isolated fixture.
+            r.scrollMonitor?.let { setOnScrollListener(it) }
         }
         content.addView(r.list, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, (280 * host.resources.displayMetrics.density).toInt()))
@@ -218,6 +247,16 @@ internal class ProductLauncherDraftChooser(
             if (pending === r) release(r)
         }
         return true
+    }
+
+    fun scrollStateForTest(): ProductChooserScrollState? {
+        mainThread()
+        val r = pending ?: return null
+        if (!BuildConfig.DEBUG || host.packageName != "com.silentexec.android.debug" ||
+            android.os.Build.VERSION.SDK_INT != 31 || !android.os.Build.SUPPORTED_ABIS.contains("x86_64") ||
+            r.phase != Phase.CHOOSING || !exactDialogCurrent(r) ||
+            !r.list.isShown || !r.list.hasWindowFocus()) return null
+        return r.scrollMonitor?.snapshot()
     }
 
     fun hostFocusChanged(focused: Boolean) {
@@ -380,6 +419,7 @@ internal class ProductLauncherDraftChooser(
         r.ready = null
         r.snapshot = null
         r.selected = null
+        if (r.scrollMonitor != null) r.list.setOnScrollListener(null)
         r.dialog.dismiss()
     }
 }

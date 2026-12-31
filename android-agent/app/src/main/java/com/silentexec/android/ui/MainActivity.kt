@@ -297,8 +297,12 @@ class MainActivity : AppCompatActivity() {
                 if (hasWindowFocus() && uiState.activeTab == AgentTab.AGENT &&
                     localLaunchScope().matchesOrigin(result.origin)) productLauncherDraft = result
             }.also { productLauncherChooser = it }
-        return controller.open(testHold)
+        return controller.open(testHold, monitorScrollForTest = true)
     }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun productChooserScrollStateForTest(): ProductChooserScrollState? =
+        productLauncherChooser?.scrollStateForTest()
 
     @androidx.annotation.VisibleForTesting
     internal fun productLauncherDraftForTest(): ProductLauncherDraftSelection? =

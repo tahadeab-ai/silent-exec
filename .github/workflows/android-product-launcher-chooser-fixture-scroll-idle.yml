@@ -1,0 +1,287 @@
+name: Android isolated no-weight product launcher chooser scroll idle
+
+on:
+  push:
+    branches: [test/android-product-launcher-chooser-fixture-scroll-idle-20261231]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: product-launcher-chooser-scroll-idle-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  workspace:
+    if: github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/test/android-product-launcher-chooser-fixture-scroll-idle-20261231'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 8
+      - name: Require exact reviewed synthetic source delta before setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          base=65b60396660bf3d66603ff623d2933c5ca22ca52
+          git merge-base --is-ancestor "$base" HEAD
+          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git rev-list --count "$base"..HEAD)" = 1
+          git diff --name-only "$base" HEAD | LC_ALL=C sort > "$RUNNER_TEMP/product-chooser-changed.txt"
+          cat > "$RUNNER_TEMP/product-chooser-expected.txt" <<'EXACT'
+          .github/workflows/android-product-launcher-chooser-fixture-scroll-idle.yml
+          android-agent/app/src/androidTest/java/com/silentexec/android/ProductLauncherDraftChooserFixtureTest.kt
+          android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt
+          android-agent/app/src/main/java/com/silentexec/android/ui/ProductLauncherDraftChooser.kt
+          EXACT
+          diff -u "$RUNNER_TEMP/product-chooser-expected.txt" "$RUNNER_TEMP/product-chooser-changed.txt"
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/AndroidExplicitAppLaunchDriver.kt')" = a470ca9035867e8510f454425b92cfa09bf4469d
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt')" = a4b72c426ff412ecb9059ba44561a35e31b1ea11
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/ProductLauncherDraftChooser.kt')" = 6e9b16d968b8bfdb1d10411b6c1d5b27b91c7aec
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt')" = 84f09b51c5cf2f3e4effcd93e35a7e40b2134223
+          test "$(git rev-parse 'HEAD:android-agent/app/src/androidTest/AndroidManifest.xml')" = 2c8f947a013bed0b3f3246158ef9b261bf8f8777
+          test "$(git rev-parse 'HEAD:android-agent/app/src/androidTest/java/com/silentexec/android/ProductLauncherDraftChooserFixtureTest.kt')" = 4aa0c7ce3dc9cdc0cc683edfd7a9a8d5debe83cd
+          test "$(git rev-parse 'HEAD:android-agent/app/src/test/java/com/silentexec/android/ui/ProductChooserReadWorkTest.kt')" = 5c599aade5c7bd22eb30fb53d691631408d176dc
+          test "$(git rev-parse 'HEAD:android-agent/tools/run_product_launcher_chooser_fixture.sh')" = ecaa4bc9992d5149e320f577936de801132ea996
+          test "$(git rev-parse 'HEAD:android-agent/app/build.gradle.kts')" = ae8baaf4661f091a0aa44b96165e75f233597e8c
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/AndroidManifest.xml')" = c23918038552d7be9b84f1e158e5f24c4ccd66f1
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/LocalLauncherLookup.kt')" = 5f6695738d590d4abb1b48055c6ef0db0c70a78a
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/exec/ExplicitAppIdentitySelector.kt')" = 5d830aff0a8e54806f27a74ec58a0cf4ee47c2b3
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/LocalLauncherConfirmation.kt')" = 5fad5457ab91a3dcd213ffcad9208e7595d7e3c0
+          test "$(git rev-parse 'HEAD:android-agent/app/src/main/java/com/silentexec/android/ui/SessionRuntimeOwner.kt')" = bfa06c86ca86e3a8626f93935231ed6c84bf05b6
+          test "$(git rev-parse 'HEAD:.github/workflows/android-product-launcher-chooser-fixture.yml')" = 6e755a531b36ca1e13d81cc04f2b9d56525a8541
+          test "$(git rev-parse 'HEAD:.github/workflows/android-product-launcher-chooser-fixture-setup-v2.yml')" = 0e3bc58588de5acd7b419691f0437f307e38e8a2
+          test "$(git rev-parse 'HEAD:.github/workflows/android-product-launcher-chooser-fixture-observation.yml')" = e0f6bf7382e2d0c7de6e3af718d522fd10375546
+          echo 'REVIEWED_PRODUCT_CHOOSER_SCROLL_IDLE_SOURCE_MATCH'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          # Reuse emulator-only dependencies on trusted, long-lived development pushes.
+          cache-read-only: true
+      - name: Prepare Android SDK emulator image
+        shell: bash
+        run: |
+          # The headless emulator binary still dynamically links PulseAudio on Ubuntu 24.04.
+          if ! ldconfig -p | grep 'libpulse.so.0' >/dev/null; then
+            # libpulse0 is an Ubuntu package; unrelated vendor mirrors are not needed.
+            ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+            test -s "$ubuntu_sources"
+            apt_ubuntu=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o 'Dir::Etc::sourceparts=-')
+            sudo apt-get "${apt_ubuntu[@]}" -q update
+            sudo apt-get "${apt_ubuntu[@]}" -qy --no-install-recommends install libpulse0
+          fi
+          ldconfig -p | grep 'libpulse.so.0' >/dev/null
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${sdk_root:?Android SDK root is unavailable}"
+          manager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then
+            manager="$(find "$sdk_root/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          test -x "$manager"
+          avd_manager="$(dirname "$manager")/avdmanager"
+          test -x "$avd_manager"
+          image='system-images;android-31;google_apis;x86_64'
+          emulator="$sdk_root/emulator/emulator"
+          if [[ ! -x "$emulator" ]] || ! "$emulator" -version; then
+            echo 'Installing emulator binary with the official Android SDK manager'
+            "$manager" --sdk_root="$sdk_root" --install emulator
+          else
+            echo 'Using the working emulator binary supplied by the hosted image'
+          fi
+          "$emulator" -version
+          "$manager" --sdk_root="$sdk_root" --install "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/silentexec-android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'ANDROID_USER_HOME=%s\nANDROID_EMULATOR_HOME=%s\nANDROID_AVD_HOME=%s\n' \
+            "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$avd_manager" create avd --force --name silentexec_smoke --package "$image" \
+            --path "$ANDROID_AVD_HOME/silentexec_smoke.avd" <<< no
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.ini"
+          test -s "$ANDROID_AVD_HOME/silentexec_smoke.avd/config.ini"
+          "$sdk_root/emulator/emulator" -list-avds | grep -Fx 'silentexec_smoke'
+      - name: Assemble emulator-only debug APK
+        working-directory: android-agent
+        shell: bash
+        run: |
+          chmod +x gradlew
+          set -euo pipefail
+          # Fresh job-local standard Android debug key; no release secret.
+          : "${ANDROID_USER_HOME:?}"
+          key="$ANDROID_USER_HOME/debug.keystore"
+          test ! -e "$key"
+          keytool -genkeypair -keystore "$key" -storetype JKS -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Disposable Product Chooser Debug'
+          signer="$(keytool -exportcert -keystore "$key" -storepass android -alias androiddebugkey | sha256sum | cut -d ' ' -f 1)"
+          [[ "$signer" =~ ^[a-f0-9]{64}$ ]]
+          printf 'PRODUCT_CHOOSER_SIGNER_SHA256=%s\n' "$signer" >> "$GITHUB_ENV"
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PsilentexecEmulatorSmoke=true --no-daemon
+          mapfile -t host_apks < <(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk')
+          test "${#host_apks[@]}" = 1
+          apk="${host_apks[0]}"
+          test -s "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/silentexec-apk-files.txt"
+          grep -Fxq 'lib/x86_64/libllama_jni.so' "$RUNNER_TEMP/silentexec-apk-files.txt"
+          test "$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-apk-files.txt" | sort -u)" = x86_64
+          printf 'SMOKE_APK=%s/%s\n' "$PWD" "$apk" >> "$GITHUB_ENV"
+          mapfile -t test_apks < <(find app/build/outputs/apk/androidTest/debug -maxdepth 1 -name '*.apk')
+          test "${#test_apks[@]}" = 1
+          test_apk="${test_apks[0]}"
+          test -s "$test_apk"
+          unzip -Z1 "$test_apk" > "$RUNNER_TEMP/silentexec-test-apk-files.txt"
+          test_abis="$(awk -F/ '$1=="lib" && NF>=3 { print $2 }' "$RUNNER_TEMP/silentexec-test-apk-files.txt" | sort -u)"
+          test -z "$test_abis" || test "$test_abis" = x86_64
+          if grep -Eiq '\.(gguf|litertlm)$' "$RUNNER_TEMP/silentexec-apk-files.txt" "$RUNNER_TEMP/silentexec-test-apk-files.txt"; then
+            echo 'Unexpected embedded model'; exit 1
+          fi
+          sha256sum "$apk" "$test_apk"
+          printf 'SMOKE_TEST_APK=%s/%s\n' "$PWD" "$test_apk" >> "$GITHUB_ENV"
+
+      - name: Actual visible draft-only chooser and rotation-held read without model
+        shell: bash
+        env:
+          PRODUCT_CHOOSER_DISPOSABLE_EMULATOR: 'true'
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          export ANDROID_HOME="$sdk_root"
+          emulator="$sdk_root/emulator/emulator"
+          adb_bin="$sdk_root/platform-tools/adb"
+          adb() { "$adb_bin" -s emulator-5554 "$@"; }
+          # Guard exact 4-vCPU experiment on the standard public runner.
+          # nproc proves usable affinity; all cgroup v2 ancestor CPU quotas
+          # must also allow four CPUs. No fallback/oversubscription.
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          host_cpus = int(subprocess.check_output(["nproc"], text=True).strip())
+          if host_cpus < 4:
+              raise SystemExit("Four-CPU host affinity unavailable")
+          root = Path("/sys/fs/cgroup").resolve()
+          if not (root / "cgroup.controllers").is_file():
+              raise SystemExit("Cannot verify cgroup v2 CPU quota")
+          paths = [line.split(":", 2)[2] for line in Path("/proc/self/cgroup").read_text().splitlines()
+                   if line.startswith("0::")]
+          if len(paths) != 1:
+              raise SystemExit("Cannot verify exact process cgroup")
+          current = (root / paths[0].lstrip("/")).resolve()
+          if not current.is_dir() or (current != root and root not in current.parents):
+              raise SystemExit("Unexpected process cgroup path")
+          quotas = []
+          while True:
+              cpu_max = current / "cpu.max"
+              if cpu_max.is_file():
+                  quota, period = cpu_max.read_text().split()
+                  period = int(period)
+                  if period <= 0 or (quota != "max" and int(quota) < 4 * period):
+                      raise SystemExit("Four-CPU cgroup quota unavailable")
+                  if quota != "max":
+                      quotas.append(int(quota) / period)
+              if current == root:
+                  break
+              current = current.parent
+          minimum = f"{min(quotas):.3f}" if quotas else "unlimited"
+          print(f"PRODUCT_CHOOSER_CPU_PREFLIGHT host_nproc={host_cpus} cgroup_min_quota={minimum} requested_guest=4")
+          PY
+          # Reuse the verified disposable emulator resource envelope;
+          # this diagnostic transfers no model and invokes no inference.
+          host_available="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+          host_disk="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')"
+          [[ "$host_available" =~ ^[0-9]+$ && "$host_disk" =~ ^[0-9]+$ ]]
+          printf 'PRODUCT_CHOOSER_BOOT_PREFLIGHT host_mem_available_kib=%s minimum_kib=7340032\n' "$host_available"
+          printf 'PRODUCT_CHOOSER_BOOT_PREFLIGHT host_disk_available_kib=%s minimum_kib=8388608\n' "$host_disk"
+          test "$host_available" -ge 7340032
+          test "$host_disk" -ge 8388608
+          # Allocate up to 6 GiB only with at least 9 GiB available on the
+          # host; always reserve at least the original 3 GiB host headroom.
+          # Otherwise use the prior 4 GiB and do not weaken guest thresholds.
+          guest_memory_mb=4096
+          if (( host_available >= 9437184 )); then guest_memory_mb=6144; fi
+          printf 'PRODUCT_CHOOSER_BOOT_PREFLIGHT guest_requested_memory_mb=%s partition_mb=8192\n' "$guest_memory_mb"
+          "$adb_bin" start-server
+          "$emulator" -accel-check
+          "$emulator" -avd silentexec_smoke -port 5554 -memory "$guest_memory_mb" -cores 4 -partition-size 8192 \
+            -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on \
+            > "$RUNNER_TEMP/product-chooser-emulator.log" 2>&1 &
+          pid=$!
+          stop_emulator() {
+            local status=$?
+            set +e
+            if (( status != 0 )); then printf 'PRODUCT_CHOOSER_EMULATOR_SUMMARY exit=%s boot_completed_events=%s error_events=%s\n' "$status" "$(grep -c '^.*Boot completed in' "$RUNNER_TEMP/product-chooser-emulator.log" || true)" "$(grep -Ec '^[[:space:]]*(ERROR|FATAL)[[:space:]]' "$RUNNER_TEMP/product-chooser-emulator.log" || true)"; fi
+            kill "$pid" 2>/dev/null || true
+            exit "$status"
+          }
+          trap stop_emulator EXIT
+          for attempt in $(seq 1 90); do
+            kill -0 "$pid"
+            if boot_done="$(timeout 5 "$adb_bin" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" && [[ "$boot_done" == 1 ]]; then break; fi
+            sleep 2
+          done
+          boot_done="$(adb shell getprop sys.boot_completed | tr -d '\r')"
+          guest_sdk="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+          guest_qemu="$(adb shell getprop ro.kernel.qemu | tr -d '\r')"
+          test "$boot_done" = 1
+          test "$guest_sdk" = 31
+          test "$guest_qemu" = 1
+          guest_cpus="$(adb shell cat /proc/cpuinfo | awk '/^processor[[:space:]]*:/ {n++} END{print n+0}')"
+          guest_online="$(adb shell cat /sys/devices/system/cpu/online | tr -d '\r\n')"
+          test "$guest_cpus" = 4
+          [[ "$guest_online" == '0-3' || "$guest_online" == '0,1,2,3' ]]
+          printf 'PRODUCT_CHOOSER_CPU_PREFLIGHT guest_cpu_count=%s guest_online=%s requested_guest_cpus=4\n' "$guest_cpus" "$guest_online"
+          for attempt in $(seq 1 12); do
+            if timeout 5 "$adb_bin" -s emulator-5554 shell cmd connectivity airplane-mode enable &&
+               timeout 5 "$adb_bin" -s emulator-5554 shell svc wifi disable &&
+               timeout 5 "$adb_bin" -s emulator-5554 shell svc data disable; then offline=1; break; fi
+            sleep 2
+          done
+          test "${offline:-0}" = 1
+          adb shell settings put global mobile_data 0
+          adb shell settings delete secure enabled_accessibility_services
+          adb shell settings put secure accessibility_enabled 0
+          verify_offline_shell() {
+            local mode="${1:-quiet}" conn enabled wifi airplane mobile accessibility
+            local counts_none counts_total count_status=0 wifi_ok=0 services_ok=0 failed=0
+            conn="$(adb shell dumpsys connectivity 2>/dev/null | tr -d '\r')" || conn=
+            wifi="$(adb shell cmd wifi status 2>/dev/null | tr -d '\r')" || wifi=
+            enabled="$(adb shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r')" || enabled=unavailable
+            airplane="$(adb shell settings get global airplane_mode_on 2>/dev/null | tr -d '\r')" || airplane=unknown
+            mobile="$(adb shell settings get global mobile_data 2>/dev/null | tr -d '\r')" || mobile=unknown
+            accessibility="$(adb shell settings get secure accessibility_enabled 2>/dev/null | tr -d '\r')" || accessibility=unknown
+            counts_none="$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<<"$conn")" || count_status=$?
+            if (( count_status > 1 )); then counts_none=unknown; fi
+            count_status=0
+            counts_total="$(grep -Ec '^[[:space:]]*Active default network:' <<<"$conn")" || count_status=$?
+            if (( count_status > 1 )); then counts_total=unknown; fi
+            if grep -Fxq 'Wifi is disabled' <<<"$wifi"; then wifi_ok=1; fi
+            if [[ -z "$enabled" || "$enabled" == null ]]; then services_ok=1; fi
+            [[ "$airplane" == 1 && "$mobile" == 0 && "$accessibility" == 0 &&
+               "$counts_none" == 1 && "$counts_total" == 1 && "$wifi_ok" == 1 && "$services_ok" == 1 ]] || failed=1
+            if [[ "$mode" == report ]]; then
+              # Print only exact gate booleans and bounded record counts.
+              printf 'PRODUCT_CHOOSER_BOOT_OFFLINE airplane_ok=%s mobile_off=%s wifi_disabled=%s accessibility_off=%s services_empty=%s default_absent_count=%s default_record_count=%s result=%s\n' \
+                "$(if [[ "$airplane" == 1 ]]; then echo 1; else echo 0; fi)" \
+                "$(if [[ "$mobile" == 0 ]]; then echo 1; else echo 0; fi)" "$wifi_ok" \
+                "$(if [[ "$accessibility" == 0 ]]; then echo 1; else echo 0; fi)" "$services_ok" \
+                "$counts_none" "$counts_total" "$(if (( failed )); then echo FAIL; else echo PASS; fi)"
+            fi
+            (( failed == 0 ))
+          }
+          for attempt in $(seq 1 8); do
+            if verify_offline_shell; then break; fi
+            sleep 2
+          done
+          verify_offline_shell report
+          # No weights, native inference, provider call, user data or external app.
+          # Only the exact test APK synthetic launcher can be chosen as draft.
+          bash android-agent/tools/run_product_launcher_chooser_fixture.sh
+          verify_offline_shell report

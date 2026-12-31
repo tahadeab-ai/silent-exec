@@ -66,12 +66,13 @@ class ProductLauncherDraftChooserFixtureTest {
     private fun hostRoot(): AccessibilityNodeInfo? =
         ui.rootInActiveWindow?.takeIf { it.packageName?.toString() == ctx.packageName }
 
-    private fun tap(node: AccessibilityNodeInfo) {
+    private fun tap(node: AccessibilityNodeInfo, verifyRow: ((AccessibilityNodeInfo, Rect) -> Unit)? = null) {
         assertTrue(node.refresh())
         assertTrue(node.isVisibleToUser && node.isEnabled)
         assertEquals(ctx.packageName, node.packageName?.toString())
         val bounds = Rect().apply { node.getBoundsInScreen(this) }
         assertTrue(bounds.width() > 0 && bounds.height() > 0)
+        verifyRow?.invoke(node, bounds)
         val now = SystemClock.uptimeMillis()
         val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY(), 0)
         val up = MotionEvent.obtain(now, now + 30, MotionEvent.ACTION_UP, bounds.exactCenterX(), bounds.exactCenterY(), 0)
@@ -90,6 +91,7 @@ class ProductLauncherDraftChooserFixtureTest {
             "select_timeout", "cancel_timeout"))
         val summary = try {
             val hostFocused = main { activity.hasWindowFocus() }
+            val scroll = main { activity.productChooserScrollStateForTest() }
             val root = ui.rootInActiveWindow
             val rootState = when {
                 root == null -> "absent"
@@ -97,7 +99,8 @@ class ProductLauncherDraftChooserFixtureTest {
                 else -> "owned"
             }
             val fields = mutableListOf("stage=$stage", "root=$rootState",
-                "host_focus=$hostFocused")
+                "host_focus=$hostFocused", "scroll_generation=${scroll?.generation ?: "unknown"}",
+                "scroll_idle=${scroll?.idle ?: "unknown"}")
             if (rootState == "owned") {
                 val owned = requireNotNull(root)
                 val rootClass = when (owned.className?.toString()) {
@@ -195,12 +198,21 @@ class ProductLauncherDraftChooserFixtureTest {
         val targetPkg = inst.context.packageName
         val targetClass = ProductChooserFixtureActivity::class.java.name
         val exact = "SilentExec chooser fixture\n\u2066$targetPkg\u2069\n\u2066$targetClass\u2069"
-        assertTrue(await(15_000) {
+        val started = SystemClock.elapsedRealtime()
+        fun remaining() = (15_000L - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(0L)
+        assertTrue(await(remaining()) {
             hostRoot()?.findAccessibilityNodeInfosByText("Use selected app")?.any {
                 it.text?.toString() == "Use selected app"
-            } == true
+            } == true && main { activity.productChooserScrollStateForTest()?.idle == true }
         })
+        val monitor = requireNotNull(main { activity.productChooserScrollStateForTest() })
+        assertTrue(monitor.idle)
+        fun currentIdle() = main { activity.productChooserScrollStateForTest() }?.takeIf {
+            it.exactMonitor === monitor.exactMonitor && it.idle
+        }
         repeat(32) {
+            assertTrue("Original chooser deadline expired", remaining() > 0)
+            val idle = requireNotNull(currentIdle())
             val root = requireNotNull(hostRoot())
             val matches = root.findAccessibilityNodeInfosByText("SilentExec chooser fixture").filter {
                 it.text?.toString() == exact && it.isVisibleToUser
@@ -208,7 +220,37 @@ class ProductLauncherDraftChooserFixtureTest {
             assertTrue(matches.size <= 1)
             if (matches.size == 1) {
                 observeChooser("row_before_touch")
-                tap(matches.single())
+                // Reacquire the exact row after the observation and real
+                // native idle. No stale coordinate, fallback or second tap.
+                val freshRoot = requireNotNull(hostRoot())
+                assertEquals(root.windowId, freshRoot.windowId)
+                val fresh = freshRoot.findAccessibilityNodeInfosByText("SilentExec chooser fixture").singleOrNull {
+                    it.text?.toString() == exact && it.isVisibleToUser &&
+                        it.packageName?.toString() == ctx.packageName && it.windowId == freshRoot.windowId
+                }
+                assertNotNull("Exact fresh synthetic chooser row unavailable", fresh)
+                tap(requireNotNull(fresh)) { row, bounds ->
+                    assertEquals(exact, row.text?.toString())
+                    assertEquals(freshRoot.windowId, row.windowId)
+                    assertTrue(row.isClickable && row.isCheckable && !row.isChecked)
+                    val parent = requireNotNull(row.parent)
+                    assertTrue(parent.refresh())
+                    assertEquals("android.widget.ListView", parent.className?.toString())
+                    assertEquals(ctx.packageName, parent.packageName?.toString())
+                    assertEquals(row.windowId, parent.windowId)
+                    assertTrue(parent.isVisibleToUser && parent.isEnabled)
+                    val listBounds = Rect().apply { parent.getBoundsInScreen(this) }
+                    assertTrue("Exact row must be contained in visible ListView", listBounds.contains(bounds))
+                    assertTrue(listBounds.contains(bounds.centerX(), bounds.centerY()))
+                    assertTrue(freshRoot.refresh())
+                    assertEquals(ctx.packageName, freshRoot.packageName?.toString())
+                    assertEquals(row.windowId, requireNotNull(hostRoot()).windowId)
+                    val rootBounds = Rect().apply { freshRoot.getBoundsInScreen(this) }
+                    assertTrue(rootBounds.contains(bounds))
+                    val nowIdle = requireNotNull(currentIdle())
+                    assertEquals(idle.generation, nowIdle.generation)
+                    assertTrue("Original chooser deadline expired", remaining() > 0)
+                }
                 observeChooser("row_after_touch")
                 return
             }
@@ -216,7 +258,12 @@ class ProductLauncherDraftChooserFixtureTest {
                 it.isVisibleToUser && it.isScrollable }
             assertNotNull("Synthetic chooser row unavailable", list)
             assertTrue(requireNotNull(list).performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
-            SystemClock.sleep(100)
+            // API31 AbsListView accessibility scroll is a 200ms FLING.
+            // Wait for its native generation to advance and idle callback,
+            // not a guessed sleep or a tap that merely stops scrolling.
+            assertTrue("Actual native chooser scroll did not settle", await(remaining()) {
+                currentIdle()?.let { it.generation > idle.generation } == true
+            })
         }
         fail("Synthetic launcher row not reachable")
     }
