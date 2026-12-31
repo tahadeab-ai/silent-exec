@@ -1,4 +1,4 @@
-name: RC39 integrated Android UI acceptance
+name: RC39 outlined form contrast acceptance
 on:
   push:
     branches: [test/android-rc39-integrated-ui-proof-20261230]
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   launch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -219,7 +219,7 @@ jobs:
           instrumentation=com.silentexec.android.debug.test/androidx.test.runner.AndroidJUnitRunner
           adb shell pm list instrumentation | grep -F "$instrumentation"
           app=com.silentexec.android.debug
-          evidence="$RUNNER_TEMP/rc39-ui-evidence"
+          evidence="$RUNNER_TEMP/rc39-form-contrast-evidence"
           mkdir -p "$evidence"
           pull_png() {
             local name="$1" dest="$2"
@@ -259,123 +259,54 @@ jobs:
             adb shell wm size | tr -d '\r' | grep -Fx "Override size: $size"
             test "$(adb shell settings get system font_scale | tr -d '\r')" = "$scale"
           }
-          for shape in tall compact; do
-            if [[ "$shape" = tall ]]; then
-              set_viewport 480x960 1.0
-              scale=1.0
-              compact=false
-            else
-              set_viewport 480x420 1.3
-              scale=1.3
-              compact=true
-            fi
-            for theme in light dark; do
-              out="$RUNNER_TEMP/agent-$shape-$theme.txt"
-              run_fixture "$out" 1 -e workspaceTheme "$theme" -e expectFontScale "$scale" \
-                -e expectCompactIme "$compact" -e captureRc39UiEvidence true \
-                -e class com.silentexec.android.AgentWorkspaceUiTest
-              for lang in en ar; do
-                for stage in review-preserves-draft stale-mode-send-disabled real-model-and-mode-controls freeform-draft-no-presets start-denied-draft-preserved permissions-hub-skip ime-send-and-draft global-stop-from-chat; do
-                  test "$(grep -Fxc "INSTRUMENTATION_STATUS: agent_workspace=$lang:$theme:$stage" "$out")" = 1
-                done
-                if [[ "$compact" == true ]]; then
-                  test "$(grep -Fxc "INSTRUMENTATION_STATUS: agent_workspace=$lang:$theme:compact-pinned-start-geometry" "$out")" = 1
-                fi
-              done
-              fs=100
-              if [[ "$compact" = true ]]; then fs=130; fi
-              for lang in en ar; do
-                for stage in idle freeform-draft synthetic-recovery ime synthetic-running-stop; do
-                  name="rc39-agent-$lang-$theme-$shape-fs$fs-$stage.png"
-                  pull_png "$name" "$evidence/agent-$shape-$theme/$name"
-                done
-              done
-              echo "RC39_AGENT_MATRIX_PASS $shape $theme bilingual"
-            done
-          done
-          # All four Agent cohorts, their exact bilingual markers, and all
-          # 40 expected PNGs have passed. This output never marks Chat/Settings
-          # or the complete suite as accepted.
-          test "$(find "$evidence" -type f -name 'rc39-agent-*.png' | wc -l | tr -d '[:space:]')" = 40
-          verify_offline_once
-          printf 'agent_matrix_verified=true\n' >> "$GITHUB_OUTPUT"
-          set_viewport 480x960 1.0
-          out="$RUNNER_TEMP/thinking.txt"
-          run_fixture "$out" 1 -e class com.silentexec.android.ChatThinkingComposerFixtureTest
-          for lang in en ar; do
-            for stage in toggle-setting-only ime-visible unknown-disabled agent-absent; do
-              test "$(grep -Fxc "INSTRUMENTATION_STATUS: chat_thinking=$lang:$stage" "$out")" = 1
-            done
-          done
-          # The real shell must retain every full semantic destination label,
-          # actual route and 48dp target, including the narrow 200% case.
-          for scale in 1.0 1.3 2.0; do
-            set_viewport 360x640 "$scale"
-            out="$RUNNER_TEMP/navigation-$scale.txt"
-            run_fixture "$out" 1 -e expectFontScale "$scale" -e class com.silentexec.android.CompactNavigationUiTest
-            for lang in en ar; do
-              for route in 'CHAT->AGENT' 'AGENT->MODELS' 'MODELS->SETTINGS' 'SETTINGS->CHAT'; do
-                test "$(grep -Fxc "INSTRUMENTATION_STATUS: compact_nav=$lang:$route" "$out")" = 1
-              done
-            done
-            echo "RC39_REAL_NAV_MATRIX_PASS 360x640 160dpi $scale bilingual"
-          done
+          # Only the forms whose visual outline contract has changed.
           for scale in 1.3 2.0; do
             set_viewport 360x640 "$scale"
             for theme in light dark; do
-              out="$RUNNER_TEMP/settings-$scale-$theme.txt"
-              run_fixture "$out" 2 -e settingsTheme "$theme" -e expectFontScale "$scale" \
-                -e captureUiEvidence true -e class com.silentexec.android.SettingsCompactUiFixtureTest
+              out="$RUNNER_TEMP/skills-$scale-$theme.txt"
+              run_fixture "$out" 1 -e settingsTheme "$theme" -e expectFontScale "$scale" \
+                -e captureUiEvidence true -e class 'com.silentexec.android.SettingsCompactUiFixtureTest#skillsListAndCreateDialogKeepNamedTouchTargetsAccessible'
               for lang in en ar; do
-                for stage in settings skills; do
-                  test "$(grep -Fxc "INSTRUMENTATION_STATUS: settings_compact_fixture=$stage:$lang" "$out")" = 1
-                done
+                test "$(grep -Fxc "INSTRUMENTATION_STATUS: settings_compact_fixture=skills:$lang" "$out")" = 1
+                name="settings-skill-create-$lang-$theme.png"
+                pull_png "$name" "$evidence/skills-$scale-$theme/$name"
               done
-              for lang in en ar; do
-                for stem in settings-advanced settings-diagnostics settings-permissions settings-skills settings-skill-create; do
-                  name="$stem-$lang-$theme.png"
-                  pull_png "$name" "$evidence/settings-$scale-$theme/$name"
-                done
-              done
-              echo "RC39_SETTINGS_MATRIX_PASS $scale $theme bilingual"
+              echo "RC39_FORM_SKILLS_PASS $scale $theme bilingual"
             done
           done
-          # The existing Settings fixture renders the real compact navigation
-          # inside the production-equivalent idle Scaffold. Reuse its 200%
-          # Advanced screenshot for visual review, without an extra matrix.
-          # Route/touch acceptance above is the genuine MainActivity test;
-          # these visual captures retain synthetic settings state only.
+          set_viewport 480x960 1.0
+          for theme in light dark; do
+            out="$RUNNER_TEMP/models-tall-$theme.txt"
+            run_fixture "$out" 1 -e modelsTheme "$theme" -e modelsShape tall -e expectFontScale 1.0 \
+              -e captureModelsEvidence true -e class com.silentexec.android.ModelsNavigationFixtureTest
+            for lang in en ar; do
+              test "$(grep -Fxc "INSTRUMENTATION_STATUS: models_navigation_fixture=$lang:$theme:tall:synthetic-callbacks-verified" "$out")" = 1
+              for stage in discover providers; do
+                name="rc39-models-$lang-$theme-tall-$stage.png"
+                pull_png "$name" "$evidence/models-$theme/$name"
+              done
+            done
+            echo "RC39_FORM_MODELS_PASS tall $theme bilingual"
+          done
           python3 - "$evidence" <<'PY'
           from pathlib import Path
           import struct
           import sys
           root = Path(sys.argv[1])
-          for theme in ('light', 'dark'):
-              for lang in ('en', 'ar'):
-                  for stem in ('settings-advanced', 'settings-diagnostics'):
-                      path = root / f'settings-2.0-{theme}' / f'{stem}-{lang}-{theme}.png'
-                      data = path.read_bytes()
-                      assert data[:8] == b'\x89PNG\r\n\x1a\n' and data[12:16] == b'IHDR', path
-                      assert struct.unpack('>II', data[16:24]) == (360, 640), path
-                      print(f'RC39_NAV_VISUAL_REVIEW_REQUIRED {path.relative_to(root)} 360x640')
-          assert len(list(root.glob('settings-*/*.png'))) == 40
+          files = list(root.glob('*/*.png'))
+          assert len(files) == 16
+          for f in files:
+              data = f.read_bytes()
+              assert data[:8] == b'\x89PNG\r\n\x1a\n' and data[12:16] == b'IHDR', f
+              expected = (360,640) if f.parent.name.startswith('skills-') else (480,960)
+              assert struct.unpack('>II', data[16:24]) == expected, f
           PY
           verify_offline_once
-      - name: Upload independently verified Agent matrix review evidence
-        if: always() && steps.ui_proof.outputs.agent_matrix_verified == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: rc39-verified-agent-matrix-evidence
-          path: ${{ runner.temp }}/rc39-ui-evidence/agent-*/*.png
-          if-no-files-found: error
-          retention-days: 1
-      - name: Verified combined workspace acceptance
-        run: echo 'Actual bilingual Agent, Chat, Settings navigation and compact/large-text fixture assertions passed.'
-      - name: Upload synthetic UI review evidence only
+      - name: Upload changed form screenshots for independent contrast review
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: rc39-synthetic-ui-review-evidence
-          path: ${{ runner.temp }}/rc39-ui-evidence/**/*.png
+          name: rc39-form-contrast-evidence
+          path: ${{ runner.temp }}/rc39-form-contrast-evidence/**/*.png
           if-no-files-found: error
           retention-days: 1

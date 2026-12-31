@@ -98,7 +98,6 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
@@ -580,10 +579,7 @@ fun ChatScreen(
                         },
                         singleLine = true,
                         shape = DesignTokens.CardShape,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline
-                        ),
+                        colors = DesignTokens.outlinedFormFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
 

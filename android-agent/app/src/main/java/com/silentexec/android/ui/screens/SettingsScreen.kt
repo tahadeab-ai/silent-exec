@@ -701,6 +701,7 @@ fun SettingsScreen(
                                     Spacer(Modifier.height(8.dp))
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedTextField(
+                                            colors = DesignTokens.outlinedFormFieldColors(),
                                             value = state.bridgeHost,
                                             onValueChange = { state.bridgeHost = it },
                                             label = { Text(if (ar) "عنوان المضيف IP" else "Host IP") },
@@ -709,6 +710,7 @@ fun SettingsScreen(
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                         OutlinedTextField(
+                                            colors = DesignTokens.outlinedFormFieldColors(),
                                             value = state.bridgePort,
                                             onValueChange = { state.bridgePort = it },
                                             label = { Text(if (ar) "المنفذ" else "Port") },
@@ -719,6 +721,7 @@ fun SettingsScreen(
                                     }
                                     Spacer(Modifier.height(8.dp))
                                     OutlinedTextField(
+                                        colors = DesignTokens.outlinedFormFieldColors(),
                                         value = state.bridgeToken,
                                         onValueChange = { state.bridgeToken = it },
                                         label = { Text(if (ar) "رمز الاقتران" else "Pairing Token") },
