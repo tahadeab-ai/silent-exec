@@ -66,7 +66,7 @@ MOCK = r"""
  let stream=null, lastReceipt=null, callbackId=0, previousDelivery=null;
  const callbacks=new Map();
  const controls={mode:"normal", reserveResume:null, startResume:null, lostResultResume:null, advancePreview:null,
-   lostReturned:null, lateDelivered:null, buttonClicks:[],
+   lostReturned:null, lateDelivered:null, buttonClicks:[], submitCount:0, submits:[],
    release(key) {if(controls[key]) controls[key]();},
    late() {if(previousDelivery) controls.lateDelivered=previousDelivery();},
    currentTicket() {return stream ? structuredClone(stream.ticket) : null;},
@@ -79,6 +79,11 @@ MOCK = r"""
    const button=event.target instanceof Element ? event.target.closest("button") : null;
    controls.buttonClicks.push({label:button?.getAttribute("aria-label")??null,button:!!button,trusted:event.isTrusted});
    if(controls.buttonClicks.length>8) controls.buttonClicks.shift();
+ },true);
+ document.addEventListener("submit", (event)=>{
+   controls.submitCount++;
+   controls.submits.push({label:event.submitter?.getAttribute("aria-label")??null,hasSubmitter:!!event.submitter});
+   if(controls.submits.length>8) controls.submits.shift();
  },true);
  window.__fixtureStream=controls;
  const waitFor=(key)=>new Promise(resolve=>{controls[key]=()=>{controls[key]=null;resolve();};});
@@ -482,7 +487,11 @@ def run(output):
                 message.press("Enter")
                 wait_gate("startResume")
                 expect(stop).to_be_enabled()
-                stop.click()
+                # Keyboard activation uses the same native button click and
+                # must not become a Send when cancellation unlocks the draft.
+                stop.focus()
+                expect(stop).to_be_focused()
+                stop.press("Space")
                 expect(page.get_by_text("Stop requested; awaiting confirmation", exact=False)).to_be_visible()
                 check_button=page.get_by_role("button",name="Check request",exact=True)
                 expect(check_button).to_be_enabled()
@@ -572,23 +581,51 @@ def run(output):
                 expect(current_stop).to_be_enabled()
                 current_stop.scroll_into_view_if_needed()
                 hit=current_stop.evaluate("(el) => {const r=el.getBoundingClientRect(); const target=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2); return !!target && el.contains(target);}")
+                prior_reserves=page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")
+                prior_starts=page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length")
+                prior_submits=page.evaluate("window.__fixtureStream.submitCount")
+                current_stop.evaluate("(el) => {window.__fixtureStopNode=el;}")
                 try:
                     assert hit, "Stop center is not a pointer-hit target"
                     current_stop.click()
                     page.wait_for_function("(t) => window.__fixtureChatCalls.some(c=>c.cmd==='local_chat_stream_cancel' && c.args.ticket.session_id===t.session_id && c.args.ticket.request_id===t.request_id)",arg=later_ticket,timeout=5000)
                     expect(page.get_by_text("Local request cancellation confirmed", exact=False)).to_be_visible()
+                    expect(send).to_be_enabled()
+                    # The canceled Stop node must be detached, not converted
+                    # into the Send submitter by React reconciliation.
+                    assert send.evaluate("(el) => el!==window.__fixtureStopNode && !window.__fixtureStopNode.isConnected")
+                    page.evaluate("delete window.__fixtureStopNode")
+                    # Let the real click/default action and scheduled frames
+                    # settle; cancellation alone must issue no new inference.
+                    page.clock.run_for(64)
+                    assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")==prior_reserves
+                    assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length")==prior_starts
+                    assert page.evaluate("window.__fixtureStream.currentTicket()") is None
+                    assert page.evaluate("window.__fixtureStream.submitCount")==prior_submits
+                    # A submit without the actual Send submitter is rejected,
+                    # even with the preserved draft and model trust enabled.
+                    message.evaluate("(el) => el.form.requestSubmit()")
+                    page.clock.run_for(64)
+                    assert page.evaluate("window.__fixtureStream.submitCount")==prior_submits+1
+                    assert not page.evaluate("window.__fixtureStream.submits.at(-1).hasSubmitter")
+                    assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length")==prior_reserves
+                    assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length")==prior_starts
+                    expect(message).to_have_value("Later independent draft")
                 except Exception as error:
                     trace=page.evaluate("""() => ({
                         state:window.__fixtureStream.state(),
                         clicks:window.__fixtureStream.buttonClicks,
+                        submits:window.__fixtureStream.submits,
                         cancels:window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_cancel').map(c=>c.args.ticket),
+                        reserveCount:window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').length,
+                        startCount:window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_start').length,
                         status:Array.from(document.querySelectorAll('main [role=status]'),el=>el.textContent)
                     })""")
                     raise AssertionError(f"Later exact Stop failure, expected={later_ticket}, hit={hit}, trace={trace}") from error
                 assert page.evaluate("(t)=>window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_cancel'&&c.args.ticket.session_id===t.session_id&&c.args.ticket.request_id===t.request_id).length",later_ticket)==1
                 expect(message).to_have_value("Later independent draft")
                 assert page.evaluate("window.__fixtureStream.turns(1)")==committed_turns
-                checks.append("stream-lost-result-receipt-reload-stale-response-isolation")
+                checks += ["stream-lost-result-receipt-reload-stale-response-isolation", "stream-stop-distinct-submit-control-no-implicit-retry"]
                 # Reload while temporary chat still exists in the mock. This resets
                 # synthetic process-local data, not a real Tauri native process.
                 old_calls=page.evaluate("window.__fixtureCalls")

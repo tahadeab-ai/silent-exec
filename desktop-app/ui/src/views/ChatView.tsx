@@ -110,6 +110,7 @@ export function ChatView({ model, isArabic }: Props) {
   const [drafts, setDrafts] = useState<Record<number, string>>({});
   const [selectedAttachments, setSelectedAttachments] = useState<Record<number, number | null>>({});
   const picker = useRef<HTMLInputElement | null>(null);
+  const sendButton = useRef<HTMLButtonElement | null>(null);
   const draftKey = selected ?? 0;
   const draft = drafts[draftKey] ?? "";
   const setDraft = (value: string) => setDrafts((previous) => ({ ...previous, [draftKey]: value }));
@@ -432,8 +433,13 @@ export function ChatView({ model, isArabic }: Props) {
     }
   }
 
-  async function send(event: React.FormEvent) {
+  async function send(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // Only the currently mounted, enabled Send button may submit. Stop is
+    // a different control; a cancellation must never become an implicit
+    // submit after its receipt unlocks the draft during click activation.
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    if (!sendButton.current || submitter !== sendButton.current || sendButton.current.disabled) return;
     const input = draft.trim();
     if (loading || inFlight.current || !input || !trusted) return;
     if (new TextEncoder().encode(input).length > 2048) {
@@ -771,22 +777,28 @@ export function ChatView({ model, isArabic }: Props) {
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                     event.preventDefault();
-                    event.currentTarget.form?.requestSubmit();
+                    const button = sendButton.current;
+                    if (button && !button.disabled) event.currentTarget.form?.requestSubmit(button);
                   }
                 }}
                 placeholder={t("اكتب رسالتك...", "Write a message...")}
                 className="min-w-0 flex-1 resize-none bg-transparent text-sm text-slate-100 outline-none"
               />
               {streamUi ? (
-                <button type="button"
+                <button key="stream-stop" type="button"
                   disabled={streamUi.stopPending || streamUi.phase === "committing" || (streamUi.phase === "stopping" && !streamUi.hasTicket)}
                   aria-label={t("إيقاف", "Stop")}
-                  onClick={() => { if (activeStream.current) void requestStop(activeStream.current); }}
+                  onClick={(event) => {
+                    // Cancel click activation before any async state change.
+                    // Never let a reused/subsequently removed control submit.
+                    event.preventDefault();
+                    if (activeStream.current) void requestStop(activeStream.current);
+                  }}
                   className="shrink-0 rounded-lg border border-rose-500/50 bg-rose-500/15 text-rose-300 p-3 disabled:opacity-40">
                   <Square className="w-4 h-4" aria-hidden="true" />
                 </button>
               ) : (
-                <button type="submit" disabled={loading || busy || !draft.trim() || !trusted} aria-label={t("إرسال", "Send")}
+                <button key="stream-send" ref={sendButton} type="submit" disabled={loading || busy || !draft.trim() || !trusted} aria-label={t("إرسال", "Send")}
                   className="shrink-0 rounded-lg bg-sky-600 text-white p-3 disabled:opacity-40">
                   <Send className="w-4 h-4" aria-hidden="true" />
                 </button>
