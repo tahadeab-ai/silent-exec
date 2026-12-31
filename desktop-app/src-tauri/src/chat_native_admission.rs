@@ -97,7 +97,9 @@ impl Drop for Algorithm { fn drop(&mut self) { unsafe { BCryptCloseAlgorithmProv
 struct ShaHash(Handle);
 impl Drop for ShaHash { fn drop(&mut self) { unsafe { BCryptDestroyHash(self.0); } } }
 
-fn hash_file(file: &File, size: u64, deadline: Instant) -> Result<String> {
+fn hash_file_checked(file: &File, size: u64, deadline: Instant,
+    checkpoint: &mut impl FnMut() -> Result<()>) -> Result<String> {
+    checkpoint()?;
     let mut raw = null_mut();
     let algo_id = wide(OsStr::new("SHA256"))?;
     require(unsafe { BCryptOpenAlgorithmProvider(&mut raw,algo_id.as_ptr(),null(),0) } == 0 && !raw.is_null(),
@@ -119,9 +121,11 @@ fn hash_file(file: &File, size: u64, deadline: Instant) -> Result<String> {
     let mut bytes = vec![0u8;1024*1024];
     let mut total = 0u64;
     loop {
+        checkpoint()?;
         require(Instant::now() < deadline, "Native selected hash deadline exceeded")?;
         let cap = bytes.len().min((size-total+1) as usize);
         let n = reader.read(&mut bytes[..cap]).map_err(|_| "Native selected file read failed")?;
+        checkpoint()?;
         if n == 0 { break; }
         total += n as u64;
         require(total <= size, "Native selected file size mismatch")?;
@@ -134,6 +138,7 @@ fn hash_file(file: &File, size: u64, deadline: Instant) -> Result<String> {
         "Native SHA256 completion failed")?;
     drop(hash);
     std::hint::black_box(&object);
+    checkpoint()?;
     require(Instant::now() < deadline, "Native selected hash deadline exceeded")?;
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
@@ -247,6 +252,11 @@ struct HeldInput {
 }
 impl HeldInput {
     fn admit(path: &Path, pin: Pin, deadline: Instant) -> Result<Self> {
+        Self::admit_checked(path, pin, deadline, &mut || Ok(()))
+    }
+    fn admit_checked(path: &Path, pin: Pin, deadline: Instant,
+        checkpoint: &mut impl FnMut() -> Result<()>) -> Result<Self> {
+        checkpoint()?;
         require(Instant::now() < deadline, "Native selection deadline exceeded")?;
         let directories = selected_components(path, pin.name)?;
         fixed_drive(&directories[0])?;
@@ -254,12 +264,14 @@ impl HeldInput {
         // Retain each ancestor before opening its child. Never canonicalize
         // a whole unknown path and trust an already-followed reparse point.
         for directory in directories {
+            checkpoint()?;
             require(Instant::now() < deadline, "Native selection deadline exceeded")?;
             let dir = HeldDir::new(directory)?;
             require(ancestors.first().is_none_or(|first: &HeldDir| first.id.volume == dir.id.volume),
                 "Native selected drive boundary changed")?;
             ancestors.push(dir);
         }
+        checkpoint()?;
         let file = open_held(path, false)?;
         let id = file_identity(&file)?;
         require(id.volume == ancestors[0].id.volume, "Native selected file volume changed")?;
@@ -271,9 +283,10 @@ impl HeldInput {
         let mut head = vec![0; pin.magic.len()];
         reader.read_exact(&mut head).map_err(|_| "Native selected magic read failed")?;
         require(head == pin.magic, "Native selected magic mismatch")?;
-        require(hash_file(&held.file, pin.size, deadline)? == pin.sha,
+        require(hash_file_checked(&held.file, pin.size, deadline, checkpoint)? == pin.sha,
             "Native selected digest mismatch")?;
         held.verify()?;
+        checkpoint()?;
         require(Instant::now() < deadline, "Native selection deadline exceeded")?;
         Ok(held)
     }
@@ -320,6 +333,9 @@ impl AdmittedInputs {
         self.archive.verify()
     }
 }
+
+#[path = "chat_native_stage.rs"]
+mod stage;
 
 #[cfg(test)]
 mod tests {
