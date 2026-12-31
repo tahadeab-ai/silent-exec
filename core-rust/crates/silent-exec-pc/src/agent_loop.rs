@@ -23,6 +23,27 @@ struct StepRecord {
     succeeded: bool,
 }
 
+/// Failure carries only inert step-index/action/stage evidence, never model thoughts,
+/// output, targets, file paths, or raw execution details.
+#[derive(Debug)]
+pub struct AgentLoopFailure {
+    pub steps: Vec<ToolLoopStep>,
+    pub message: String,
+}
+
+fn partial_failure(mut steps: Vec<ToolLoopStep>, error: String) -> AgentLoopFailure {
+    let message = if steps.is_empty() {
+        error
+    } else {
+        "Agent stopped before independently verified completion; previous actions may have taken effect.".to_string()
+    };
+    for step in &mut steps {
+        step.thought = None;
+        step.details = "Partial step record; completion not verified.".to_string();
+    }
+    AgentLoopFailure { steps, message }
+}
+
 pub struct PcAgentLoop;
 
 impl PcAgentLoop {
@@ -125,6 +146,35 @@ impl PcAgentLoop {
         max_steps: usize,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(Vec<ToolLoopStep>, String, Option<ActionCommand>), String> {
+        Self::run_controlled_report(goal, cfg, executor, mode, max_steps, cancelled)
+            .map_err(|failure| failure.message)
+    }
+
+    pub fn run_controlled_report(
+        goal: &str,
+        cfg: &AppConfig,
+        executor: &PcExecutor,
+        mode: ExecutionMode,
+        max_steps: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Vec<ToolLoopStep>, String, Option<ActionCommand>), AgentLoopFailure> {
+        let mut steps = Vec::new();
+        match Self::run_controlled_inner(goal, cfg, executor, mode, max_steps, cancelled, &mut steps)
+        {
+            Ok((summary, pending)) => Ok((steps, summary, pending)),
+            Err(error) => Err(partial_failure(steps, error)),
+        }
+    }
+
+    fn run_controlled_inner(
+        goal: &str,
+        cfg: &AppConfig,
+        executor: &PcExecutor,
+        mode: ExecutionMode,
+        max_steps: usize,
+        cancelled: &dyn Fn() -> bool,
+        steps: &mut Vec<ToolLoopStep>,
+    ) -> Result<(String, Option<ActionCommand>), String> {
         ensure_not_cancelled(cancelled)?;
         let dry_run = mode == ExecutionMode::DryRun;
         ensure_agent_backend(&cfg.backend, mode)?;
@@ -169,7 +219,6 @@ impl PcAgentLoop {
             }),
         ];
 
-        let mut steps = Vec::new();
         let mut history: Vec<StepRecord> = Vec::new();
         let mut seen_nav: HashSet<(String, String)> = HashSet::new();
         let mut consecutive_recovery_turns = 0usize;
@@ -196,7 +245,7 @@ impl PcAgentLoop {
                         details: reply.clone(),
                         stage: "reply".to_string(),
                     });
-                    return Ok((steps, reply, None));
+                    return Ok((reply, None));
                 }
                 AgentTurnDecision::McpCall {
                     server_name,
@@ -229,7 +278,7 @@ impl PcAgentLoop {
                             details: summary.clone(),
                             stage: "unverified".to_string(),
                         });
-                        return Ok((steps, summary, None));
+                        return Ok((summary, None));
                     }
 
                     // Repeat-Action Ban
@@ -299,7 +348,7 @@ impl PcAgentLoop {
                                 details: reason.clone(),
                                 stage: "awaiting_confirm".to_string(),
                             });
-                            return Ok((steps, format!("Confirm: {}", reason), Some(cmd)));
+                            return Ok((format!("Confirm: {}", reason), Some(cmd)));
                         }
                         _ => {}
                     }
@@ -317,7 +366,6 @@ impl PcAgentLoop {
                             stage: "awaiting_confirm".to_string(),
                         });
                         return Ok((
-                            steps,
                             "Confirm this action before it runs.".to_string(),
                             Some(cmd),
                         ));
@@ -452,6 +500,34 @@ fn format_user_turn_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_failure_keeps_inert_dispatch_and_blocked_records_only() {
+        let steps = vec![
+            ToolLoopStep {
+                step_index: 1,
+                thought: Some("secret thought".to_string()),
+                action_label: "create_note".to_string(),
+                details: "secret target".to_string(),
+                stage: "dispatched".to_string(),
+            },
+            ToolLoopStep {
+                step_index: 2,
+                thought: Some("secret thought".to_string()),
+                action_label: "launch_app".to_string(),
+                details: "secret target".to_string(),
+                stage: "blocked".to_string(),
+            },
+        ];
+        let failure = partial_failure(steps, "secret error".to_string());
+        assert_eq!(failure.steps.len(), 2);
+        assert_eq!(failure.steps[0].stage, "dispatched");
+        assert_eq!(failure.steps[1].stage, "blocked");
+        assert_eq!(failure.steps[0].action_label, "create_note");
+        assert!(failure.steps.iter().all(|step| step.thought.is_none()));
+        assert!(!format!("{failure:?}").contains("secret"));
+        assert!(failure.message.contains("previous actions may have taken effect"));
+    }
 
     #[test]
     fn cancelled_agent_admission_fails_before_dispatch() {

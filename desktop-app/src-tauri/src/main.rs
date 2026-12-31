@@ -118,6 +118,8 @@ struct AgentTaskState {
     cancelled: bool,
     pending: Option<(usize, usize, ActionCommand, ExecutionMode)>,
     next_approval: usize,
+    // An approval is not claimable until its inert history is durably published.
+    pending_published: bool,
     // Memory-only association; never persisted as an actionable checkpoint.
     history_id: Option<u64>,
 }
@@ -134,6 +136,7 @@ impl AgentLease {
             task.busy = true;
             task.cancelled = false;
             task.history_id = None;
+            task.pending_published = false;
         }
         Ok(Self(state))
     }
@@ -166,6 +169,16 @@ impl AgentLease {
         result: Result<ExecutionReport, String>,
         declined: bool,
     ) -> Result<ExecutionReport, String> {
+        self.record_finish_with_partial(store, result, declined, false)
+    }
+
+    fn record_finish_with_partial(
+        &self,
+        store: &agent_history::AgentHistoryStore,
+        result: Result<ExecutionReport, String>,
+        declined: bool,
+        partial_stopped: bool,
+    ) -> Result<ExecutionReport, String> {
         use agent_history::TaskStatus;
         let mut task = self.0.lock().map_err(|_| "Agent state unavailable")?;
         let id = match task.history_id {
@@ -186,11 +199,18 @@ impl AgentLease {
             status = TaskStatus::Cancelled;
         } else if declined {
             status = TaskStatus::Declined;
+        } else if partial_stopped {
+            // Earlier preview steps are real, but an interrupted loop is not a
+            // successfully completed preview. Do not fabricate an action step.
+            status = TaskStatus::Failed;
         }
         let saved = store.update(id, status, &steps);
-        if saved.is_err() || status != TaskStatus::AwaitingApproval {
+        if saved.is_ok() && status == TaskStatus::AwaitingApproval && task.pending.is_some() {
+            task.pending_published = true;
+        } else {
             task.history_id = None;
             task.pending = None;
+            task.pending_published = false;
         }
         if saved.is_err() {
             return Err("Agent history could not be updated. No further action was dispatched; previously started actions may have taken effect.".to_string());
@@ -227,6 +247,7 @@ impl AgentLease {
             .ok_or("Approval identifier exhausted")?;
         let token = task.next_approval;
         task.pending = Some((token, step, cmd, mode));
+        task.pending_published = false;
         Ok(token)
     }
 
@@ -238,11 +259,13 @@ impl AgentLease {
             let mut task = state.lock().map_err(|_| "Agent state unavailable")?;
             if task.busy
                 || task.cancelled
+                || !task.pending_published
                 || task.pending.as_ref().map(|entry| entry.0) != Some(token)
             {
                 return Err("No matching pending approval; refresh the agent task.".to_string());
             }
             let (_, step, cmd, mode) = task.pending.take().ok_or("No pending approval")?;
+            task.pending_published = false;
             task.busy = true;
             (step, cmd, mode)
         };
@@ -254,8 +277,9 @@ impl Drop for AgentLease {
     fn drop(&mut self) {
         if let Ok(mut task) = self.0.lock() {
             task.busy = false;
-            if task.pending.is_none() {
-                // An unwound worker's orphaned record will be reconciled as interrupted.
+            if !task.pending_published {
+                // An unwound worker's unpublished approval must not become actionable.
+                task.pending = None;
                 task.history_id = None;
             }
         }
@@ -391,6 +415,7 @@ async fn execute_query(
             return Err("Query cannot be empty".to_string());
         }
         lease.record_start(&history, trimmed)?;
+        let mut partial_stopped = false;
         let result = (|| {
             lease.check()?;
             let cfg = AppConfig::load();
@@ -490,7 +515,8 @@ async fn execute_query(
                     let dry_run = exec_mode == ExecutionMode::DryRun;
                     lease.check()?;
                     let result = executor.execute(&cmd, dry_run);
-                    lease.check()?;
+                    // record_finish records the inert dispatch result even if cancellation
+                    // arrived while the executor was returning.
                     let (stage, details) = format_execution_result(result);
                     // Executor success means dispatch returned successfully, not that
                     // the OS reached the user's requested final state.
@@ -525,27 +551,64 @@ async fn execute_query(
             }
 
             // 2. Real Problem-Solving Agent Loop (PcAgentLoop: Local GGUF / Ollama / OpenAI / Goose + Pro Tools + MCP)
-            let (loop_steps, summary, pending_cmd) =
-                PcAgentLoop::run_controlled(trimmed, &cfg, &executor, exec_mode, 8, &|| {
+            let (loop_steps, summary, pending_cmd, stopped) =
+                match PcAgentLoop::run_controlled_report(trimmed, &cfg, &executor, exec_mode, 8, &|| {
                     lease.cancelled()
-                })?;
-            lease.check()?;
-
+                }) {
+                    Ok((steps, summary, pending)) => (steps, summary, pending, false),
+                    Err(failure) if failure.steps.is_empty() => return Err(failure.message),
+                    Err(failure) => (failure.steps, failure.message, None, true),
+                };
+            partial_stopped = stopped;
+            let cancelled = lease.cancelled();
             let total = loop_steps.len().max(1);
             for s in loop_steps {
                 steps_out.push(StepInfo {
-                    thought: s.thought,
+                    thought: if cancelled { None } else { s.thought },
                     step_index: s.step_index,
                     total_steps: total,
                     stage: s.stage,
                     description: format!("Step {}: {}", s.step_index, s.action_label),
                     action: Some(s.action_label),
-                    details: Some(s.details),
+                    details: Some(if cancelled {
+                        "Partial step record; completion not verified.".to_string()
+                    } else {
+                        s.details
+                    }),
+                });
+            }
+
+            // Preserve inert action records before record_finish applies the
+            // actual Cancelled/Blocked/Failed/Unverified history status.
+            if stopped || cancelled {
+                return Ok(ExecutionReport {
+                    success: false,
+                    query: query.clone(),
+                    steps: steps_out,
+                    message: "Agent stopped before independently verified completion; previous actions may have taken effect.".to_string(),
+                    requires_confirm: false,
+                    pending_step_index: None,
                 });
             }
 
             if let Some(cmd) = pending_cmd {
-                let token = lease.park(total, cmd, exec_mode)?;
+                let token = match lease.park(total, cmd, exec_mode) {
+                    Ok(token) => token,
+                    Err(_) => {
+                        for step in &mut steps_out {
+                            step.thought = None;
+                            step.details = Some("Partial step record; completion not verified.".to_string());
+                        }
+                        return Ok(ExecutionReport {
+                            success: false,
+                            query: query.clone(),
+                            steps: steps_out,
+                            message: "Agent approval could not be retained; previous actions may have taken effect.".to_string(),
+                            requires_confirm: false,
+                            pending_step_index: None,
+                        });
+                    }
+                };
                 return Ok(ExecutionReport {
                     success: false,
                     query: query.clone(),
@@ -567,7 +630,7 @@ async fn execute_query(
                 pending_step_index: None,
             })
         })();
-        lease.record_finish(&history, result, false)
+        lease.record_finish_with_partial(&history, result, false, partial_stopped)
     })
     .await
     .map_err(|e| format!("Task execution failed: {}", e))?
@@ -623,7 +686,7 @@ async fn confirm_step(
             // The consumed, matching approval permits this exact command. The
             // executor still evaluates SafetyGate again before acting.
             let res = executor.execute(&cmd, true);
-            lease.check()?;
+            // Do not lose the dispatch record if cancellation arrived during execution.
             let (stage, details) = format_execution_result(res);
             let summary_msg = if stage == "dispatched" {
                 format!(
@@ -939,66 +1002,8 @@ pub struct UpdateProgressEvent {
 
 #[tauri::command]
 async fn install_desktop_update(tag: String, app: tauri::AppHandle) -> Result<(), String> {
-    let app_handle = app.clone();
-    let tag_clone = tag.clone();
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let updater = SelfUpdater::default();
-        let _ = app_handle.emit(
-            "update-progress",
-            UpdateProgressEvent {
-                tag: tag_clone.clone(),
-                percent: 0.0,
-                speed_mbps: 0.0,
-                eta_seconds: 0,
-                status: "downloading".to_string(),
-            },
-        );
-
-        let app_for_cb = app_handle.clone();
-        let tag_for_cb = tag_clone.clone();
-        updater.download_and_schedule_desktop_update(&tag_clone, cancel_flag, move |prog| {
-            let percent = if prog.total_bytes > 0 {
-                (prog.downloaded_bytes as f64 / prog.total_bytes as f64) * 100.0
-            } else {
-                0.0
-            };
-            let status_str = match prog.status {
-                silent_exec_pc::DownloadStatus::Downloading => "downloading",
-                silent_exec_pc::DownloadStatus::Paused => "paused",
-                silent_exec_pc::DownloadStatus::Verifying => "verifying",
-                silent_exec_pc::DownloadStatus::Completed => "restarting",
-                silent_exec_pc::DownloadStatus::Cancelled => "cancelled",
-            };
-            let _ = app_for_cb.emit(
-                "update-progress",
-                UpdateProgressEvent {
-                    tag: tag_for_cb.clone(),
-                    percent,
-                    speed_mbps: prog.speed_mbps,
-                    eta_seconds: prog.eta_seconds,
-                    status: status_str.to_string(),
-                },
-            );
-        })?;
-
-        let _ = app_handle.emit(
-            "update-progress",
-            UpdateProgressEvent {
-                tag: tag_clone,
-                percent: 100.0,
-                speed_mbps: 0.0,
-                eta_seconds: 0,
-                status: "restarting".to_string(),
-            },
-        );
-
-        app_handle.exit(0);
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Update task failed: {}", e))?
+    let _ = (tag, app);
+    Err(SelfUpdater::APPLY_UNAVAILABLE.to_string())
 }
 
 #[tauri::command]
@@ -1164,20 +1169,22 @@ async fn run_agent_task(
     res
 }
 
-#[tauri::command]
-async fn cancel_agent_task(state: State<'_, AppState>) -> Result<(), String> {
+fn cancel_agent(
+    state: &Mutex<AgentTaskState>,
+    history: &agent_history::AgentHistoryStore,
+) -> Result<(), String> {
     use agent_history::TaskStatus;
-    let mut task = state
-        .agent_task
-        .lock()
-        .map_err(|_| "Agent state unavailable")?;
+    let mut task = state.lock().map_err(|_| "Agent state unavailable")?;
     let was_cancelled = task.cancelled;
-    let had_pending = task.pending.is_some();
+    // record_finish publishes the approval and history under this same lock.
+    // A worker that has only parked a token still owns the history and steps.
+    let published = task.pending_published;
     task.cancelled = true;
     task.pending = None;
+    task.pending_published = false;
     if !was_cancelled {
         if let Some(id) = task.history_id {
-            let stopping = if task.busy && !had_pending {
+            let stopping = if task.busy && !published {
                 TaskStatus::CancelRequested
             } else {
                 TaskStatus::Cancelled
@@ -1185,12 +1192,17 @@ async fn cancel_agent_task(state: State<'_, AppState>) -> Result<(), String> {
             if stopping == TaskStatus::Cancelled {
                 task.history_id = None;
             }
-            state.agent_history.update(id, stopping, &[]).map_err(|_| {
+            history.update(id, stopping, &[]).map_err(|_| {
                 "Cancellation applied, but private Agent history could not be updated.".to_string()
             })?;
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn cancel_agent_task(state: State<'_, AppState>) -> Result<(), String> {
+    cancel_agent(&state.agent_task, &state.agent_history)
 }
 
 #[tauri::command]
@@ -1335,6 +1347,7 @@ fn main() {
             local_chat::live::local_chat_stream_reconcile,
             local_chat::local_chat_list,
             local_chat::local_chat_new,
+            local_chat::local_chat_archive,
             local_chat::local_chat_send,
             local_chat::local_chat_temporary_new,
             local_chat::local_chat_attachment_add,
@@ -1409,25 +1422,77 @@ mod agent_task_tests {
         assert!(second.check().is_ok());
     }
 
+    // Owned, isolated history; no actual model, command, user data or network.
+    struct HistoryFixture(std::path::PathBuf);
+    impl HistoryFixture {
+        fn new() -> Self {
+            static NONCE: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            for _ in 0..128 {
+                let nonce = NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let dir = std::env::temp_dir().join(format!(
+                    "silentexec-agent-lease-{}-{}",
+                    std::process::id(),
+                    nonce
+                ));
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => return Self(dir),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("Could not create test history: {error}"),
+                }
+            }
+            panic!("Could not allocate unique test history");
+        }
+        fn store(&self) -> agent_history::AgentHistoryStore {
+            agent_history::AgentHistoryStore::new(self.0.join("history.json"))
+        }
+    }
+    impl Drop for HistoryFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn approval_report(token: usize) -> ExecutionReport {
+        ExecutionReport {
+            success: false,
+            query: "PRIVATE_QUERY_FIXTURE".into(),
+            message: "PRIVATE_OUTPUT_FIXTURE".into(),
+            requires_confirm: true,
+            pending_step_index: Some(token),
+            steps: vec![StepInfo {
+                thought: Some("PRIVATE_THOUGHT_FIXTURE".into()),
+                step_index: 1,
+                total_steps: 2,
+                stage: "dispatched".into(),
+                description: "PRIVATE_DESCRIPTION_FIXTURE".into(),
+                action: Some("open_folder".into()),
+                details: Some("PRIVATE_DETAILS_FIXTURE".into()),
+            }],
+        }
+    }
+
     #[test]
     fn cancelled_pending_approval_cannot_authorize_a_new_task() {
+        let fixture = HistoryFixture::new();
+        let history = fixture.store();
         let state = Arc::new(Mutex::new(AgentTaskState::default()));
         let first = AgentLease::begin(state.clone()).unwrap();
+        first.record_start(&history, "Open fixture").unwrap();
         let cmd = FastRuleRouter::route("open Downloads").expect("existing fast route");
         let old_token = first
             .park(1, cmd.clone(), ExecutionMode::Interactive)
             .unwrap();
-        {
-            let mut task = state.lock().unwrap();
-            task.cancelled = true;
-            task.pending = None;
-        }
+        cancel_agent(&state, &history).unwrap();
         assert!(first
             .park(1, cmd.clone(), ExecutionMode::Interactive)
             .is_err());
+        assert!(first.record_finish(&history, Ok(approval_report(old_token)), false).is_err());
         drop(first);
         let second = AgentLease::begin(state.clone()).unwrap();
+        second.record_start(&history, "Open second fixture").unwrap();
         let new_token = second.park(1, cmd, ExecutionMode::Interactive).unwrap();
+        second.record_finish(&history, Ok(approval_report(new_token)), false).unwrap();
         drop(second);
         assert_ne!(old_token, new_token);
         assert!(AgentLease::claim(state.clone(), old_token).is_err());
@@ -1436,10 +1501,14 @@ mod agent_task_tests {
 
     #[test]
     fn pending_approval_is_bound_to_exact_token() {
+        let fixture = HistoryFixture::new();
+        let history = fixture.store();
         let state = Arc::new(Mutex::new(AgentTaskState::default()));
         let lease = AgentLease::begin(state.clone()).unwrap();
+        lease.record_start(&history, "Open fixture").unwrap();
         let cmd = FastRuleRouter::route("open Downloads").expect("existing fast route");
         let token = lease.park(1, cmd, ExecutionMode::Interactive).unwrap();
+        lease.record_finish(&history, Ok(approval_report(token)), false).unwrap();
         drop(lease);
         assert!(AgentLease::claim(state.clone(), token + 1).is_err());
         assert!(AgentLease::begin(state.clone()).is_err());
@@ -1448,5 +1517,95 @@ mod agent_task_tests {
         assert!(AgentLease::claim(state.clone(), token).is_err());
         drop(claimed);
         assert!(AgentLease::claim(state.clone(), token).is_err());
+    }
+
+    #[test]
+    fn cancel_before_approval_publication_preserves_worker_step_record() {
+        use agent_history::{StepLabel, StepStatus, StepSummary, TaskStatus};
+        let fixture = HistoryFixture::new();
+        let history = fixture.store();
+        let state = Arc::new(Mutex::new(AgentTaskState::default()));
+        let lease = AgentLease::begin(state.clone()).unwrap();
+        lease.record_start(&history, "Open fixture").unwrap();
+        let id = state.lock().unwrap().history_id.unwrap();
+        let cmd = FastRuleRouter::route("open Downloads").expect("existing fast route");
+        let token = lease.park(1, cmd, ExecutionMode::Interactive).unwrap();
+        // Deterministically interleave cancel between park and record_finish.
+        cancel_agent(&state, &history).unwrap();
+        assert_eq!(state.lock().unwrap().history_id, Some(id));
+        let requested = history.list(Some(id)).unwrap();
+        assert_eq!(requested[0].status, TaskStatus::CancelRequested);
+        assert!(AgentLease::begin(state.clone()).is_err());
+        assert!(lease.record_finish(&history, Ok(approval_report(token)), false).is_err());
+        drop(lease);
+        assert!(AgentLease::claim(state, token).is_err());
+        let terminal = history.list(None).unwrap();
+        assert_eq!(terminal[0].status, TaskStatus::Cancelled);
+        assert_eq!(terminal[0].steps, vec![StepSummary {
+            label: StepLabel::OpenFolder,
+            status: StepStatus::Dispatched,
+        }]);
+        let bytes = std::fs::read_to_string(fixture.0.join("history.json")).unwrap();
+        assert!(!bytes.contains("PRIVATE_"));
+    }
+
+    #[test]
+    fn cancel_after_approval_publication_before_drop_is_terminal() {
+        use agent_history::TaskStatus;
+        let fixture = HistoryFixture::new();
+        let history = fixture.store();
+        let state = Arc::new(Mutex::new(AgentTaskState::default()));
+        let lease = AgentLease::begin(state.clone()).unwrap();
+        lease.record_start(&history, "Open fixture").unwrap();
+        let cmd = FastRuleRouter::route("open Downloads").expect("existing fast route");
+        let token = lease.park(1, cmd, ExecutionMode::Interactive).unwrap();
+        lease.record_finish(&history, Ok(approval_report(token)), false).unwrap();
+        // Still busy: cancellation must terminate the published approval now.
+        cancel_agent(&state, &history).unwrap();
+        assert!(state.lock().unwrap().history_id.is_none());
+        assert!(AgentLease::claim(state.clone(), token).is_err());
+        drop(lease);
+        let terminal = history.list(None).unwrap();
+        assert_eq!(terminal[0].status, TaskStatus::Cancelled);
+        assert_eq!(terminal[0].steps.len(), 1);
+        assert!(AgentLease::begin(state).is_ok());
+    }
+
+    #[test]
+    fn unpublished_approval_on_worker_drop_cannot_be_claimed() {
+        use agent_history::TaskStatus;
+        let fixture = HistoryFixture::new();
+        let history = fixture.store();
+        let state = Arc::new(Mutex::new(AgentTaskState::default()));
+        let lease = AgentLease::begin(state.clone()).unwrap();
+        lease.record_start(&history, "Open fixture").unwrap();
+        let cmd = FastRuleRouter::route("open Downloads").expect("existing fast route");
+        let token = lease.park(1, cmd, ExecutionMode::Interactive).unwrap();
+        drop(lease);
+        assert!(AgentLease::claim(state, token).is_err());
+        assert_eq!(history.list(None).unwrap()[0].status, TaskStatus::Interrupted);
+    }
+
+    #[test]
+    fn stopped_partial_preview_retains_preview_step_but_marks_task_failed() {
+        use agent_history::{StepLabel, StepStatus, StepSummary, TaskStatus};
+        let fixture = HistoryFixture::new();
+        let history = fixture.store();
+        let state = Arc::new(Mutex::new(AgentTaskState::default()));
+        let lease = AgentLease::begin(state).unwrap();
+        lease.record_start(&history, "Open fixture").unwrap();
+        let mut report = approval_report(0);
+        report.requires_confirm = false;
+        report.pending_step_index = None;
+        report.steps[0].stage = "preview".into();
+        let report = lease.record_finish_with_partial(&history, Ok(report), false, true).unwrap();
+        assert!(!report.success);
+        drop(lease);
+        let terminal = history.list(None).unwrap();
+        assert_eq!(terminal[0].status, TaskStatus::Failed);
+        assert_eq!(terminal[0].steps, vec![StepSummary {
+            label: StepLabel::OpenFolder,
+            status: StepStatus::Preview,
+        }]);
     }
 }

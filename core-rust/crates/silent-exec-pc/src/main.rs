@@ -752,6 +752,10 @@ fn main() -> ExitCode {
         }
         "update" => {
             let check_only = args.iter().any(|a| a == "--check");
+            if !check_only {
+                eprintln!("{}", SelfUpdater::APPLY_UNAVAILABLE);
+                return ExitCode::from(1);
+            }
             let updater = SelfUpdater::default();
 
             println!("Checking for updates at GitHub Releases...");
@@ -765,28 +769,8 @@ fn main() -> ExitCode {
                             "\nUpdate available: v{} -> {}",
                             info.current_version, info.latest_version
                         );
-                        if check_only {
-                            println!(
-                                "Run 'silent-exec-pc update' to download and install this update."
-                            );
-                            ExitCode::SUCCESS
-                        } else {
-                            println!("Downloading and applying update...");
-                            match updater.download_and_apply(&info) {
-                                Ok(new_path) => {
-                                    println!(
-                                        "✓ Successfully updated to {} at {}",
-                                        info.latest_version,
-                                        new_path.display()
-                                    );
-                                    ExitCode::SUCCESS
-                                }
-                                Err(e) => {
-                                    eprintln!("Failed to apply update: {}", e);
-                                    ExitCode::from(1)
-                                }
-                            }
-                        }
+                        println!("{}", SelfUpdater::APPLY_UNAVAILABLE);
+                        ExitCode::SUCCESS
                     } else {
                         println!(
                             "✓ SilentExec PC is up to date (version v{}).",

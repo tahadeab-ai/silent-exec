@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { Shield, Globe, Bot, Download, Monitor } from "lucide-react";
-import type { Appearance } from "../App";
+import type { Appearance, EndpointSaveStatus, ModeSaveStatus } from "../App";
 import type { AppConfigDto, UpdateInfoDto } from "../types/tauri";
 
 interface SettingsViewProps {
@@ -9,6 +9,10 @@ interface SettingsViewProps {
   appearance: Appearance;
   onAppearanceChange: (mode: Appearance) => void;
   settingsError: boolean;
+  modeSave: ModeSaveStatus;
+  endpointSave: EndpointSaveStatus;
+  endpoint: string;
+  onEndpointChange: (value: string) => void;
   updateInfo: UpdateInfoDto | null;
   onUpdateConfig: (patch: Partial<AppConfigDto>) => void;
   onCheckUpdates: () => void;
@@ -16,11 +20,14 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
-  config, safeMode, appearance, onAppearanceChange, settingsError, updateInfo, onUpdateConfig, onCheckUpdates, isArabic,
+  config, safeMode, appearance, onAppearanceChange, settingsError, modeSave, endpointSave, endpoint, onEndpointChange,
+  updateInfo, onUpdateConfig, onCheckUpdates, isArabic,
 }) => {
   const t = (ar: string, en: string) => isArabic ? ar : en;
-  const [endpoint, setEndpoint] = useState(config.ollama_url);
-  useEffect(() => setEndpoint(config.ollama_url), [config.ollama_url]);
+  const modes = [{id:"dry_run", label:t("معاينة", "Preview")}, {id:"interactive", label:t("تأكيد", "Confirm")}, {id:"silent", label:t("تنفيذ مباشر", "Direct dispatch")}] as const;
+  const requestedModeLabel = modeSave ? modes.find((mode) => mode.id === modeSave.requested)?.label ?? modeSave.requested : "";
+  const canSaveEndpoint = endpointSave?.phase !== "pending" && Boolean(endpoint.trim()) &&
+    (endpoint.trim() !== config.ollama_url || endpointSave?.phase === "failed");
   const buttonClass = (selected: boolean) => "min-h-10 px-3 rounded-lg border text-sm font-medium " +
     (selected ? "bg-sky-500/15 border-sky-500/40 text-sky-400" : "border-borderSubtle text-slate-400 hover:bg-slate-800");
   return (
@@ -49,11 +56,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <h2 className="font-semibold flex items-center gap-2"><Bot size={18} className="text-sky-400" aria-hidden="true" />{t("الذكاء الاصطناعي والوكيل", "AI and Agent")}</h2>
           <p className="text-sm text-slate-400">{t("وضع تنفيذ الوكيل", "Agent execution mode")}</p>
           <div className="flex flex-wrap gap-2" role="group" aria-label={t("وضع التنفيذ", "Execution mode")}>
-            {([{id:"dry_run", label:t("معاينة", "Preview")}, {id:"interactive", label:t("تأكيد", "Confirm")}, {id:"silent", label:t("تنفيذ مباشر", "Direct dispatch")}] as const).map((mode) =>
-              <button key={mode.id} type="button" aria-pressed={config.mode === mode.id} className={buttonClass(config.mode === mode.id)}
+            {modes.map((mode) =>
+              <button key={mode.id} type="button" aria-pressed={config.mode === mode.id} disabled={modeSave?.phase === "pending"} className={buttonClass(config.mode === mode.id) + " disabled:opacity-50"}
                 onClick={() => onUpdateConfig({mode:mode.id})}>{mode.label}</button>
             )}
           </div>
+          {modeSave && <p role="status" className="text-sm text-amber-400">{modeSave.phase === "pending"
+            ? t(`جار حفظ وضع التنفيذ: ${requestedModeLabel}؛ لم يتم تأكيده بعد.`, `Saving execution mode: ${requestedModeLabel}; not yet confirmed.`)
+            : t(`تعذر حفظ الوضع المطلوب: ${requestedModeLabel}. اختر الوضع مجددًا قبل بدء مهمة.`, `Requested mode not confirmed: ${requestedModeLabel}. Choose a mode again before starting a task.`)}</p>}
           <p className="text-xs text-slate-400">{t("قد يؤدي التنفيذ المباشر إلى إجراءات على النظام؛ الإرسال لا يثبت الإكمال.", "Direct dispatch may perform system actions; dispatch is not proof of completion.")}</p>
           <div className="border-t border-borderSubtle pt-4">
             <p className="text-sm font-medium">{t("المزود المحدد", "Selected provider")}: <span dir="ltr">{config.backend}</span></p>
@@ -61,13 +71,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               disabled={config.backend === "ollama"} onClick={() => onUpdateConfig({backend:"ollama"})}>Ollama</button>
             <p className="mt-2 text-sm text-slate-400">{t("لا تزال llama.cpp والمزودات السحابية غير مؤهلة. الدردشة تستخدم اتصال Ollama المحلي المحدد داخل التطبيق.", "llama.cpp and cloud providers remain unqualified. Chat uses the app's fixed loopback Ollama connection.")}</p>
           </div>
-          <form className="space-y-2" onSubmit={(event) => {event.preventDefault(); onUpdateConfig({ollama_url:endpoint.trim()});}}>
+          <form className="space-y-2" onSubmit={(event) => {event.preventDefault(); if (canSaveEndpoint) onUpdateConfig({ollama_url:endpoint.trim()});}}>
             <label htmlFor="ollama-endpoint" className="text-xs text-slate-400">{t("نقطة اتصال الوكيل والاكتشاف (ليست إعداد الدردشة)", "Agent and discovery endpoint (not Chat)")}</label>
             <div className="flex flex-wrap gap-2">
-              <input id="ollama-endpoint" dir="ltr" value={endpoint} onChange={(event) => setEndpoint(event.target.value)}
+              <input id="ollama-endpoint" dir="ltr" value={endpoint} onChange={(event) => onEndpointChange(event.target.value)}
                 className="min-w-0 flex-1 rounded-lg border border-borderSubtle bg-canvas px-3 py-2 text-sm" />
-              <button type="submit" disabled={!endpoint.trim() || endpoint.trim() === config.ollama_url} className="min-h-10 rounded-lg border border-borderSubtle px-4 text-sm disabled:opacity-50">{t("حفظ", "Save")}</button>
+              <button type="submit" disabled={!canSaveEndpoint} className="min-h-10 rounded-lg border border-borderSubtle px-4 text-sm disabled:opacity-50">{t("حفظ", "Save")}</button>
             </div>
+            {endpointSave && <p role="status" className="text-xs text-amber-400">{endpointSave.phase === "pending"
+              ? t("جار حفظ نقطة الاتصال المقدمة؛ يمكنك متابعة التحرير.", "Saving the submitted endpoint; you can keep editing.")
+              : t("تعذر تأكيد نقطة الاتصال المقدمة. بقيت المسودة؛ يمكنك حفظها مجددًا.", "The submitted endpoint was not confirmed. Your draft was kept; you can save it again.")}</p>}
           </form>
         </section>
         <section className="rounded-xl border border-borderSubtle bg-card p-4 space-y-3">

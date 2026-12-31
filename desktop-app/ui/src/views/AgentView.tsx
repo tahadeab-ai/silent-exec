@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
 import { AssistantRuntimeProvider, useExternalStoreRuntime, type ThreadMessageLike } from "@assistant-ui/react";
 import { Sparkles, CheckCircle2, Info, Trash2 } from "lucide-react";
+import type { ModeSaveStatus } from "../App";
 import type { AgentGoalKind, AgentHistoryRecord, AgentHistoryStatus, ExecutionReport } from "../types/tauri";
 import {
   ApprovalBar,
@@ -30,6 +31,7 @@ interface AgentViewProps {
   onSelectHistory: (id: number | null) => void;
   isRunning: boolean;
   mode: string;
+  modeSave: ModeSaveStatus;
   takeoverReason: string | null;
   onAllowOnce: () => void;
   onDeny: () => void;
@@ -51,6 +53,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
   onSelectHistory,
   isRunning,
   mode,
+  modeSave,
   takeoverReason,
   onAllowOnce,
   onDeny,
@@ -97,7 +100,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
     convertMessage: (m) => m,
     onNew: async (msg) => {
       const firstText = msg.content.find((c) => c.type === "text");
-      if (!viewingHistory && firstText && "text" in firstText) {
+      if (!viewingHistory && !modeSave && firstText && "text" in firstText) {
         onSend(firstText.text);
       }
     },
@@ -292,6 +295,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
         {/* Composer Dock */}
         {!viewingHistory && <div className="workspace-composer">
           <div className="max-w-3xl mx-auto">
+            {modeSave && <p role="status" className="mb-2 text-sm text-amber-400">{modeSave.phase === "pending"
+              ? (isArabic ? "جار حفظ وضع التنفيذ. بدء المهمة معلّق حتى التأكيد؛ بقيت مسودتك." : "Saving execution mode. Task start is held until confirmed; your draft is kept.")
+              : (isArabic ? "لم يتم تأكيد وضع التنفيذ المطلوب. اختر الوضع مجددًا في الإعدادات قبل بدء مهمة." : "Requested execution mode not confirmed. Choose a mode again in Settings before starting a task.")}</p>}
             <PromptInput
               value={composerText}
               onChange={onComposerChange}
@@ -299,6 +305,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
               onStop={onStop}
               isRunning={isRunning}
               approvalPending={historyLocked && !isRunning}
+              submissionBlocked={modeSave !== null}
               mode={mode}
               isArabic={isArabic}
             />

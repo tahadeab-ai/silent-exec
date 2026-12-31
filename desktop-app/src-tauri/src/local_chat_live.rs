@@ -7,6 +7,7 @@ use tokio::{sync::watch, time::Instant};
 #[path = "chat_request_ticket.rs"] mod ticket;
 #[path = "chat_owned_transport.rs"] mod transport;
 use parser::StreamAccumulator;
+pub(super) fn length_limit() -> &'static str { parser::LENGTH_LIMIT }
 use ticket::{Outcome, Receipt, Snapshot, StopResult, Ticket, TicketRegistry};
 use transport::{Failure, Route, TransferSlot};
 
@@ -58,9 +59,12 @@ impl StreamControl {
         }
     }
     fn settle_failed(&self, ticket: Ticket) -> Result<Receipt, String> {
+        self.settle_incomplete(ticket, false)
+    }
+    fn settle_incomplete(&self, ticket: Ticket, capped: bool) -> Result<Receipt, String> {
         let slot = self.slot.try_lock().map_err(|_| "Local stream cleanup in progress.")?;
         if slot.retained() { return Err("Owned child has not exited; request remains blocked.".into()); }
-        let receipt = if let Some(receipt) = self.registry.last_receipt(ticket)? { receipt } else { self.registry.settle_failure(ticket)? };
+        let receipt = if let Some(receipt) = self.registry.last_receipt(ticket)? { receipt } else if capped { self.registry.settle_incomplete(ticket, true)? } else { self.registry.settle_failure(ticket)? };
         self.forget_finished(ticket);
         Ok(receipt)
     }
@@ -179,6 +183,7 @@ where F: FnMut(String) -> Result<(), Failure> {
         if !delta.is_empty() { preview(delta)?; }
         Ok(())
     }).await)?;
+    check_deadline(deadline)?;
     let answer = parser.finish()?;
     check_deadline(deadline)?;
     Ok(answer)
@@ -202,8 +207,9 @@ fn commit_pair(temp: &mut TemporaryChats, path: &Path, ctl: &StreamControl, rese
         *entry = candidate;
         dto
     } else {
+        let _write_lock = history_write_lock(path)?;
         let mut history = load(path)?;
-        let before = serde_json::to_vec(&history).map_err(|_| "Could not verify history.")?;
+        let before = history_snapshot(&history)?;
         if expected_history != Some(before.as_slice()) { return Err("History changed; stream was not saved.".into()); }
         let session = history.sessions.iter_mut().find(|s| s.id == id).ok_or("Conversation not found.")?;
         if snapshot_bytes(session, None)? != reserved.session_bytes {
@@ -249,7 +255,11 @@ where F: FnMut(String) -> Result<(), Failure>, V: FnOnce() -> Result<(), String>
         check_deadline(deadline)?;
         commit_pair(temp, path, ctl, &reserved, expected_history.as_deref(), omitted, attachment, answer, deadline)
     })();
-    if result.is_err() && ctl.registry.current()? == Some(ticket) { let _ = ctl.settle_failed(ticket); }
+    if let Err(err) = &result {
+        if ctl.registry.current()? == Some(ticket) {
+            let _ = ctl.settle_incomplete(ticket, err == parser::LENGTH_LIMIT);
+        }
+    }
     result
 }
 
@@ -704,8 +714,9 @@ mod tests {
                 raw_reply(chat, "200 OK", &frame("red", true));
             });
             let result = run(&mut temp, &path, ctl, ticket, port, |_| Ok(()), || {
-                // Synthetic external writer observation between generation and
-                // commit. App-owned lock is not an external-writer OS lock.
+                // A cooperating second app can mutate a different session
+                // during inference; the later stale commit must fail.
+                let _second_writer = history_write_lock(&path)?;
                 let mut changed = load(&path)?;
                 exchange(&mut changed, other, MODEL, "external edit", |_| Ok("preserve".into()))?;
                 save(&path, &changed)?;
@@ -719,6 +730,43 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), external_bytes);
         assert_eq!(load(&path).unwrap().sessions.iter().find(|s| s.id == id).unwrap().messages.len(), 2);
         assert_eq!(ctl.registry.last_receipt(ticket).unwrap().unwrap().outcome, Outcome::Failed);
+    }
+
+
+    #[test]
+    fn capped_real_stream_preserves_preview_but_never_records_durable_or_temporary_turn() {
+        let dir = FixtureDir::new(); let path = dir.path();
+        let mut h = History::default(); let durable = create_session(&mut h).unwrap().id; save(&path, &h).unwrap();
+        let before = fs::read(&path).unwrap();
+        let store = ChatStore::default(); let mut temp = store.0.lock().unwrap(); let ctl = &store.1;
+        let temporary = temp.create().unwrap().id;
+        for (id, visible) in [(durable, true), (temporary, true), (durable, false), (temporary, false)] {
+            let ticket = reserve(&mut temp, &path, ctl, id, "question".into(), MODEL.into(), None).unwrap();
+            let (listener, port) = listener();
+            let mut preview = String::new();
+            thread::scope(|scope| {
+                let server = scope.spawn(move || {
+                    serve_tags(&listener); serve_show(&listener);
+                    let (chat, _) = accept(&listener, "/api/chat");
+                    let mut frames = if visible { frame("partial", false) } else { Vec::new() };
+                    let mut capped = json!({"model":MODEL,"done":true,"done_reason":"length",
+                        "message":{"role":"assistant","content":if visible { " final" } else { "" }}}).to_string().into_bytes();
+                    capped.push(b'\n');
+                    frames.extend(capped);
+                    raw_reply(chat, "200 OK", &frames);
+                });
+                let result = run(&mut temp, &path, ctl, ticket, port, |delta| {
+                    preview.push_str(&delta);
+                    Ok(())
+                }, || panic!("capped reply must never reach commit preparation"));
+                assert_eq!(result.err().unwrap(), parser::LENGTH_LIMIT);
+                server.join().unwrap();
+            });
+            assert_eq!(preview, if visible { "partial final" } else { "" });
+            assert_eq!(ctl.registry.last_receipt(ticket).unwrap().unwrap().outcome, Outcome::LengthLimited);
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert!(temp.find_mut(temporary).unwrap().session.messages.is_empty());
+        }
     }
 
     #[test]

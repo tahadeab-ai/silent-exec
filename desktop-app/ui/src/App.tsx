@@ -37,6 +37,8 @@ const DEFAULT_CONFIG: AppConfigDto = {
 };
 
 export type Appearance = "system" | "light" | "dark";
+export type ModeSaveStatus = { phase: "pending" | "failed"; requested: string } | null;
+export type EndpointSaveStatus = { phase: "pending" | "failed"; submitted: string } | null;
 
 function initialAppearance(): Appearance {
   try {
@@ -55,6 +57,26 @@ export function App() {
   const [appearance, setAppearance] = useState<Appearance>(initialAppearance);
   const [settingsError, setSettingsError] = useState(false);
   const configWriteQueue = React.useRef<Promise<void>>(Promise.resolve());
+  const modeSaveRef = React.useRef<ModeSaveStatus>(null);
+  const [modeSave, setModeSave] = useState<ModeSaveStatus>(null);
+  const endpointSaveRef = React.useRef<EndpointSaveStatus>(null);
+  const [endpointSave, setEndpointSave] = useState<EndpointSaveStatus>(null);
+  // Keep the endpoint draft across tab navigation and acknowledge only the
+  // submitted value. A newer edit stays local even when the old save returns.
+  const [endpointDraft, setEndpointDraft] = useState(DEFAULT_CONFIG.ollama_url);
+  const endpointEdited = React.useRef(false);
+  const changeEndpointDraft = (value: string) => {
+    endpointEdited.current = true;
+    setEndpointDraft(value);
+  };
+  const updateModeSave = (status: ModeSaveStatus) => {
+    modeSaveRef.current = status;
+    setModeSave(status);
+  };
+  const updateEndpointSave = (status: EndpointSaveStatus) => {
+    endpointSaveRef.current = status;
+    setEndpointSave(status);
+  };
 
   const [turns, setTurns] = useState<AgentTurn[]>([]);
   const [composerText, setComposerText] = useState("");
@@ -109,6 +131,7 @@ export function App() {
     try {
       const cfg = await tauriInvoke<AppConfigDto>("get_app_config");
       setConfig(cfg);
+      if (!endpointEdited.current && !endpointSaveRef.current) setEndpointDraft(cfg.ollama_url);
       setSettingsError(false);
       setBridgeStatus({
         is_running: cfg.bridge_running,
@@ -160,7 +183,8 @@ export function App() {
 
   const handleSendGoal = async (overrideQuery?: string) => {
     const query = (overrideQuery ?? composerText).trim();
-    if (!query || isRunning || approvalToken !== null || selectedHistoryId !== null) return;
+    // Ref gates admission synchronously, before a pending-state render.
+    if (!query || isRunning || approvalToken !== null || selectedHistoryId !== null || modeSaveRef.current) return;
     stopRequested.current = false;
     if (!overrideQuery) setComposerText("");
     setTakeoverReason(null);
@@ -225,6 +249,12 @@ export function App() {
   };
 
   const handleUpdateConfig = (patch: Partial<AppConfigDto>) => {
+    const requestedMode = patch.mode;
+    const submittedEndpoint = patch.ollama_url;
+    if ((requestedMode !== undefined && modeSaveRef.current?.phase === "pending") ||
+        (submittedEndpoint !== undefined && endpointSaveRef.current?.phase === "pending")) return;
+    if (requestedMode !== undefined) updateModeSave({ phase: "pending", requested: requestedMode });
+    if (submittedEndpoint !== undefined) updateEndpointSave({ phase: "pending", submitted: submittedEndpoint });
     configWriteQueue.current = configWriteQueue.current.then(async () => {
       try {
         await tauriInvoke("save_app_config", {
@@ -234,9 +264,16 @@ export function App() {
           backend: patch.backend, ollamaUrl: patch.ollama_url, ollamaModel: patch.ollama_model,
         });
         setConfig((previous) => ({ ...previous, ...patch }));
+        if (requestedMode !== undefined) updateModeSave(null);
+        if (submittedEndpoint !== undefined) {
+          setEndpointDraft((draft) => draft.trim() === submittedEndpoint ? submittedEndpoint : draft);
+          updateEndpointSave(null);
+        }
         setSettingsError(false);
         setTestResult(null);
       } catch {
+        if (requestedMode !== undefined) updateModeSave({ phase: "failed", requested: requestedMode });
+        if (submittedEndpoint !== undefined) updateEndpointSave({ phase: "failed", submitted: submittedEndpoint });
         setSettingsError(true);
       }
     });
@@ -283,6 +320,7 @@ export function App() {
             }}
             isRunning={isRunning}
             mode={config.mode}
+            modeSave={modeSave}
             takeoverReason={takeoverReason}
             onAllowOnce={() => void handleApproval(true)}
             onDeny={() => void handleApproval(false)}
@@ -340,6 +378,10 @@ export function App() {
             appearance={appearance}
             onAppearanceChange={setAppearance}
             settingsError={settingsError}
+            modeSave={modeSave}
+            endpointSave={endpointSave}
+            endpoint={endpointDraft}
+            onEndpointChange={changeEndpointDraft}
             updateInfo={updateInfo}
             onUpdateConfig={(patch) => void handleUpdateConfig(patch)}
             onCheckUpdates={() =>

@@ -8,12 +8,13 @@ interface PromptInputProps {
   onStop: () => void;
   isRunning: boolean;
   approvalPending: boolean;
+  submissionBlocked?: boolean;
   mode: string;
   isArabic?: boolean;
 }
 
 export const PromptInput: React.FC<PromptInputProps> = ({
-  value, onChange, onSubmit, onStop, isRunning, approvalPending, mode, isArabic = true,
+  value, onChange, onSubmit, onStop, isRunning, approvalPending, submissionBlocked = false, mode, isArabic = true,
 }) => {
   const t = (ar: string, en: string) => isArabic ? ar : en;
   const modeLabel = mode === "dry_run" ? t("معاينة فقط", "Preview only") :
@@ -27,7 +28,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
-            if (!isRunning && !approvalPending && value.trim()) onSubmit();
+            if (!isRunning && !approvalPending && !submissionBlocked && value.trim()) onSubmit();
           }
         }}
         placeholder={t("صف هدف المهمة...", "Describe the task goal...")}
@@ -41,7 +42,7 @@ export const PromptInput: React.FC<PromptInputProps> = ({
             <Square size={15} aria-hidden="true" />{t("طلب إيقاف", "Request stop")}
           </button>
         ) : (
-          <button type="button" onClick={onSubmit} disabled={!value.trim() || approvalPending}
+          <button type="button" onClick={onSubmit} disabled={!value.trim() || approvalPending || submissionBlocked}
             className="min-h-10 flex items-center gap-2 px-4 rounded-lg bg-sky-500 text-slate-950 text-sm font-medium disabled:opacity-40">
             <Send size={15} aria-hidden="true" />{t("بدء المهمة", "Start task")}
           </button>

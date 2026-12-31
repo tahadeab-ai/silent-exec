@@ -43,7 +43,9 @@ interface StreamTicket {
   session_id: number;
   request_id: number;
 }
-type StreamOutcome = "committed" | "cancelled" | "failed";
+type StreamOutcome = "committed" | "cancelled" | "failed" | "length_limited";
+interface ArchiveReceipt { session_id: number; archive_name: string; archive_directory: string; }
+interface LimitedPreview { input: string; text: string; invalid: boolean; }
 interface StreamReceipt {
   ticket: StreamTicket;
   outcome: StreamOutcome;
@@ -100,7 +102,7 @@ function validTicket(value: StreamTicket | null | undefined, sessionId: number):
     Number.isSafeInteger(value.request_id) && value.request_id > 0);
 }
 function validOutcome(value: unknown): value is StreamOutcome {
-  return value === "committed" || value === "cancelled" || value === "failed";
+  return value === "committed" || value === "cancelled" || value === "failed" || value === "length_limited";
 }
 
 // Intentionally independent from AgentView; ordinary chat never dispatches device actions.
@@ -116,6 +118,9 @@ export function ChatView({ model, isArabic }: Props) {
   const setDraft = (value: string) => setDrafts((previous) => ({ ...previous, [draftKey]: value }));
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [limitedPreviews, setLimitedPreviews] = useState<Record<number, LimitedPreview>>({});
+  const [archiveReceipt, setArchiveReceipt] = useState<ArchiveReceipt | null>(null);
   const [busy, setBusy] = useState(false);
   const [trustedModel, setTrustedModel] = useState<string | null>(null);
   const [trustedFileModel, setTrustedFileModel] = useState<string | null>(null);
@@ -128,6 +133,7 @@ export function ChatView({ model, isArabic }: Props) {
   const t = (ar: string, en: string) => (isArabic ? ar : en);
   const session = sessions.find((item) => item.id === selected);
   const trusted = Boolean(model.trim()) && (session?.temporary ? trustedFileModel : trustedModel) === model;
+  const limitedPreview = selected === null ? undefined : limitedPreviews[selected];
   const selectedAttachment = session?.attachments?.find((item) =>
     item.reference.attachment_id === selectedAttachments[draftKey]);
 
@@ -139,7 +145,8 @@ export function ChatView({ model, isArabic }: Props) {
     try {
       const result = await tauriInvoke<LocalChatSession[]>("local_chat_list");
       setSessions(result);
-      setSelected(result[result.length - 1]?.id ?? null);
+      setSelected((current) => result.some((item) => item.id === current) ? current : result[result.length - 1]?.id ?? null);
+      setHistoryLoaded(true);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -261,11 +268,44 @@ export function ChatView({ model, isArabic }: Props) {
       setSelected(remaining[remaining.length - 1]?.id ?? null);
       setDrafts((prev) => { const copy = { ...prev }; delete copy[id]; return copy; });
       setSelectedAttachments((prev) => { const copy = { ...prev }; delete copy[id]; return copy; });
+      setLimitedPreviews((prev) => { const copy = { ...prev }; delete copy[id]; return copy; });
     } catch (err) {
       setError(String(err));
     } finally {
       inFlight.current = false;
       setBusy(false);
+    }
+  }
+
+  async function archiveConversation() {
+    const target = session;
+    // Archiving saves the native history, not renderer-only drafts/previews.
+    if (!target || target.temporary || !historyLoaded || loading || inFlight.current || draft || limitedPreview) return;
+    if (!window.confirm(t("أرشفة هذه المحادثة المحفوظة؟ ستُنقل من السجل النشط إلى ملف JSON محلي خاص بالتطبيق. لا يوجد استرجاع تلقائي في هذه الواجهة.",
+      "Archive this saved conversation? It will leave the active history and be retained as a local JSON file in private app data. This interface has no automatic restore."))) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    setArchiveReceipt(null);
+    try {
+      const receipt = await tauriInvoke<ArchiveReceipt>("local_chat_archive", { sessionId: target.id });
+      if (!mounted.current) return;
+      if (receipt?.session_id !== target.id || typeof receipt.archive_directory !== "string" || !receipt.archive_directory ||
+        typeof receipt.archive_name !== "string" || !receipt.archive_name) throw new Error("Invalid archive receipt.");
+      const remaining = sessions.filter((item) => item.id !== target.id);
+      setSessions(remaining);
+      setSelected(remaining[remaining.length - 1]?.id ?? null);
+      setArchiveReceipt(receipt);
+    } catch {
+      if (!mounted.current) return;
+      // An interrupted response can hide a native archive success. Do not
+      // retry automatically or claim removal; require authoritative reload.
+      setHistoryLoaded(false);
+      setError(t("تعذر تأكيد الأرشفة. أعد تحميل السجل للتحقق؛ لا تعِد الأرشفة تلقائيًا.",
+        "Archive could not be confirmed. Reload history to verify; do not retry automatically."));
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setBusy(false);
     }
   }
 
@@ -349,8 +389,14 @@ export function ChatView({ model, isArabic }: Props) {
       }
       return true;
     }
-    // Failed/cancelled receipts do not consume draft or file selection.
-    if (receipt.outcome === "cancelled") {
+    // Failed/cancelled/length-limited receipts do not consume draft or file selection.
+    if (receipt.outcome === "length_limited") {
+      if (run.targetId !== null) setLimitedPreviews((previous) => ({ ...previous, [run.targetId!]: {
+        input: run.input, text: run.preview, invalid: run.previewInvalid,
+      } }));
+      setError("");
+      setNotice(null);
+    } else if (receipt.outcome === "cancelled") {
       setError("");
       setNotice({ sessionId: run.targetId, kind: "cancelled" });
     } else {
@@ -446,6 +492,9 @@ export function ChatView({ model, isArabic }: Props) {
       setError(t("الرسالة طويلة جدًا. الحد 2 KiB.", "Message is too long (2 KiB limit)."));
       return;
     }
+    // Beginning another explicit request replaces the unsaved preview for
+    // this conversation; the retained draft and selected file are unchanged.
+    if (selected !== null) setLimitedPreviews((previous) => { const copy = { ...previous }; delete copy[selected]; return copy; });
     const run: StreamRun = {
       targetId: session?.id ?? null, draft, input, model,
       attachment: session?.temporary ? (selectedAttachment?.reference ?? null) : null,
@@ -616,7 +665,7 @@ export function ChatView({ model, isArabic }: Props) {
         <div className="workspace-content flex-1 min-h-0 overflow-y-auto py-5">
           {loading ? (
             <p role="status" className="text-sm text-slate-400">{t("جار تحميل السجل...", "Loading history...")}</p>
-          ) : !session?.messages.length && !pending ? (
+          ) : !session?.messages.length && !pending && !limitedPreview ? (
             <div className="h-full flex flex-col justify-center items-center text-center gap-3 text-slate-400">
               <div className="status-orb"><MessageCircle className="w-8 h-8" aria-hidden="true" /></div>
               <h2 className="text-xl font-semibold text-slate-100">{t("كيف أساعدك؟", "How can I help?")}</h2>
@@ -650,6 +699,21 @@ export function ChatView({ model, isArabic }: Props) {
                   </article>
                 </div>
               )}
+              {limitedPreview && !pending && (
+                <article className="rounded-2xl border border-amber-500/40 px-4 py-3 text-sm space-y-3 text-slate-200" aria-label={t("رد غير محفوظ بلغ الحد", "Unsaved reply reached limit")}>
+                  <p role="status" className="font-semibold text-amber-200">{t("بلغ الرد حد الإخراج؛ لم تُحفظ الرسالة أو الرد. بقيت المسودة والملف المحدد كما هما.",
+                    "Response limit reached; neither message nor reply was saved. Your draft and selected file were kept.")}</p>
+                  <p dir="auto" className="whitespace-pre-wrap break-words text-slate-400">{limitedPreview.input}</p>
+                  {!limitedPreview.invalid && limitedPreview.text ? (
+                    <label className="block">{t("معاينة غير محفوظة؛ حدد النص لنسخه", "Unsaved preview; select text to copy")}
+                      <textarea readOnly dir="auto" rows={4} value={limitedPreview.text} aria-label={t("نص المعاينة غير المحفوظة", "Unsaved preview text")}
+                        className="mt-2 w-full resize-y rounded-lg border border-borderSubtle bg-card p-2 text-slate-100" />
+                    </label>
+                  ) : <p>{t("المعاينة غير متاحة أو غير مكتملة.", "Preview unavailable or incomplete.")}</p>}
+                  <button type="button" onClick={() => { if (selected !== null) setLimitedPreviews((previous) => { const copy = { ...previous }; delete copy[selected]; return copy; }); }}
+                    className="rounded-lg border border-borderSubtle px-3 py-2 text-xs">{t("إغلاق المعاينة غير المحفوظة", "Dismiss unsaved preview")}</button>
+                </article>
+              )}
               <div ref={responseEnd} />
             </div>
           )}
@@ -663,9 +727,17 @@ export function ChatView({ model, isArabic }: Props) {
             {error && (
               <div role="alert" className="mb-3 rounded-xl border border-rose-500/40 px-3 py-2 text-sm text-rose-200">
                 {error}
-                {!busy && !sessions.length && (
-                  <button type="button" onClick={() => void refresh()} className="ms-2 underline">{t("إعادة تحميل السجل", "Reload history")}</button>
-                )}
+              </div>
+            )}
+            {archiveReceipt && <div role="status" className="mb-3 rounded-xl border border-borderSubtle px-3 py-2 text-xs text-slate-200 break-all">
+              <p>{t("تمت الأرشفة في ملف JSON محلي:", "Archived to a local JSON file:")}</p>
+              <p dir="ltr" className="select-all">{archiveReceipt.archive_directory}{archiveReceipt.archive_directory.endsWith("\\") || archiveReceipt.archive_directory.endsWith("/") ? "" : "/"}{archiveReceipt.archive_name}</p>
+              <button type="button" onClick={() => setArchiveReceipt(null)} className="underline">{t("إغلاق", "Dismiss")}</button>
+            </div>}
+            {!historyLoaded && !loading && (
+              <div role="status" className="mb-3 rounded-xl border border-amber-500/40 px-3 py-2 text-sm text-amber-200">
+                {t("لم يكتمل تحميل السجل المحلي. قد توجد محادثات أخرى محفوظة.", "Local history is not fully loaded. Other saved conversations may exist.")}
+                <button type="button" disabled={busy} onClick={() => void refresh()} className="ms-2 underline disabled:opacity-50">{t("إعادة تحميل السجل", "Reload history")}</button>
               </div>
             )}
             {session?.temporary ? (
@@ -715,6 +787,11 @@ export function ChatView({ model, isArabic }: Props) {
                   className="rounded-lg border border-borderSubtle px-3 py-2 text-xs text-slate-200 disabled:opacity-50 flex gap-2 items-center">
                   <Paperclip className="w-4 h-4" aria-hidden="true" />{t("محادثة ملفات مؤقتة", "Temporary file chat")}
                 </button>
+                {session && <button type="button" disabled={loading || busy || !historyLoaded || Boolean(draft) || Boolean(limitedPreview)}
+                  onClick={() => void archiveConversation()} className="rounded-lg border border-borderSubtle px-3 py-2 text-xs text-slate-200 disabled:opacity-50"
+                  title={draft || limitedPreview ? t("احفظ أو امسح المسودة والمعاينة أولاً", "Copy or clear the draft and unsaved preview first") : undefined}>
+                  {t("أرشفة المحادثة", "Archive conversation")}
+                </button>}
                 <span className="text-xs text-slate-400">{t("منفصلة؛ لا يحفظ SilentExec المحادثة المؤقتة في سجل الدردشة. قد يحتفظ Ollama أو النظام بسجلات.", "Separate; SilentExec does not save temporary sessions to chat history. Ollama or the operating system may retain logs.")}</span>
               </div>
             )}

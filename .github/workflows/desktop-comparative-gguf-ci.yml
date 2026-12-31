@@ -11,13 +11,13 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: desktop-comparative-gguf-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
 
 jobs:
   windows-comparative-gguf:
     if: github.event.label.name == 'desktop-comparative-gguf-preflight-ci' && github.event.pull_request.head.repo.full_name == github.repository && github.event.sender.login == github.repository_owner
+    concurrency:
+      group: desktop-comparative-gguf-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: windows-2022
     timeout-minutes: 18
     env:

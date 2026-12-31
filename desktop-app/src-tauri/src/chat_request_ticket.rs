@@ -27,7 +27,7 @@ const MAX_SAFE_JS_ID: u64 = (1 << 53) - 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Outcome { Committed, Cancelled, Failed }
+pub enum Outcome { Committed, Cancelled, Failed, LengthLimited }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Receipt {
@@ -63,10 +63,15 @@ impl TicketRegistry {
     }
     // Atomic failure/cancel settlement, called only when no child is owned.
     pub fn settle_failure(&self, ticket: Ticket) -> Result<Receipt, &'static str> {
+        self.settle_incomplete(ticket, false)
+    }
+
+    pub fn settle_incomplete(&self, ticket: Ticket, capped: bool) -> Result<Receipt, &'static str> {
         let mut state = self.0.lock().map_err(|_| "Chat ticket registry unavailable.")?;
         let active = state.active.filter(|a| a.ticket == ticket).ok_or("Stale local request.")?;
         let outcome = match active.phase {
             Phase::CancelReserved | Phase::CancelActive => Outcome::Cancelled,
+            Phase::Active if capped => Outcome::LengthLimited,
             _ => Outcome::Failed,
         };
         let receipt = Receipt { ticket, outcome };
@@ -162,6 +167,7 @@ impl TicketRegistry {
             Outcome::Committed => active.phase == Phase::Committing,
             Outcome::Cancelled => matches!(active.phase, Phase::CancelReserved | Phase::CancelActive),
             Outcome::Failed => matches!(active.phase, Phase::Reserved | Phase::Active | Phase::Committing),
+            Outcome::LengthLimited => active.phase == Phase::Active,
         };
         if !legal { return Err("Invalid local request outcome."); }
         let receipt = Receipt { ticket, outcome };
@@ -330,6 +336,19 @@ mod tests {
         assert!(r.expire_reserved(next).is_err());
         assert!(r.reserve(7, snap()).is_err());
         r.finish(next, Outcome::Cancelled).unwrap();
+    }
+
+    #[test]
+    fn capped_receipt_is_not_committed_and_cancel_wins() {
+        let r = TicketRegistry::default();
+        let first = r.reserve(7, snap()).unwrap();
+        r.begin(first, snap()).unwrap();
+        assert_eq!(r.settle_incomplete(first, true).unwrap().outcome, Outcome::LengthLimited);
+        assert_eq!(r.cancel(first).unwrap(), StopResult::Finished(Outcome::LengthLimited));
+        let second = r.reserve(7, snap()).unwrap();
+        r.begin(second, snap()).unwrap();
+        assert_eq!(r.cancel(second).unwrap(), StopResult::Accepted);
+        assert_eq!(r.settle_incomplete(second, true).unwrap().outcome, Outcome::Cancelled);
     }
 
     #[test]

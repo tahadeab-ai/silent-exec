@@ -164,6 +164,75 @@ fn history_path() -> PathBuf {
     silent_exec_pc::AppConfig::default_config_dir().join("local-chat-history.json")
 }
 
+
+fn is_regular_non_reparse(metadata: &fs::Metadata) -> bool {
+    if !metadata.is_file() || metadata.file_type().is_symlink() { return false; }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 { return false; }
+    }
+    true
+}
+
+// Cooperating current-version app instances share one persistent OS lock
+// file. Never unlink it: another process could otherwise lock a new inode.
+// Its lifetime covers the complete history read/compare/save transaction.
+fn history_write_lock(path: &Path) -> Result<fs::File, String> {
+    let parent = path.parent().ok_or("Invalid chat history location.")?;
+    fs::create_dir_all(parent).map_err(|_| "Could not create local chat history directory.")?;
+    let parent_meta = fs::symlink_metadata(parent).map_err(|_| "Could not inspect chat history directory.")?;
+    if !parent_meta.is_dir() || parent_meta.file_type().is_symlink() {
+        return Err("Chat history directory is not a regular directory.".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if parent_meta.file_attributes() & 0x400 != 0 {
+            return Err("Chat history directory is a reparse point.".into());
+        }
+    }
+    let lock_path = path.with_extension("lock");
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Open the reparse point itself, not its target; deny delete sharing.
+        options.custom_flags(0x00200000).share_mode(0x00000003);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match fs::symlink_metadata(&lock_path) {
+        Ok(meta) if !is_regular_non_reparse(&meta) => return Err("Chat history lock is not a regular file.".into()),
+        Ok(_) => {},
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+        Err(_) => return Err("Could not inspect chat history lock.".into()),
+    }
+    let lock = options.open(&lock_path).map_err(|_| "Could not open chat history lock.")?;
+    let opened = lock.metadata().map_err(|_| "Could not verify chat history lock.")?;
+    if !is_regular_non_reparse(&opened) {
+        return Err("Chat history lock is not a regular file.".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let current = fs::symlink_metadata(&lock_path).map_err(|_| "Could not verify chat history lock.")?;
+        if !is_regular_non_reparse(&current) || current.dev() != opened.dev() || current.ino() != opened.ino() {
+            return Err("Chat history lock identity changed.".into());
+        }
+    }
+    lock.try_lock().map_err(|_| "Local chat history is busy or its write lock is unavailable. Retry after the other instance finishes.")?;
+    Ok(lock)
+}
+
+fn history_snapshot(history: &History) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(history).map_err(|_| "Could not capture durable history.".into())
+}
+
 fn load(path: &Path) -> Result<History, String> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
@@ -187,7 +256,7 @@ fn load(path: &Path) -> Result<History, String> {
 fn save(path: &Path, history: &History) -> Result<(), String> {
     let bytes = serde_json::to_vec(history).map_err(|_| "Could not serialize chat history.")?;
     if bytes.len() as u64 > MAX_FILE {
-        return Err("Local chat history exceeds the supported size.".into());
+        return Err("Local chat history is full (8 MiB). Archive a saved conversation first; reply was not saved.".into());
     }
     let parent = path.parent().ok_or("Invalid chat history location.")?;
     fs::create_dir_all(parent).map_err(|_| "Could not create local chat history directory.")?;
@@ -221,7 +290,7 @@ fn save(path: &Path, history: &History) -> Result<(), String> {
 
 fn create_session(history: &mut History) -> Result<ChatSession, String> {
     if history.sessions.len() >= MAX_SESSIONS {
-        return Err("The local conversation limit has been reached.".into());
+        return Err("The local conversation limit (100) has been reached. Archive a saved conversation first.".into());
     }
     history.next_id = history.next_id.checked_add(1).filter(|id| *id < TEMP_ID_BASE).ok_or("Conversation ID exhausted.")?;
     let session = ChatSession { id: history.next_id, title: String::new(), messages: vec![], last_omitted_pairs: 0 };
@@ -331,9 +400,14 @@ fn parse_reply(bytes: &[u8]) -> Result<String, String> {
         return Err("Ollama did not return a completed assistant reply.".into());
     }
     let answer = body.pointer("/message/content").and_then(Value::as_str)
-        .filter(|text| !text.trim().is_empty() && text.len() <= MAX_TEXT)
+        .filter(|text| text.len() <= MAX_TEXT)
         .ok_or("Ollama returned an empty or oversized reply.")?;
-    Ok(answer.to_owned())
+    match body.get("done_reason").and_then(Value::as_str) {
+        Some("stop") if !answer.trim().is_empty() => Ok(answer.to_owned()),
+        Some("stop") => Err("Ollama returned an empty or oversized reply.".into()),
+        Some("length") => Err(live::length_limit().into()),
+        _ => Err("Ollama did not report a normal stop.".into()),
+    }
 }
 
 fn remote_marker(body: &Value) -> bool {
@@ -489,6 +563,82 @@ pub async fn local_chat_list(app: tauri::AppHandle) -> Result<Vec<ChatSessionDto
     }).await.map_err(|_| "Local chat history task failed.")?
 }
 
+
+#[derive(Serialize)]
+pub struct ArchiveReceipt {
+    session_id: u64,
+    archive_name: String,
+    archive_directory: String,
+}
+
+// Explicit archive, never an automatic capacity policy. A new private JSON
+// file must be completely written, synced and read back before the active
+// history is changed. On any later failure the active conversation remains;
+// duplicates/orphan copies are preferable to discarding a conversation.
+fn archive_session(path: &Path, id: u64) -> Result<ArchiveReceipt, String> {
+    if id == 0 || id >= TEMP_ID_BASE { return Err("Only saved conversations can be archived.".into()); }
+    let _write_lock = history_write_lock(path)?;
+    let mut history = load(path)?;
+    let index = history.sessions.iter().position(|session| session.id == id)
+        .ok_or("Saved conversation not found.")?;
+    let bytes = serde_json::to_vec(&history.sessions[index]).map_err(|_| "Could not encode conversation archive.")?;
+    if bytes.len() as u64 > MAX_FILE { return Err("Conversation archive exceeds the supported size.".into()); }
+    let parent = path.parent().ok_or("Invalid chat history location.")?;
+    let directory = parent.to_str().ok_or("Could not display archive location.")?.to_owned();
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "Could not name conversation archive.")?.as_nanos();
+    let mut created = None;
+    for nonce in 0..100 {
+        let name = format!("local-chat-archive-{id}-{stamp}-{nonce}.json");
+        let candidate = parent.join(&name);
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0);
+        }
+        match options.open(&candidate) {
+            Ok(file) => { created = Some((name, file)); break; }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("Could not create private conversation archive; history was not modified.".into()),
+        }
+    }
+    let (archive_name, mut archive) = created.ok_or("Could not create a unique conversation archive.")?;
+    use std::io::{Seek, SeekFrom};
+    archive.write_all(&bytes).and_then(|_| archive.sync_all()).and_then(|_| archive.seek(SeekFrom::Start(0)))
+        .map_err(|_| "Could not write conversation archive; history was not modified.")?;
+    let mut verified = Vec::new();
+    (&mut archive).take(MAX_FILE + 1).read_to_end(&mut verified)
+        .map_err(|_| "Could not verify conversation archive; history was not modified.")?;
+    if verified != bytes { return Err("Conversation archive verification failed; history was not modified.".into()); }
+    #[cfg(unix)]
+    fs::File::open(parent).and_then(|dir| dir.sync_all())
+        .map_err(|_| "Could not sync archive directory; history was not modified.")?;
+    // Keep the exact file handle open through active-history replacement,
+    // denying another Windows handle permission to edit or remove it.
+    history.sessions.remove(index);
+    save(path, &history)?;
+    drop(archive);
+    Ok(ArchiveReceipt { session_id: id, archive_name, archive_directory: directory })
+}
+
+#[tauri::command]
+pub async fn local_chat_archive(app: tauri::AppHandle, session_id: u64) -> Result<ArchiveReceipt, String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<ChatStore>();
+        let _guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+        store.1.ensure_idle()?;
+        archive_session(&history_path(), session_id)
+    }).await.map_err(|_| "Conversation archive task failed.")?
+}
+
 #[tauri::command]
 pub async fn local_chat_new(app: tauri::AppHandle) -> Result<ChatSessionDto, String> {
     use tauri::Manager;
@@ -497,6 +647,7 @@ pub async fn local_chat_new(app: tauri::AppHandle) -> Result<ChatSessionDto, Str
         let _guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
         store.1.ensure_idle()?;
         let path = history_path();
+        let _write_lock = history_write_lock(&path)?;
         let mut history = load(&path)?;
         let session = create_session(&mut history)?;
         save(&path, &history)?;
@@ -529,7 +680,12 @@ pub async fn local_chat_send(
         }
         let path = history_path();
         let mut history = load(&path)?;
+        let expected = history_snapshot(&history)?;
         let session = exchange(&mut history, session_id, &model, &input, complete)?;
+        let _write_lock = history_write_lock(&path)?;
+        if history_snapshot(&load(&path)?)? != expected {
+            return Err("History changed; reply was not saved.".into());
+        }
         save(&path, &history)?;
         session_dto(&session, None)
     }).await.map_err(|_| "Local chat request task failed.")?
@@ -571,6 +727,185 @@ pub async fn local_chat_temporary_close(app: tauri::AppHandle, session_id: u64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_capped_and_unknown_terminal_never_record_a_turn() {
+        let mut h = History::default();
+        let id = create_session(&mut h).unwrap().id;
+        for capped in [
+            br#"{"done":true,"done_reason":"length","message":{"role":"assistant","content":"partial"}}"#.as_slice(),
+            br#"{"done":true,"done_reason":"length","message":{"role":"assistant","content":""}}"#,
+            br#"{"done":true,"done_reason":"length","message":{"role":"assistant","content":" "}}"#,
+        ] {
+            let error = exchange(&mut h, id, "m", "test", |_| parse_reply(capped)).unwrap_err();
+            assert_eq!(error, live::length_limit());
+            assert!(h.sessions[0].messages.is_empty());
+        }
+        for response in [
+            br#"{"done":true,"message":{"role":"assistant","content":"partial"}}"#.as_slice(),
+            br#"{"done":true,"done_reason":"unknown","message":{"role":"assistant","content":"partial"}}"#,
+            br#"{"done":true,"done_reason":"stop","message":{"role":"assistant","content":" "}}"#,
+            br#"{"done":true,"done_reason":"length","message":{"role":"assistant"}}"#,
+            br#"{"done":true,"done_reason":"length","message":{"role":"assistant","content":false}}"#,
+        ] {
+            assert_ne!(parse_reply(response).unwrap_err(), live::length_limit());
+        }
+    }
+
+    struct HistoryFixture(PathBuf);
+    impl HistoryFixture {
+        fn new() -> Self {
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let nonce = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("silentexec-history-lock-{}-{stamp}-{nonce}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self) -> PathBuf { self.0.join("history.json") }
+    }
+    impl Drop for HistoryFixture {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn history_lock_child_fixture() {
+        // This exact helper is invoked by the parent test with a fresh
+        // synthetic directory. Never use the actual application path.
+        let Some(path) = std::env::var_os("SILENTEXEC_TEST_LOCK_PATH") else { return; };
+        let path = PathBuf::from(path);
+        assert_eq!(path.file_name().and_then(|name| name.to_str()), Some("history.json"));
+        assert!(path.parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("silentexec-history-lock-"));
+        let expected = std::env::var("SILENTEXEC_TEST_LOCK_EXPECT").unwrap();
+        let result = history_write_lock(&path);
+        match expected.as_str() {
+            "busy" => assert!(result.is_err()),
+            "free" => {
+                let _lock = result.unwrap();
+                let mut h = load(&path).unwrap();
+                create_session(&mut h).unwrap();
+                save(&path, &h).unwrap();
+            },
+            _ => panic!("invalid fixture expectation"),
+        }
+    }
+
+    #[test]
+    fn real_cross_process_lock_blocks_until_owner_exit_and_preserves_history() {
+        let dir = HistoryFixture::new();
+        let path = dir.path();
+        let lock = history_write_lock(&path).unwrap();
+        let mut h = History::default();
+        create_session(&mut h).unwrap();
+        save(&path, &h).unwrap();
+        let before = fs::read(&path).unwrap();
+        let child = |expect: &str| {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "local_chat::tests::history_lock_child_fixture"])
+                .env("SILENTEXEC_TEST_LOCK_PATH", &path)
+                .env("SILENTEXEC_TEST_LOCK_EXPECT", expect)
+                .output().unwrap();
+            assert!(result.status.success(), "child lock fixture failed");
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"), "child helper did not execute");
+        };
+        child("busy");
+        assert_eq!(fs::read(&path).unwrap(), before);
+        drop(lock);
+        child("free");
+        assert_eq!(load(&path).unwrap().sessions.len(), 2);
+        assert!(path.with_extension("lock").exists());
+    }
+
+    #[test]
+    fn archive_reclaims_count_and_keeps_exact_selected_data_and_unrelated_sessions() {
+        let dir = HistoryFixture::new();
+        let path = dir.path();
+        let mut h = History::default();
+        let selected = create_session(&mut h).unwrap().id;
+        exchange(&mut h, selected, "m", "fixture question", |_| Ok("fixture answer".into())).unwrap();
+        for _ in 1..MAX_SESSIONS { create_session(&mut h).unwrap(); }
+        assert!(create_session(&mut h).is_err());
+        let selected_bytes = serde_json::to_vec(&h.sessions[0]).unwrap();
+        let unrelated = serde_json::to_vec(&h.sessions[1..]).unwrap();
+        save(&path, &h).unwrap();
+        assert!(archive_session(&path, TEMP_ID_BASE).is_err());
+        assert!(archive_session(&path, 9999).is_err());
+        let receipt = archive_session(&path, selected).unwrap();
+        assert_eq!(receipt.session_id, selected);
+        assert_eq!(fs::read(dir.0.join(receipt.archive_name)).unwrap(), selected_bytes);
+        let mut restored = load(&path).unwrap();
+        assert_eq!(serde_json::to_vec(&restored.sessions).unwrap(), unrelated);
+        let new = create_session(&mut restored).unwrap();
+        assert_eq!(new.id, h.next_id + 1);
+        assert_eq!(restored.sessions.len(), MAX_SESSIONS);
+    }
+
+    #[test]
+    fn archive_reclaims_byte_capacity_without_pruning_other_sessions() {
+        let dir = HistoryFixture::new();
+        let path = dir.path();
+        let mut h = History::default();
+        let selected = create_session(&mut h).unwrap().id;
+        let other = create_session(&mut h).unwrap().id;
+        exchange(&mut h, other, "m", "other question", |_| Ok("other answer".into())).unwrap();
+        let answer = "x".repeat(MAX_TEXT);
+        // Fill an artificial saved conversation to within one valid exchange
+        // of the 8 MiB ceiling. Real user data is never accessed.
+        exchange(&mut h, selected, "m", "fixture", |_| Ok(answer.clone())).unwrap();
+        let first_size = history_snapshot(&h).unwrap().len() as u64;
+        exchange(&mut h, selected, "m", "fixture", |_| Ok(answer.clone())).unwrap();
+        let second_size = history_snapshot(&h).unwrap().len() as u64;
+        let pair_size = second_size - first_size;
+        for _ in 0..(MAX_FILE - second_size) / pair_size {
+            // Same exact pair bytes and title; use direct recorder to avoid
+            // needless prompt construction for this synthetic capacity test.
+            record_exchange(&mut h.sessions[0], "fixture", answer.clone(), 0);
+        }
+        let selected_bytes = serde_json::to_vec(&h.sessions[0]).unwrap();
+        let unrelated = serde_json::to_vec(&h.sessions[1]).unwrap();
+        save(&path, &h).unwrap();
+        exchange(&mut h, selected, "m", "fixture", |_| Ok(answer)).unwrap();
+        assert!(save(&path, &h).is_err());
+        let receipt = archive_session(&path, selected).unwrap();
+        assert_eq!(fs::read(dir.0.join(receipt.archive_name)).unwrap(), selected_bytes);
+        let restored = load(&path).unwrap();
+        assert_eq!(restored.sessions.len(), 1);
+        assert_eq!(serde_json::to_vec(&restored.sessions[0]).unwrap(), unrelated);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_lock_is_rejected_without_modifying_target() {
+        let dir = HistoryFixture::new();
+        let path = dir.path();
+        let target = dir.0.join("fixture-target");
+        fs::write(&target, b"immutable fixture").unwrap();
+        std::os::unix::fs::symlink(&target, path.with_extension("lock")).unwrap();
+        assert!(history_write_lock(&path).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"immutable fixture");
+    }
+
+    #[test]
+    fn archive_failed_active_save_never_discards_selected_conversation() {
+        let dir = HistoryFixture::new();
+        let path = dir.path();
+        let mut h = History::default();
+        let selected = create_session(&mut h).unwrap().id;
+        exchange(&mut h, selected, "m", "fixture question", |_| Ok("fixture answer".into())).unwrap();
+        save(&path, &h).unwrap();
+        let before = fs::read(&path).unwrap();
+        for nonce in 0..100 {
+            fs::write(path.with_extension(format!("{}.{}.tmp", std::process::id(), nonce)), b"occupied").unwrap();
+        }
+        assert!(archive_session(&path, selected).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(load(&path).unwrap().sessions[0].id, selected);
+        let archives: Vec<_> = fs::read_dir(&dir.0).unwrap().filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("local-chat-archive-")).collect();
+        assert_eq!(archives.len(), 1);
+        assert_eq!(fs::read(archives[0].path()).unwrap(), serde_json::to_vec(&h.sessions[0]).unwrap());
+    }
+
 
     #[test]
     fn duplicate_security_metadata_and_reply_keys_are_rejected_at_all_depths() {
@@ -712,8 +1047,8 @@ mod tests {
         assert!(exchange(&mut history, id, "m", "test", |_| Err("network".into())).is_err());
         assert!(history.sessions[0].messages.is_empty());
         assert!(parse_reply(br#"{"done":false,"message":{"role":"assistant","content":"partial"}}"#).is_err());
-        assert!(parse_reply(br#"{"done":true,"message":{"role":"tool","content":"test"}}"#).is_err());
-        assert_eq!(parse_reply(br#"{"done":true,"message":{"role":"assistant","content":"hello"}}"#).unwrap(), "hello");
+        assert!(parse_reply(br#"{"done":true,"done_reason":"stop","message":{"role":"tool","content":"test"}}"#).is_err());
+        assert_eq!(parse_reply(br#"{"done":true,"done_reason":"stop","message":{"role":"assistant","content":"hello"}}"#).unwrap(), "hello");
     }
 
     #[test]
@@ -759,7 +1094,7 @@ mod tests {
                 }
                 assert!(buffer.len() <= 16384);
             }
-            let response = br#"{"done":true,"message":{"role":"assistant","content":"hello local"}}"#;
+            let response = br#"{"done":true,"done_reason":"stop","message":{"role":"assistant","content":"hello local"}}"#;
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", response.len()).unwrap();
             socket.write_all(response).unwrap();
         });

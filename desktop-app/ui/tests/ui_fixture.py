@@ -43,6 +43,7 @@ ALLOWED_CALLS = {
     "local_chat_attachment_remove",
     "local_chat_temporary_close",
     "local_chat_new",
+    "local_chat_archive",
     "local_chat_stream_reserve",
     "local_chat_stream_start",
     "local_chat_stream_cancel",
@@ -58,6 +59,8 @@ MOCK = r"""
 (() => {
  const defaults = {language:"en", mode:"dry_run", fast_router_enabled:true, disable_thinking:true, omniparser_url:"", disabled_tools:[], backend:"ollama", ollama_url:"http://127.0.0.1:11434", ollama_model:"fixture-local:2b", openai_api_key_saved:true, bridge_running:false};
  let config = {...defaults};
+ let failInitialHistory = sessionStorage.getItem("fixture-fail-initial-history")==="1";
+ sessionStorage.removeItem("fixture-fail-initial-history");
  const sessions = [
    {id:1,title:"Project discussion",messages:[{role:"user", content:"Explain the difference between local and remote inference."},{role:"assistant",content:"Local inference executes on your computer. Remote inference sends approved inputs to a provider. The interface must report which runtime it actually uses."}],last_omitted_pairs:0},
    {id:2,title:"مراجعة المشروع",messages:[{role:"user",content:"ما الذي يجب اختباره؟"},{role:"assistant",content:"اختبر الواجهة والسياق ومسار الاستدلال قبل نشر أي إصدار."}],last_omitted_pairs:1}
@@ -67,6 +70,9 @@ MOCK = r"""
  const callbacks=new Map();
  const controls={mode:"normal", reserveResume:null, startResume:null, lostResultResume:null, advancePreview:null,
    lostReturned:null, lateDelivered:null, buttonClicks:[], submitCount:0, submits:[],
+   holdNextConfig:false, failNextConfig:false, configResume:null, failNextArchive:false,
+   archives:[],
+   savedMode() {return config.mode;}, savedEndpoint() {return config.ollama_url;},
    release(key) {if(controls[key]) controls[key]();},
    late() {if(previousDelivery) controls.lateDelivered=previousDelivery();},
    currentTicket() {return stream ? structuredClone(stream.ticket) : null;},
@@ -103,18 +109,32 @@ MOCK = r"""
    if(cmd.startsWith("local_chat_") && cmd !== "local_chat_list") syntheticChatCalls.push({cmd,args:JSON.parse(JSON.stringify(args))});
    const target=sessions.find(s=>s.id===args.sessionId);
    switch(cmd) {
-    case "get_app_config": return config;
-    case "save_app_config":
+    case "get_app_config": return structuredClone(config);
+    case "save_app_config": {
+      const hold = controls.holdNextConfig, fail = controls.failNextConfig;
+      controls.holdNextConfig=false; controls.failNextConfig=false;
+      if(hold) await waitFor("configResume");
+      if(fail) throw new Error("Synthetic settings save failed");
       for(const k of ["language","mode","backend"]) if(args[k]!==undefined) config[k]=args[k];
       if(args.ollamaModel!==undefined) config.ollama_model=args.ollamaModel;
       if(args.ollamaUrl!==undefined) config.ollama_url=args.ollamaUrl;
       return null;
+    }
     case "check_system_health": return {safe_mode:true,ollama_reachable:true,mcp_servers:[{name:"windows-mcp",enabled:false,command:"fixture hidden command",args:["synthetic-hidden-arg"],env:{},description:"Configured Windows tools; startup held."}]};
     case "list_ollama_models": return ["fixture-local:2b","fixture-local:4b"];
-    case "local_chat_list": return structuredClone(sessions);
+    case "local_chat_list":
+      if(failInitialHistory) {failInitialHistory=false; throw new Error("Synthetic initial history read failed");}
+      return structuredClone(sessions);
     case "local_chat_new": {
       const session={id:++nextSession,title:"",messages:[],last_omitted_pairs:0};
       sessions.push(session); return structuredClone(session);
+    }
+    case "local_chat_archive": {
+      if(!target || target.temporary || stream) throw new Error("Fixture refuses unsafe archive");
+      if(controls.failNextArchive) {controls.failNextArchive=false;throw new Error("Synthetic archive failure");}
+      controls.archives.push(structuredClone(target));
+      sessions.splice(sessions.indexOf(target),1);
+      return {session_id:target.id,archive_name:"fixture-conversation-"+target.id+".json",archive_directory:"C:\\fixture-private\\archives"};
     }
     case "local_chat_temporary_new": {
       const session={id:nextTemporary++,title:"",messages:[],last_omitted_pairs:0,temporary:true,attachments:[],last_attachment:null};
@@ -151,6 +171,10 @@ MOCK = r"""
       }
       if(request.mode==="holdMetadata") await waitFor("startResume");
       if(request.cancelled) { finish(request,"cancelled");end();throw new Error("Synthetic cancelled"); }
+      if(request.mode==="emptyLengthLimited") {
+        finish(request,"length_limited"); end();
+        throw new Error("Local model reached its response limit (512 prediction tokens); reply was not saved.");
+      }
       delta("Synthetic partial");
       if(request.mode==="holdPreview") {
         controls.advancePreview=()=>delta(" more");
@@ -158,6 +182,10 @@ MOCK = r"""
         controls.advancePreview=null;
       }
       if(request.cancelled) { finish(request,"cancelled");end();throw new Error("Synthetic cancelled"); }
+      if(request.mode==="lengthLimited") {
+        delta(" capped"); finish(request,"length_limited"); end();
+        throw new Error("Local model reached its response limit (512 prediction tokens); reply was not saved.");
+      }
       const text=request.attachment ? evidence.get(request.attachment.attachment_id) : null;
       const answer=text ? "Synthetic reply: "+text : "No directly selected file";
       // Preview deliberately differs from authoritative reply: never persist
@@ -451,6 +479,22 @@ def run(output):
                 assert all(c["args"]["attachment"]["attachment_id"]==1 for c in sends)
                 assert not any(c["cmd"]=="local_chat_temporary_close" for c in synthetic)
                 checks += ["temporary-explicit-selection-retry-followup", "temporary-cancel-remove-draft-isolation"]
+                # An actual synthetic attached request hitting the length
+                # limit must keep selected file and unsent draft (RTL).
+                page.set_viewport_size({"width": NARROW[0], "height": NARROW[1]})
+                second = page.get_by_role("button", name=names[1]+" (14 B)", exact=True)
+                second.click()
+                expect(second).to_have_attribute("aria-pressed", "true")
+                before_limit_turns = page.evaluate("(id)=>window.__fixtureStream.turns(id)",int(tmp_value))
+                page.evaluate("window.__fixtureStream.mode='lengthLimited'")
+                page.get_by_role("button",name="إرسال",exact=True).click()
+                expect(page.get_by_role("textbox",name="نص المعاينة غير المحفوظة",exact=True)).to_have_value("Synthetic partial capped")
+                expect(second).to_have_attribute("aria-pressed", "true")
+                expect(narrow_message).to_have_value("مسودة مؤقتة لا تضيع")
+                assert page.evaluate("(id)=>window.__fixtureStream.turns(id)",int(tmp_value))==before_limit_turns
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_stream_reserve').at(-1).args.attachment.attachment_id")==2
+                expect(page.get_by_role("button",name="أرشفة المحادثة",exact=True)).to_have_count(0)
+                checks.append("length-limited-temporary-rtl-retains-selected-evidence")
                 # Distinct stream lifecycle tests. The browser executes the actual
                 # Tauri Channel wrapper against the fixture callback registry.
                 # No real native process, renderer or network-model call.
@@ -640,6 +684,159 @@ def run(output):
                 expect(page.get_by_text("[Temporary]",exact=False)).to_have_count(0)
                 expect(page.get_by_text("synthetic-9021",exact=False)).to_have_count(0)
                 checks.append("synthetic-process-reset-temporary-not-in-durable-history")
+
+                # The initial authoritative history list can fail without
+                # losing saved conversations. Creating a new session must not
+                # hide the retry; retry restores all sessions and keeps draft.
+                old_calls += page.evaluate("window.__fixtureCalls")
+                page.evaluate("sessionStorage.setItem('fixture-fail-initial-history','1')")
+                page.reload(wait_until="domcontentloaded")
+                reload_history = page.get_by_role("button", name="Reload history", exact=True)
+                expect(reload_history).to_be_visible()
+                expect(page.get_by_role("alert")).to_contain_text("Synthetic initial history read failed")
+                page.get_by_role("button", name="New conversation", exact=True).click()
+                history_after_failure = page.get_by_role("combobox", name="Local conversations", exact=True)
+                expect(history_after_failure).to_have_value("3")
+                expect(reload_history).to_be_enabled()
+                expect(page.get_by_role("alert")).to_have_count(0)
+                incomplete_draft = page.get_by_role("textbox", name="Message", exact=True)
+                incomplete_draft.fill("Draft after incomplete history")
+                reload_history.click()
+                expect(reload_history).to_have_count(0)
+                expect(history_after_failure).to_have_value("3")
+                expect(incomplete_draft).to_have_value("Draft after incomplete history")
+                assert set(history_after_failure.locator("option").evaluate_all("(els)=>els.map(e=>e.value)"))=={"1","2","3"}
+                history_after_failure.select_option("1")
+                expect(page.get_by_text("Explain the difference between local and remote inference.", exact=True)).to_be_visible()
+                history_after_failure.select_option("3")
+                expect(incomplete_draft).to_have_value("Draft after incomplete history")
+                checks.append("history-reload-survives-creation-and-restores-complete-list")
+
+                # Exact length receipt must retain provisional text and draft,
+                # without adding a saved pair or blocking future explicit work.
+                expect(page.get_by_role("button", name="Archive conversation", exact=True)).to_be_disabled()
+                page.get_by_role("checkbox").check()
+                page.evaluate("window.__fixtureStream.mode='lengthLimited'")
+                page.get_by_role("button", name="Send", exact=True).click()
+                expect(page.get_by_role("textbox", name="Unsaved preview text", exact=True)).to_have_value("Synthetic partial capped")
+                expect(incomplete_draft).to_have_value("Draft after incomplete history")
+                assert page.evaluate("window.__fixtureStream.turns(3)")==0
+                assert page.evaluate("window.__fixtureStream.state().lastReceipt.outcome")=="length_limited"
+                expect(page.get_by_text("Response limit reached;", exact=False)).to_be_visible()
+                history_after_failure.select_option("1")
+                expect(page.get_by_role("textbox", name="Unsaved preview text", exact=True)).to_have_count(0)
+                history_after_failure.select_option("3")
+                expect(page.get_by_role("textbox", name="Unsaved preview text", exact=True)).to_have_value("Synthetic partial capped")
+                expect(incomplete_draft).to_have_value("Draft after incomplete history")
+                # Reasoning can consume the entire prediction budget without
+                # any visible text; cap receipt still truthful, no fake preview.
+                page.evaluate("window.__fixtureStream.mode='emptyLengthLimited'")
+                page.get_by_role("button", name="Send", exact=True).click()
+                expect(page.get_by_text("Preview unavailable or incomplete.", exact=True)).to_be_visible()
+                expect(page.get_by_role("textbox", name="Unsaved preview text", exact=True)).to_have_count(0)
+                expect(incomplete_draft).to_have_value("Draft after incomplete history")
+                assert page.evaluate("window.__fixtureStream.turns(3)")==0
+                assert page.evaluate("window.__fixtureStream.state().lastReceipt.outcome")=="length_limited"
+                incomplete_draft.fill("")
+                archive = page.get_by_role("button", name="Archive conversation", exact=True)
+                expect(archive).to_be_disabled()
+                page.get_by_role("button", name="Dismiss unsaved preview", exact=True).click()
+                expect(archive).to_be_enabled()
+                checks.append("length-limited-receipt-retains-selectable-preview-and-draft-without-save")
+
+                # Decline, failure, and explicit durable archive are distinct.
+                page.once("dialog", lambda dialog: dialog.dismiss())
+                archive.click()
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_archive').length")==0
+                page.evaluate("window.__fixtureStream.failNextArchive=true")
+                page.once("dialog", lambda dialog: dialog.accept())
+                archive.click()
+                expect(page.get_by_role("alert")).to_contain_text("Archive could not be confirmed")
+                expect(history_after_failure).to_have_value("3")
+                expect(archive).to_be_disabled()
+                expect(reload_history).to_be_enabled()
+                reload_history.click()
+                expect(reload_history).to_have_count(0)
+                expect(history_after_failure).to_have_value("3")
+                expect(archive).to_be_enabled()
+                # Archive an actual saved conversation; other histories remain.
+                history_after_failure.select_option("1")
+                page.once("dialog", lambda dialog: dialog.accept())
+                archive.click()
+                expect(page.get_by_text("Archived to a local JSON file:", exact=True)).to_be_visible()
+                expect(page.get_by_text("fixture-conversation-1.json", exact=False)).to_be_visible()
+                assert set(history_after_failure.locator("option").evaluate_all("(els)=>els.map(e=>e.value)"))=={"2","3"}
+                assert page.evaluate("window.__fixtureStream.archives.map(a=>[a.id,a.messages.length])")==[[1,2]]
+                assert page.evaluate("window.__fixtureChatCalls.filter(c=>c.cmd==='local_chat_archive').map(c=>c.args.sessionId)")==[3,1]
+                checks.append("archive-confirmation-failure-reload-and-durable-history-isolation")
+
+                # All config/Agent events remain mocked; starting an Agent
+                # task would be rejected by the fixture allowlist. Test both
+                # pending and failed settings saves as distinct admission gates.
+                page.set_viewport_size({"width": WIDE[0], "height": WIDE[1]})
+                nav("Agent")
+                task_goal = page.get_by_role("textbox", name="Task goal", exact=True)
+                task_goal.fill("Synthetic mode-change draft")
+                start_task = page.get_by_role("button", name="Start task", exact=True)
+                expect(start_task).to_be_enabled()
+                nav("Settings")
+                page.evaluate("Object.assign(window.__fixtureStream,{holdNextConfig:true,failNextConfig:true})")
+                page.get_by_role("button", name="Confirm", exact=True).click()
+                page.wait_for_function("!!window.__fixtureStream.configResume")
+                expect(page.get_by_role("button", name="Preview", exact=True)).to_have_attribute("aria-pressed", "true")
+                expect(page.get_by_text("Saving execution mode: Confirm", exact=False)).to_be_visible()
+                assert page.evaluate("window.__fixtureStream.savedMode()")=="dry_run"
+                nav("Agent")
+                expect(start_task).to_be_disabled()
+                expect(task_goal).to_have_value("Synthetic mode-change draft")
+                expect(page.get_by_text("Task start is held until confirmed", exact=False)).to_be_visible()
+                task_goal.press("Enter")
+                assert page.evaluate("window.__fixtureCalls.filter(c=>c==='run_agent_task').length")==0
+                page.evaluate("window.__fixtureStream.release('configResume')")
+                expect(page.get_by_text("Requested execution mode not confirmed", exact=False)).to_be_visible()
+                expect(start_task).to_be_disabled()
+                expect(task_goal).to_have_value("Synthetic mode-change draft")
+                task_goal.press("Enter")
+                assert page.evaluate("window.__fixtureCalls.filter(c=>c==='run_agent_task').length")==0
+                nav("Settings")
+                expect(page.get_by_text("Requested mode not confirmed: Confirm", exact=False)).to_be_visible()
+                page.evaluate("window.__fixtureStream.holdNextConfig=true")
+                page.get_by_role("button", name="Confirm", exact=True).click()
+                page.wait_for_function("!!window.__fixtureStream.configResume")
+                page.evaluate("window.__fixtureStream.release('configResume')")
+                expect(page.get_by_role("button", name="Confirm", exact=True)).to_have_attribute("aria-pressed", "true")
+                assert page.evaluate("window.__fixtureStream.savedMode()")=="interactive"
+                nav("Agent")
+                expect(start_task).to_be_enabled()
+                expect(task_goal).to_have_value("Synthetic mode-change draft")
+                assert page.evaluate("window.__fixtureCalls.filter(c=>c==='run_agent_task').length")==0
+                checks.append("agent-mode-pending-failed-blocks-until-acknowledged")
+
+                # A newer endpoint draft must survive the older acknowledged
+                # save and tab navigation. Both addresses are inert mock values.
+                nav("Settings")
+                endpoint = page.locator("#ollama-endpoint")
+                save_endpoint = page.get_by_role("button", name="Save", exact=True)
+                endpoint.fill("http://127.0.0.1:11435")
+                page.evaluate("window.__fixtureStream.holdNextConfig=true")
+                save_endpoint.click()
+                page.wait_for_function("!!window.__fixtureStream.configResume")
+                expect(save_endpoint).to_be_disabled()
+                expect(endpoint).to_be_enabled()
+                endpoint.fill("http://127.0.0.1:11436")
+                nav("Agent")
+                nav("Settings")
+                expect(endpoint).to_have_value("http://127.0.0.1:11436")
+                page.evaluate("window.__fixtureStream.release('configResume')")
+                expect(save_endpoint).to_be_enabled()
+                expect(endpoint).to_have_value("http://127.0.0.1:11436")
+                assert page.evaluate("window.__fixtureStream.savedEndpoint()")=="http://127.0.0.1:11435"
+                save_endpoint.click()
+                expect(save_endpoint).to_be_disabled()
+                expect(endpoint).to_have_value("http://127.0.0.1:11436")
+                assert page.evaluate("window.__fixtureStream.savedEndpoint()")=="http://127.0.0.1:11436"
+                checks.append("endpoint-draft-survives-pending-save-and-navigation")
+
                 calls = old_calls + page.evaluate("window.__fixtureCalls")
                 # Every allowed mutation above is mock-only; reject any other IPC.
                 assert set(calls) <= ALLOWED_CALLS, "Unexpected synthetic IPC command"
