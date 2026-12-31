@@ -83,11 +83,98 @@ class ProductLauncherDraftChooserFixtureTest {
         } finally { down.recycle(); up.recycle() }
     }
 
+    // Synthetic-only observational diagnostics. Do not change the touch or
+    // authorization oracle. No raw text/package/class, bounds, IDs or tree.
+    private fun observeChooser(stage: String) {
+        check(stage in setOf("row_before_touch", "row_after_touch", "load_timeout",
+            "select_timeout", "cancel_timeout"))
+        val summary = try {
+            val hostFocused = main { activity.hasWindowFocus() }
+            val root = ui.rootInActiveWindow
+            val rootState = when {
+                root == null -> "absent"
+                root.packageName?.toString() != ctx.packageName -> "foreign"
+                else -> "owned"
+            }
+            val fields = mutableListOf("stage=$stage", "root=$rootState",
+                "host_focus=$hostFocused")
+            if (rootState == "owned") {
+                val owned = requireNotNull(root)
+                val rootClass = when (owned.className?.toString()) {
+                    "android.app.Dialog" -> "dialog"
+                    "android.widget.FrameLayout" -> "frame"
+                    "android.widget.LinearLayout" -> "linear"
+                    "android.view.ViewGroup" -> "group"
+                    else -> "other"
+                }
+                val window = owned.window
+                fields += "root_class=$rootClass"
+                fields += "window_focus=${window?.isFocused ?: "unknown"}"
+                fields += "window_active=${window?.isActive ?: "unknown"}"
+                fields += "window_type=${when (window?.type) {
+                    android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION -> "application"
+                    null -> "unknown"
+                    else -> "other"
+                }}"
+                fields += "root_visible=${owned.isVisibleToUser}"
+                val rootBounds = Rect().apply { owned.getBoundsInScreen(this) }
+                val exact = "SilentExec chooser fixture\n\u2066${inst.context.packageName}\u2069\n\u2066${ProductChooserFixtureActivity::class.java.name}\u2069"
+                fun count(key: String, query: String, wanted: String) {
+                    val candidates = owned.findAccessibilityNodeInfosByText(query)
+                    if (candidates.size > 32) {
+                        fields += "$key=over_limit"
+                        return
+                    }
+                    val matches = candidates.filter {
+                        it.packageName?.toString() == ctx.packageName &&
+                            it.windowId == owned.windowId && it.text?.toString() == wanted
+                    }
+                    fields += "$key=${matches.size}"
+                    fields += "${key}_visible=${matches.count { it.isVisibleToUser }}"
+                    fields += "${key}_enabled=${matches.count { it.isEnabled }}"
+                    fields += "${key}_clickable=${matches.count { it.isClickable }}"
+                    fields += "${key}_checkable=${matches.count { it.isCheckable }}"
+                    fields += "${key}_checked=${matches.count { it.isChecked }}"
+                    fields += "${key}_focused=${matches.count { it.isFocused }}"
+                    fields += "${key}_ready=${matches.count { it.isVisibleToUser && it.isEnabled && it.isClickable }}"
+                    fields += "${key}_inside=${matches.count {
+                        val b = Rect().apply { it.getBoundsInScreen(this) }
+                        !b.isEmpty && rootBounds.contains(b)
+                    }}"
+                    fields += "${key}_center_inside=${matches.count {
+                        val b = Rect().apply { it.getBoundsInScreen(this) }
+                        !b.isEmpty && rootBounds.contains(b.centerX(), b.centerY())
+                    }}"
+                    if (key == "row" && matches.size == 1) {
+                        val parent = matches.single().parent
+                        fields += "row_parent_list=${parent?.className?.toString() == "android.widget.ListView"}"
+                        fields += "row_parent_clickable=${parent?.isClickable ?: "unknown"}"
+                    }
+                }
+                count("row", "SilentExec chooser fixture", exact)
+                count("positive", "Use selected app", "Use selected app")
+                count("load", "Load apps", "Load apps")
+                count("cancel", "Cancel", "Cancel")
+            }
+            fields.joinToString(";")
+        } catch (_: Exception) {
+            "stage=$stage;observation=unavailable"
+        }
+        inst.sendStatus(2, Bundle().apply { putString("product_chooser_observation", summary) })
+    }
+
     private fun tapButton(label: String) {
         fun find() = hostRoot()?.findAccessibilityNodeInfosByText(label)?.singleOrNull {
             it.text?.toString() == label && it.isClickable && it.isVisibleToUser && it.isEnabled
         }
-        assertTrue("Exact visible chooser button unavailable", await(15_000) { find() != null })
+        val ready = await(15_000) { find() != null }
+        if (!ready) observeChooser(when (label) {
+            "Load apps" -> "load_timeout"
+            "Use selected app" -> "select_timeout"
+            "Cancel" -> "cancel_timeout"
+            else -> error("Unexpected synthetic chooser button")
+        })
+        assertTrue("Exact visible chooser button unavailable", ready)
         tap(requireNotNull(find()))
     }
 
@@ -120,7 +207,9 @@ class ProductLauncherDraftChooserFixtureTest {
             }
             assertTrue(matches.size <= 1)
             if (matches.size == 1) {
+                observeChooser("row_before_touch")
                 tap(matches.single())
+                observeChooser("row_after_touch")
                 return
             }
             val list = allNodes(root).singleOrNull { it.className?.toString() == "android.widget.ListView" &&
