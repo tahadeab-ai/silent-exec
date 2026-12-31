@@ -13,6 +13,8 @@ import com.silentexec.android.core.ModelSelectionStamp
 import com.silentexec.android.core.CrashDiagnosticStore
 import com.silentexec.android.core.SkillRegistry
 import com.silentexec.android.exec.AgentOrchestrator
+import com.silentexec.android.exec.StrictClickFixtureEvidence
+import java.util.concurrent.atomic.AtomicReference
 import com.silentexec.android.nlp.LiteRtLmRuntime
 import com.silentexec.android.nlp.GgufFileStamp
 import com.silentexec.android.nlp.OnDeviceLlamaEngine
@@ -203,6 +205,14 @@ class SilentExecSessionViewModel : ViewModel() {
     }
 
     var activeEngine: AgentOrchestrator? = null
+    // Exact retained strict-route identity; never reused by legacy runs.
+    internal var strictMainActionEngine: AgentOrchestrator? = null
+    internal val strictMainFixtureEvidence = AtomicReference<StrictClickFixtureEvidence?>(null)
+    internal val strictMainFixtureStopAdmitted = java.util.concurrent.atomic.AtomicBoolean(false)
+    internal val strictMainFixtureStopTerminal = java.util.concurrent.atomic.AtomicBoolean(false)
+    internal val strictMainPreparationEngine = AtomicReference<AgentOrchestrator?>(null)
+    internal fun reserveStrictMainActionCancel(engine: AgentOrchestrator): AutoCloseable? =
+        if (activeEngine === engine && strictMainActionEngine === engine) runtimeOwner.reserve() else null
     var activeAgentJob: Job? = null
     internal val agentModelWork = AgentModelWork(runtimeOwner::reserve)
     internal val chatModelWork = AgentModelWork(runtimeOwner::reserve)
@@ -668,6 +678,9 @@ class SilentExecSessionViewModel : ViewModel() {
                 preparedImportWait?.let { discardPreparedImportWait(it) }
                 val engine = activeEngine
                 activeEngine = null
+                strictMainActionEngine = null
+                strictMainPreparationEngine.set(null)
+                strictMainFixtureEvidence.set(null)
                 runCatching { activeAgentJob?.cancel() }
                 activeAgentJob = null
                 runCatching { activeChatJob?.cancel() }

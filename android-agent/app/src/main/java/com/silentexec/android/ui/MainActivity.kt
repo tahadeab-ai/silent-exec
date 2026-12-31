@@ -162,6 +162,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import com.silentexec.android.exec.StrictMainActionCommand
+import com.silentexec.android.exec.StrictMainActionDialogApproval
+import com.silentexec.android.exec.StrictActionReviewScope
+import com.silentexec.android.exec.ConfirmedStrictSingleAction
+import com.silentexec.android.exec.StrictClickFixtureProfile
+import com.silentexec.android.exec.StrictClickFixtureEvidence
+import com.silentexec.android.exec.StrictSingleClickOrder
 import kotlin.concurrent.thread
 
 private fun isUnknownExplicitLaunchShape(goal: String): Boolean =
@@ -255,8 +263,10 @@ class MainActivity : AppCompatActivity() {
     // Ephemeral, owned by this Activity, never placed in a retained VM/Bundle.
     private class PendingLocalLaunchReview(
         val origin: LocalLauncherConfirmationScope,
-        val request: LocalLauncherLookupRequest
+        val request: LocalLauncherLookupRequest,
+        val strictAction: StrictMainActionCommand? = null
     ) {
+        var strictApproval: StrictMainActionDialogApproval? = null
         val focusFence = LocalLauncherReviewFocusFence()
         var token: LocalLauncherConfirmation? = null
         var dialog: AlertDialog? = null
@@ -269,6 +279,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingLocalLaunchReview: PendingLocalLaunchReview? = null
     private var localLaunchMutationRevision = 0L
     private var localLaunchLookupWork: Job? = null
+    private val activeStrictActionScope = AtomicReference<StrictActionReviewScope?>(null)
     private var activeExplicitLaunchConsent: AtomicBoolean? = null
     private var activeExplicitLaunchStop: AtomicBoolean? = null
 
@@ -1147,6 +1158,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun submitAgentUiGoal(goal: String, freshComposerSend: Boolean): Boolean {
+        // Explicit qualification-only command: never re-route malformed or
+        // unadmitted requests through the ordinary generic model.
+        if (goal.startsWith(StrictMainActionCommand.PREFIX)) {
+            val command = StrictMainActionCommand.parse(goal)
+            val scope = localLaunchScope()
+            if (!StrictClickFixtureProfile.enabled(this) || command == null || !freshComposerSend ||
+                uiState.activeTab != AgentTab.AGENT || scope.exactDraft != goal ||
+                !scope.isEligible() || !hasWindowFocus() || isAraReasonChatSelected() ||
+                activeRuntimeEngine() !== llamaRuntime || settings.activeModelFile.isBlank() || checkpointIsolationJob?.isCompleted == false) {
+                localLaunchNotice("Single checkable action is unavailable. Your draft is preserved.",
+                    "إجراء النقرة الواحدة غير متاح. تم حفظ مسودتك.")
+                return false
+            }
+            requestLocalLaunchReview(command.launchGoal, scope, command)
+            return false
+        }
         // Keep Ara-Reason a chat-only model. A new explicit app launch must
         // never silently turn into a chat request/model fallback.
         val localExplicit = settings.inferenceSource == InferenceSource.OFFLINE &&
@@ -1207,13 +1234,14 @@ class MainActivity : AppCompatActivity() {
     // These hooks revoke the real active engine under its existing Stop lock;
     // a stale Activity may never invalidate a replacement runtime.
     private fun invalidateOwnedStrictSingleActionConsent() {
+        activeStrictActionScope.set(null)
         if (ownedActivityInitialized && activeInstance === this && sessionVm.hasRuntimeAdmission())
             activeEngine?.invalidateStrictSingleActionConsent()
     }
 
     private fun notifyOwnedStrictSingleActionHostFocusLost() {
         if (ownedActivityInitialized && activeInstance === this && sessionVm.hasRuntimeAdmission())
-            activeEngine?.strictSingleActionHostFocusLost()
+            if (activeEngine?.strictSingleActionHostFocusLost() != true) activeStrictActionScope.set(null)
     }
 
     // Invoke synchronously BEFORE unrelated edits and navigation, rather
@@ -1244,6 +1272,8 @@ class MainActivity : AppCompatActivity() {
         review.focusFence.invalidate()
         review.token?.cancel()
         review.token = null
+        review.strictApproval?.revoke()
+        review.strictApproval = null
         review.watch?.cancel()
         review.expiry?.cancel()
         if (cancelWork) review.work?.cancel()
@@ -1284,14 +1314,15 @@ class MainActivity : AppCompatActivity() {
         "لم تعد مراجعة التطبيق سارية. لم يُفتح أي تطبيق. راجع المسودة وأرسلها مرة أخرى.")
 
     /** Only an actual fresh composer Send can call this; lookup does not execute a task. */
-    private fun requestLocalLaunchReview(clean: String, origin: LocalLauncherConfirmationScope) {
+    private fun requestLocalLaunchReview(clean: String, origin: LocalLauncherConfirmationScope,
+                                         strictAction: StrictMainActionCommand? = null) {
         if (pendingLocalLaunchReview != null || localLaunchLookupWork?.isCompleted == false) {
             localLaunchNotice("Wait for the current app lookup or review.", "انتظر انتهاء البحث عن التطبيق أو مراجعته.")
             return
         }
         val request = LocalLauncherLookupRequest(clean, offline = true, interactive = true,
             fastEnabled = true, freshUserSend = true, localLookupApproved = true)
-        val review = PendingLocalLaunchReview(origin, request)
+        val review = PendingLocalLaunchReview(origin, request, strictAction)
         pendingLocalLaunchReview = review
         // The modal prevents normal edits; also invalidate on observable scope
         // mutations while lookup or post-dismiss continuation is in progress.
@@ -1330,11 +1361,11 @@ class MainActivity : AppCompatActivity() {
             }
             val stamp = response?.second
             val choices = response?.first?.packageDraftChoices.orEmpty()
-            if (response?.first?.result == ExplicitAppIdentityResult.Ambiguous && choices.isNotEmpty()) {
+            if (strictAction == null && response?.first?.result == ExplicitAppIdentityResult.Ambiguous && choices.isNotEmpty()) {
                 showLocalLaunchDraftChoices(review, choices)
                 return@launch
             }
-            if (stamp == null) {
+            if (stamp == null || (strictAction != null && !StrictClickFixtureProfile.allowedStamp(this@MainActivity, stamp))) {
                 releaseLocalLaunchReview(review, cancelWork = false)
                 when (response?.first?.result) {
                     ExplicitAppIdentityResult.Ambiguous -> localLaunchNotice(
@@ -1482,6 +1513,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun strictMainReviewScope(review: PendingLocalLaunchReview,
+                                      stamp: LocalLauncherReviewStamp): StrictActionReviewScope? {
+        val command = review.strictAction ?: return null
+        val current = localLaunchScope()
+        if (!current.matchesOrigin(review.origin) || uiState.activeTab != AgentTab.AGENT ||
+            !StrictClickFixtureProfile.allowedStamp(this, stamp) ||
+            command.targetPackage != stamp.identity.packageName ||
+            activeRuntimeEngine() !== llamaRuntime || settings.activeModelFile.isBlank() || isAraReasonChatSelected()) return null
+        return StrictActionReviewScope(this, sessionVm, llamaRuntime, current.sessionId,
+            current.exactDraft, current.mutationRevision, stamp, command.launchGoal, command.actionGoal,
+            current.source, current.mode, current.fastPathEnabled, current.currentOwner,
+            StrictActionReviewScope.ClickScope.ONE_CHECKABLE_CLICK_ONLY)
+    }
+
     private fun showLocalLaunchReview(review: PendingLocalLaunchReview, stamp: LocalLauncherReviewStamp) {
         if (pendingLocalLaunchReview !== review || !localLaunchScope().matchesOrigin(review.origin)) {
             releaseLocalLaunchReview(review, cancelWork = false)
@@ -1505,13 +1550,23 @@ class MainActivity : AppCompatActivity() {
         // inventory, install stamp, signature or local label is sent to a model.
         val packageLine = "\u2066${stamp.identity.packageName}\u2069"
         val componentLine = "\u2066${stamp.identity.activityName}\u2069"
+        val strictOrigin = strictMainReviewScope(review, stamp)
+        if (review.strictAction != null && strictOrigin == null) {
+            releaseLocalLaunchReview(review, cancelWork = false)
+            return
+        }
         val dialog = AlertDialog.Builder(this)
-            .setTitle(if (ar) "فتح هذا التطبيق؟" else "Open this app?")
-            .setMessage(if (ar)
+            .setTitle(if (strictOrigin != null) {
+                if (ar) "فتح التطبيق وتنفيذ نقرة واحدة؟" else "Open app and allow one checkable click?"
+            } else if (ar) "فتح هذا التطبيق؟" else "Open this app?")
+            .setMessage(if (strictOrigin != null) StrictMainActionDialogApproval.message(strictOrigin, ar)
+                else if (ar)
                 "${stamp.displayedLabel}\n\nالحزمة: $packageLine\nالمكوّن: $componentLine\n\nسيفتح هذا التطبيق فقط، دون تنفيذ إجراءات أخرى."
                 else "${stamp.displayedLabel}\n\nPackage: $packageLine\nComponent: $componentLine\n\nOnly this app will be opened. No other actions will be attempted.")
             .setNegativeButton(if (ar) "إلغاء" else "Cancel", null)
-            .setPositiveButton(if (ar) "فتح" else "Open", null)
+            .setPositiveButton(if (strictOrigin != null) {
+                if (ar) "السماح بنقرة واحدة" else "Allow one click"
+            } else if (ar) "فتح" else "Open", null)
             .create()
         review.dialog = dialog
         val decor = dialog.window?.decorView
@@ -1557,14 +1612,19 @@ class MainActivity : AppCompatActivity() {
         }
         if (pendingLocalLaunchReview !== review) return
         if (decor.hasWindowFocus()) review.focusFence.ownDialogFocusChanged(true)
-        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener { clicked ->
             if (pendingLocalLaunchReview !== review || review.dialog !== dialog) return@setOnClickListener
             val focused = decor.hasWindowFocus()
-            if (!token.approve(localLaunchScope(), focused, SystemClock.elapsedRealtime()) ||
+            val strict = strictOrigin?.let {
+                StrictMainActionDialogApproval.issue(this, dialog, clicked, it, strictMainReviewScope(review, stamp), ar)
+            }
+            if ((strictOrigin != null && strict == null) ||
+                !token.approve(localLaunchScope(), focused, SystemClock.elapsedRealtime()) ||
                 !review.focusFence.approveOwnDialog(focused)) {
+                strict?.revoke()
                 token.cancel()
                 localLaunchReviewChanged()
-            }
+            } else review.strictApproval = strict
             dialog.dismiss()
         }
         review.expiry = lifecycleScope.launch {
@@ -1617,6 +1677,33 @@ class MainActivity : AppCompatActivity() {
                 localLaunchReviewChanged()
                 return@launch
             }
+            if (review.strictAction != null) {
+                val approval = review.strictApproval
+                val scope = strictMainReviewScope(review, consumed.stamp)
+                if (approval == null || scope == null) {
+                    releaseLocalLaunchReview(review, cancelWork = false)
+                    localLaunchReviewChanged()
+                    return@launch
+                }
+                // Take the distinct action token, not the launch-only token.
+                review.strictApproval = null
+                releaseLocalLaunchReview(review, cancelWork = false)
+                activeStrictActionScope.set(scope)
+                val current = { activeStrictActionScope.get()?.takeIf { sessionVm.hasRuntimeAdmission() && approval.lifetimeCurrent() } }
+                val driver = AndroidExplicitAppLaunchDriver.forApplication(app, review.request, consumed.stamp,
+                    hostOwnedAndFocused = { current() != null && activeInstance === this@MainActivity },
+                    cancelled = { current() == null })
+                val confirmed = ConfirmedStrictSingleAction.fromMainActivityActionApproval(
+                    approval, this@MainActivity, current, driver, readHost = {
+                        SilentExecAccessibilityService.get()?.observeFastLaunchForeground()
+                            ?: ScreenObservation("", emptyList())
+                    })
+                if (confirmed == null || !startStrictMainAction(scope, confirmed, approval::lifetimeCurrent)) {
+                    activeStrictActionScope.set(null)
+                    localLaunchReviewChanged()
+                }
+                return@launch
+            }
             val expectedDraft = review.origin.exactDraft
             val goal = review.request.goal
             releaseLocalLaunchReview(review, cancelWork = false)
@@ -1654,12 +1741,132 @@ class MainActivity : AppCompatActivity() {
         work.start()
     }
 
+    /**
+     * Real MainActivity tracked worker, not the detached debug host.
+     * Qualification build only: same typed transaction, native raw model,
+     * strict observation reproof, and exact worker-thread store lease.
+     */
+    private fun startStrictMainAction(scope: StrictActionReviewScope,
+                                      confirmed: ConfirmedStrictSingleAction,
+                                      approvalLifetimeCurrent: () -> Boolean): Boolean {
+        val now = localLaunchScope()
+        if (!StrictClickFixtureProfile.allowedStamp(this, scope.stamp) ||
+            activeStrictActionScope.get() !== scope || !approvalLifetimeCurrent() || !now.isEligible() ||
+            now.sessionId != scope.sessionId || now.exactDraft != scope.exactDraft ||
+            now.mutationRevision != scope.revision || !hasWindowFocus() ||
+            uiState.activeTab != AgentTab.AGENT || activeRuntimeEngine() !== llamaRuntime ||
+            settings.activeModelFile.isBlank() || isAraReasonChatSelected()) return false
+
+        val origin = scope.sessionId
+        val modelSelection = settings.modelSelectionStamp()
+        val engine = AgentOrchestrator(settings = settings, llamaEngine = llamaEngine,
+            runtimeEngine = llamaRuntime, context = applicationContext,
+            screenControlAvailable = { SilentExecAccessibilityService.get() != null })
+        val evidence = AtomicReference<StrictClickFixtureEvidence?>(null)
+        val workerOwner = sessionVm
+        val job = lifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            try {
+                // Actual tracked preparation, not merely a disabled button.
+                check(workerOwner.agentModelWork.hasOutstandingWork())
+                workerOwner.strictMainPreparationEngine.set(engine)
+                fun stoppedPreparation(): Boolean {
+                    if (!workerOwner.strictMainFixtureStopAdmitted.get()) return false
+                    workerOwner.strictMainFixtureStopTerminal.set(true)
+                    return true
+                }
+                if (stoppedPreparation() || !approvalLifetimeCurrent() || activeStrictActionScope.get() !== scope ||
+                    settings.modelSelectionStamp() != modelSelection) return@launch
+                // Preparation stays synchronous inside the counted worker.
+                // Failure does not masquerade as a successful Stop.
+                if (!ensureLocalModelLoadedBlocking(publishChatUi = false, forAgent = true)) return@launch
+                if (stoppedPreparation() || !approvalLifetimeCurrent() || activeStrictActionScope.get() !== scope ||
+                    settings.modelSelectionStamp() != modelSelection) return@launch
+                if (!llamaRuntime.ensureAgentContext4K() || llamaRuntime.activeContextLimit() !in 1..4096)
+                    return@launch
+                workerOwner.strictMainPreparationEngine.compareAndSet(engine, null)
+                if (stoppedPreparation() || !approvalLifetimeCurrent() || activeStrictActionScope.get() !== scope ||
+                    settings.modelSelectionStamp() != modelSelection) return@launch
+                val result = engine.runStrictClickFixture(confirmed)
+                // Native inference and checked action have returned on this
+                // same worker. The retained VM keeps its runtime owner for
+                // Chat; release only this exact action's thread-bound lease.
+                evidence.set(result.copy(exactLeaseReleased =
+                    engine.releaseStrictClickFixtureAfterRuntimeDrain()))
+            } catch (_: Exception) {
+                // No presumed success or retry. Any uncertain marker stays
+                // review-only. The real counted worker still drains.
+            } finally {
+                workerOwner.strictMainPreparationEngine.compareAndSet(engine, null)
+                activeStrictActionScope.compareAndSet(scope, null)
+            }
+        }
+        if (!workerOwner.agentModelWork.track(job)) {
+            job.cancel()
+            return false
+        }
+
+        workerOwner.strictMainActionEngine = engine
+        workerOwner.strictMainFixtureEvidence.set(null)
+        workerOwner.strictMainFixtureStopAdmitted.set(false)
+        workerOwner.strictMainFixtureStopTerminal.set(false)
+        activeEngine = engine
+        activeAgentJob = job
+        uiState.currentPhase = AgentPhase.PREPARING
+        uiState.isRunning = true
+        uiState.runningSessionId = origin
+        uiState.updateRunPlan(origin) { clear() }
+        uiState.appendRunTrace(origin, TraceItem.UserGoal(text = scope.exactDraft))
+        // Intentional composer consumption after exact admission; the
+        // immutable reviewed snapshot remains bound to the current worker.
+        if (chatState.composerText == scope.exactDraft) chatState.composerText = ""
+        overlayController.show(
+            initialText = if (uiState.isArabic) "SilentExec: جارٍ التنفيذ..." else "SilentExec: Running...",
+            onCancel = { if (activeEngine === engine) stopAgent() }
+        )
+        job.invokeOnCompletion {
+            // Registered after actual worker tracking. Every UI/native
+            // mutation stays blocked until its synchronous work returns.
+            mainHandler.post {
+                val current = activeInstance ?: return@post
+                if (!current.ownedActivityInitialized || current.isDestroyed || current.isFinishing ||
+                    current.sessionVm !== workerOwner || !workerOwner.hasRuntimeAdmission() ||
+                    workerOwner.strictMainActionEngine !== engine ||
+                    current.activeEngine !== engine || !current.uiState.ownsRunTrace(origin)) return@post
+                val result = evidence.get()
+                workerOwner.strictMainFixtureEvidence.set(result)
+                workerOwner.strictMainActionEngine = null
+                current.finishStrictMainAction(origin, result)
+            }
+        }
+        job.start()
+        return true
+    }
+
+    private fun finishStrictMainAction(origin: String, evidence: StrictClickFixtureEvidence?) {
+        val verified = evidence != null && evidence.exactLeaseReleased &&
+            evidence.finish == StrictSingleClickOrder.Finish.ONE_ACTION_VERIFIED
+        val message = if (verified) {
+            if (uiState.isArabic) "تم التحقق من تغيير عنصر الاختيار بنقرة واحدة. لم يُدّعَ إكمال مهمة أكبر."
+            else "Verified one checkable transition. No larger mission completion is claimed."
+        } else {
+            if (uiState.isArabic) "لم يُثبت تنفيذ النقرة. راجع الشاشة وأي مهمة محفوظة قبل تكرار الطلب."
+            else "A checked transition was not verified. Review the screen and any saved task before retrying."
+        }
+        if (verified) uiState.appendRunTrace(origin, TraceItem.ActionResult(step = 1, success = true, message = message))
+        else uiState.appendRunTrace(origin, TraceItem.Error(message = message))
+        finishAgentRun(origin)
+        overlayController.hide()
+    }
+
     private fun runAgentGoal(
         goal: String,
         resumedTask: PersistedTaskState? = null,
         freshComposerSend: Boolean = false,
         confirmedLaunch: ConfirmedExplicitAppLaunch? = null
     ): Boolean {
+        // This explicit bounded command is admitted only through fresh,
+        // separately approved MainActivity UI. Never enter legacy fallback.
+        if (goal.startsWith(StrictMainActionCommand.PREFIX)) return false
         if (!sessionVm.hasRuntimeAdmission()) return false
         // Do not admit a new Agent while this Activity is isolating its checkpoint.
         if (checkpointIsolationJob?.isCompleted == false) return false
@@ -2279,6 +2486,24 @@ class MainActivity : AppCompatActivity() {
         stopExplicitLaunchDriver()
         if (!sessionVm.hasRuntimeAdmission()) return
         val engine = activeEngine ?: return
+        if (sessionVm.strictMainActionEngine === engine) {
+            // Stop races the actual strict terminal under its own lock.
+            // Keep the run and its real worker visible/owned until drain;
+            // do not send the legacy double-cancel or clear the checkpoint.
+            val reservation = sessionVm.reserveStrictMainActionCancel(engine)
+            try {
+                if (reservation != null && sessionVm.strictMainPreparationEngine.get() === engine &&
+                    sessionVm.agentModelWork.hasOutstandingWork() &&
+                    engine.markStoppedDuringStrictClickFixturePreparation()) {
+                    sessionVm.strictMainFixtureStopAdmitted.set(true)
+                }
+                val committed = engine.markCancelledOrReadCommittedStrictSingleClick()
+                activeStrictActionScope.set(null)
+                if (committed == null && reservation != null) engine.cancel()
+            } finally { reservation?.close() }
+            overlayController.updateStatus(if (uiState.isArabic) "جارٍ إيقاف المهمة..." else "Stopping...")
+            return
+        }
         val originSessionId = uiState.runningSessionId
         // A verified explicit-launch settlement may have won the core lock
         // before its Finished event reached the main queue. Consume that exact

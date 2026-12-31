@@ -39,6 +39,19 @@ internal class ConfirmedStrictSingleAction private constructor(
     override fun toString() = "ConfirmedStrictSingleAction(redacted)"
 
     companion object {
+        /** MainActivity's separately approved action, not a launch-only receipt. */
+        internal fun fromMainActivityActionApproval(
+            approval: StrictMainActionDialogApproval,
+            host: android.app.Activity,
+            current: () -> StrictActionReviewScope?,
+            driver: AndroidExplicitAppLaunchDriver,
+            readHost: () -> ScreenObservation
+        ): ConfirmedStrictSingleAction? {
+            val origin = approval.consume(host, current) ?: return null
+            return ConfirmedStrictSingleAction(origin.stamp, origin.launchGoal, origin.actionGoal,
+                driver, readHost, StrictActionConsentFence(origin, current))
+        }
+
         /** Only the opt-in debug fixture's actual focused approval button. */
         internal fun fromFocusedFixtureApproval(
             host: android.app.Activity,
