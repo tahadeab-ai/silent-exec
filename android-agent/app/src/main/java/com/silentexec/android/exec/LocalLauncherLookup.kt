@@ -75,10 +75,20 @@ internal object LocalLauncherMetadataMapper {
     }
 }
 
+/** Review-only local result, never a model input, trace or persisted record. */
+internal class LocalLauncherReviewResolution(
+    val result: ExplicitAppIdentityResult,
+    packageDraftChoices: List<String> = emptyList()
+) {
+    val packageDraftChoices: List<String> =
+        java.util.Collections.unmodifiableList(packageDraftChoices.toList())
+    override fun toString() = "LocalLauncherReviewResolution(redacted)"
+}
+
 /**
- * Prospective local lookup only. No production caller, model, Intent launch,
- * network, cache or persistence. Ineligible or known typed requests do not
- * touch the platform source. Only the selected identity can leave this lookup.
+ * Local lookup only. No model, Intent launch, network, cache or persistence.
+ * Ineligible or known typed requests do not touch the platform source.
+ * Ambiguous exact labels may yield bounded draft-only package choices.
  */
 internal class LocalLauncherLookup(
     private val hostPackage: String,
@@ -99,16 +109,25 @@ internal class LocalLauncherLookup(
         null
     }
 
-    fun resolve(request: LocalLauncherLookupRequest): ExplicitAppIdentityResult {
-        preflight(request)?.let { return it }
+    fun resolve(request: LocalLauncherLookupRequest): ExplicitAppIdentityResult =
+        resolveForReview(request).result
+
+    fun resolveForReview(request: LocalLauncherLookupRequest): LocalLauncherReviewResolution {
+        preflight(request)?.let { return LocalLauncherReviewResolution(it) }
         // The same pure parser determines scope; an exact package request
         // must not enumerate or load unrelated launcher labels.
         val scope = ExplicitAppIdentitySelector.exactPackageScope(request.goal)
-        val candidates = rows(scope) ?: return ExplicitAppIdentityResult.Unavailable
-        return ExplicitAppIdentitySelector.select(
+        val candidates = rows(scope) ?: return LocalLauncherReviewResolution(ExplicitAppIdentityResult.Unavailable)
+        val result = ExplicitAppIdentitySelector.select(
             request.goal, request.offline, request.interactive, request.fastEnabled,
             request.freshUserSend, hostPackage, snapshotComplete = true, candidates = candidates
         )
+        val choices = if (result == ExplicitAppIdentityResult.Ambiguous)
+            ExplicitAppIdentitySelector.ambiguousPackageDraftChoices(
+                request.goal, request.offline, request.interactive, request.fastEnabled,
+                request.freshUserSend, hostPackage, snapshotComplete = true, candidates = candidates)
+            else emptyList()
+        return LocalLauncherReviewResolution(result, choices)
     }
 
     /**
