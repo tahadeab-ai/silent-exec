@@ -12,16 +12,50 @@ const MAX_RESPONSE: usize = 1024 * 1024;
 const CLEANUP_BUDGET: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Route { Tags, Show, Chat }
+pub(super) enum Route {
+    Tags, Show, Chat,
+    #[cfg(test)]
+    FixtureLlamaModels,
+    #[cfg(test)]
+    FixtureLlamaChat,
+}
 
 impl Route {
     fn path(self) -> &'static str {
-        match self { Self::Tags => "/api/tags", Self::Show => "/api/show", Self::Chat => "/api/chat" }
+        match self {
+            Self::Tags => "/api/tags", Self::Show => "/api/show", Self::Chat => "/api/chat",
+            #[cfg(test)]
+            Self::FixtureLlamaModels => "/v1/models",
+            #[cfg(test)]
+            Self::FixtureLlamaChat => "/v1/chat/completions",
+        }
+    }
+    fn needs_body(self) -> bool {
+        match self {
+            Self::Tags => false,
+            Self::Show | Self::Chat => true,
+            #[cfg(test)]
+            Self::FixtureLlamaModels => false,
+            #[cfg(test)]
+            Self::FixtureLlamaChat => true,
+        }
+    }
+    #[cfg(test)]
+    fn fixture_media(self) -> Option<&'static str> {
+        match self {
+            Self::FixtureLlamaModels => Some("application/json"),
+            Self::FixtureLlamaChat => Some("text/event-stream"),
+            _ => None,
+        }
     }
     fn deadline(self, absolute: Instant) -> Instant {
         match self {
             Self::Tags | Self::Show => absolute.min(Instant::now() + Duration::from_secs(10)),
             Self::Chat => absolute,
+            #[cfg(test)]
+            Self::FixtureLlamaModels => absolute.min(Instant::now() + Duration::from_secs(10)),
+            #[cfg(test)]
+            Self::FixtureLlamaChat => absolute,
         }
     }
 }
@@ -66,8 +100,25 @@ async fn cancelled(rx: &mut watch::Receiver<bool>) {
     }
 }
 
-fn curl_command(route: Route, port: u16, body: bool) -> Result<AsyncCommand, Failure> {
-    if port == 0 || body != (route != Route::Tags) { return Err(Failure::InvalidInput); }
+// No production authenticated route. The only additional header type exists
+// in tests and carries a synthetic, non-secret fixture marker.
+enum RequestAuth<'a> {
+    None(std::marker::PhantomData<&'a ()>),
+    #[cfg(test)]
+    Fixture(&'a FixtureHeader),
+}
+impl RequestAuth<'_> {
+    fn none() -> Self { Self::None(std::marker::PhantomData) }
+}
+fn curl_command(route: Route, port: u16, body: bool, auth: RequestAuth<'_>) -> Result<AsyncCommand, Failure> {
+    if port == 0 || body != route.needs_body() { return Err(Failure::InvalidInput); }
+    #[cfg(test)]
+    {
+        let fixture_route = matches!(route, Route::FixtureLlamaModels | Route::FixtureLlamaChat);
+        if fixture_route != matches!(&auth, RequestAuth::Fixture(_)) { return Err(Failure::InvalidInput); }
+    }
+    #[cfg(not(test))]
+    let RequestAuth::None(_) = auth;
     let (path, windows_root) = system_curl()?;
     let parent = path.parent().ok_or(Failure::Spawn)?.to_owned();
     let mut command = Command::new(path);
@@ -84,9 +135,25 @@ fn curl_command(route: Route, port: u16, body: bool) -> Result<AsyncCommand, Fai
     // credentials, ambient curl config, shell, PATH lookup or response files.
     command.args(["-q", "--noproxy", "*", "--proto", "=http", "--http1.1", "--fail", "--silent",
         "--no-buffer", "--connect-timeout", "5", "--max-time", "120", "--max-filesize", "1048576",
-        "--write-out", "%{stderr}%{http_code}"]);
+        "--write-out"]);
+    #[cfg(test)]
+    let write_out = if route.fixture_media().is_some() {
+        "%{stderr}%{http_code}\\n%{content_type}"
+    } else { "%{stderr}%{http_code}" };
+    #[cfg(not(test))]
+    let write_out = "%{stderr}%{http_code}";
+    command.arg(write_out);
     if body {
         command.args(["--header", "Content-Type: application/json", "--data-binary", "@-"]);
+    }
+    #[cfg(test)]
+    if let RequestAuth::Fixture(header) = auth {
+        header.verify()?;
+        // Only the synthetic header-file LOCATION appears in argv, never
+        // its content. No renderer input controls this file or command.
+        let mut arg = std::ffi::OsString::from("@");
+        arg.push(&header.path);
+        command.arg("--header").arg(arg);
     }
     command.arg(format!("http://127.0.0.1:{}{}", port, route.path()))
         .stdin(if body { Stdio::piped() } else { Stdio::null() })
@@ -124,8 +191,19 @@ where R: AsyncRead + Unpin, F: FnMut(&[u8]) -> Result<(), Failure> {
 
 // --silent suppresses diagnostics; this separate pipe must contain exactly
 // the three-byte curl status, never part of the streamed parser input.
-async fn read_status<R: AsyncRead + Unpin>(mut reader: R) -> Result<(), Failure> {
+async fn read_status<R: AsyncRead + Unpin>(mut reader: R, route: Route) -> Result<(), Failure> {
     let mut status = Vec::new();
+    #[cfg(test)]
+    if let Some(media) = route.fixture_media() {
+        (&mut reader).take(129).read_to_end(&mut status).await.map_err(|_| Failure::Io)?;
+        let actual = std::str::from_utf8(&status).map_err(|_| Failure::Http)?.to_ascii_lowercase();
+        if actual != format!("200\n{media}") && actual != format!("200\n{media}; charset=utf-8") {
+            return Err(Failure::Http);
+        }
+        return Ok(());
+    }
+    #[cfg(not(test))]
+    let _ = route;
     (&mut reader).take(4).read_to_end(&mut status).await.map_err(|_| Failure::Io)?;
     if status.as_slice() != b"200" { return Err(Failure::Http); }
     Ok(())
@@ -169,6 +247,21 @@ pub(super) async fn transfer<F>(
     rx: &mut watch::Receiver<bool>, on_chunk: F,
 ) -> Report
 where F: FnMut(&[u8]) -> Result<(), Failure> {
+    transfer_inner(slot, route, port, body, absolute_deadline, rx, on_chunk, RequestAuth::none()).await
+}
+#[cfg(test)]
+pub(super) async fn transfer_fixture_llama<F>(
+    slot: &mut TransferSlot, route: Route, port: u16, body: Option<&[u8]>, absolute_deadline: Instant,
+    rx: &mut watch::Receiver<bool>, on_chunk: F, header: &FixtureHeader,
+) -> Report
+where F: FnMut(&[u8]) -> Result<(), Failure> {
+    transfer_inner(slot, route, port, body, absolute_deadline, rx, on_chunk, RequestAuth::Fixture(header)).await
+}
+async fn transfer_inner<F>(
+    slot: &mut TransferSlot, route: Route, port: u16, body: Option<&[u8]>, absolute_deadline: Instant,
+    rx: &mut watch::Receiver<bool>, on_chunk: F, auth: RequestAuth<'_>,
+) -> Report
+where F: FnMut(&[u8]) -> Result<(), Failure> {
     let early = |error| Report { pid: None, reaped: false, result: Err(error) };
     if slot.unreaped.is_some() { return early(Failure::Cleanup); }
     if *rx.borrow() || rx.has_changed().is_err() { return early(Failure::Cancelled); }
@@ -177,7 +270,7 @@ where F: FnMut(&[u8]) -> Result<(), Failure> {
     if body.is_some_and(|bytes| bytes.is_empty() || bytes.len() > MAX_REQUEST) {
         return early(Failure::InvalidInput);
     }
-    let mut command = match curl_command(route, port, body.is_some()) {
+    let mut command = match curl_command(route, port, body.is_some(), auth) {
         Ok(command) => command,
         Err(error) => return early(error),
     };
@@ -207,7 +300,7 @@ where F: FnMut(&[u8]) -> Result<(), Failure> {
                 let stdout = stdout.ok_or(Failure::Io)?;
                 read_body(stdout, deadline, &reader_cancel, on_chunk).await
             };
-            let status_reader = async { read_status(stderr.ok_or(Failure::Io)?).await };
+            let status_reader = async { read_status(stderr.ok_or(Failure::Io)?, route).await };
             let (_, count, ()) = tokio::try_join!(writer, reader, status_reader)?;
             // EOF is not enough; require actual successful process exit.
             let status = child.wait().await.map_err(|_| Failure::Io)?;
@@ -241,3 +334,91 @@ where F: FnMut(&[u8]) -> Result<(), Failure> {
     }
 }
 
+
+#[cfg(test)]
+pub(super) struct FixtureHeader {
+    path: PathBuf,
+    held: std::fs::File,
+    bytes: Vec<u8>,
+}
+#[cfg(test)]
+impl FixtureHeader {
+    pub(super) fn new_fixture(root: &std::path::Path, marker: &str) -> Result<Self, Failure> {
+        use std::io::Write;
+        if !marker.starts_with("fixture-only-") || marker.len() > 64 ||
+            !marker.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err(Failure::InvalidInput);
+        }
+        // Fixtures create the root; no app-data path, real secret or external
+        // file is ever supplied to this test-only constructor.
+        let meta = std::fs::symlink_metadata(root).map_err(|_| Failure::Io)?;
+        if !meta.is_dir() || meta.file_type().is_symlink() || !root.is_absolute() {
+            return Err(Failure::InvalidInput);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 { return Err(Failure::InvalidInput); }
+        }
+        let path = root.join("llama-fixture-header.txt");
+        let bytes = format!("Authorization: Bearer {marker}\n").into_bytes();
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut created = options.open(&path).map_err(|_| Failure::Io)?;
+        created.write_all(&bytes).and_then(|_| created.sync_all()).map_err(|_| Failure::Io)?;
+        drop(created);
+        let mut read = std::fs::OpenOptions::new();
+        read.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            read.custom_flags(0x00200000).share_mode(1);
+        }
+        let held = read.open(&path).map_err(|_| Failure::Io)?;
+        let header = Self { path, held, bytes };
+        header.verify()?;
+        Ok(header)
+    }
+    fn verify_identity(&self) -> Result<(), Failure> {
+        let held = self.held.metadata().map_err(|_| Failure::Io)?;
+        let path = std::fs::symlink_metadata(&self.path).map_err(|_| Failure::Io)?;
+        if !held.is_file() || !path.is_file() || path.file_type().is_symlink() ||
+            held.len() != self.bytes.len() as u64 || path.len() != held.len() {
+            return Err(Failure::InvalidInput);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if held.file_attributes() & 0x400 != 0 || path.file_attributes() & 0x400 != 0 {
+                return Err(Failure::InvalidInput);
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if held.dev() != path.dev() || held.ino() != path.ino() { return Err(Failure::InvalidInput); }
+        }
+        Ok(())
+    }
+    fn verify(&self) -> Result<(), Failure> {
+        use std::io::{Read, Seek, SeekFrom};
+        self.verify_identity()?;
+        // Read the retained exact handle, never reopen a path for data.
+        // try_clone shares the file offset, so seek explicitly for every
+        // verification. The single extra byte detects unexpected growth
+        // without an unbounded allocation.
+        let mut clone = self.held.try_clone().map_err(|_| Failure::Io)?;
+        clone.seek(SeekFrom::Start(0)).map_err(|_| Failure::Io)?;
+        let mut actual = Vec::new();
+        Read::take(clone, (self.bytes.len() + 1) as u64)
+            .read_to_end(&mut actual).map_err(|_| Failure::Io)?;
+        if actual != self.bytes { return Err(Failure::InvalidInput); }
+        self.verify_identity()?;
+        Ok(())
+    }
+}

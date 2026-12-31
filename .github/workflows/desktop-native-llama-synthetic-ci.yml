@@ -1,0 +1,193 @@
+name: Desktop native llama synthetic qualification (isolated branch only)
+
+# No production activation, real GGUF, user credentials, installer, release,
+# external inference provider, or workflow artifact. Only synthetic loopback
+# test data and existing locked build dependencies are used.
+on:
+  push:
+    branches:
+      - 'qual/native-llama-synthetic-56fc-v4'
+    paths:
+      - 'desktop-app/src-tauri/src/chat_owned_transport.rs'
+      - 'desktop-app/src-tauri/src/local_chat_live.rs'
+      - 'desktop-app/src-tauri/src/chat_llama_candidate.rs'
+      - '.github/workflows/desktop-native-llama-synthetic-ci.yml'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows-synthetic:
+    if: github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/native-llama-synthetic-56fc-v4' && github.event.sender.login == github.repository_owner
+    runs-on: windows-2022
+    timeout-minutes: 25
+    concurrency:
+      group: silentexec-native-llama-synthetic-56fc-v4
+      cancel-in-progress: false
+    steps:
+      - name: Checkout exact reviewed revision without persistent credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Validate exact isolated child commit and source identities
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          $base = "56fc96557ee6e6b6775d59b3099aef47d8027458"
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:EXPECTED_HEAD) { throw 'Exact reviewed head required' }
+          $parentLine = (git rev-list --parents -n 1 HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parentLine -ne "$head $base") { throw 'Expected one direct child of exact 56fc base' }
+          $allowed = @(
+            "M`tdesktop-app/src-tauri/src/chat_owned_transport.rs",
+            "M`tdesktop-app/src-tauri/src/local_chat_live.rs",
+            "A`tdesktop-app/src-tauri/src/chat_llama_candidate.rs",
+            "A`t.github/workflows/desktop-native-llama-synthetic-ci.yml"
+          )
+          $observed = @(git diff --name-status --no-renames $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
+              @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object)).Count -ne 0) {
+            throw 'Unexpected source path or change kind'
+          }
+          $preimages = [ordered]@{
+            "desktop-app/src-tauri/src/chat_owned_transport.rs" = "a84117c4d3bee91aa7150d6419a54dc6cb46c07d"
+            "desktop-app/src-tauri/src/local_chat_live.rs" = "57fc935d42b7e36ee2dac6383c1fda811b2fe2be"
+          }
+          foreach ($entry in $preimages.GetEnumerator()) {
+            $actual = (git rev-parse --verify "${base}:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -ne $entry.Value) { throw "Base blob mismatch: $($entry.Key)" }
+          }
+          foreach ($newPath in @("desktop-app/src-tauri/src/chat_llama_candidate.rs", ".github/workflows/desktop-native-llama-synthetic-ci.yml")) {
+            $existing = @(git ls-tree $base -- $newPath)
+            if ($LASTEXITCODE -ne 0 -or $existing.Count -ne 0) { throw "Expected new file: $newPath" }
+          }
+          $expectedBlobs = [ordered]@{
+            "desktop-app/src-tauri/src/chat_owned_transport.rs" = "ce0a98953d22dc5f6a8a2925a239689e873fc42d"
+            "desktop-app/src-tauri/src/local_chat_live.rs" = "dc8ed4205a883e0bbe2b854343424bd451627eca"
+            "desktop-app/src-tauri/src/chat_llama_candidate.rs" = "02458e80400ad9591cef9aa50bb5b680f8942172"
+            "core-rust/Cargo.lock" = "61c56b66d5645cfe89b640b736c85d04967a54db"
+            "desktop-app/src-tauri/Cargo.lock" = "34443b606a4ad74602d36213b2f3173665f394f3"
+            "desktop-app/ui/package-lock.json" = "c7c63e347bde1938254570a1752163cd0460c8e2"
+            "desktop-app/ui/package.json" = "0800ffc4ca7409a7110474703bffc93200aee668"
+            "desktop-app/src-tauri/Cargo.toml" = "a31ac96f324c03eb769fd3f8162a8e6a975859bb"
+            "desktop-app/src-tauri/tauri.conf.json" = "59473b506418a7a7d62fd710178a99d9e8bbc9db"
+            "desktop-app/src-tauri/build.rs" = "261851f6b60e0ae6f244b5469289870facc8c997"
+          }
+          foreach ($entry in $expectedBlobs.GetEnumerator()) {
+            $actual = (git rev-parse --verify "HEAD:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -ne $entry.Value) { throw "Reviewed blob mismatch: $($entry.Key)" }
+            # Git-aware hash accommodates the exact Windows CRLF checkout
+            # transformation; it does not accept arbitrary workspace edits.
+            $worktree = (git hash-object --path="$($entry.Key)" "$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $worktree -ne $entry.Value) { throw "Worktree blob mismatch: $($entry.Key)" }
+          }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'Dirty tracked checkout' }
+          Write-Output "SILENTEXEC_SYNTHETIC_EXACT_SOURCE_GATE_PASS"
+
+      - name: Set up exact previously exercised Node.js version
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: '22.24.0'
+          architecture: x64
+          package-manager-cache: false
+
+      - name: Set up exact previously exercised Rust MSVC toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.101.0-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rust = (rustc +1.101.0-x86_64-pc-windows-msvc --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or !$rust.StartsWith('rustc 1.101.0 (4fe83d837 ')) { throw 'Unexpected Rust toolchain' }
+          $cargo = (cargo +1.101.0-x86_64-pc-windows-msvc --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or !$cargo.StartsWith('cargo 1.101.0 (6b5fa4792 ')) { throw 'Unexpected Cargo toolchain' }
+          Write-Output $rust
+          Write-Output $cargo
+
+      - name: Install locked frontend dependencies without lifecycle scripts
+        working-directory: desktop-app/ui
+        shell: pwsh
+        run: |
+          if ((node --version).Trim() -ne 'v22.24.0') { throw 'Unexpected Node' }
+          if ((npm --version).Trim() -ne '10.9.9') { throw 'Unexpected npm' }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build unchanged desktop frontend
+        working-directory: desktop-app/ui
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Fetch locked Rust dependency graph only
+        shell: pwsh
+        run: |
+          cargo +1.101.0-x86_64-pc-windows-msvc fetch --locked --target x86_64-pc-windows-msvc --manifest-path desktop-app/src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compile actual desktop native targets with offline Cargo
+        shell: pwsh
+        run: |
+          cargo +1.101.0-x86_64-pc-windows-msvc check --offline --locked --all-targets --manifest-path desktop-app/src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run and verify all twelve synthetic native adapter tests
+        shell: pwsh
+        run: |
+          $results = @(cargo +1.101.0-x86_64-pc-windows-msvc test --offline --locked --manifest-path desktop-app/src-tauri/Cargo.toml --bin silent-exec-desktop local_chat::live::llama_candidate::tests -- --test-threads=1 2>&1)
+          $exitCode = $LASTEXITCODE
+          $lines = @($results | ForEach-Object { $_.ToString() })
+          $lines | Write-Output
+          if ($exitCode -ne 0) { exit $exitCode }
+          $expected = @(
+            "local_chat::live::llama_candidate::tests::fragmented_sse_unicode_and_reasoning_separation",
+            "local_chat::live::llama_candidate::tests::finish_capped_empty_or_visible_but_blank_normal_and_truncation_denied",
+            "local_chat::live::llama_candidate::tests::unknown_alias_shape_role_duplicate_tools_and_terminal_fail_closed",
+            "local_chat::live::llama_candidate::tests::split_raw_reasoning_marker_never_reaches_preview",
+            "local_chat::live::llama_candidate::tests::bounds_and_metadata_duplicates_fail_closed",
+            "local_chat::live::llama_candidate::tests::synthetic_server_header_bound_crlf_and_absolute_deadline",
+            "local_chat::live::llama_candidate::tests::synthetic_llama_shared_native_chat_reopens_two_independent_sessions",
+            "local_chat::live::llama_candidate::tests::synthetic_llama_cap_and_invalid_http_never_commit",
+            "local_chat::live::llama_candidate::tests::synthetic_llama_auth_and_wrong_model_fail_before_chat",
+            "local_chat::live::llama_candidate::tests::synthetic_llama_stop_and_invalidated_capability_preserve_actual_history",
+            "local_chat::live::llama_candidate::tests::synthetic_llama_stale_history_and_deadline_use_shared_commit_fence",
+            "local_chat::live::llama_candidate::tests::synthetic_header_cannot_be_used_for_existing_ollama_routes"
+          )
+          if ($expected.Count -ne 12) { throw 'Expected literal twelve tests' }
+          $executionRows = @($lines | Where-Object { $_ -match '^test local_chat::live::llama_candidate::tests::[^ ]+ \.\.\. ' })
+          if ($executionRows.Count -ne 12) { throw 'Missing or extra native adapter tests' }
+          foreach ($testName in $expected) {
+            $row = "test $testName ... ok"
+            if (@($executionRows | Where-Object { $_ -ceq $row }).Count -ne 1) {
+              throw "Missing successful exact test: $testName"
+            }
+          }
+          if (@($lines | Where-Object { $_ -match '^running 12 tests$' }).Count -ne 1 -or
+              @($lines | Where-Object { $_ -match '^test result: ok\. 12 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' }).Count -ne 1) {
+            throw 'Exact twelve-test result was not verified'
+          }
+          Write-Output 'SILENTEXEC_NATIVE_LLAMA_SYNTHETIC_12_TESTS_PASS'
+
+      - name: Verify tracked source and dependency locks remain unchanged
+        shell: pwsh
+        run: |
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code 56fc96557ee6e6b6775d59b3099aef47d8027458 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_SYNTHETIC_LOCKS_AND_TRACKED_SOURCE_UNCHANGED'
+
+      # No uploads, no model/runtime downloads, no external provider calls,
+      # no installer/release, no reuse of a previous runtime or user data.

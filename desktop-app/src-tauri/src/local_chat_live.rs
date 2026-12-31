@@ -6,6 +6,8 @@ use tokio::{sync::watch, time::Instant};
 #[path = "chat_stream_parser.rs"] mod parser;
 #[path = "chat_request_ticket.rs"] mod ticket;
 #[path = "chat_owned_transport.rs"] mod transport;
+#[cfg(test)]
+#[path = "chat_llama_candidate.rs"] mod llama_candidate;
 use parser::StreamAccumulator;
 pub(super) fn length_limit() -> &'static str { parser::LENGTH_LIMIT }
 use ticket::{Outcome, Receipt, Snapshot, StopResult, Ticket, TicketRegistry};
@@ -234,6 +236,14 @@ where F: FnMut(String) -> Result<(), Failure>, V: FnOnce() -> Result<(), String>
 fn run_until<F, V>(temp: &mut TemporaryChats, path: &Path, ctl: &StreamControl,
     ticket: Ticket, port: u16, preview: F, revalidate_model: V, deadline: Instant) -> Result<StreamResult, String>
 where F: FnMut(String) -> Result<(), Failure>, V: FnOnce() -> Result<(), String> {
+    run_with_generator(temp, path, ctl, ticket, revalidate_model, deadline,
+        |slot, payload, model, rx, deadline| tauri::async_runtime::block_on(
+            generate(slot, port, payload, model, rx, deadline, preview)))
+}
+fn run_with_generator<G, V>(temp: &mut TemporaryChats, path: &Path, ctl: &StreamControl,
+    ticket: Ticket, revalidate_model: V, deadline: Instant, generate_once: G) -> Result<StreamResult, String>
+where G: FnOnce(&mut TransferSlot, Value, &str, &mut watch::Receiver<bool>, Instant) -> Result<String, String>,
+      V: FnOnce() -> Result<(), String> {
     let reserved = ctl.reservation(ticket)?;
     let result = (|| {
         if WallInstant::now() >= reserved.expires { return Err("Local stream reservation expired.".into()); }
@@ -247,7 +257,7 @@ where F: FnMut(String) -> Result<(), Failure>, V: FnOnce() -> Result<(), String>
         ctl.registry.begin(ticket, reserved.snapshot)?;
         let mut slot = ctl.slot.try_lock().map_err(|_| "Local stream cleanup in progress.")?;
         let mut rx = reserved.cancel.subscribe();
-        let answer = tauri::async_runtime::block_on(generate(&mut slot, port, payload, &reserved.model, &mut rx, deadline, preview))?;
+        let answer = generate_once(&mut slot, payload, &reserved.model, &mut rx, deadline)?;
         if slot.retained() { return Err("Owned child has not exited.".into()); }
         drop(slot);
         check_deadline(deadline)?;
@@ -257,7 +267,12 @@ where F: FnMut(String) -> Result<(), Failure>, V: FnOnce() -> Result<(), String>
     })();
     if let Err(err) = &result {
         if ctl.registry.current()? == Some(ticket) {
-            let _ = ctl.settle_incomplete(ticket, err == parser::LENGTH_LIMIT);
+            // The additional generic cap reason exists ONLY in the
+            // synthetic adapter. Existing production Ollama contract stays exact.
+            let capped = err == parser::LENGTH_LIMIT;
+            #[cfg(test)]
+            let capped = capped || err == llama_candidate::FIXTURE_LENGTH_LIMIT;
+            let _ = ctl.settle_incomplete(ticket, capped);
         }
     }
     result
