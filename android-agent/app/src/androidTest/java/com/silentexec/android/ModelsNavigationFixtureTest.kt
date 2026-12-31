@@ -1,10 +1,14 @@
 package com.silentexec.android
 
 import android.app.Activity
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityWindowInfo
 import android.net.Uri
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
@@ -14,12 +18,21 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.Scaffold
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.unit.DpRect
 import androidx.core.app.ActivityOptionsCompat
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.test.assertHasClickAction
-import androidx.compose.ui.test.getBoundsInRoot
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performTouchInput
@@ -58,37 +71,124 @@ class ModelsNavigationFixtureTest {
 
     @Test fun separatedDestinationsPreserveDraftAndTransferControls() {
         val inst = InstrumentationRegistry.getInstrumentation()
-        val activity = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val args = InstrumentationRegistry.getArguments()
         val dark = args.getString("modelsTheme") == "dark"
         val shape = args.getString("modelsShape") ?: "default"
         val capture = args.getString("captureModelsEvidence") == "true"
+        // Connect before activity launch, not lazily during the first screenshot.
+        // This is the instrumentation-only observer, not the app's accessibility service.
+        val automation = if (capture) inst.uiAutomation else null
+        val savedAutomationFlags = automation?.let { checkNotNull(it.serviceInfo).flags }
+        val activity = inst.startActivitySync(Intent(inst.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         assertTrue(shape in setOf("default", "tall", "compact", "large"))
         val scale = args.getString("expectFontScale")?.toFloatOrNull()
         scale?.let { assertEquals(it, activity.resources.configuration.fontScale, 0.02f) }
         val state = AgentUiState().apply { activeTab = AgentTab.MODELS }
         fun evidence(ar: Boolean, stage: String) {
             if (!capture) return
-            check(inst.targetContext.packageName == "com.silentexec.android.debug")
+            val pkg = inst.targetContext.packageName
+            check(pkg == "com.silentexec.android.debug")
             check(stage in setOf("installed", "discover", "providers"))
-            checkNotNull(inst.targetContext.getSystemService(ConnectivityManager::class.java)).let {
-                check(it.activeNetwork == null)
+            val ui = checkNotNull(automation) { "Evidence observer was not initialized" }
+            val cm = checkNotNull(inst.targetContext.getSystemService(ConnectivityManager::class.java))
+            val cohort = "${if (ar) "ar" else "en"}:${if (dark) "dark" else "light"}:$shape:$stage"
+            data class CapturePin(val id: Int, val root: Rect, val window: Rect)
+            // Only fixed observation categories are recorded; never dump a UI tree.
+            val reasons = linkedMapOf<String, Int>()
+            fun rejected(reason: String): CapturePin? {
+                reasons[reason] = (reasons[reason] ?: 0) + 1
+                return null
             }
-            compose.waitForIdle()
-            inst.waitForIdleSync()
-            inst.runOnMainSync {
-                check(MainActivity.activeInstance === activity && !activity.isDestroyed)
-                check(state.activeTab == AgentTab.MODELS && state.apiKey.isBlank())
+            fun report(result: String) {
+                inst.sendStatus(2, Bundle().apply {
+                    putString("models_capture_admission", "$cohort:$result")
+                    putString("models_capture_reasons", reasons.entries.joinToString(",") { "${it.key}=${it.value}" }.ifEmpty { "none=0" })
+                })
             }
-            val root = checkNotNull(inst.uiAutomation.rootInActiveWindow)
-            check(root.packageName?.toString() == inst.targetContext.packageName)
-            val bitmap = checkNotNull(inst.uiAutomation.takeScreenshot())
+            fun observe(): CapturePin? {
+                check(cm.activeNetwork == null) { "Models evidence must remain offline" }
+                check(compose.mainClock.autoAdvance) { "Models evidence requires an auto-advancing Compose clock" }
+                // A real assertion may see Compose semantics before Android has
+                // published the active accessibility window. Settle both each time.
+                compose.waitForIdle()
+                inst.waitForIdleSync()
+                var focused = false
+                inst.runOnMainSync {
+                    check(MainActivity.activeInstance === activity && !activity.isDestroyed && !activity.isFinishing) {
+                        "Models evidence lost its activity owner"
+                    }
+                    check(state.activeTab == AgentTab.MODELS && state.isArabic == ar && state.apiKey.isBlank()) {
+                        "Models evidence lost its synthetic state"
+                    }
+                    focused = activity.hasWindowFocus() && activity.window.decorView.isAttachedToWindow &&
+                        activity.window.decorView.isShown
+                }
+                if (!focused) return rejected("activity_unfocused")
+                // Re-prove the rendered destination without sending any input.
+                when (stage) {
+                    "installed" -> compose.onNodeWithText(if (ar) "النماذج المحلية (بدون إنترنت)" else "On-Device Edge Models").assertIsDisplayed()
+                    "discover" -> compose.onNodeWithText(if (ar) "بحث مباشر في Hugging Face (GGUF)" else "Search Hugging Face (GGUF)").assertIsDisplayed()
+                    "providers" -> compose.onNodeWithTag("provider_picker").assertIsDisplayed()
+                }
+                val root = ui.rootInActiveWindow ?: return rejected("no_active_root")
+                val id = root.windowId
+                if (root.packageName?.toString() != pkg) return rejected("foreign_root")
+                if (!root.refresh() || root.windowId != id || root.packageName?.toString() != pkg)
+                    return rejected("root_identity")
+                val rootBounds = Rect().also(root::getBoundsInScreen)
+                if (rootBounds.isEmpty) return rejected("root_bounds")
+                val window = ui.windows.singleOrNull { it.isActive }
+                    ?: return rejected("active_window_not_unique")
+                if (window.id != id || window.type != AccessibilityWindowInfo.TYPE_APPLICATION || !window.isActive)
+                    return rejected("active_window_identity")
+                val windowBounds = Rect().also(window::getBoundsInScreen)
+                if (windowBounds.isEmpty || !windowBounds.contains(rootBounds))
+                    return rejected("window_bounds")
+                val windowRoot = window.root ?: return rejected("no_window_root")
+                if (!windowRoot.refresh() || windowRoot.windowId != id ||
+                    windowRoot.packageName?.toString() != pkg ||
+                    Rect().also(windowRoot::getBoundsInScreen) != rootBounds)
+                    return rejected("window_root_identity")
+                return CapturePin(id, rootBounds, windowBounds)
+            }
+            // Bounded observation only. No additional navigation, gestures, or
+            // screenshots are attempted while the active window settles.
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            var previous: CapturePin? = null
+            var pin: CapturePin? = null
+            while (SystemClock.uptimeMillis() < deadline && pin == null) {
+                val sample = observe()
+                if (sample != null && sample == previous) pin = sample
+                else if (sample != null && previous != null) rejected("window_moved")
+                previous = sample
+                if (pin == null) SystemClock.sleep(100)
+            }
+            if (pin == null || SystemClock.uptimeMillis() >= deadline) {
+                report("timeout")
+                error("No stable owned Models application window for $cohort: $reasons")
+            }
+            if (observe() != pin || SystemClock.uptimeMillis() >= deadline) {
+                report("window_changed_before_capture")
+                error("Models evidence window changed before capture for $cohort")
+            }
+            val bitmap = ui.takeScreenshot()
+            if (bitmap == null) {
+                report("screenshot_unavailable")
+                error("Models screenshot unavailable for $cohort")
+            }
             try {
+                // Re-observe before writing a single byte. A transient foreign
+                // or replaced window is not valid screenshot evidence.
+                if (observe() != pin || SystemClock.uptimeMillis() >= deadline) {
+                    report("window_changed_after_capture")
+                    error("Models evidence window changed during capture for $cohort")
+                }
                 val name = "rc39-models-${if (ar) "ar" else "en"}-${if (dark) "dark" else "light"}-$shape-$stage.png"
                 File(inst.targetContext.filesDir, name).outputStream().use {
                     check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
                 }
+                report("captured_owned_window")
             } finally { bitmap.recycle() }
         }
         val installed = ModelCardState(ModelReleaseItem("fixture", "installed-fixture.gguf", 4096, "https://example.invalid/installed", null), true, false)
@@ -142,38 +242,218 @@ class ModelsNavigationFixtureTest {
                 }
             }
         }
-        fun footerPin(): androidx.compose.ui.unit.DpRect {
-            val footer = compose.onNodeWithTag("provider_submit_footer").assertIsDisplayed()
-            val area = footer.getBoundsInRoot()
-            assertEquals(footer.getUnclippedBoundsInRoot(), area)
-            val form = compose.onNodeWithTag("models_screen_list").getBoundsInRoot()
-            assertTrue("Scrolling form must retain nonzero width and height",
-                form.right - form.left > 0.dp && form.bottom - form.top > 0.dp)
-            assertTrue("Footer must not overlap scrolling form", form.bottom <= area.top)
-            val buttons = listOf("provider_activate", "provider_test").map { tag ->
-                val control = compose.onNodeWithTag(tag).assertIsDisplayed()
-                val bounds = control.getBoundsInRoot()
-                assertEquals(control.getUnclippedBoundsInRoot(), bounds)
-                assertTrue("Full provider target must remain at least 48dp",
-                    bounds.right - bounds.left >= 48.dp && bounds.bottom - bounds.top >= 48.dp)
-                assertTrue("Provider action lies outside footer", bounds.left >= area.left && bounds.top >= area.top &&
-                    bounds.right <= area.right && bounds.bottom <= area.bottom)
-                bounds
+        data class Frame(
+            val token: android.os.IBinder, val visible: Rect, val decor: Rect, val originX: Int, val originY: Int,
+            val ime: Insets, val imeVisible: Boolean, val bars: Insets
+        )
+        data class Geometry(val id: Int, val clipped: DpRect, val full: DpRect,
+            val inWindow: androidx.compose.ui.geometry.Rect)
+        data class Snapshot(val frame: Frame, val root: Geometry, val cells: List<Geometry>,
+            val navTags: List<String>)
+        // Read full and clipped bounds from the same SemanticsNode and the
+        // same main-thread frame. The standard Compose assertions calculate
+        // these from positionInRoot + size and boundsInRoot respectively.
+        // Do not turn a stable bad layout into a pass by waiting for good geometry.
+        fun footerPin(ar: Boolean, stage: String): Snapshot {
+            check(stage in setOf("before_scroll", "after_scroll", "after_deep_scroll",
+                "after_edit", "after_draft_return", "after_verified_return"))
+            val tags = listOf("provider_submit_footer", "models_screen_list", "provider_activate", "provider_test")
+            val navTags = listOf("silentexec_nav_agent", "silentexec_nav_chat", "silentexec_nav_models", "silentexec_nav_settings")
+            val cohort = "${if (ar) "ar" else "en"}:${if (dark) "dark" else "light"}:$shape"
+            val reasons = linkedMapOf<String, Int>()
+            fun reject(reason: String) {
+                reasons[reason] = (reasons[reason] ?: 0) + 1
             }
-            assertTrue("Provider controls overlap", buttons[0].right <= buttons[1].left || buttons[1].right <= buttons[0].left)
-            return area
+            fun report(outcome: String, sample: Snapshot?) {
+                inst.sendStatus(2, Bundle().apply {
+                    putString("models_footer_phase", "$cohort:$stage:$outcome")
+                    if (stage == "after_draft_return") putString("models_footer_return", "$cohort:$outcome")
+                    putString("models_footer_phase_reasons", reasons.entries.joinToString(",") { "${it.key}=${it.value}" }.ifEmpty { "none=0" })
+                    if (sample != null) {
+                        putString("models_footer_phase_frame", "$cohort:$stage:visible=${sample.frame.visible},decor=${sample.frame.decor},imeVisible=${sample.frame.imeVisible},ime=${sample.frame.ime},bars=${sample.frame.bars},navCount=${sample.navTags.size}")
+                        putString("models_footer_phase_geometry", "$cohort:$stage:" + sample.cells.mapIndexed { index, cell ->
+                            "${tags[index]}:clipped=${cell.clipped},full=${cell.full}"
+                        }.joinToString(";"))
+                    }
+                })
+            }
+            fun frame(): Frame? {
+                check(MainActivity.activeInstance === activity && !activity.isDestroyed && !activity.isFinishing)
+                check(state.activeTab == AgentTab.MODELS && state.isArabic == ar && state.apiKey.isBlank())
+                val decor = activity.window.decorView
+                val insets = ViewCompat.getRootWindowInsets(decor) ?: run { reject("insets_unknown"); return null }
+                if (!activity.hasWindowFocus() || !decor.isAttachedToWindow || !decor.isShown ||
+                    decor.isLayoutRequested) { reject("owner_frame_not_ready"); return null }
+                val imeType = WindowInsetsCompat.Type.ime()
+                val ime = insets.getInsets(imeType)
+                val visible = insets.isVisible(imeType)
+                if (visible != (ime.bottom > 0)) { reject("ime_visibility_incoherent"); return null }
+                val screen = IntArray(2).also(decor::getLocationOnScreen)
+                val window = IntArray(2).also(decor::getLocationInWindow)
+                val frame = Rect().also(decor::getWindowVisibleDisplayFrame)
+                val area = Rect(screen[0], screen[1], screen[0] + decor.width, screen[1] + decor.height)
+                val token = decor.windowToken ?: run { reject("window_token_missing"); return null }
+                if (frame.isEmpty || area.isEmpty || !Rect.intersects(frame, area)) { reject("empty_frame"); return null }
+                return Frame(token, frame, area, screen[0] - window[0], screen[1] - window[1],
+                    ime, visible, insets.getInsets(WindowInsetsCompat.Type.systemBars()))
+            }
+            fun geometry(node: SemanticsNode, kind: String): Geometry? {
+                if (!node.layoutInfo.isAttached || !node.layoutInfo.isPlaced) {
+                    reject("${kind}_layout_detached_or_unplaced")
+                    return null
+                }
+                val clipped = node.boundsInRoot
+                val origin = node.positionInRoot
+                val size = node.size
+                val window = node.boundsInWindow
+                val full = androidx.compose.ui.geometry.Rect(origin.x, origin.y,
+                    origin.x + size.width, origin.y + size.height)
+                if (listOf(clipped, full, window).any { rect ->
+                    listOf(rect.left, rect.top, rect.right, rect.bottom).any { !it.isFinite() || kotlin.math.abs(it) > 1_000_000f }
+                }) { reject("${kind}_invalid_geometry"); return null }
+                val density = node.layoutInfo.density
+                if (!density.density.isFinite() || density.density <= 0f) {
+                    reject("${kind}_invalid_density"); return null
+                }
+                fun dp(rect: androidx.compose.ui.geometry.Rect): DpRect = with(density) {
+                    DpRect(rect.left.toDp(), rect.top.toDp(), rect.right.toDp(), rect.bottom.toDp())
+                }
+                return Geometry(node.id, dp(clipped), dp(full), window)
+            }
+            fun observe(): Snapshot? {
+                check(compose.mainClock.autoAdvance)
+                compose.waitForIdle()
+                inst.waitForIdleSync()
+                val root = compose.onRoot().fetchSemanticsNode()
+                var sample: Snapshot? = null
+                inst.runOnMainSync {
+                    val before = frame() ?: return@runOnMainSync
+                    if (!root.isRoot) { reject("compose_root_changed"); return@runOnMainSync }
+                    val rootGeometry = geometry(root, "root") ?: return@runOnMainSync
+                    val queue = ArrayDeque<SemanticsNode>()
+                    queue.add(root)
+                    val found = linkedMapOf<String, SemanticsNode>()
+                    val navigation = mutableListOf<String>()
+                    var scanned = 0
+                    while (queue.isNotEmpty()) {
+                        if (++scanned > 512) { reject("tree_bound"); return@runOnMainSync }
+                        val node = queue.removeFirst()
+                        val tag = node.config.getOrNull(SemanticsProperties.TestTag)
+                        if (tag != null && tag in tags && found.put(tag, node) != null) {
+                            reject("duplicate_geometry_target"); return@runOnMainSync
+                        }
+                        if (tag != null && tag in navTags) navigation.add(tag)
+                        val children = node.children
+                        if (children.size > 512 - scanned - queue.size) {
+                            reject("tree_bound"); return@runOnMainSync
+                        }
+                        queue.addAll(children)
+                    }
+                    if (found.size != tags.size) {
+                        tags.filterNot(found::containsKey).forEach { reject("${it}_missing") }
+                        return@runOnMainSync
+                    }
+                    val cells = tags.map { geometry(checkNotNull(found[it]), it) ?: return@runOnMainSync }
+                    if (frame() != before) { reject("frame_changed_during_observation"); return@runOnMainSync }
+                    sample = Snapshot(before, rootGeometry, cells, navigation.sorted())
+                }
+                return sample
+            }
+            fun failure(sample: Snapshot): String? {
+                // Mirror and assert the production IME rule against actual,
+                // stable Android insets; this is evidence, not a keyboard override.
+                val expectedNav = if (sample.frame.ime.bottom > 0) emptyList<String>() else navTags
+                if (sample.navTags != expectedNav) return "navigation_ime_parity"
+                val (footer, form, activate, test) = sample.cells
+                val area = footer.clipped
+                if (footer.full != area) return "footer_clipped"
+                if (form.clipped.right - form.clipped.left <= 0.dp ||
+                    form.clipped.bottom - form.clipped.top <= 0.dp) return "form_empty"
+                if (form.clipped.bottom > area.top) return "form_footer_overlap"
+                for ((index, cell) in listOf(activate, test).withIndex()) {
+                    val bounds = cell.clipped
+                    if (cell.full != bounds) return if (index == 0) "activate_clipped" else "test_clipped"
+                    if (bounds.right - bounds.left < 48.dp || bounds.bottom - bounds.top < 48.dp)
+                        return "target_below_48dp"
+                    if (bounds.left < area.left || bounds.top < area.top ||
+                        bounds.right > area.right || bounds.bottom > area.bottom) return "target_outside_footer"
+                }
+                if (!(activate.clipped.right <= test.clipped.left || test.clipped.right <= activate.clipped.left))
+                    return "targets_overlap"
+                return null
+            }
+            val deadline = SystemClock.uptimeMillis() + 8_000
+            var stable: Snapshot? = null
+            var stableSince = 0L
+            var samples = 0
+            var selected: Snapshot? = null
+            var last: Snapshot? = null
+            while (SystemClock.uptimeMillis() < deadline && selected == null) {
+                val current = observe()
+                val now = SystemClock.uptimeMillis()
+                if (current != null) last = current
+                if (current == null || current != stable) {
+                    if (current != null && stable != null) reject("frame_or_geometry_moved")
+                    stable = current
+                    stableSince = now
+                    samples = if (current == null) 0 else 1
+                } else samples++
+                if (current != null && samples >= 2 && now - stableSince >= 400 &&
+                    now < deadline) selected = current
+                if (selected == null) SystemClock.sleep(100)
+            }
+            if (selected == null) {
+                report("no_stable_coherent_geometry", last)
+                error("No stable coherent Models footer for $cohort:$stage")
+            }
+            // Evaluate the first stable snapshot, even when it is bad. No
+            // navigation, keyboard control, extra touch, or retry can change it.
+            val invalidReason = failure(selected)
+            if (invalidReason != null) {
+                report("stable_invalid_$invalidReason", selected)
+                error("Stable Models footer failed $invalidReason for $cohort:$stage")
+            }
+            try {
+                for (tag in listOf("provider_submit_footer", "provider_activate", "provider_test"))
+                    compose.onNodeWithTag(tag).assertIsDisplayed()
+            } catch (failure: AssertionError) {
+                report("display_assertion_failed", selected)
+                throw failure
+            }
+            if (observe() != selected || SystemClock.uptimeMillis() >= deadline) {
+                report("geometry_changed_after_display_assertion", selected)
+                error("Models footer changed after exact display assertions for $cohort:$stage")
+            }
+            report("full_stable_targets_verified", selected)
+            return selected
+        }
+        fun assertStationaryFooter(before: Snapshot, after: Snapshot, message: String) {
+            // A scroll-only operation must not mutate IME/window geometry.
+            // Fail, rather than comparing footer coordinates across different frames.
+            assertTrue("$message: frame changed", before.frame == after.frame)
+            assertEquals("$message: Compose root changed", before.root, after.root)
+            assertEquals(message, before.cells[0], after.cells[0])
         }
         fun row(name: String) = compose.onNodeWithTag("models_screen_list").performScrollToKey(name)
         try {
+            if (automation != null) {
+                automation.serviceInfo = automation.serviceInfo.apply {
+                    flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                }
+            }
             inst.runOnMainSync {
                 state.models.addAll(listOf(installed, available))
                 activity.setContent {
                     CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
                         SilentExecTheme(if (dark) ThemeMode.DARK else ThemeMode.LIGHT, state.isArabic) {
+                            // Exact production MainActivity Scaffold rule: navigation
+                            // is not composed while the IME bottom inset is positive.
+                            val density = LocalDensity.current
+                            val typing = WindowInsets.ime.getBottom(density) > 0
                             Scaffold(
                                 modifier = Modifier.imePadding(),
                                 bottomBar = {
-                                    CompactNavigationBar(activeTab = AgentTab.MODELS, isArabic = state.isArabic, onSelect = {})
+                                    if (!typing) CompactNavigationBar(activeTab = AgentTab.MODELS, isArabic = state.isArabic, onSelect = {})
                                 }
                             ) { innerPadding ->
                             ModelsProvidersScreen(
@@ -278,19 +558,26 @@ class ModelsNavigationFixtureTest {
                 row(available.release.filename)
                 compose.onNodeWithTag("models_download_${available.release.filename}").performScrollTo().assertIsEnabled()
                 section("providers")
-                val fixedFooter = footerPin()
+                val fixedFooter = footerPin(ar, "before_scroll")
                 compose.onNodeWithTag("models_screen_list").performScrollToKey("cloud_provider")
                 compose.onNodeWithTag("provider_picker").performScrollTo().assertIsDisplayed()
-                assertEquals("Form scroll moved the fixed footer", fixedFooter, footerPin())
+                assertStationaryFooter(fixedFooter, footerPin(ar, "after_scroll"), "Form scroll moved the fixed footer")
                 evidence(ar, "providers")
-                compose.onNodeWithTag("provider_model_id").performScrollTo().performTextReplacement("fixture-edited")
-                footerPin()
+                // Test the same pinned geometry at the deeper model field
+                // before editing; no focus, IME dismissal or state shortcut.
+                val modelField = compose.onNodeWithTag("provider_model_id").performScrollTo().assertIsDisplayed()
+                assertStationaryFooter(fixedFooter, footerPin(ar, "after_deep_scroll"), "Deep model-field scroll moved the fixed footer")
+                inst.sendStatus(2, Bundle().apply {
+                    putString("models_footer_fixture", "${if (ar) "ar" else "en"}:${if (dark) "dark" else "light"}:$shape:full-targets-stable-after-form-scroll")
+                })
+                modelField.performTextReplacement("fixture-edited")
+                footerPin(ar, "after_edit")
                 compose.onNodeWithTag("provider_activate").assertIsDisplayed().assertIsNotEnabled()
                 val revision = state.providerDraftRevision
                 val discoveryRevision = state.providerDiscoveryRevision
                 section("discover")
                 section("providers")
-                footerPin()
+                footerPin(ar, "after_draft_return")
                 compose.onNodeWithTag("provider_model_id").performScrollTo()
                 assertEquals("fixture-edited", state.apiModel)
                 assertEquals(revision, state.providerDraftRevision)
@@ -311,6 +598,7 @@ class ModelsNavigationFixtureTest {
                 section("installed")
                 section("discover")
                 section("providers")
+                footerPin(ar, "after_verified_return")
                 compose.onNodeWithTag("provider_model_id").performScrollTo()
                 assertEquals("fixture-edited", state.apiModel)
                 assertEquals(revision, state.providerDraftRevision)
@@ -323,7 +611,13 @@ class ModelsNavigationFixtureTest {
                 })
             }
         } finally {
-            inst.runOnMainSync { activity.finish() }
+            try {
+                inst.runOnMainSync { activity.finish() }
+            } finally {
+                if (automation != null && savedAutomationFlags != null) {
+                    automation.serviceInfo = automation.serviceInfo.apply { flags = savedAutomationFlags }
+                }
+            }
         }
     }
 }
