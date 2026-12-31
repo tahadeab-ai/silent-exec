@@ -413,7 +413,7 @@ impl AgentHistoryStore {
         // Legacy active records were created without this OS protocol. A
         // free lock cannot establish that an older app has stopped using them.
         if has_legacy_active(&history) {
-            return Err("Close older app instances and review the legacy active Agent task. No action was dispatched; the record was preserved.".into());
+            return Err("A legacy active Agent task was preserved; no action was dispatched. Fully exit every SilentExec desktop/CLI instance (tray Quit, not Hide to Tray) before archiving agent-task-summaries.json (never delete it or the lock). Recovery: https://github.com/tahadeab-ai/silent-exec/blob/main/docs/desktop/legacy-agent-history-recovery.md".into());
         }
         reconcile(&mut history);
         if history.records.len() == MAX_RECORDS {
@@ -666,6 +666,64 @@ mod tests {
         assert_eq!(store.list(None).unwrap()[0].status, TaskStatus::Running);
         assert!(store.begin("new").err().unwrap().contains("legacy active"));
         assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn offline_legacy_archive_preserves_bytes_and_allows_fresh_history() {
+        // This fixture owns every path and has no older process. It models
+        // the documented offline archive procedure, not OS process detection.
+        let dir = fixture("legacy-offline-archive");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("agent-task-summaries.json");
+        let archive = dir.join("agent-task-summaries.legacy-fixture.archive.json");
+        let legacy = History {
+            next_id: 1,
+            records: vec![TaskRecord {
+                id: 1,
+                created_ms: 1,
+                updated_ms: 1,
+                goal: vec![GoalKind::Open],
+                status: TaskStatus::Running,
+                steps: vec![],
+                ownership_protected: false,
+            }],
+        };
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let store = AgentHistoryStore::new(path.clone());
+        let error = store.begin("new").err().unwrap();
+        assert!(error.contains("legacy active"));
+        assert!(error.contains("Fully exit every SilentExec desktop/CLI instance"));
+        assert!(error.contains("tray Quit, not Hide to Tray"));
+        assert!(error.contains("https://github.com/tahadeab-ai/silent-exec/blob/main/docs/desktop/legacy-agent-history-recovery.md"));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        drop(store);
+        assert!(!archive.exists());
+
+        // No current owner or old writer exists in this owned fixture.
+        // Never change the persistent lock file.
+        let lock = path.with_extension("lock");
+        assert!(lock.is_file());
+        let lock_bytes = fs::read(&lock).unwrap();
+        fs::rename(&path, &archive).unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read(&archive).unwrap(), bytes);
+        assert_eq!(fs::read(&lock).unwrap(), lock_bytes);
+        let store = AgentHistoryStore::new(path.clone());
+        assert!(store.list(None).unwrap().is_empty());
+        let owner = store.begin("search fixture").unwrap();
+        let records = store.list(Some(&owner)).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].goal, vec![GoalKind::Search]);
+        assert!(records[0].ownership_protected);
+        assert_eq!(records[0].status, TaskStatus::Running);
+        assert_eq!(fs::read(&archive).unwrap(), bytes);
+        assert!(lock.is_file());
+        store.update(&owner, TaskStatus::Cancelled, &[]).unwrap();
+        drop(owner);
+        assert_eq!(fs::read(&lock).unwrap(), lock_bytes);
+        assert_eq!(fs::read(&archive).unwrap(), bytes);
         fs::remove_dir_all(dir).unwrap();
     }
 
