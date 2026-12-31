@@ -119,12 +119,115 @@ for target in "$pkg" "$test_pkg"; do
         echo 'Unexpected existing debug package' >&2; exit 1
     fi
 done
+# Android 12 WindowManagerShellCommand#printInitialDisplayDensity prints
+# the override row only when initialDensity != baseDensity. Parse exact
+# raw canonical records, no arbitrary grep/CR stripping or raw log output.
+density_probe() {
+    python3 - "$adb_bin" "$serial" "$1" "$2" <<'PY'
+import re
+import subprocess
+import sys
+
+adb, serial, stage, original = sys.argv[1:]
+physical_re = re.compile(rb"Physical density: ([1-9][0-9]{0,9})")
+override_re = re.compile(rb"Override density: ([1-9][0-9]{0,9})")
+
+def parse(raw):
+    if not 0 < len(raw) <= 256:
+        return None, None, "size_or_empty"
+    if raw.endswith(b"\r\n"):
+        rows = raw[:-2].split(b"\r\n")
+    elif raw.endswith(b"\n"):
+        rows = raw[:-1].split(b"\n")
+    else:
+        return None, None, "missing_termination"
+    if any(not row or any(b < 32 or b > 126 for b in row) for row in rows):
+        return None, None, "invalid_bytes"
+    if len(rows) not in (1, 2):
+        return None, None, "record_count"
+    physical = physical_re.fullmatch(rows[0])
+    if physical is None or not 1 <= int(physical.group(1)) <= 2**31 - 1:
+        return None, None, "invalid_physical"
+    initial = int(physical.group(1))
+    if len(rows) == 1:
+        return initial, initial, "physical_only"
+    override = override_re.fullmatch(rows[1])
+    if override is None or not 1 <= int(override.group(1)) <= 2**31 - 1:
+        return None, None, "invalid_override"
+    base = int(override.group(1))
+    if initial == base:
+        return None, None, "redundant_override"
+    return initial, base, "physical_and_override"
+
+def accepts(raw, stage, original=None):
+    initial, effective, shape = parse(raw)
+    if initial is None: return False, None, shape
+    if stage == "baseline":
+        return shape == "physical_only", initial, shape
+    if stage == "restore":
+        return shape == "physical_only" and initial == original, initial, shape
+    return initial == original and effective == 160, initial, shape
+
+if stage == "self_test":
+    positives = [
+        (b"Physical density: 160\n", "effective", 160),
+        (b"Physical density: 420\nOverride density: 160\n", "effective", 420),
+        (b"Physical density: 240\r\nOverride density: 160\r\n", "effective", 240),
+        (b"Physical density: 420\n", "baseline", None),
+        (b"Physical density: 420\r\n", "restore", 420),
+    ]
+    negatives = [
+        (b"Physical density: 420\n", "effective", 420),
+        (b"Physical density: 420\nOverride density: 160\n", "restore", 420),
+        (b"Physical density: 420\nOverride density: 160\n", "baseline", None),
+        (b"Physical density: 160\nOverride density: 160\n", "effective", 160),
+        (b"Physical density: 420\nOverride density: 160\n", "effective", 240),
+        (b"Physical density: 420\nOverride density: 180\n", "effective", 420),
+        (b"Physical density: 0420\nOverride density: 160\n", "effective", 420),
+        (b"Physical density: 2147483648\nOverride density: 160\n", "effective", 420),
+        (b"Physical density: 0\nOverride density: 160\n", "effective", 0),
+        (b"Physical density:\t160\n", "effective", 160),
+        (b"Physical density: 1\r60\n", "effective", 160),
+        (b"Physical density: 420\r\nOverride density: 160\n", "effective", 420),
+        (b"Physical density: 160\n\n", "effective", 160),
+        (b"Physical density: 160", "effective", 160),
+        (b"Physical density: 420\nOverride density: 160\nOverride density: 160\n", "effective", 420),
+        (b"Override density: 160\n", "effective", 420),
+        (b"", "effective", 420),
+    ]
+    if not all(accepts(*x)[0] for x in positives) or any(accepts(*x)[0] for x in negatives):
+        raise SystemExit("AGENT_REVIEW_DENSITY parser_self_test=FAIL")
+    print("AGENT_REVIEW_DENSITY parser_self_test=PASS positive=5 negative=17", file=sys.stderr)
+    raise SystemExit(0)
+if serial != "emulator-5554" or stage not in ("baseline", "effective", "restore"):
+    raise SystemExit("AGENT_REVIEW_DENSITY unexpected_scope")
+if stage == "baseline":
+    if original != "none": raise SystemExit("AGENT_REVIEW_DENSITY unexpected_baseline")
+    expected = None
+else:
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", original) or not 1 <= int(original) <= 2**31 - 1:
+        raise SystemExit("AGENT_REVIEW_DENSITY invalid_original")
+    expected = int(original)
+try:
+    result = subprocess.run([adb, "-s", serial, "shell", "wm", "density"], capture_output=True, timeout=10)
+except (OSError, subprocess.TimeoutExpired):
+    result = None
+if result is None or result.returncode != 0 or result.stderr:
+    print(f"AGENT_REVIEW_DENSITY stage={stage} result=FAIL shape=command_failed", file=sys.stderr)
+    raise SystemExit(1)
+ok, initial, shape = accepts(result.stdout, stage, expected)
+print(f"AGENT_REVIEW_DENSITY stage={stage} result={'PASS' if ok else 'FAIL'} shape={shape}", file=sys.stderr)
+if not ok: raise SystemExit(1)
+if stage == "baseline": print(initial)
+PY
+}
+density_probe self_test none
 # Fresh disposable guest only. Preserve original display/scale semantics.
 old_size="$(adb shell wm size | tr -d '\r')"
-old_density="$(adb shell wm density | tr -d '\r')"
+old_density="$(density_probe baseline none)"
 old_font="$(read_setting system font_scale)"
 [[ "$old_size" =~ ^Physical\ size:\ [0-9]+x[0-9]+$ ]]
-[[ "$old_density" =~ ^Physical\ density:\ [0-9]+$ ]]
+[[ "$old_density" =~ ^[1-9][0-9]{0,9}$ ]]
 [[ "$old_font" == null || "$old_font" == 1.0 ]]
 artifact="$RUNNER_TEMP/agent-review-visual-artifact"
 [[ ! -e "$artifact" ]]
@@ -155,7 +258,7 @@ cleanup() {
         adb shell wm size reset >/dev/null || status=1
         adb shell wm density reset >/dev/null || status=1
         [[ "$(adb shell wm size | tr -d '\r')" == "$old_size" ]] || status=1
-        [[ "$(adb shell wm density | tr -d '\r')" == "$old_density" ]] || status=1
+        density_probe restore "$old_density" || status=1
     fi
     if [[ "$font_changed" == true ]]; then
         restore_setting system font_scale "$old_font" || status=1
@@ -191,7 +294,7 @@ display_changed=true
 adb shell wm size 360x640
 adb shell wm density 160
 adb shell wm size | tr -d '\r' | grep -Fx 'Override size: 360x640'
-adb shell wm density | tr -d '\r' | grep -Fx 'Override density: 160'
+density_probe effective "$old_density"
 font_changed=true
 for locale in en ar; do
     for theme in light dark; do
