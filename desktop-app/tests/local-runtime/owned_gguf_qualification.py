@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,7 @@ REAL_TEST = "local_chat::live::llama_candidate::owned_win::owned_real::native_re
 GATE = "SILENTEXEC_NATIVE_REAL_QUALIFICATION"
 STAGE_ROOT = "SILENTEXEC_NATIVE_OWNED_STAGE_ROOT"
 MAX_LOG = 128 * 1024
+TARGET_TRIPLE = "x86_64-pc-windows-msvc"
 STAGE_MARKERS = ["SILENTEXEC_NATIVE_QWEN35_EXACT_MANAGED_STAGE_PASS"]
 REAL_MARKERS = [
     "SILENTEXEC_NATIVE_REAL_STAGED_HASH_AND_ID_PASS",
@@ -65,6 +67,53 @@ def exact_binary(raw, target, pattern):
     require(path.is_file() and not path.is_symlink(),"Native test image missing")
     require(not (path.stat().st_file_attributes & 0x400),"Native test image reparse")
     return path.resolve(strict=True)
+
+def exact_directory_components(repo, target):
+    # Each component is a regular non-reparse directory below the canonical
+    # checkout root. Resolve only after rejecting a link/reparse at this step;
+    # don't accept expected and actual paths resolving through one redirect.
+    require(repo.is_absolute() and target.is_absolute(), "TARGET_COMPONENT_ABSOLUTE_FAIL")
+    relative = target.relative_to(repo)
+    require(relative.parts and all(part not in ("", ".", "..") for part in relative.parts),
+            "TARGET_COMPONENT_RELATIVE_FAIL")
+    current = repo
+    for part in (None, *relative.parts):
+        if part is not None:
+            current = current / part
+        meta = current.lstat()
+        require(stat.S_ISDIR(meta.st_mode) and not current.is_symlink() and
+                not (meta.st_file_attributes & 0x400), "TARGET_COMPONENT_REPARSE_OR_NONDIR")
+        resolved = current.resolve(strict=True)
+        require(resolved == current and (part is None or resolved.parent == current.parent),
+                "TARGET_COMPONENT_CANONICAL_FAIL")
+    require(current == target, "TARGET_COMPONENT_DESCENDANT_FAIL")
+    return current
+
+def modern_artifact_target(raw, build_root, package, crate):
+    # Pinned Cargo 1.101 compilation_files.rs Metadata::pkg_dir and
+    # c_extra_filename both use the identical 16-hex unit_id for tests.
+    # The emitted filename constrains a single package/unit/out directory;
+    # no search, legacy deps fallback, or arbitrary parent admission.
+    pattern = re.escape(crate) + r"-([0-9a-f]{16})\.exe"
+    match = re.fullmatch(pattern, Path(raw).name)
+    require(match is not None, "MODERN_TEST_BASENAME_FAIL")
+    return build_root / package / match[1] / "out", pattern
+
+def admit_modern_binary(raw, build_root, package, crate):
+    # Same proven modern layout and independent component checks as the
+    # synthetic diagnostic, with the original exact_binary at the boundary.
+    target, pattern = modern_artifact_target(raw, build_root, package, crate)
+    expected = exact_directory_components(SOURCE.parents[2], target)
+    path = Path(raw)
+    require(path.is_absolute() and path.parent == expected and
+            path.parent.resolve(strict=True) == expected, "Native modern artifact parent mismatch")
+    metadata = path.lstat()
+    require(stat.S_ISREG(metadata.st_mode) and not path.is_symlink() and
+            not (metadata.st_file_attributes & 0x400), "Native modern artifact file invalid")
+    image = exact_binary(raw,target,pattern)
+    require(image.parent == exact_directory_components(SOURCE.parents[2],target),
+            "Native modern artifact components changed")
+    return image
 
 def run_test(image, root, name, seconds, log_name, markers, label, ignored=True):
     # Dedicated no-credential test runner environment. No shell or inherited
@@ -139,24 +188,41 @@ def run_test(image, root, name, seconds, log_name, markers, label, ignored=True)
 def main():
     require(sys.platform=="win32" and os.environ.get("GITHUB_ACTIONS")=="true" and
             os.environ.get("RUNNER_OS")=="Windows" and os.environ.get(GATE)=="1" and
-            os.environ.get("GITHUB_REF")=="refs/heads/qual/native-real-qwen35-c3db-v2" and
+            os.environ.get("GITHUB_REF")=="refs/heads/qual/native-real-qwen35-862394-v2" and
             os.environ.get("GITHUB_RUN_ATTEMPT")=="1","Dedicated hosted qualification admission")
     require(len(sys.argv)==3,"Exact test binary arguments")
     repo=SOURCE.parents[2]
-    stage_image=exact_binary(sys.argv[1],repo/"core-rust"/"target"/"debug"/"deps",r"silent_exec_pc-[0-9a-f]{16}\.exe")
-    real_image=exact_binary(sys.argv[2],repo/"desktop-app"/"src-tauri"/"target"/"debug"/"deps",r"silent_exec_desktop-[0-9a-f]{16}\.exe")
+    core_build = repo/"core-rust"/"target"/TARGET_TRIPLE/"debug"/"build"
+    desktop_build = repo/"desktop-app"/"src-tauri"/"target"/TARGET_TRIPLE/"debug"/"build"
+    stage_image=admit_modern_binary(sys.argv[1],core_build,"silent-exec-pc","silent_exec_pc")
+    print("SILENTEXEC_NATIVE_REAL_CORE_MODERN_IMAGE_ADMISSION_PASS",flush=True)
+    real_image=admit_modern_binary(sys.argv[2],desktop_build,"silent-exec-desktop","silent_exec_desktop")
+    print("SILENTEXEC_NATIVE_REAL_DESKTOP_MODERN_IMAGE_ADMISSION_PASS",flush=True)
     holder=load_holder()
     holder.hosted()
     # Exercise real bounded system curl and strict probe classifier on
     # owned synthetic loopback only, before any network artifact metadata
     # or transfer. Exclusive root is retained on any uncertain child exit.
-    fixture=Path(tempfile.mkdtemp(prefix="silentexec-native-probe-regression-",dir=Path(os.environ["RUNNER_TEMP"])))
+    runner = Path(os.environ["RUNNER_TEMP"])
+    require(runner.is_absolute() and runner.is_dir() and not runner.is_symlink() and
+            not (runner.stat().st_file_attributes & 0x400), "Native synthetic runner temp admission failed")
+    fixture=Path(tempfile.mkdtemp(prefix="silentexec-native-probe-regression-",dir=runner))
+    require(admit_modern_binary(str(real_image),desktop_build,"silent-exec-desktop","silent_exec_desktop")==real_image,
+            "Native synthetic image changed before launch")
+    print("SILENTEXEC_NATIVE_REAL_PROBE_PRESPAWN_ADMISSION_PASS",flush=True)
     run_test(real_image,fixture,PROBE_TEST,180,"native-probe-test.log",PROBE_MARKERS,"probe",ignored=False)
+    require(admit_modern_binary(str(stage_image),core_build,"silent-exec-pc","silent_exec_pc")==stage_image and
+            admit_modern_binary(str(real_image),desktop_build,"silent-exec-desktop","silent_exec_desktop")==real_image,
+            "Native exact image changed before artifact preparation")
+    print("SILENTEXEC_NATIVE_REAL_PINNED_BINARY_ADMISSION_PASS_BEFORE_TRANSFER",flush=True)
     # Exact official metadata and immutable hashes checked by reviewed
     # artifact holder before respective transfer. No fallback model, mirror,
     # runtime, paid endpoint, or repeated uncertain download.
     root=holder.prepare_inputs()
     print("SILENTEXEC_NATIVE_REAL_PINNED_INPUTS_PASS",flush=True)
+    require(admit_modern_binary(str(stage_image),core_build,"silent-exec-pc","silent_exec_pc")==stage_image,
+            "Native stage image changed before launch")
+    print("SILENTEXEC_NATIVE_REAL_STAGE_PRESPAWN_ADMISSION_PASS",flush=True)
     run_test(stage_image,root,STAGE_TEST,120,"native-stage-test.log",STAGE_MARKERS,"stage")
     with holder.hold_staged(root) as staged:
         # Derived only from the exact pinned ZIP and held extracted files.
@@ -170,6 +236,9 @@ def main():
             os.fsync(out.fileno())
         # 120s stage hashing, 120s readiness, 5 x 120s turns, bounded
         # cleanup and scheduling margin. Child Job has its own CPU/memory.
+        require(admit_modern_binary(str(real_image),desktop_build,"silent-exec-desktop","silent_exec_desktop")==real_image,
+                "Native real image changed before launch")
+        print("SILENTEXEC_NATIVE_REAL_CHAT_PRESPAWN_ADMISSION_PASS",flush=True)
         run_test(real_image,root,REAL_TEST,900,"native-real-test.log",REAL_MARKERS,"real")
     print("SILENTEXEC_NATIVE_REAL_ARTIFACT_HOLD_AND_NATIVE_GATE_PASS",flush=True)
 
