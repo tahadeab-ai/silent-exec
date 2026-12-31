@@ -1,6 +1,9 @@
 package com.silentexec.android.ui
 
-import android.content.DialogInterface
+import android.os.Build
+import android.view.WindowInsets
+import android.view.WindowManager
+import androidx.appcompat.widget.AppCompatButton
 import android.graphics.Rect
 import android.graphics.Point
 import android.text.Layout
@@ -14,7 +17,8 @@ import android.view.View
 import android.view.ViewTreeObserver
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatDialog
+import android.view.Window
 import androidx.lifecycle.lifecycleScope
 import com.silentexec.android.core.ExecutionMode
 import com.silentexec.android.core.InferenceSource
@@ -171,7 +175,7 @@ internal class ProductAppOpenReview private constructor(
                              val openedAtMs: Long, val ar: Boolean, val service: SilentExecAccessibilityService) {
             val focus = LocalLauncherReviewFocusFence()
             val live = AtomicReference<LocalLauncherOpenReviewCurrent?>(null)
-            lateinit var dialog: AlertDialog
+            lateinit var dialog: AppCompatDialog
             lateinit var status: TextView
             lateinit var scroll: ScrollView
             val requiredRows = mutableListOf<RequiredRow>()
@@ -179,6 +183,7 @@ internal class ProductAppOpenReview private constructor(
             var presentationHeight = -1
             var drawListener: ViewTreeObserver.OnDrawListener? = null
             var reviewButton: android.widget.Button? = null
+            var cancelButton: android.widget.Button? = null
             var decor: View? = null
             var focusListener: ViewTreeObserver.OnWindowFocusChangeListener? = null
             var phase = Phase.CHECKING
@@ -251,6 +256,84 @@ internal class ProductAppOpenReview private constructor(
                 localBounds == Rect(0, 0, button.width, button.height)
         }
 
+        /** Exact native label layout must also fit its own full visible button. */
+        private fun footerLabelFullyLaidOut(button: android.widget.Button, expected: String): Boolean {
+            val layout = button.layout ?: return false
+            if (button.text.toString() != expected || layout.text.toString() != expected ||
+                button.ellipsize != null || button.scrollX != 0 || button.scrollY != 0 ||
+                button.height < dp(48) || layout.lineCount !in 1..64 ||
+                layout.width <= 0 || layout.width > button.width - button.totalPaddingLeft - button.totalPaddingRight)
+                return false
+            for (line in 0 until layout.lineCount) {
+                val left = layout.getLineLeft(line)
+                val right = layout.getLineRight(line)
+                val top = layout.getLineTop(line)
+                val bottom = layout.getLineBottom(line)
+                if (layout.getEllipsisCount(line) != 0 || !left.isFinite() || !right.isFinite() ||
+                    left < 0f || right < left || right > layout.width || bottom <= top ||
+                    button.totalPaddingTop + top < 0 ||
+                    button.totalPaddingTop + bottom > button.height - button.totalPaddingBottom)
+                    return false
+            }
+            return true
+        }
+
+        private fun footerFullyVisible(r: Review): Boolean {
+            val approval = r.reviewButton ?: return false
+            val cancel = r.cancelButton ?: return false
+            val localBounds = Rect()
+            return fullyVisibleButton(r, approval) && footerLabelFullyLaidOut(approval, positive(r)) &&
+                footerLabelFullyLaidOut(cancel, local(r.ar, "Cancel", "إلغاء")) &&
+                cancel.isShown && cancel.isEnabled &&
+                cancel.hasWindowFocus() && cancel.windowToken === r.decor?.windowToken &&
+                cancel.width > 0 && cancel.height > 0 && cancel.getLocalVisibleRect(localBounds) &&
+                localBounds == Rect(0, 0, cancel.width, cancel.height)
+        }
+
+        private data class ReviewWindowBounds(val width: Int, val height: Int, val horizontalFooter: Boolean)
+
+        private fun dp(value: Int): Int = (value * host.resources.displayMetrics.density).toInt().coerceAtLeast(1)
+
+        /**
+         * This product route is already API30+. Use the host's current
+         * window, not full-display guesses. A fixed available dialog shell
+         * allows its weighted scroll body to shrink independently of the
+         * actual accessible footer. No permission or window overlay.
+         */
+        private fun availableReviewWindow(): ReviewWindowBounds? {
+            if (Build.VERSION.SDK_INT < 30) return null
+            return runCatching {
+                val metrics = host.windowManager.currentWindowMetrics
+                val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val margin = dp(12)
+                val width = metrics.bounds.width() - insets.left - insets.right - margin * 2
+                val height = metrics.bounds.height() - insets.top - insets.bottom - margin * 2
+                if (width !in dp(160)..16_384 || height !in dp(220)..16_384) return null
+                val fontScale = host.resources.configuration.fontScale
+                if (!fontScale.isFinite() || fontScale <= 0f) return null
+                ReviewWindowBounds(width, height, width >= dp(320) && fontScale <= 1.3f)
+            }.getOrNull()
+        }
+
+        private fun footerButton(id: Int, label: String): android.widget.Button =
+            AppCompatButton(host).apply {
+                this.id = id
+                text = label
+                setAllCaps(false)
+                gravity = Gravity.CENTER
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16f)
+                setSingleLine(false)
+                setHorizontallyScrolling(false)
+                ellipsize = null
+                maxLines = Int.MAX_VALUE
+                minimumHeight = dp(48)
+                setMinHeight(dp(48))
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                isFocusable = true
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            }
+
         private fun allRequiredPresented(r: Review): Boolean {
             val decor = r.decor ?: return false
             return pending === r && r.requiredRows.size == 5 && samePresentationViewport(r) &&
@@ -263,15 +346,16 @@ internal class ProductAppOpenReview private constructor(
             val enabled = r.phase == Phase.READY && worker?.isCompleted != false &&
                 !readWork.hasOutstandingWork() && r.dialog.isShowing &&
                 r.decor === r.dialog.window?.decorView && r.decor?.hasWindowFocus() == true &&
-                fullyVisibleButton(r, button) && allRequiredPresented(r)
+                footerFullyVisible(r) && allRequiredPresented(r)
             if (button.isEnabled != enabled) button.isEnabled = enabled
         }
 
         fun open(selection: ProductLauncherDraftSelection): Boolean {
             mainThread()
-            if (blocksAgent || readWork.hasOutstandingWork() || !host.hasWindowFocus() ||
+            if (Build.VERSION.SDK_INT < 30 || blocksAgent || readWork.hasOutstandingWork() || !host.hasWindowFocus() ||
                 currentSelection() !== selection || !eligibleContext() ||
                 !currentScope(null).matchesOrigin(selection.origin)) return false
+            val dimensions = availableReviewWindow() ?: return false
             val service = SilentExecAccessibilityService.get() ?: return false
             val r = Review(selection, SystemClock.elapsedRealtime(), arabic(), service)
             if (!within(r) || !r.focus.beginOwnDialog()) return false
@@ -318,11 +402,71 @@ internal class ProductAppOpenReview private constructor(
                 "فتح التطبيق والتحقق منه فقط. لن يتم استخدام أي عنصر تحكم، ولن تكتمل مهمتك."))
             r.status = TextView(host).apply { text = local(r.ar, "Checking app identity…", "جارٍ التحقق من هوية التطبيق…") }
             content.addView(r.status)
-            r.dialog = AlertDialog.Builder(host)
-                .setTitle(local(r.ar, "Review app access", "مراجعة فتح التطبيق"))
-                .setView(r.scroll)
-                .setNegativeButton(local(r.ar, "Cancel", "إلغاء"), null)
-                .setPositiveButton(positive(r), null).create()
+            // Own the title/body/footer in a plain AppCompatDialog: no
+            // hidden AlertDialog button panel or duplicate platform button
+            // ids. The body alone consumes the remaining available height.
+            val title = local(r.ar, "Review app access", "مراجعة فتح التطبيق")
+            val shell = LinearLayout(host).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutDirection = if (r.ar) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                val heading = TextView(host).apply {
+                    text = title
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20f)
+                    setSingleLine(false)
+                    setHorizontallyScrolling(false)
+                    ellipsize = null
+                    maxLines = Int.MAX_VALUE
+                    setPadding(dp(16), dp(12), dp(16), dp(8))
+                    androidx.core.view.ViewCompat.setAccessibilityHeading(this, true)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                }
+                addView(heading, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                addView(r.scroll, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            }
+            val cancel = footerButton(android.R.id.button2, local(r.ar, "Cancel", "إلغاء"))
+            val button = footerButton(android.R.id.button1, positive(r))
+            button.isEnabled = false
+            r.cancelButton = cancel
+            r.reviewButton = button
+            val footer = LinearLayout(host).apply {
+                orientation = if (dimensions.horizontalFooter) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                if (dimensions.horizontalFooter) {
+                    addView(cancel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(4)
+                    })
+                    addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = dp(4)
+                    })
+                } else {
+                    addView(cancel, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                    addView(button, LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(6)
+                    })
+                }
+            }
+            shell.addView(footer, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            val modal = AppCompatDialog(host)
+            if (!modal.supportRequestWindowFeature(Window.FEATURE_NO_TITLE)) {
+                modal.dismiss()
+                return false
+            }
+            r.dialog = modal.apply {
+                setTitle(title)
+                setCancelable(true)
+                setContentView(shell)
+            }
+            cancel.setOnClickListener { clicked ->
+                if (pending === r && clicked === r.cancelButton) release(r)
+            }
             pending = r
             r.dialog.setOnDismissListener { dismissed(r) }
             val decor = r.dialog.window?.decorView ?: run { release(r); return false }
@@ -334,13 +478,17 @@ internal class ProductAppOpenReview private constructor(
             try {
                 if (!decor.viewTreeObserver.isAlive) { release(r); return false }
                 decor.viewTreeObserver.addOnWindowFocusChangeListener(listener)
+                val ownedWindow = r.dialog.window ?: run { release(r); return false }
+                ownedWindow.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
                 r.dialog.show()
+                // Exact measured window sizing after the dialog has attached.
+                // Actual visibility is still required by footerFullyVisible.
+                if (r.dialog.window !== ownedWindow) { release(r); return false }
+                ownedWindow.setLayout(dimensions.width, dimensions.height)
             } catch (_: Exception) { release(r); return false }
             if (pending !== r) return false
             if (decor.hasWindowFocus()) r.focus.ownDialogFocusChanged(true)
-            val button = r.dialog.getButton(DialogInterface.BUTTON_POSITIVE)
-            r.reviewButton = button
-            button.isEnabled = false
             button.filterTouchesWhenObscured = true
             button.setOnTouchListener { _, event ->
                 (event.flags and (android.view.MotionEvent.FLAG_WINDOW_IS_OBSCURED or
@@ -361,7 +509,7 @@ internal class ProductAppOpenReview private constructor(
             decor.invalidate()
             button.setOnClickListener { clicked ->
                 if (pending !== r || r.phase != Phase.READY || !exactDialog(r) ||
-                    clicked !== button || !button.isEnabled || !fullyVisibleButton(r, button) ||
+                    clicked !== button || !button.isEnabled || !footerFullyVisible(r) ||
                     !allRequiredPresented(r) || button.text.toString() != positive(r)) {
                     release(r)
                 } else confirm(r)
@@ -432,7 +580,7 @@ internal class ProductAppOpenReview private constructor(
                     // reproof must match and be consumed while exact modal
                     // remains visible; only then permit host-focus return.
                     if (!allRequiredPresented(r) ||
-                        r.reviewButton?.let { fullyVisibleButton(r, it) } != true ||
+                        !footerFullyVisible(r) ||
                         !r.selection.lookup.takeOpenReviewCandidate(scope, candidate) ||
                         !r.focus.approveOwnDialog(exactDialog(r))) {
                         release(r); return@track
@@ -446,7 +594,7 @@ internal class ProductAppOpenReview private constructor(
 
         private fun confirm(r: Review) {
             if (!refresh(r) || worker?.isCompleted == false || !allRequiredPresented(r) ||
-                r.reviewButton?.let { fullyVisibleButton(r, it) } != true) { release(r); return }
+                !footerFullyVisible(r)) { release(r); return }
             val candidate = r.candidate ?: run { release(r); return }
             val first = r.scope ?: run { release(r); return }
             if (!r.selection.lookup.takeOpenReviewCandidate(first, candidate)) { release(r); return }
@@ -454,7 +602,8 @@ internal class ProductAppOpenReview private constructor(
             r.candidate = null
             r.approvedAtMs = SystemClock.elapsedRealtime()
             r.phase = Phase.RECHECKING
-            r.dialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = false
+            val button = r.reviewButton ?: run { release(r); return }
+            button.isEnabled = false
             r.status.text = local(r.ar, "Rechecking app identity…", "جارٍ إعادة التحقق من هوية التطبيق…")
             prepare(r, true)
         }
@@ -514,7 +663,7 @@ internal class ProductAppOpenReview private constructor(
             if (listener != null && observer?.isAlive == true) observer.removeOnWindowFocusChangeListener(listener)
             val draw = r.drawListener
             if (draw != null && observer?.isAlive == true) observer.removeOnDrawListener(draw)
-            r.drawListener = null; r.reviewButton = null
+            r.drawListener = null; r.reviewButton = null; r.cancelButton = null
             r.requiredRows.forEach { it.reset() }
             r.focusListener = null; r.decor = null; r.candidate = null
             r.dialog.dismiss()

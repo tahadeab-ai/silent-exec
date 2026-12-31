@@ -340,6 +340,130 @@ except (ValueError, UnicodeError, OSError, KeyError):
     raise SystemExit("PRODUCT_CHOOSER_SCROLL_ITERATION_SCHEMA_FAIL")
 print(f"PRODUCT_CHOOSER_SCROLL_ITERATION_SCHEMA_PASS pickers={expected_pickers} forward_pairs={total_forward}")
 PY
+# Actual owned review footer proof: exact known keys, including a11y
+# names (the V4 diagnostic regex rejected their literal digit). Native
+# local full-button geometry remains mandatory, not a11y containment alone.
+python3 - "$report" "$mode" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+prefix = "INSTRUMENTATION_STATUS: product_chooser_review_diagnostic="
+root_keys = {"root_owned", "root_class", "root_visible", "root_window_active", "root_window_focused", "root_same"}
+numbers = {"tree_nodes", "scroll_class_count", "scroll_visible_count", "scroll_owned_visible_count",
+           "scroll_original_candidates", "scroll_enabled_count", "scroll_forward_count",
+           "scroll_backward_count", "scroll_contained_count", "positive_exact_count", "positive_visible_count",
+           "positive_clickable_count", "positive_enabled_count", "scroll_refresh_success_count",
+           "view_scroll_child_count", "view_content_child_count"}
+booleans = {
+    "positive_original_present", "positive_original_enabled", "positive_original_contained", "waited_positive",
+    "seam_ready", "seam_same", "worker_drained", "engine_idle", "view_scroll_present", "view_exact_scroll_class",
+    "view_scroll_accessibility_class_exact", "view_scroll_accessibility_important", "view_scroll_focusable", "view_scroll_enabled",
+    "view_scroll_attached", "view_scroll_shown", "view_scroll_focus", "view_scroll_layout_ready", "view_scroll_y_zero",
+    "view_viewport_visible", "view_viewport_nonempty", "view_content_present", "view_content_nonempty", "view_content_fits",
+    "view_content_taller", "view_can_forward", "view_can_backward", "view_positive_present",
+    "view_positive_text_exact", "view_positive_shown", "view_positive_focus", "view_positive_enabled",
+    "view_positive_clickable", "view_positive_full", "view_positive_token_same",
+    "view_cancel_present", "view_cancel_text_exact", "view_cancel_shown", "view_cancel_focus",
+    "view_cancel_enabled", "view_cancel_clickable", "view_cancel_full", "view_cancel_token_same", "root_refreshed",
+    "root_same_after_refresh",
+}
+row_keys = ("goal", "app", "package", "component", "limit")
+for row in row_keys:
+    numbers |= {row + "_" + suffix for suffix in (
+        "a11y_exact", "a11y_visible", "view_exact", "view_lines", "view_global_lines", "view_local_lines")}
+    booleans |= {row + "_" + suffix for suffix in (
+        "view_attached", "view_shown", "view_token_same", "view_layout_exact", "view_layout_ready", "view_ellipsized",
+        "view_alpha_one", "view_scroll_zero", "view_global_visible", "view_local_visible",
+        "view_all_global_lines", "view_all_local_lines")}
+classes = {"absent", "foreign", "dialog", "frame", "linear", "group", "other"}
+try:
+    raw = Path(sys.argv[1]).read_bytes()
+    if len(raw) > 1048576:
+        raise ValueError()
+    lines = [line[len(prefix):] for line in raw.decode("utf-8", errors="strict").splitlines()
+             if line.startswith(prefix)]
+    if len(lines) != 2:
+        raise ValueError()
+    mode = sys.argv[2]
+    if mode not in {"normal", "postclaim", "review200"}:
+        raise ValueError()
+    for stage, line in zip(("identity_ready", "after_presentation"), lines):
+        if len(line) > 8192 or not line.isascii():
+            raise ValueError()
+        fields = {}
+        for part in line.split(";"):
+            key, sep, value = part.partition("=")
+            # EXACT allowed field names; not a widened arbitrary digit regex.
+            if not sep or key in fields or key not in root_keys | numbers | booleans | {"stage"}:
+                raise ValueError()
+            fields[key] = value
+        if fields.pop("stage", None) != stage or fields.get("root_class") not in classes:
+            raise ValueError()
+        if fields.get("root_owned") != "true" or set(fields) != root_keys | numbers | booleans:
+            raise ValueError()
+        for key, value in fields.items():
+            if key == "root_class":
+                continue
+            if key in numbers:
+                if not re.fullmatch(r"-1|0|[1-9][0-9]{0,3}", value) or not -1 <= int(value) <= 1024:
+                    raise ValueError()
+                fields[key] = int(value)
+            elif value not in {"true", "false"}:
+                raise ValueError()
+        if fields["root_owned"] == "true":
+            required_true = {"root_same", "root_refreshed", "root_same_after_refresh",
+                "seam_ready", "seam_same", "worker_drained", "engine_idle", "view_scroll_present",
+                "view_scroll_attached", "view_scroll_shown", "view_scroll_focus", "view_scroll_layout_ready",
+                "view_viewport_visible", "view_viewport_nonempty", "view_content_present", "view_content_nonempty",
+                "view_positive_present", "view_positive_text_exact", "view_positive_shown",
+                "view_positive_focus", "view_positive_clickable", "view_positive_full", "view_positive_token_same",
+                "view_cancel_present", "view_cancel_text_exact", "view_cancel_shown",
+                "view_cancel_focus", "view_cancel_enabled", "view_cancel_clickable", "view_cancel_full",
+                "view_cancel_token_same", "positive_original_present"}
+            if any(fields[k] != "true" for k in required_true):
+                raise ValueError()
+            if stage == "identity_ready":
+                if fields["waited_positive"] != "false" or fields["view_scroll_y_zero"] != "true":
+                    raise ValueError()
+            else:
+                if fields["waited_positive"] != "true" or fields["view_positive_enabled"] != "true" or fields["positive_original_enabled"] != "true":
+                    raise ValueError()
+            if mode == "review200":
+                if fields["view_content_taller"] != "true" or fields["view_content_fits"] != "false":
+                    raise ValueError()
+                if stage == "identity_ready":
+                    if fields["view_can_forward"] != "true" or fields["scroll_original_candidates"] != 1 or fields["view_positive_enabled"] != "false" or fields["positive_original_enabled"] != "false":
+                        raise ValueError()
+                elif fields["view_scroll_y_zero"] != "false":
+                    raise ValueError()
+            else:
+                if fields["view_content_fits"] != "true" or fields["view_content_taller"] != "false" or fields["view_scroll_y_zero"] != "true" or fields["view_can_forward"] != "false" or fields["view_can_backward"] != "false":
+                    raise ValueError()
+            if not 0 <= fields["scroll_original_candidates"] <= fields["scroll_owned_visible_count"] <= fields["scroll_visible_count"] <= fields["scroll_class_count"] <= fields["tree_nodes"] <= 1024:
+                raise ValueError()
+            if any(not 0 <= fields[key] <= fields["scroll_owned_visible_count"] for key in
+                   ("scroll_enabled_count", "scroll_forward_count", "scroll_backward_count", "scroll_contained_count", "scroll_refresh_success_count")):
+                raise ValueError()
+            for row in row_keys:
+                if not 0 <= fields[row + "_a11y_visible"] <= fields[row + "_a11y_exact"] <= 1024:
+                    raise ValueError()
+                count = fields[row + "_view_lines"]
+                for scope in ("global", "local"):
+                    visible = fields[row + "_view_" + scope + "_lines"]
+                    all_visible = fields[row + "_view_all_" + scope + "_lines"] == "true"
+                    if count < 0:
+                        if visible != -1 or all_visible:
+                            raise ValueError()
+                    elif not 0 <= visible <= count or all_visible != (count > 0 and visible == count):
+                        raise ValueError()
+                if mode != "review200" and stage == "after_presentation":
+                    if fields[row + "_a11y_exact"] != 1 or fields[row + "_a11y_visible"] != 1 or fields[row + "_view_exact"] != 1 or not all(fields[row + "_view_all_" + scope + "_lines"] == "true" for scope in ("global", "local")):
+                        raise ValueError()
+except (ValueError, UnicodeError, OSError, KeyError):
+    raise SystemExit("PRODUCT_CHOOSER_REVIEW_DIAGNOSTIC_SCHEMA_FAIL")
+print(f"PRODUCT_CHOOSER_REVIEW_FOOTER_SCHEMA_PASS snapshots=2 mode={mode}")
+PY
 events="$RUNNER_TEMP/product-chooser-activity-events.txt"
 timeout 15 "$adb_bin" -s "$serial" logcat -b events -d -v brief wm_create_activity:V am_create_activity:V '*:S' > "$events"
 # Android 12 r1 EventLogTags.logtags tag 30005:

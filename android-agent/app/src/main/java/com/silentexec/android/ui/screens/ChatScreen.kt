@@ -1063,7 +1063,7 @@ fun ChatScreen(
                         }
                         // A separate, model-free app-open capability. Each item
                         // can scroll independently at large font sizes.
-                        if (appOpenAvailable && !agentState.isRunning) {
+                        if (!agentState.isRunning) {
                             appOpenNotice?.let { notice ->
                                 item(key = "app_open_notice") {
                                     Text(notice, style = MaterialTheme.typography.bodySmall,

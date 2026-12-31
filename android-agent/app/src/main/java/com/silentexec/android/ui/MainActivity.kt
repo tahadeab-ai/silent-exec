@@ -284,7 +284,7 @@ class MainActivity : AppCompatActivity() {
     private var productPostclaimHoldForTest: ProductChooserReadHold? = null
     // Only synthetic instrumentation may arm held reads/scroll monitoring.
     private var productQualificationEnabled = false
-    private enum class ProductOpenNotice { NONE, PREREQUISITES, NEED_GOAL, NEED_MODE, NEED_SERVICE, BUSY, EXPIRED, UNAVAILABLE, STOPPING, NO_DISPATCH, OBSERVED, PARTIAL, CLEANUP_UNCERTAIN, PREVIOUS_PARTIAL, PREVIOUS_CLEANUP_UNCERTAIN }
+    private enum class ProductOpenNotice { NONE, PREREQUISITES, NEED_ANDROID, NEED_GOAL, NEED_MODE, NEED_SERVICE, BUSY, EXPIRED, UNAVAILABLE, STOPPING, NO_DISPATCH, OBSERVED, PARTIAL, CLEANUP_UNCERTAIN, PREVIOUS_PARTIAL, PREVIOUS_CLEANUP_UNCERTAIN }
     private var productOpenNotice by mutableStateOf(ProductOpenNotice.NONE)
     private var productNoticeSession: String? = null
     private var productNoticeRevision = -1L
@@ -356,6 +356,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openProductChooserFromWorkspace() {
+        if (Build.VERSION.SDK_INT < 30) {
+            setProductOpenNotice(ProductOpenNotice.NEED_ANDROID)
+            return
+        }
         if (activeProductOpenPermit != null || uiState.isRunning) return
         if (!openProductLauncherDraftChooser(monitorScrollForTest = productQualificationEnabled)) {
             setProductOpenNotice(when {
@@ -4477,6 +4481,7 @@ private fun SilentExecApp(
 ) {
     val ar = state.isArabic
     val localizedProductNotice = when (productNotice) {
+                    "NEED_ANDROID" -> if (ar) "فتح التطبيقات يتطلب Android 11 أو أحدث." else "Opening apps requires Android 11 or later."
                     "NEED_GOAL" -> if (ar) "اكتب مهمة قصيرة أولاً (١–٢٥٦ حرفاً)." else "Enter a short task first (1–256 characters)."
                     "NEED_MODE" -> if (ar) "يلزم الوضع المحلي التفاعلي والمسار السريع في إعدادات الوكيل." else "Local interactive mode and fast path are required in Agent settings."
                     "NEED_SERVICE" -> if (ar) "فعّل إمكانية الوصول من أذونات الوكيل." else "Enable accessibility in Agent permissions."
@@ -4603,7 +4608,10 @@ private fun SilentExecApp(
                     onSetAgentLanguage = onSetLanguage,
                     appOpenAvailable = productReviewQualification && !blockingModal,
                     appOpenRunning = productOpenRunning,
-                    appOpenNotice = localizedProductNotice,
+                    appOpenNotice = if (blockingModal) null
+                        else if (Build.VERSION.SDK_INT < 30) {
+                            if (ar) "فتح التطبيقات يتطلب Android 11 أو أحدث." else "Opening apps requires Android 11 or later."
+                        } else localizedProductNotice,
                     appOpenSelectedLabel = productSelectedApp,
                     appOpenApproved = productReviewApproved,
                     onAppOpenSelect = onProductSelectApp,
