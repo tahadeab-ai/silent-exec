@@ -281,6 +281,34 @@ class MainActivity : AppCompatActivity() {
     private var activeProductOpenPermit: ProductAppOpenReview.Permit? = null
     private var productOpenTerminal: Pair<ProductAppOpenReview.Permit, AgentOrchestrator.ProductOpenOutcome>? = null
     private var productOpenHoldForTest: ProductChooserReadHold? = null
+    // Exact isolated fixture observer only. No UI, dispatch, model or consent.
+    private var foregroundReviewInvalidationForTest: Pair<Any, () -> Unit>? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal fun installForegroundReviewInvalidationForTest(owner: Any, invalidate: () -> Unit): Boolean {
+        if (Looper.myLooper() !== Looper.getMainLooper() || !BuildConfig.DEBUG || packageName != "com.silentexec.android.debug" ||
+            Build.VERSION.SDK_INT != 31 || !Build.SUPPORTED_ABIS.contains("x86_64") ||
+            !productQualificationEnabled || !ownedActivityInitialized || activeInstance !== this || isDestroyed ||
+            !sessionVm.hasRuntimeAdmission() || uiState.isRunning || activeEngine != null ||
+            activeProductOpenPermit != null || sessionVm.agentModelWork.hasOutstandingWork() ||
+            productOpenTerminal?.second != AgentOrchestrator.ProductOpenOutcome.APP_OBSERVED ||
+            foregroundReviewInvalidationForTest != null) return false
+        foregroundReviewInvalidationForTest = owner to invalidate
+        return true
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun removeForegroundReviewInvalidationForTest(owner: Any) {
+        check(Looper.myLooper() === Looper.getMainLooper())
+        if (foregroundReviewInvalidationForTest?.first === owner) foregroundReviewInvalidationForTest = null
+    }
+
+    private fun revokeForegroundReviewFixture() {
+        val owned = foregroundReviewInvalidationForTest ?: return
+        foregroundReviewInvalidationForTest = null
+        owned.second()
+    }
+
     // Default-off until actual open/observe and distinct control approval are qualified.
     private var productQualificationEnabled by mutableStateOf(false)
 
@@ -1102,6 +1130,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        revokeForegroundReviewFixture()
         activeProductOpenPermit?.revoke()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
@@ -1139,6 +1168,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        revokeForegroundReviewFixture()
         activeProductOpenPermit?.revoke()
         cancelPendingLocalLaunchReview()
         invalidateExplicitLaunchConsent()
@@ -1393,6 +1423,7 @@ class MainActivity : AppCompatActivity() {
     // than rely on a Compose snapshotFlow that may coalesce A -> B -> A.
     // Do not call for the intentional post-consent composer clear.
     private fun beforeLocalLaunchScopeMutation() {
+        revokeForegroundReviewFixture()
         activeProductOpenPermit?.revoke()
         if (localLaunchMutationRevision < Long.MAX_VALUE) localLaunchMutationRevision++
         cancelPendingLocalLaunchReview()
@@ -2448,6 +2479,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopAgent(reason: String? = null) {
+        revokeForegroundReviewFixture()
         val productPermit = activeProductOpenPermit
         productPermit?.revoke()
         activeProductOpenPermit = null

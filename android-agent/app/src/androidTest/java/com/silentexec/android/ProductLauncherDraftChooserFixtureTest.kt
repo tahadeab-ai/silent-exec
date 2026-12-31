@@ -27,6 +27,40 @@ import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.ProductChooserReadHold
 import com.silentexec.android.ui.SilentExecSessionViewModel
+
+import android.app.Dialog
+import android.view.KeyEvent
+import android.view.KeyCharacterMap
+import android.view.View
+import android.view.ViewTreeObserver
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.silentexec.android.core.ActionCommand
+import com.silentexec.android.core.ActionType
+import com.silentexec.android.core.Platform
+import com.silentexec.android.core.SafetyDecision
+import com.silentexec.android.core.SafetyGate
+import com.silentexec.android.core.StrictClickCheckpointLease
+import com.silentexec.android.core.strictGenericReviewCheckpoint
+import com.silentexec.android.exec.AndroidExplicitAppLaunchDriver
+import com.silentexec.android.exec.ExplicitAppLaunchDispatch
+import com.silentexec.android.exec.SensitiveScreenGuard
+import com.silentexec.android.exec.StrictGenericActionGate
+import com.silentexec.android.exec.StrictGenericAndroidDirectDriver
+import com.silentexec.android.exec.StrictGenericDetailedResult
+import com.silentexec.android.exec.StrictGenericObservationBudget
+import com.silentexec.android.exec.StrictGenericPlanningResult
+import com.silentexec.android.nlp.CompactAgentTargetAdmission
+import com.silentexec.android.ui.ProductLauncherDraftSelection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -296,7 +330,8 @@ class ProductLauncherDraftChooserFixtureTest {
         })
     }
 
-    private fun assertNoProductTargetCreationYet() {
+    private fun assertNoProductTargetCreationYet(expectedTargetCount: Int = 0) {
+        require(expectedTargetCount in 0..1)
         // Isolated emulator, exact event tag only. Bounded, no raw log
         // output. The host runner independently validates final creation
         // records and requires exactly one selected synthetic target.
@@ -318,7 +353,9 @@ class ProductLauncherDraftChooserFixtureTest {
         assertTrue(data.all { it == 10.toByte() || (it.toInt() and 255) in 32..126 })
         val expected = "${ctx.packageName}/${MainActivity::class.java.name}"
         val pattern = Regex("""I/wm_create_activity\( *([1-9][0-9]{0,9})\): \[([^\[\]\r\n]*)\]""")
+        val expectedTarget = "${inst.context.packageName}/${ProductChooserFixtureActivity::class.java.name}"
         var hostCount = 0
+        var targetCount = 0
         var headerSeen = false
         for (line in data.toString(Charsets.US_ASCII).dropLast(1).split("\n")) {
             if (line == "--------- beginning of events" && !headerSeen && hostCount == 0) {
@@ -350,12 +387,476 @@ class ProductLauncherDraftChooserFixtureTest {
                 assertTrue(fields[index].toLong() in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())
             }
             assertTrue(fields[0] == "0" && fields[2].toLong() >= 0)
-            assertTrue(fields[3] == expected)
+            assertTrue(fields[3] == expected || (expectedTargetCount == 1 && fields[3] == expectedTarget && hostCount > 0))
             assertTrue(fields.subList(4, 7).all { it == it.trim() && '"' !in it && '\\' !in it })
-            hostCount++
-            assertTrue(hostCount <= 1024)
+            if (fields[3] == expected) hostCount++ else targetCount++
+            assertTrue(hostCount + targetCount <= 1024 && targetCount <= expectedTargetCount)
         }
-        assertTrue(hostCount > 0)
+        assertTrue(hostCount > 0 && targetCount == expectedTargetCount)
+    }
+
+
+    // A private exact state machine of the isolated fixture, not product
+    // consent or a transferable permission. Only genuine review touch can
+    // transition into the one-use reopen phase. No click capability exists.
+    private class ForegroundFixtureFence(private val stagedAt: Long, private val deadline: Long) {
+        enum class Phase { TARGET, HOST, DIALOG, REJECTED, APPROVED, READY, CLAIMED, SETTLED, REVOKED }
+        private val state = AtomicReference(Phase.TARGET)
+        fun phase() = state.get()
+        fun revoke() {
+            while (true) {
+                val before = state.get()
+                if (before == Phase.REVOKED || before == Phase.SETTLED) return
+                if (state.compareAndSet(before, Phase.REVOKED)) return
+            }
+        }
+        fun currentAt(now: Long, identityCurrent: Boolean): Boolean {
+            if (!identityCurrent || now < stagedAt || now >= deadline) {
+                revoke()
+                return false
+            }
+            return state.get() != Phase.REVOKED
+        }
+        fun hostFocus(focused: Boolean) {
+            while (true) {
+                val before = state.get()
+                val after = when {
+                    focused && before == Phase.TARGET -> Phase.HOST
+                    focused && before == Phase.APPROVED -> Phase.READY
+                    !focused && before in setOf(Phase.HOST, Phase.READY) -> Phase.REVOKED
+                    else -> return
+                }
+                if (state.compareAndSet(before, after)) return
+            }
+        }
+        fun show() = state.compareAndSet(Phase.HOST, Phase.DIALOG)
+        fun choose(positive: Boolean) = state.compareAndSet(Phase.DIALOG,
+            if (positive) Phase.APPROVED else Phase.REJECTED)
+        // Exact atomic phase also carries the host focus and synchronous
+        // owner/session/settings mutation revocation witness. Callers pass
+        // fresh cheap owner/service/clock checks at the actual marker claim
+        // and again at settlement, never a pre-lock cached eligibility bit.
+        fun claim(now: Long, identityCurrent: Boolean): Boolean =
+            currentAt(now, identityCurrent) && state.compareAndSet(Phase.READY, Phase.CLAIMED)
+        fun settle(now: Long, identityCurrent: Boolean): Boolean =
+            currentAt(now, identityCurrent) && state.compareAndSet(Phase.CLAIMED, Phase.SETTLED)
+    }
+
+    private fun foregroundFenceDeterministicChecks() {
+        fun ready(): ForegroundFixtureFence = ForegroundFixtureFence(10L, 100L).also {
+            it.hostFocus(true); assertTrue(it.show()); assertTrue(it.choose(true)); it.hostFocus(true)
+        }
+        val expiredClaim = ready()
+        assertFalse(expiredClaim.claim(100L, true))
+        assertFalse(expiredClaim.claim(99L, true))
+        val lostIdentity = ready()
+        assertFalse(lostIdentity.currentAt(50L, false))
+        assertFalse(lostIdentity.claim(51L, true))
+        val lostFocus = ready()
+        lostFocus.hostFocus(false)
+        assertFalse(lostFocus.claim(50L, true))
+        val revokedSettlement = ready()
+        assertTrue(revokedSettlement.claim(50L, true))
+        revokedSettlement.revoke()
+        assertFalse(revokedSettlement.settle(51L, true))
+        val expiredSettlement = ready()
+        assertTrue(expiredSettlement.claim(99L, true))
+        assertFalse(expiredSettlement.settle(100L, true))
+        assertFalse(expiredSettlement.settle(99L, true))
+        val changedServiceAfterClaim = ready()
+        assertTrue(changedServiceAfterClaim.claim(50L, true))
+        assertFalse(changedServiceAfterClaim.settle(51L, false))
+        assertFalse(changedServiceAfterClaim.settle(52L, true))
+        val settled = ready()
+        assertTrue(settled.claim(50L, true))
+        assertTrue(settled.settle(51L, true))
+        settled.revoke()
+        assertEquals(ForegroundFixtureFence.Phase.SETTLED, settled.phase())
+        assertFalse(settled.settle(52L, true))
+        inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "foreground_reopen_fence_regressions") })
+    }
+
+    private class ForegroundFixtureButton(context: android.content.Context,
+        private val invalid: () -> Unit) : Button(context) {
+        init { filterTouchesWhenObscured = true }
+        override fun onFilterTouchEventForSecurity(event: MotionEvent): Boolean {
+            if (event.flags and (MotionEvent.FLAG_WINDOW_IS_OBSCURED or
+                        MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0) {
+                invalid(); return false
+            }
+            return super.onFilterTouchEventForSecurity(event)
+        }
+        override fun performClick(): Boolean = false
+    }
+
+    // Android's real quick-switch gesture (two APP_SWITCH key presses).
+    // No private activity launch, task reorder, shell start, coordinate
+    // fallback, or direct MainActivity callback. The following foreground
+    // assertion, not the injected events, proves exact same-owner return.
+    private fun quickSwitchPreviousTask() {
+        val started = SystemClock.uptimeMillis()
+        repeat(2) {
+            val now = SystemClock.uptimeMillis()
+            assertTrue(now - started <= 300L)
+            for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                val event = KeyEvent(now, SystemClock.uptimeMillis(), action,
+                    KeyEvent.KEYCODE_APP_SWITCH, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD,
+                    0, 0, InputDevice.SOURCE_KEYBOARD)
+                assertTrue(ui.injectInputEvent(event, true))
+            }
+        }
+    }
+
+    private fun actualForegroundReviewCompatibility(selection: ProductLauncherDraftSelection) {
+        val targetPackage = inst.context.packageName
+        assertEquals("com.silentexec.android.debug.test", targetPackage)
+        assertEquals(targetPackage, selection.stamp.identity.packageName)
+        assertEquals(ProductChooserFixtureActivity::class.java.name, selection.stamp.identity.activityName)
+        assertEquals(goal, selection.staged.exactGoal)
+        assertSame(activity, selection.origin.owner)
+        assertTrue(selection.stamp.valid())
+        val service = requireNotNull(SilentExecAccessibilityService.get())
+        val exactActivity = activity
+        val exactVm = vm
+        val session = main { vm.chatState.activeSessionId }
+        val settings = AppSettings(ctx)
+        val exactModel = settings.modelSelectionStamp()
+        val deadline = selection.staged.stagedAtMs + 120_000L
+        val targetWindow = requireNotNull(ui.rootInActiveWindow).windowId
+        val identity = selection.stamp.identity
+
+        fun unchanged(): Boolean {
+            val root = ui.rootInActiveWindow ?: return false
+            if (!root.refresh() || root.packageName?.toString() != targetPackage ||
+                root.windowId != targetWindow) return false
+            val row = root.findAccessibilityNodeInfosByText("Focus mode").filter {
+                it.text?.toString() == "Focus mode"
+            }.singleOrNull() ?: return false
+            return row.refresh() && row.packageName?.toString() == targetPackage &&
+                row.windowId == targetWindow && row.text?.toString() == "Focus mode" &&
+                row.isCheckable && row.isVisibleToUser && !row.isChecked &&
+                ui.rootInActiveWindow?.let {
+                    it.packageName?.toString() == targetPackage && it.windowId == targetWindow
+                } == true
+        }
+
+        fun exactActiveHost(): Boolean = main {
+            MainActivity.activeInstance === exactActivity && !exactActivity.isDestroyed &&
+                exactActivity.hasWindowFocus() && exactActivity.lifecycle.currentState == Lifecycle.State.RESUMED &&
+                vm === exactVm && exactVm.hasRuntimeAdmission() && exactVm.chatState.activeSessionId == session
+        } && hostRoot() != null
+
+        foregroundFenceDeterministicChecks()
+        for (positive in listOf(false, true)) {
+            // Previous rejection cannot transfer consent. A fresh strict
+            // capture is required in the original actual target window.
+            assertTrue("Exact synthetic control unchanged before capture", unchanged())
+            assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+            val fence = ForegroundFixtureFence(selection.staged.stagedAtMs, deadline)
+            val installed = Any()
+            val captured = CountDownLatch(1)
+            val decided = CountDownLatch(1)
+            val outcome = AtomicReference<String?>(null)
+            val failure = AtomicReference<String?>(null)
+            var dialog: Dialog? = null
+            val hostDecor = main { exactActivity.window.decorView }
+            val hostListener = ViewTreeObserver.OnWindowFocusChangeListener { focused -> fence.hostFocus(focused) }
+            // Cheap exact referential evidence only inside checkpoint
+            // locks. The synchronous MainActivity mutation/new-intent/
+            // destroy/Stop hook and host-focus CAS carry session/revision
+            // invalidation. Any observed mismatch irreversibly burns it.
+            fun identityCurrent() = SilentExecAccessibilityService.get() === service &&
+                MainActivity.activeInstance === exactActivity
+            fun fastCurrent() = fence.currentAt(SystemClock.elapsedRealtime(), identityCurrent())
+            fun current(): Boolean {
+                if (!fastCurrent()) return false
+                val eligible = !exactActivity.isDestroyed && exactVm.hasRuntimeAdmission() &&
+                    settings.inferenceSource == InferenceSource.OFFLINE &&
+                    settings.executionMode == ExecutionMode.INTERACTIVE && settings.fastRouterEnabled &&
+                    settings.modelSelectionStamp() == exactModel && !exactVm.llamaEngine.isLoaded()
+                if (!eligible) { fence.revoke(); return false }
+                return fastCurrent()
+            }
+            fun hostOwned() = current() && fence.phase() == ForegroundFixtureFence.Phase.READY &&
+                exactActiveHost()
+            val worker = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.LAZY) {
+                val lock = Any()
+                var lease: StrictClickCheckpointLease? = null
+                var stage = "initial_strict_capture"
+                try {
+                    check(current())
+                    val initial = requireNotNull(service.observeStrictGenericDetailed("", StrictGenericObservationBudget(
+                        externalCheck = { check(current()) })) as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>)
+                    val fresh = requireNotNull(service.observeStrictGenericDetailed("", StrictGenericObservationBudget(
+                        externalCheck = { check(current()) })) as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>)
+                    check(initial !== fresh && initial.planningWindow == fresh.planningWindow &&
+                        fresh.planningWindow.packageName == targetPackage && fresh.planningWindow.windowId == targetWindow)
+                    val row = fresh.planningWindow.elements.filter { it.isCheckable && it.isClickable }.single()
+                    check(row.label == "Focus mode")
+                    val ids = setOf(row.index)
+                    val ticket = requireNotNull(StrictGenericActionGate.bind(StrictGenericPlanningResult.Ready(fresh.planningWindow),
+                        CompactAgentTargetAdmission(ids, ids, emptySet()),
+                        StrictGenericActionGate.Request(StrictGenericActionGate.Kind.CLICK,
+                            StrictGenericActionGate.Target.Id(row.index))))
+                    val original = requireNotNull(StrictGenericAndroidDirectDriver.create(service, ticket, fresh, ""))
+                    check(original.readCheckableForReview { !current() } == false)
+                    captured.countDown()
+                    stage = "wait_visible_review"
+                    while (current() && !decided.await(25, TimeUnit.MILLISECONDS)) { /* bounded by original deadline */ }
+                    if (!current()) { outcome.set("revoked"); return@launch }
+                    if (fence.phase() == ForegroundFixtureFence.Phase.REJECTED) {
+                        outcome.set("rejected"); return@launch
+                    }
+                    // Actual dialog dismissed; exact same host must regain
+                    // focus. No launch until this distinct approval is ready.
+                    val until = minOf(deadline, SystemClock.elapsedRealtime() + 5_000L)
+                    while (current() && fence.phase() == ForegroundFixtureFence.Phase.APPROVED &&
+                        SystemClock.elapsedRealtime() < until) SystemClock.sleep(25)
+                    stage = "host_reopen_scope"
+                    check(hostOwned())
+                    val cmd = ActionCommand(ActionType.OPEN_ANDROID_APP, target = targetPackage,
+                        platform = Platform.ANDROID, confidence = 1.0)
+                    fun allowed() = SafetyGate.evaluate(cmd) !is SafetyDecision.Block
+                    fun safeHost(): String? {
+                        if (!hostOwned()) return null
+                        val observed = service.observeFastLaunchForeground()
+                        return observed.signatureHash.takeIf {
+                            observed.packageName == ctx.packageName && it.startsWith("${ctx.packageName}|") &&
+                                it.removePrefix("${ctx.packageName}|").toIntOrNull()?.let { n -> n >= 0 } == true &&
+                                observed.elements.isEmpty() && observed.planningWindow == null &&
+                                observed.indexedTargets == null &&
+                                SensitiveScreenGuard.evaluate(1, cmd, null, uiStrings = observed.elements) == null &&
+                                allowed() && hostOwned()
+                        }
+                    }
+                    stage = "host_reopen_identity"
+                    val before = requireNotNull(safeHost())
+                    val launch = AndroidExplicitAppLaunchDriver.forProductStagedSelection(ctx, selection.lookup,
+                        selection.staged, service, ::hostOwned, { !current() })
+                    check(launch.stillEligible(identity))
+                    lease = synchronized(lock) {
+                        if (fence.phase() == ForegroundFixtureFence.Phase.READY && fastCurrent())
+                            TaskStateStore.beginStrictClickCheckpoint(ctx, strictGenericReviewCheckpoint())
+                        else null
+                    }
+                    val owned = requireNotNull(lease)
+                    stage = "exact_reopen_dispatch"
+                    val launched = ExplicitAppLaunchDispatch(identity, ctx.packageName).run(launch,
+                        claimAdmission = { selected ->
+                            val host = safeHost()
+                            val freshEligible = host == before && allowed() && current()
+                            synchronized(lock) {
+                                if (!freshEligible || selected != identity || !fastCurrent() ||
+                                    fence.phase() != ForegroundFixtureFence.Phase.READY) return@synchronized false
+                                var claimed = false
+                                val marker = TaskStateStore.claimStrictClickCheckpoint(owned) {
+                                    // Marker IO may take time. Re-read the
+                                    // deadline/actual identities now, then
+                                    // compete atomically with focus/revoke.
+                                    claimed = fence.claim(SystemClock.elapsedRealtime(), identityCurrent())
+                                }
+                                marker && claimed
+                            }
+                        }, cancelled = { !current() })
+                    // No action is dispatched. Exact original node/window,
+                    // full strict sensitive guard and original checked state
+                    // are mandatory after this real typed app reopen.
+                    stage = "original_target_reproof"
+                    val result = when {
+                        launched != ExplicitAppLaunchDispatch.Outcome.APP_VISIBLE -> "reopen_not_verified"
+                        !current() -> "scope_revoked"
+                        !launch.stillEligible(identity) -> "stamp_reproof_unavailable"
+                        service.verifyFastLaunchActivePackage() != targetPackage -> "target_not_active"
+                        original.readCheckableForReview { !current() } != false -> "original_reproof_unavailable"
+                        !current() || service.verifyFastLaunchActivePackage() != targetPackage -> "target_scope_lost"
+                        else -> "reopened_original_unchanged"
+                    }
+                    if (result == "reopened_original_unchanged") {
+                        val scopeFresh = current()
+                        val settled = synchronized(lock) {
+                            // A revoke/expiry that wins before settlement
+                            // leaves the durable marker for review. No
+                            // verification is published before exact retire.
+                            if (!scopeFresh || !fence.settle(SystemClock.elapsedRealtime(), identityCurrent())) false
+                            else {
+                                check(TaskStateStore.retireStrictClickCheckpoint(owned))
+                                true
+                            }
+                        }
+                        outcome.set(if (settled) "reopened_original_unchanged" else "settlement_revoked")
+                    } else {
+                        // Keep any uncertain durable checkpoint. No new
+                        // selection, rebind, retry, or second launch.
+                        outcome.set(result)
+                    }
+                } catch (_: Exception) { failure.set(stage) }
+                finally {
+                    lease?.let { owned ->
+                        if (!synchronized(lock) { TaskStateStore.releaseStrictClickCheckpointAfterDrain(owned) })
+                            failure.set("lease_release_unavailable")
+                    }
+                    captured.countDown()
+                }
+            }
+            try {
+                assertTrue(main {
+                    exactActivity.installForegroundReviewInvalidationForTest(installed) { fence.revoke(); decided.countDown() }
+                })
+                main {
+                    assertFalse(exactActivity.hasWindowFocus())
+                    assertTrue(hostDecor.viewTreeObserver.isAlive)
+                    hostDecor.viewTreeObserver.addOnWindowFocusChangeListener(hostListener)
+                }
+                assertTrue(exactVm.agentModelWork.track(worker))
+                assertTrue(worker.start())
+                assertTrue(captured.await(15, TimeUnit.SECONDS))
+                assertNull("Actual strict capture failed (fixed stage)", failure.get())
+                assertFalse(worker.isCompleted)
+                quickSwitchPreviousTask()
+                assertTrue("Real Recents must return to same exact host Activity",
+                    await(10_000) { exactActiveHost() && fence.phase() == ForegroundFixtureFence.Phase.HOST })
+                assertTrue(current() && exactVm.agentModelWork.hasOutstandingWork())
+                inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture",
+                    if (positive) "actual_foreground_approve_same_host" else "actual_foreground_reject_same_host") })
+
+                val app = "SilentExec chooser fixture\n\u2066$targetPackage\u2069\n\u2066${ProductChooserFixtureActivity::class.java.name}\u2069"
+                val rows = listOf("Review one proposed control", "Selected application: $app",
+                    "Your goal: $goal", "Control: Focus mode", "Checked state: Off → On",
+                    "Review only. Approving reopens the app; no control action runs.")
+                main {
+                    check(current() && fence.show())
+                    val d = Dialog(exactActivity)
+                    dialog = d
+                    val root = LinearLayout(exactActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        val pad = (16 * resources.displayMetrics.density).toInt()
+                        setPadding(pad, pad, pad, pad)
+                    }
+                    val labels = rows.map { value ->
+                        TextView(exactActivity).apply { text = value; textSize = 16f; root.addView(this) }
+                    }
+                    fun invalid() { fence.revoke(); decided.countDown(); d.dismiss() }
+                    fun button(label: String, approve: Boolean): ForegroundFixtureButton {
+                        var downTime = -1L
+                        var pointerId = -1
+                        var device = -1
+                        var pressedAt = -1L
+                        return ForegroundFixtureButton(exactActivity, ::invalid).apply {
+                            text = label
+                            setOnTouchListener { view, event ->
+                                val decor = d.window?.decorView ?: run { invalid(); return@setOnTouchListener true }
+                                val rootBounds = Rect()
+                                val buttonBounds = Rect()
+                                val valid = current() && fence.phase() == ForegroundFixtureFence.Phase.DIALOG &&
+                                    d.isShowing && decor.hasWindowFocus() && exactActivity.lifecycle.currentState == Lifecycle.State.RESUMED &&
+                                    exactVm.chatState.activeSessionId == session && view === this &&
+                                    view.isShown && view.isEnabled && view.windowToken === decor.windowToken &&
+                                    root.getGlobalVisibleRect(rootBounds) && labels.zip(rows).all { (tv, expected) ->
+                                        val b = Rect()
+                                        tv.isShown && tv.windowToken === decor.windowToken && tv.text.toString() == expected &&
+                                            tv.getGlobalVisibleRect(b) && rootBounds.contains(b) &&
+                                            b.width() == tv.width && b.height() == tv.height
+                                    } && view.getGlobalVisibleRect(buttonBounds) && rootBounds.contains(buttonBounds) &&
+                                    buttonBounds.width() == view.width && buttonBounds.height() == view.height &&
+                                    !buttonBounds.isEmpty && event.pointerCount == 1 && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) &&
+                                    event.flags and (MotionEvent.FLAG_WINDOW_IS_OBSCURED or MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) == 0 &&
+                                    event.x >= 0 && event.y >= 0 && event.x < view.width && event.y < view.height && text.toString() == label
+                                if (!valid) { invalid(); return@setOnTouchListener true }
+                                val now = SystemClock.elapsedRealtime()
+                                when (event.actionMasked) {
+                                    MotionEvent.ACTION_DOWN -> {
+                                        if (downTime >= 0) invalid()
+                                        else { downTime = event.downTime; pointerId = event.getPointerId(0)
+                                            device = event.deviceId; pressedAt = now }
+                                    }
+                                    MotionEvent.ACTION_UP -> {
+                                        if (downTime < 0 || downTime != event.downTime || pointerId != event.getPointerId(0) ||
+                                            device != event.deviceId || now - pressedAt !in 0L..1_000L ||
+                                            !fence.choose(approve)) invalid()
+                                        else { decided.countDown(); d.dismiss() }
+                                    }
+                                    MotionEvent.ACTION_MOVE -> if (downTime != event.downTime ||
+                                        pointerId != event.getPointerId(0) || device != event.deviceId) invalid()
+                                    else -> invalid()
+                                }
+                                true
+                            }
+                        }
+                    }
+                    root.addView(button("Reject control", false))
+                    root.addView(button("Approve and reopen app", true))
+                    d.setContentView(root)
+                    var shownFocus = false
+                    val decor = requireNotNull(d.window).decorView
+                    val listener = ViewTreeObserver.OnWindowFocusChangeListener { focus ->
+                        if (focus) shownFocus = true
+                        else if (shownFocus && fence.phase() == ForegroundFixtureFence.Phase.DIALOG) invalid()
+                    }
+                    decor.viewTreeObserver.addOnWindowFocusChangeListener(listener)
+                    d.setOnDismissListener {
+                        if (decor.viewTreeObserver.isAlive) decor.viewTreeObserver.removeOnWindowFocusChangeListener(listener)
+                        if (fence.phase() == ForegroundFixtureFence.Phase.DIALOG) fence.revoke()
+                        decided.countDown()
+                    }
+                    d.show()
+                    d.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
+                }
+                val buttonLabel = if (positive) "Approve and reopen app" else "Reject control"
+                fun visibleButton(): AccessibilityNodeInfo? {
+                    val root = hostRoot() ?: return null
+                    if (!root.refresh() || root.packageName?.toString() != ctx.packageName) return null
+                    fun exact(label: String): AccessibilityNodeInfo? =
+                        root.findAccessibilityNodeInfosByText(label).filter { it.text?.toString() == label }.singleOrNull()?.takeIf {
+                            it.refresh() && it.text?.toString() == label && it.isVisibleToUser &&
+                                it.packageName?.toString() == ctx.packageName && it.windowId == root.windowId
+                        }
+                    if (!rows.all { exact(it) != null }) return null
+                    return exact(buttonLabel)?.takeIf { it.isEnabled }
+                }
+                assertTrue("Actual owned review not fully visible", await(15_000) {
+                    fence.phase() == ForegroundFixtureFence.Phase.DIALOG && visibleButton() != null
+                })
+                tap(requireNotNull(visibleButton())) { row, _ ->
+                    assertEquals(buttonLabel, row.text?.toString())
+                    assertEquals(row.windowId, requireNotNull(visibleButton()).windowId)
+                }
+                assertTrue("Actual counted foreground review did not drain", await(20_000) {
+                    worker.isCompleted && !exactVm.agentModelWork.hasOutstandingWork()
+                })
+                assertNull("Strict foreground worker failed (fixed stage)", failure.get())
+                if (!positive) {
+                    assertEquals("rejected", outcome.get())
+                    assertTrue(await(5_000) { exactActiveHost() })
+                    assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+                    assertFalse(fence.claim(SystemClock.elapsedRealtime(), identityCurrent()))
+                    assertNoProductTargetCreationYet(expectedTargetCount = 1)
+                    inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_foreground_reject_no_dispatch") })
+                } else {
+                    assertEquals("Exact original window/handle/state cannot be re-proven; halt before model",
+                        "reopened_original_unchanged", outcome.get())
+                    assertTrue(unchanged())
+                    assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+                    assertFalse(fence.claim(SystemClock.elapsedRealtime(), identityCurrent()))
+                    assertNoProductTargetCreationYet(expectedTargetCount = 1)
+                    inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_foreground_approve_reopened_original_no_control") })
+                }
+            } finally {
+                fence.revoke(); decided.countDown()
+                main {
+                    dialog?.dismiss()
+                    if (hostDecor.viewTreeObserver.isAlive) hostDecor.viewTreeObserver.removeOnWindowFocusChangeListener(hostListener)
+                    exactActivity.removeForegroundReviewInvalidationForTest(installed)
+                }
+                worker.cancel()
+                assertTrue("Actual foreground worker not drained", await(5_000) {
+                    worker.isCompleted && !exactVm.agentModelWork.hasOutstandingWork()
+                })
+            }
+            if (!positive) {
+                quickSwitchPreviousTask()
+                assertTrue("Actual user quick-switch must preserve original target window", await(10_000) { unchanged() })
+            }
+        }
     }
 
     @Test fun actualVisibleChooserStagesOnlyAndRotationRevokes() {
@@ -574,6 +1075,7 @@ class ProductLauncherDraftChooserFixtureTest {
                 } finally { stopHold.releaseForTest() }
 
                 selectAndApprove()
+                val reviewedSelection = requireNotNull(main { activity.productAppOpenApprovalForTest() }).selection
                 assertNull(main { activity.productOpenOutcomeForTest() })
                 assertNoProductTargetCreationYet()
                 compose.onNodeWithTag("product_open_app").assertIsDisplayed().assertIsEnabled()
@@ -603,6 +1105,8 @@ class ProductLauncherDraftChooserFixtureTest {
                 assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
                 assertFalse(vm.llamaEngine.isLoaded())
                 inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_selected_app_observed_no_control") })
+                if (InstrumentationRegistry.getArguments().getString("productForegroundReviewFixture") == "true")
+                    actualForegroundReviewCompatibility(reviewedSelection)
 
             } finally { hold.releaseForTest() }
         } finally {
