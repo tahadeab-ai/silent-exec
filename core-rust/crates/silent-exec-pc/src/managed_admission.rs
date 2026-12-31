@@ -374,6 +374,120 @@ mod tests {
     const MODEL: &[u8] = b"GGUFfixture-not-a-real-model";
     const ZIP: &[u8] = b"PK\x03\x04fixture-not-a-real-archive";
 
+    // Separate hosted qualification pin, not the production admission
+    // manifest. The exact model was previously verified in Android local
+    // text inference; this does not qualify desktop inference or redistribute
+    // converted weights. Immutable HF metadata declares Apache-2.0 and
+    // Qwen/Qwen3.5-2B base; conversion provenance is not independently reproduced.
+    fn native_qwen35_qualification_manifest() -> ManagedAdmissionManifest {
+        let mut manifest = approved_windows_cpu_manifest();
+        manifest.model = ModelPin {
+            repo: "unsloth/Qwen3.5-2B-GGUF".into(),
+            revision: "f6d5376be1edb4d416d56da11e5397a961aca8ae".into(),
+            path: "Qwen3.5-2B-Q4_K_M.gguf".into(),
+            size_bytes: 1_280_835_840,
+            sha256: "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223".into(),
+            license: "Apache-2.0".into(),
+            quantization: "Q4_K_M".into(),
+            declared_context: 262_144,
+            text_chat_candidate: true,
+            tools_qualified: false,
+            vision_qualified: false,
+        };
+        manifest
+    }
+
+    #[test]
+    fn native_qwen35_qualification_pin_rejects_nonpinned_bytes_without_staging() {
+        let pin = native_qwen35_qualification_manifest();
+        validate_manifest(&pin).unwrap();
+        assert_eq!(pin.model.repo, "unsloth/Qwen3.5-2B-GGUF");
+        assert_eq!(pin.model.revision, "f6d5376be1edb4d416d56da11e5397a961aca8ae");
+        assert_eq!(pin.model.path, "Qwen3.5-2B-Q4_K_M.gguf");
+        assert_eq!(pin.model.size_bytes, 1_280_835_840);
+        assert_eq!(pin.runtime, approved_windows_cpu_manifest().runtime);
+        assert_eq!(approved_windows_cpu_manifest().model.size_bytes, 491_400_032);
+        let fixture = Fixture::new();
+        // This is actual existing staging code with tiny unqualified inputs.
+        assert!(fixture.stage(&pin).is_err());
+        assert_eq!(fs::read_dir(fixture.manager.cache_dir()).unwrap().count(), 0);
+        assert_eq!(fs::read(&fixture.model).unwrap(), MODEL);
+        assert_eq!(fs::read(&fixture.archive).unwrap(), ZIP);
+    }
+
+    // Not compiled on other targets, not run by normal CI. Future dedicated
+    // owner-gated workflow supplies an exclusive staging root that already
+    // contains verified downloads. This test never downloads or launches.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "Requires exact dedicated hosted Windows GGUF stage inputs"]
+    fn ci_stage_exact_native_qwen35_pair() {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::fs::MetadataExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDiskFreeSpaceExW(
+                root: *const u16, available: *mut u64, total: *mut u64, free: *mut u64
+            ) -> i32;
+        }
+        assert_eq!(std::env::var("GITHUB_ACTIONS").unwrap_or_default(), "true");
+        assert_eq!(std::env::var("RUNNER_OS").unwrap_or_default(), "Windows");
+        let runner_temp = PathBuf::from(std::env::var_os("RUNNER_TEMP")
+            .expect("Dedicated hosted runner root is required"));
+        let root = PathBuf::from(std::env::var_os("SILENTEXEC_NATIVE_OWNED_STAGE_ROOT")
+            .expect("Dedicated hosted stage root is required"));
+        let name = root.file_name().and_then(|n| n.to_str()).expect("Stage directory name");
+        let suffix = name.strip_prefix("silentexec-native-owned-gguf-")
+            .expect("Dedicated stage directory prefix");
+        assert_eq!(suffix.len(), 32);
+        assert!(suffix.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(root.is_absolute() && runner_temp.is_absolute());
+        let meta = fs::symlink_metadata(&root).expect("Dedicated stage directory");
+        assert!(meta.is_dir() && !meta.file_type().is_symlink() && meta.file_attributes() & 0x400 == 0);
+        let temp_meta = fs::symlink_metadata(&runner_temp).expect("Hosted runner temp directory");
+        assert!(temp_meta.is_dir() && !temp_meta.file_type().is_symlink() && temp_meta.file_attributes() & 0x400 == 0);
+        let canonical_temp = checked_root(&runner_temp).expect("Hosted runner temp identity");
+        let canonical_root = checked_root(&root).expect("Dedicated stage root identity");
+        assert_eq!(canonical_root.parent(), Some(canonical_temp.as_path()));
+        ModelManager::assert_not_in_git_repo(&canonical_root).expect("Stage must be outside Git");
+        let source = canonical_root.join("downloads");
+        assert_eq!(checked_root(&source).expect("Dedicated selected root"), source);
+        let pin = native_qwen35_qualification_manifest();
+        let selected = source.join(&pin.model.path);
+        let archive = source.join(&pin.runtime.asset_name);
+        let mut names: Vec<_> = fs::read_dir(&source).expect("Selected artifact directory")
+            .map(|entry| entry.expect("Selected artifact entry").file_name()).collect();
+        names.sort();
+        let mut expected = vec![std::ffi::OsString::from(pin.model.path.as_str()),
+            std::ffi::OsString::from(pin.runtime.asset_name.as_str())];
+        expected.sort();
+        assert_eq!(names, expected);
+        // Downloads already present. Retain the conservative pre-approved
+        // 4 GiB free-space lower bound before making the staged copy.
+        let mut root_wide: Vec<u16> = canonical_root.as_os_str().encode_wide().collect();
+        assert!(!root_wide.contains(&0));
+        root_wide.push(0);
+        let mut available = 0u64;
+        assert!(unsafe { GetDiskFreeSpaceExW(root_wide.as_ptr(),&mut available,
+            std::ptr::null_mut(),std::ptr::null_mut()) } != 0 && available >= 4*1024*1024*1024,
+            "Insufficient dedicated stage free space");
+        let cache = canonical_root.join("stage");
+        fs::create_dir(&cache).expect("Exclusive stage cache required");
+        let manager = ModelManager::new(Some(cache.clone())).expect("Dedicated stage manager");
+        // Reuse production exact pin validation/copy-exclusive/re-hash logic,
+        // without making this alternative pin available to production callers.
+        let staged = stage_existing_pair(&pin,&manager,&source,&selected,&archive)
+            .expect("Exact native Qwen stage verification failed");
+        assert_eq!(staged.model_path().file_name(),selected.file_name());
+        assert_eq!(staged.runtime_archive_path().file_name(),archive.file_name());
+        assert_eq!(staged.directory().parent(),Some(cache.as_path()));
+        assert!(selected.is_file() && archive.is_file());
+        // No artifact paths, prompts, keys, raw contents or model output.
+        println!("SILENTEXEC_NATIVE_QWEN35_EXACT_MANAGED_STAGE_PASS");
+    }
+
+
+
     fn fixture_manifest() -> ManagedAdmissionManifest {
         let mut m = approved_windows_cpu_manifest();
         m.model.size_bytes = MODEL.len() as u64;

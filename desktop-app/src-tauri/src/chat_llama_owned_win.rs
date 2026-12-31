@@ -4,6 +4,9 @@
 //! No IPC registration, production provider, caller-supplied executable or
 //! network/download capability. The real-model staging/transport remains a
 //! separate reviewed gate.
+#[path = "chat_llama_owned_auth.rs"]
+mod owned_auth;
+
 use std::{
     ffi::{c_void, OsStr, OsString},
     fs::{self, File, OpenOptions},
