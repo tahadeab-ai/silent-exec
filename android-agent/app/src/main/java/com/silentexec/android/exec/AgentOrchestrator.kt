@@ -325,6 +325,43 @@ class AgentOrchestrator(
     private val checkpointLock = Any()
     private val explicitLaunchTerminal = ExplicitLaunchTerminalFence(checkpointLock)
 
+    // Separate typed partial-action custody. No existing launcher consent
+    // can construct ConfirmedStrictSingleAction and no runtime route calls
+    // this factory until a separately reviewed issuer/model/UI exists.
+    private var strictSingleClickTransaction: StrictSingleClickTransaction? = null
+
+    private fun beginConfirmedStrictSingleAction(scope: ConfirmedStrictSingleAction): StrictSingleClickTransaction? =
+        synchronized(checkpointLock) {
+            val ctx = context ?: return@synchronized null
+            val serviceProbe = screenControlAvailable ?: return@synchronized null
+            if (isCancelled || strictSingleClickTransaction != null || explicitAppLaunch != null ||
+                resumedCheckpoint != null || fastIntent != null || deterministicSearchEnabled ||
+                youtubeSearchIntent != null || !settings.fastRouterEnabled ||
+                settings.inferenceSource != InferenceSource.OFFLINE ||
+                settings.executionMode != ExecutionMode.INTERACTIVE) return@synchronized null
+            // This construction performs no Android/Binder read, inference
+            // or dispatch. The transaction owns the SAME engine lock and
+            // saves/claims/retires its exact marker. It must stay inside the
+            // future originating run; never start a detached post-Finished job.
+            StrictSingleClickTransaction(ctx, checkpointLock, scope,
+                engineStopped = { isCancelled },
+                settingsCurrent = {
+                    settings.fastRouterEnabled && settings.inferenceSource == InferenceSource.OFFLINE &&
+                        settings.executionMode == ExecutionMode.INTERACTIVE
+                }, serviceConnected = serviceProbe
+            ).also { strictSingleClickTransaction = it }
+        }
+
+    // Future strict terminal is NOT AgentCompletionSource.MODEL_REPORTED or
+    // APP_VISIBLE. MainActivity must consume this exact typed partial/review
+    // terminal under the same Stop fence before any issuer/route is enabled.
+    internal fun markCancelledOrReadCommittedStrictSingleClick(): StrictSingleClickOrder.Terminal? =
+        synchronized(checkpointLock) {
+            strictSingleClickTransaction?.stopOrReadUnderLock().also {
+                if (it == null) isCancelled = true
+            }
+        }
+
     /**
      * UI Stop competes with durable explicit-launch completion. Once exact
      * foreground verification and checkpoint retirement have committed, the
@@ -335,13 +372,20 @@ class AgentOrchestrator(
      */
     internal fun markCancelledOrReadCommittedExplicitFinish(): AgentTraceEvent.Finished? =
         synchronized(checkpointLock) {
+            // The strict route has no caller today. A future strict UI
+            // must use markCancelledOrReadCommittedStrictSingleClick, not
+            // publish a launch-only event. Legacy callers only revoke it.
+            strictSingleClickTransaction?.stopOrReadUnderLock()
             explicitLaunchTerminal.readUnderLock().also {
                 if (it == null) isCancelled = true
             }
         }
 
     fun cancel() {
-        synchronized(checkpointLock) { isCancelled = true }
+        synchronized(checkpointLock) {
+            strictSingleClickTransaction?.stopOrReadUnderLock()
+            isCancelled = true
+        }
         cancelInference()
     }
 
