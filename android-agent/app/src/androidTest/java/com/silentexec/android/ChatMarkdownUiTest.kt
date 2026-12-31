@@ -697,7 +697,81 @@ class ChatMarkdownUiTest {
             assertTrue("Resume must reach the missing model failure", sawMissingModel)
             assertEquals("A failed model preparation must retain the saved checkpoint",
                 saved, TaskStateStore.load(context))
-            awaitTextButton(inst, context.packageName, "Resume")
+            // The terminal trace is committed before Compose publishes the new
+            // recovery controls. Observe the real enabled button, not merely
+            // the first visible (possibly stale) label, until the UI settles.
+            val recoveryDeadline = SystemClock.uptimeMillis() + 12_000L
+            val recoveryUi = inst.uiAutomation
+            fun ownsIdleRecovery(): Boolean {
+                var owned = false
+                inst.runOnMainSync {
+                    assertEquals("Recovery must retain its checkpoint", saved, vm.uiState.resumableTask)
+                    assertEquals("Recovery must remain on Agent", AgentTab.AGENT, vm.uiState.activeTab)
+                    assertTrue("Recovery must remain idle", !vm.uiState.isRunning)
+                    assertEquals("Recovery must retain the editable draft", draft, vm.chatState.composerText)
+                    assertTrue("Recovery must not enable screen control",
+                        com.silentexec.android.exec.SilentExecAccessibilityService.get() == null)
+                    owned = !started.isDestroyed && !started.isFinishing &&
+                        MainActivity.activeInstance === started && started.hasWindowFocus() &&
+                        vm.hasRuntimeAdmission()
+                }
+                assertEquals("Recovery must retain the durable checkpoint", saved, TaskStateStore.load(context))
+                return owned
+            }
+            fun freshResumeTarget(): Pair<Int, Rect>? {
+                if (!ownsIdleRecovery()) return null
+                val root = recoveryUi.rootInActiveWindow ?: return null
+                if (!root.refresh() || root.packageName?.toString() != context.packageName) return null
+                val windowId = root.windowId
+                val window = Rect().also(root::getBoundsInScreen)
+                if (window.isEmpty) return null
+                fun sameWindow(node: AccessibilityNodeInfo): Boolean =
+                    node.packageName?.toString() == context.packageName && node.windowId == windowId
+                fun enabledAction(node: AccessibilityNodeInfo): Boolean =
+                    sameWindow(node) && node.isVisibleToUser && node.isEnabled && node.isClickable &&
+                        node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+                val nodes = ArrayDeque<AccessibilityNodeInfo>()
+                val targets = linkedSetOf<AccessibilityNodeInfo>()
+                nodes.add(root)
+                var observed = 0
+                while (nodes.isNotEmpty() && observed < 512 &&
+                    SystemClock.uptimeMillis() < recoveryDeadline) {
+                    val node = nodes.removeFirst()
+                    observed++
+                    if (!sameWindow(node) || !node.refresh() || !sameWindow(node)) return null
+                    if (node.isVisibleToUser &&
+                        (node.text?.toString() == "Resume" || node.contentDescription?.toString() == "Resume")) {
+                        generateSequence(node) { it.parent }.take(16).firstOrNull {
+                            sameWindow(it) && it.refresh() && enabledAction(it)
+                        }?.let(targets::add)
+                    }
+                    for (i in 0 until node.childCount) {
+                        nodes.add(node.getChild(i) ?: return null)
+                    }
+                }
+                if (nodes.isNotEmpty()) return null
+                val target = targets.singleOrNull() ?: return null
+                if (!target.refresh() || !enabledAction(target)) return null
+                val bounds = Rect().also(target::getBoundsInScreen)
+                if (bounds.isEmpty || !window.contains(bounds)) return null
+                val current = recoveryUi.rootInActiveWindow ?: return null
+                if (!current.refresh() || !sameWindow(current) ||
+                    Rect().also(current::getBoundsInScreen) != window || !ownsIdleRecovery()) return null
+                return windowId to bounds
+            }
+            var previousResume: Pair<Int, Rect>? = null
+            var resumeReady = false
+            while (SystemClock.uptimeMillis() < recoveryDeadline) {
+                val current = freshResumeTarget()
+                if (current != null && current == previousResume &&
+                    SystemClock.uptimeMillis() < recoveryDeadline) {
+                    resumeReady = true
+                    break
+                }
+                previousResume = current
+                SystemClock.sleep(100)
+            }
+            assertTrue("Resume must become a uniquely visible enabled owned action after model failure", resumeReady)
 
             // An intervening save must not turn a tap on the old banner into a
             // dismissal of the new task. Refresh the banner, then dismiss it explicitly.
