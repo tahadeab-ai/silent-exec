@@ -12,6 +12,19 @@ import android.provider.Settings
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import android.accessibilityservice.AccessibilityServiceInfo
+import com.silentexec.android.exec.ProductCheckablePrompt
+import com.silentexec.android.exec.StrictGenericDetailedResult
+import com.silentexec.android.exec.StrictGenericObservationBudget
+import com.silentexec.android.ui.ProductControlReviewOverlay
+import com.silentexec.android.ui.ProductOverlayAdmissionFence
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicReference
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.Lifecycle
@@ -358,6 +371,136 @@ class ProductLauncherDraftChooserFixtureTest {
         assertTrue(hostCount > 0)
     }
 
+
+    // Actual no-weight compatibility only, not the product proposal runner.
+    // Only the sole checkable control of the exact signed synthetic target
+    // can be selected. No model output or production route is injected.
+    private fun actualOverlayCompatibility() {
+        assertTrue(Settings.canDrawOverlays(ctx))
+        assertEquals("com.silentexec.android.debug.test", inst.context.packageName)
+        val service = requireNotNull(SilentExecAccessibilityService.get())
+        val targetPackage = inst.context.packageName
+        val originalWindow = requireNotNull(ui.rootInActiveWindow).windowId
+        val exactActivity = activity
+        val exactVm = vm
+        fun current(): Boolean = SilentExecAccessibilityService.get() === service &&
+            MainActivity.activeInstance === exactActivity && vm === exactVm &&
+            exactVm.hasRuntimeAdmission() && !exactActivity.isDestroyed && !exactVm.llamaEngine.isLoaded()
+        fun unchanged(): Boolean {
+            val root = ui.rootInActiveWindow ?: return false
+            if (!root.refresh() || root.packageName?.toString() != targetPackage ||
+                root.windowId != originalWindow) return false
+            val rows = root.findAccessibilityNodeInfosByText("Focus mode").filter {
+                it.text?.toString() == "Focus mode"
+            }
+            val row = rows.singleOrNull() ?: return false
+            if (!row.refresh() || row.packageName?.toString() != targetPackage ||
+                row.windowId != originalWindow || row.text?.toString() != "Focus mode" ||
+                !row.isCheckable || !row.isVisibleToUser || row.isChecked) return false
+            return ui.rootInActiveWindow?.let {
+                it.packageName?.toString() == targetPackage && it.windowId == originalWindow
+            } == true
+        }
+        val originalFlags = ui.serviceInfo.flags
+        ui.serviceInfo = ui.serviceInfo.apply {
+            flags = originalFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        }
+        try {
+            for (positive in listOf(false, true)) {
+                assertTrue(current() && unchanged())
+                assertFalse(ProductOverlayAdmissionFence.blocked())
+                val overlay = ProductControlReviewOverlay(ctx)
+                val outcome = AtomicReference<ProductControlReviewOverlay.Result?>(null)
+                val workerFailure = AtomicReference<Throwable?>(null)
+                val worker = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.LAZY) {
+                    try {
+                        val first = requireNotNull(service.observeStrictGenericDetailed("", StrictGenericObservationBudget(
+                            externalCheck = { check(current()) })) as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>)
+                        val fresh = requireNotNull(service.observeStrictGenericDetailed("", StrictGenericObservationBudget(
+                            externalCheck = { check(current()) })) as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>)
+                        check(first !== fresh && first.planningWindow == fresh.planningWindow)
+                        check(fresh.planningWindow.packageName == targetPackage &&
+                            fresh.planningWindow.windowId == originalWindow)
+                        val exact = fresh.planningWindow.elements.filter { it.isCheckable && it.isClickable }.single()
+                        check(exact.label == "Focus mode")
+                        val prompt = requireNotNull(ProductCheckablePrompt.prepare(service, fresh, goal, { !current() }))
+                        check(prompt.offeredCount == 1)
+                        val proposal = requireNotNull(prompt.parseOnce("{\"action\":\"click\",\"id\":${exact.index}}", { !current() }))
+                        check(proposal.label == "Focus mode" && !proposal.checkedBefore)
+                        val app = "SilentExec chooser fixture\n\u2066$targetPackage\u2069\n\u2066${ProductChooserFixtureActivity::class.java.name}\u2069"
+                        val reviewed = overlay.awaitReview(proposal, app, goal, ::current)
+                        check(proposal.freshCurrent { !current() })
+                        outcome.set(reviewed)
+                    } catch (failure: Throwable) { workerFailure.set(failure) }
+                }
+                assertTrue(vm.agentModelWork.track(worker))
+                try {
+                    assertTrue(worker.start())
+                    val app = "SilentExec chooser fixture\n\u2066$targetPackage\u2069\n\u2066${ProductChooserFixtureActivity::class.java.name}\u2069"
+                    val expectedRows = listOf("Review one proposed control", "Selected application: $app",
+                        "Your goal: $goal", "Control: Focus mode", "Checked state: Off → On",
+                        "Review only. No control action runs in this qualification.")
+                    val buttonLabel = if (positive) "Approve this control" else "Reject control"
+                    fun button(): AccessibilityNodeInfo? {
+                        val windows = ui.windows
+                        if (windows.size > 16) return null
+                        val owned = windows.filter { it.type == AccessibilityWindowInfo.TYPE_SYSTEM }
+                            .mapNotNull { w -> w.root?.takeIf { root ->
+                                root.packageName?.toString() == ctx.packageName && root.windowId == w.id &&
+                                root.refresh() && root.packageName?.toString() == ctx.packageName && root.windowId == w.id
+                            } }
+                        val root = owned.singleOrNull() ?: return null
+                        fun exact(label: String): AccessibilityNodeInfo? {
+                            val rows = root.findAccessibilityNodeInfosByText(label).filter { it.text?.toString() == label }
+                            val row = rows.singleOrNull() ?: return null
+                            return row.takeIf { it.refresh() && it.text?.toString() == label &&
+                                it.packageName?.toString() == ctx.packageName && it.windowId == root.windowId &&
+                                it.isVisibleToUser }
+                        }
+                        if (!expectedRows.all { exact(it) != null }) return null
+                        val b = exact(buttonLabel) ?: return null
+                        if (!b.isEnabled) return null
+                        val rb = Rect().apply { root.getBoundsInScreen(this) }
+                        val bb = Rect().apply { b.getBoundsInScreen(this) }
+                        return b.takeIf { !bb.isEmpty && rb.contains(bb) }
+                    }
+                    assertTrue("Actual strict owned overlay not ready; halt before model transfer",
+                        await(15_000) { worker.isCompleted || button() != null } &&
+                            !worker.isCompleted && button() != null)
+                    assertTrue(ProductOverlayAdmissionFence.blocked() && vm.agentModelWork.hasOutstandingWork())
+                    val competing = Job()
+                    try { assertFalse(vm.agentModelWork.track(competing)) } finally { competing.cancel() }
+                    inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture",
+                        if (positive) "actual_overlay_approve_ready_admission_blocked"
+                        else "actual_overlay_reject_ready_admission_blocked") })
+                    tap(requireNotNull(button())) { row, _ ->
+                        assertEquals(buttonLabel, row.text?.toString())
+                        assertEquals(row.windowId, requireNotNull(button()).windowId)
+                    }
+                    assertTrue("Exact overlay worker did not drain", await(35_000) {
+                        worker.isCompleted && !vm.agentModelWork.hasOutstandingWork()
+                    })
+                    assertTrue("Actual strict overlay worker failed", workerFailure.get() == null)
+                    if (positive) assertTrue(outcome.get() is ProductControlReviewOverlay.Result.Approved)
+                    else assertSame(ProductControlReviewOverlay.Result.RejectedByUser, outcome.get())
+                    assertFalse(ProductOverlayAdmissionFence.blocked())
+                    assertTrue(unchanged())
+                    assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+                    inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture",
+                        if (positive) "actual_overlay_approve_unchanged_no_weight"
+                        else "actual_overlay_reject_unchanged_no_weight") })
+                } finally {
+                    overlay.cancel()
+                    worker.cancel()
+                    assertTrue("Owned overlay worker cleanup not acknowledged", await(5_000) {
+                        worker.isCompleted && !vm.agentModelWork.hasOutstandingWork() &&
+                            !ProductOverlayAdmissionFence.blocked()
+                    })
+                }
+            }
+        } finally { ui.serviceInfo = ui.serviceInfo.apply { flags = originalFlags } }
+    }
+
     @Test fun actualVisibleChooserStagesOnlyAndRotationRevokes() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("productLauncherChooserFixture") == "true")
         assumeTrue(BuildConfig.DEBUG && ctx.packageName == "com.silentexec.android.debug")
@@ -603,6 +746,8 @@ class ProductLauncherDraftChooserFixtureTest {
                 assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
                 assertFalse(vm.llamaEngine.isLoaded())
                 inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_selected_app_observed_no_control") })
+                if (InstrumentationRegistry.getArguments().getString("productOverlayCompatibilityFixture") == "true")
+                    actualOverlayCompatibility()
 
             } finally { hold.releaseForTest() }
         } finally {
