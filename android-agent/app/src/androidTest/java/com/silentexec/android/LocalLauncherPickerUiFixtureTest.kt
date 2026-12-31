@@ -15,7 +15,9 @@ import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTextReplacement
@@ -155,14 +157,31 @@ class LocalLauncherPickerUiFixtureTest {
                             it.category in setOf("PERF_MODEL_LOAD", "PERF_TTFT", "PERF_AGENT_STEP", "CHAT_ERR")
                     })
             }
-            fun replaceDraft(value: String) {
-                compose.onNode(hasSetTextAction()).assertIsDisplayed().assertIsEnabled().performTextReplacement(value)
+            fun replaceDraft(expectedPrior: String, value: String) {
+                // The closed conversation drawer retains a separate SetText
+                // node ("Search chats..."). Pin the actual Agent editor by
+                // its exact rendered placeholder or previously verified draft.
+                noEffect(expectedPrior)
+                assertTrue("Exact Agent composer owner before edit", main(inst) {
+                    activity.hasWindowFocus() && vm.uiState.activeTab == AgentTab.AGENT &&
+                        vm.chatState.isAgentMode && vm.chatState.activeSessionId == session
+                })
+                val exactText = hasText(expectedPrior.ifEmpty { "What should I do?" })
+                val editor = hasSetTextAction() and (exactText or hasAnyDescendant(exactText))
+                compose.onNode(editor).assertIsDisplayed().assertIsEnabled().performTextReplacement(value)
+                compose.waitForIdle()
+                assertTrue("Exact Agent composer owner after edit", main(inst) {
+                    activity.hasWindowFocus() && vm.uiState.activeTab == AgentTab.AGENT &&
+                        vm.chatState.isAgentMode && vm.chatState.activeSessionId == session
+                })
+                noEffect(value)
+                inst.sendStatus(0, Bundle().apply { putString("local_picker_edit", "owned_agent_draft_verified") })
             }
             fun send() {
                 compose.onNodeWithTag("silentexec_agent_compact_start")
                     .assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
             }
-            replaceDraft(labelGoal)
+            replaceDraft("", labelGoal)
             send()
             awaitNode(automation, context.packageName, title)
             awaitNode(automation, context.packageName, "com.silentexec.fixture.picker.alpha")
@@ -190,7 +209,7 @@ class LocalLauncherPickerUiFixtureTest {
             inst.sendStatus(0, Bundle().apply { putString("local_picker_phase", "fresh_send_confirmation_required") })
 
             if (InstrumentationRegistry.getArguments().getString("livePickerExpiry") == "true") {
-                replaceDraft(labelGoal)
+                replaceDraft("open $chosen", labelGoal)
                 send()
                 awaitNode(automation, context.packageName, title)
                 noEffect(labelGoal)
