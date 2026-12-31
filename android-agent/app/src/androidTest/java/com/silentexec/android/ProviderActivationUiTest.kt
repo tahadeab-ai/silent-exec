@@ -205,17 +205,71 @@ class ProviderActivationUiTest {
                 return sample
             }
             fun focusProviderModelForSubmit(marker: String) {
-                control("provider_model_id").assertIsDisplayed().performClick()
-                compose.onNodeWithTag("provider_model_id").assertIsFocused()
-                try {
-                    compose.waitUntil(timeoutMillis = 8_000) {
-                        val ime = editIme()
-                        ime.known && ime.visible && ime.bottom > 0 && ime.focused
-                    }
-                } catch (failure: Exception) {
-                    phase("fixture_visible_ime_not_established")
-                    throw AssertionError("Fixture could not establish a real focused, visible IME", failure)
+                // Closing the searchable model dialog transfers IME ownership
+                // back to the activity asynchronously. A first visible inset
+                // can still describe the closing dialog's keyboard. Observe
+                // the closed dialog and stable owner before one real editor tap.
+                val field = control("provider_model_id")
+                fun modelFieldSample(): Pair<Int, EditIme>? {
+                    compose.waitForIdle()
+                    if (compose.onAllNodes(androidx.compose.ui.test.hasTestTag("provider_model_search"))
+                            .fetchSemanticsNodes().isNotEmpty() ||
+                        compose.onAllNodes(androidx.compose.ui.test.hasTestTag("provider_test_status"))
+                            .fetchSemanticsNodes().isNotEmpty()) return null
+                    val before = editIme()
+                    val editors = compose.onAllNodes(androidx.compose.ui.test.hasTestTag("provider_model_id"))
+                        .fetchSemanticsNodes()
+                    val editor = editors.singleOrNull() ?: return null
+                    val after = editIme()
+                    if (before != after || !after.known || !after.focused ||
+                        (after.visible && after.bottom <= 0) || (!after.visible && after.bottom != 0)) return null
+                    return editor.id to after
                 }
+                fun awaitStableEditor(requireIme: Boolean, phaseName: String) {
+                    val deadline = SystemClock.uptimeMillis() + 8_000
+                    var last: Pair<Int, EditIme>? = null
+                    var since = 0L
+                    var samples = 0
+                    var verified = false
+                    var observed = EditIme(false, false, 0, false)
+                    try {
+                        while (!verified && SystemClock.uptimeMillis() < deadline) {
+                            val current = modelFieldSample()?.takeIf { pin ->
+                                !requireIme || (pin.second.visible && pin.second.bottom > 0 &&
+                                    compose.onNodeWithTag("provider_model_id").fetchSemanticsNode()
+                                        .config.getOrNull(SemanticsProperties.Focused) == true)
+                            }
+                            observed = editIme()
+                            val now = SystemClock.uptimeMillis()
+                            if (current == null || current != last) {
+                                last = current
+                                since = now
+                                samples = if (current == null) 0 else 1
+                            } else samples++
+                            if (current != null && samples >= 4 && now - since >= 400 &&
+                                SystemClock.uptimeMillis() < deadline) {
+                                val finalSample = modelFieldSample()
+                                verified = finalSample == current && (!requireIme ||
+                                    compose.onNodeWithTag("provider_model_id").fetchSemanticsNode()
+                                        .config.getOrNull(SemanticsProperties.Focused) == true) &&
+                                    SystemClock.uptimeMillis() < deadline
+                            }
+                            if (!verified) SystemClock.sleep(100)
+                        }
+                    } finally {
+                        inst.sendStatus(2, Bundle().apply {
+                            putString("provider_fixture_editor_phase", phaseName)
+                            putString("provider_fixture_editor_ime", "verified=$verified,known=${observed.known}," +
+                                "visible=${observed.visible},bottom=${observed.bottom},owner_focused=${observed.focused}")
+                        })
+                    }
+                    check(verified) { "Stable provider editor observation failed: $phaseName" }
+                }
+                awaitStableEditor(requireIme = false, phaseName = "before_editor_touch")
+                val target = field.assertIsDisplayed()
+                assertEquals(target.getUnclippedBoundsInRoot(), target.getBoundsInRoot())
+                target.performTouchInput { click() }
+                awaitStableEditor(requireIme = true, phaseName = "after_editor_touch")
                 phase(marker)
             }
             data class SubmitState(
@@ -354,7 +408,16 @@ class ProviderActivationUiTest {
                 fun pin(): SubmitPin? {
                     check(compose.mainClock.autoAdvance)
                     compose.waitForIdle()
-                    val before = submitWindow() ?: return reject("owned_visible_ime_window_missing")
+                    val before = submitWindow() ?: run {
+                        val ime = editIme()
+                        return reject(when {
+                            !ime.known -> "owner_insets_unknown"
+                            !ime.focused -> "owner_window_focus_lost"
+                            !ime.visible -> "owner_ime_hidden"
+                            ime.bottom <= 0 -> "owner_ime_bottom_zero"
+                            else -> "owner_visible_frame_invalid"
+                        })
+                    }
                     val targets = compose.onAllNodes(androidx.compose.ui.test.hasTestTag(tag)).fetchSemanticsNodes()
                     val node = targets.singleOrNull() ?: return reject("submit_absent_or_duplicate")
                     val editors = compose.onAllNodes(androidx.compose.ui.test.hasTestTag("provider_model_id")).fetchSemanticsNodes()
