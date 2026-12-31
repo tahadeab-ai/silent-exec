@@ -167,6 +167,27 @@ internal class AndroidExplicitAppLaunchDriver(
             }
         } catch (_: Exception) { null }
 
+        /** Actual typed chooser stamp, staged without retaining the inventory. */
+        internal fun captureStagedChooserSelection(
+            context: Context,
+            lookup: LocalLauncherLookup,
+            scope: LocalLauncherChooserScope,
+            draft: LocalLauncherGoalDraft
+        ): LocalLauncherStagedSelection? = try {
+            val stamp = captureChooserDraftReviewStamp(context, lookup, scope, draft)
+            if (stamp == null) null else lookup.stageChooserDraft(scope, draft, stamp)
+        } catch (_: Exception) { null }
+
+        /** Fresh actual platform stamp for a distinct app-open review; no approval. */
+        internal fun captureOpenReviewCandidate(
+            context: Context,
+            lookup: LocalLauncherLookup,
+            scope: LocalLauncherOpenReviewScope
+        ): LocalLauncherOpenReviewCandidate? = try {
+            val app = context.applicationContext
+            lookup.prepareOpenReview(scope) { identity -> AndroidExplicitLaunchPlatform.readStamp(app, identity) }
+        } catch (_: Exception) { null }
+
         /**
          * Construct only after the caller has independently bound the reviewed
          * stamp to human approval and the current unmodified task. This method

@@ -418,4 +418,161 @@ class LocalLauncherLookupTest {
         assertSame(latest, lookup.revalidateChooserDraft(scope, latest))
         assertEquals(3, packageReads)
     }
+
+    private inner class StagedFixture {
+        val owner = Any()
+        var now = 101L
+        var chooserLive: LocalLauncherChooserCurrent? = liveChooser(owner)
+        val queries = mutableListOf<String?>()
+        var returnedRows: List<LocalLauncherMetadata>? = listOf(row)
+        val lookup = LocalLauncherLookup(host, LocalLauncherMetadataSource { pkg ->
+            queries += pkg
+            returnedRows
+        }) { now }
+        val chooser = chooserScope(owner, { chooserLive })
+        val snapshot = requireNotNull(lookup.chooserSnapshot(chooser))
+        val goal = "فعّل وضع التركيز إذا كان متاحاً"
+        val draft = requireNotNull(lookup.chooseDraft(chooser, snapshot, snapshot.choices.single(), goal))
+        val stamp = LocalLauncherReviewStamp(identity, row.label, 10001, 2, 10, 11, "a".repeat(64))
+        val selection = requireNotNull(lookup.stageChooserDraft(chooser, draft, stamp))
+        var current: LocalLauncherOpenReviewCurrent? = LocalLauncherOpenReviewCurrent(
+            selection, owner, "session", 7, goal, ownerCurrent = true,
+            reviewVisible = true, offline = true, interactive = true, fastEnabled = true,
+            historyReady = true, runtimeIdle = true, checkpointEmpty = true,
+            attachmentsEmpty = true, serviceConnected = true)
+        var reads = 0
+        fun closeChooser() {
+            chooserLive = null
+            queries.clear()
+        }
+        fun review() = LocalLauncherOpenReviewScope(selection, now) { current }
+        fun read(id: LocalLauncherIdentity): LocalLauncherReviewStamp {
+            assertEquals(identity, id)
+            reads++
+            return stamp
+        }
+    }
+
+    @Test fun actualIssuedStageIsDraftOnlyAndDistinctReviewRequeriesAfterChooserCloses() {
+        val f = StagedFixture()
+        assertNull("Same issued chooser draft cannot stage twice",
+            f.lookup.stageChooserDraft(f.chooser, f.draft, f.stamp))
+        f.closeChooser()
+        assertNull(f.lookup.revalidateChooserDraft(f.chooser, f.draft))
+        val scope = f.review()
+        val candidate = requireNotNull(f.lookup.prepareOpenReview(scope, f::read))
+        assertSame(f.selection, candidate.selection)
+        assertEquals(f.goal, candidate.selection.exactGoal)
+        assertEquals(f.stamp, candidate.stamp)
+        assertEquals(listOf(identity.packageName, identity.packageName), f.queries)
+        assertEquals(1, f.reads)
+        assertNull(f.lookup.prepareOpenReview(scope, f::read))
+        val forged = LocalLauncherOpenReviewCandidate(scope, f.selection)
+        assertFalse(f.lookup.takeOpenReviewCandidate(scope, forged))
+        assertTrue(f.lookup.takeOpenReviewCandidate(scope, candidate))
+        assertFalse(f.lookup.takeOpenReviewCandidate(scope, candidate))
+        assertFalse(candidate.toString().contains(f.goal))
+        assertFalse(f.selection.toString().contains(identity.packageName))
+    }
+
+    @Test fun forgedStagedSelectionCannotReproveEvenWithMatchingAllValues() {
+        val f = StagedFixture()
+        f.closeChooser()
+        val actual = f.selection
+        val fake = LocalLauncherStagedSelection(actual.owner, actual.sessionId, actual.draftRevision,
+            actual.exactGoal, actual.row, actual.stamp, actual.stagedAtMs)
+        f.current = requireNotNull(f.current).copy(stagedSelection = fake)
+        val forgedScope = LocalLauncherOpenReviewScope(fake, f.now) { f.current }
+        assertNull(f.lookup.prepareOpenReview(forgedScope, f::read))
+        assertEquals(0, f.reads)
+        assertTrue(f.queries.isEmpty())
+    }
+
+    @Test fun reviewRejectsAllStaleFactsAndDoesNotReviveAfterObservedInvalidity() {
+        val f = StagedFixture()
+        f.closeChooser()
+        val live = requireNotNull(f.current)
+        val invalid = listOf(null, live.copy(owner = Any()), live.copy(sessionId = "other"),
+            live.copy(draftRevision = 8), live.copy(exactGoal = "changed"), live.copy(ownerCurrent = false),
+            live.copy(reviewVisible = false), live.copy(offline = false), live.copy(interactive = false),
+            live.copy(fastEnabled = false), live.copy(historyReady = false), live.copy(runtimeIdle = false),
+            live.copy(checkpointEmpty = false), live.copy(attachmentsEmpty = false),
+            live.copy(serviceConnected = false))
+        for (value in invalid) {
+            val scope = f.review()
+            f.current = value
+            assertNull(f.lookup.prepareOpenReview(scope, f::read))
+            f.current = live
+            assertNull("Observed invalidity permanently revokes this exact scope",
+                f.lookup.prepareOpenReview(scope, f::read))
+        }
+        assertEquals(0, f.reads)
+        assertTrue(f.queries.isEmpty())
+        val clock = f.review()
+        assertTrue(clock.valid(f.now + 1))
+        assertFalse(clock.valid(f.now))
+        assertFalse(clock.valid(f.now + 2))
+        f.now = f.selection.stagedAtMs + 120_000L
+        assertNull(f.lookup.prepareOpenReview(f.review(), f::read))
+        assertEquals(0, f.reads)
+        assertTrue(f.queries.isEmpty())
+    }
+
+    @Test fun openReviewReprovesExactCurrentMetadataAndFullStampBeforeAndAfter() {
+        val f = StagedFixture()
+        f.closeChooser()
+        for (bad in listOf(null, emptyList(), listOf(row, row),
+            listOf(row.copy(label = "Changed")), listOf(row.copy(suspended = true)),
+            listOf(row.copy(sameProfile = false)), listOf(row.copy(activityName = row.packageName + ".Other")),
+            listOf(row.copy(requiresPermission = true)))) {
+            f.returnedRows = bad
+            assertNull(f.lookup.prepareOpenReview(f.review(), f::read))
+        }
+        assertEquals(0, f.reads)
+        f.returnedRows = listOf(row)
+        for (changed in listOf(f.stamp.copy(uid = 10002), f.stamp.copy(versionCode = 3),
+            f.stamp.copy(lastUpdateTime = 12), f.stamp.copy(currentSignerSha256Set = "b".repeat(64)))) {
+            assertNull(f.lookup.prepareOpenReview(f.review()) { changed })
+        }
+        assertNull(f.lookup.prepareOpenReview(f.review()) {
+            f.returnedRows = listOf(row.copy(exported = false))
+            f.stamp
+        })
+        f.returnedRows = listOf(row)
+        val live = requireNotNull(f.current)
+        assertNull(f.lookup.prepareOpenReview(f.review()) {
+            f.current = live.copy(reviewVisible = false)
+            f.stamp
+        })
+        f.current = live
+        assertTrue(f.queries.all { it == identity.packageName })
+        val scope = f.review()
+        val candidate = requireNotNull(f.lookup.prepareOpenReview(scope, f::read))
+        scope.revoke()
+        assertFalse(f.lookup.takeOpenReviewCandidate(scope, candidate))
+    }
+
+    @Test fun newerReviewOrNewChooserRevokesPriorCandidateAndNoLatePublication() {
+        val f = StagedFixture()
+        f.closeChooser()
+        val firstScope = f.review()
+        val first = requireNotNull(f.lookup.prepareOpenReview(firstScope, f::read))
+        val secondScope = f.review()
+        val second = requireNotNull(f.lookup.prepareOpenReview(secondScope, f::read))
+        assertFalse(f.lookup.takeOpenReviewCandidate(firstScope, first))
+        assertTrue(f.lookup.takeOpenReviewCandidate(secondScope, second))
+        val oldScope = f.review()
+        var newer: LocalLauncherOpenReviewCandidate? = null
+        val latestScope = f.review()
+        assertNull(f.lookup.prepareOpenReview(oldScope) {
+            newer = f.lookup.prepareOpenReview(latestScope, f::read)
+            f.stamp
+        })
+        assertTrue(f.lookup.takeOpenReviewCandidate(latestScope, requireNotNull(newer)))
+        val finalScope = f.review()
+        val last = requireNotNull(f.lookup.prepareOpenReview(finalScope, f::read))
+        f.chooserLive = liveChooser(f.owner)
+        requireNotNull(f.lookup.chooserSnapshot(chooserScope(f.owner, { f.chooserLive })))
+        assertFalse(f.lookup.takeOpenReviewCandidate(finalScope, last))
+    }
 }
