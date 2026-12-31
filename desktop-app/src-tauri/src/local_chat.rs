@@ -1,4 +1,5 @@
 //! Local-only text chat. It does not use the agent executor or cloud providers.
+#[path = "local_chat_live.rs"] pub(crate) mod live;
 use serde::{Deserialize, Serialize};
 use crate::local_chat_attachment::{AttachmentMetadata, AttachmentPrompt, AttachmentRef, AttachmentSet, validate_history_evidence};
 use serde_json::{json, Value};
@@ -58,12 +59,13 @@ const TEMP_ID_BASE: u64 = 1 << 52;
 const MAX_TEMP_SESSIONS: usize = 8;
 const MAX_TEMP_TURNS: usize = 100;
 #[derive(Default)]
-pub struct ChatStore(Mutex<TemporaryChats>);
+pub struct ChatStore(Mutex<TemporaryChats>, live::StreamControl);
 #[derive(Default)]
 struct TemporaryChats {
     entries: Vec<TemporaryChat>,
     next_id: u64,
 }
+#[derive(Clone)]
 struct TemporaryChat {
     session: ChatSession,
     evidence: AttachmentSet,
@@ -273,8 +275,53 @@ fn request_with_attachment(model: &str, session: &ChatSession, input: &str, atta
     }), omitted_pairs))
 }
 
+// serde_json::Value normally uses last-key-wins. For untrusted local
+// metadata/legacy replies, reject duplicate fields at every object level
+// before evaluating any remote routing, model identity or capability marker.
+struct UniqueJson(Value);
+impl<'de> Deserialize<'de> for UniqueJson {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct UniqueVisitor;
+        impl<'de> serde::de::Visitor<'de> for UniqueVisitor {
+            type Value = UniqueJson;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON with unique object keys")
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<UniqueJson, E> { Ok(UniqueJson(Value::Bool(v))) }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<UniqueJson, E> { Ok(UniqueJson(Value::from(v))) }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<UniqueJson, E> { Ok(UniqueJson(Value::from(v))) }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<UniqueJson, E> {
+                serde_json::Number::from_f64(v).map(|n| UniqueJson(Value::Number(n))).ok_or_else(|| E::custom("invalid number"))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<UniqueJson, E> { Ok(UniqueJson(Value::String(v.to_owned()))) }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<UniqueJson, E> { Ok(UniqueJson(Value::String(v))) }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<UniqueJson, E> { Ok(UniqueJson(Value::Null)) }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<UniqueJson, A::Error> {
+                let mut values = Vec::new();
+                while let Some(UniqueJson(value)) = seq.next_element::<UniqueJson>()? { values.push(value); }
+                Ok(UniqueJson(Value::Array(values)))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<UniqueJson, A::Error> {
+                let mut values = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if values.contains_key(&key) { return Err(serde::de::Error::custom("duplicate JSON key")); }
+                    let UniqueJson(value) = map.next_value::<UniqueJson>()?;
+                    values.insert(key, value);
+                }
+                Ok(UniqueJson(Value::Object(values)))
+            }
+        }
+        d.deserialize_any(UniqueVisitor)
+    }
+}
+fn unique_json_object(bytes: &[u8]) -> Result<Value, String> {
+    let UniqueJson(body) = serde_json::from_slice(bytes).map_err(|_| "Ollama returned invalid or ambiguous JSON.")?;
+    if !body.is_object() { return Err("Ollama returned an invalid JSON object.".into()); }
+    Ok(body)
+}
+
 fn parse_reply(bytes: &[u8]) -> Result<String, String> {
-    let body: Value = serde_json::from_slice(bytes).map_err(|_| "Ollama returned invalid JSON.")?;
+    let body = unique_json_object(bytes)?;
     if remote_marker(&body) {
         return Err("Ollama reported a remote reply; it was not saved.".into());
     }
@@ -337,10 +384,10 @@ fn complete(payload: &Value) -> Result<String, String> {
         return Err("Cloud-backed Ollama models cannot be used in local Chat.".into());
     }
     let tags = http_json(None, TAGS_ENDPOINT)?;
-    let installed: Value = serde_json::from_slice(&tags).map_err(|_| "Ollama returned invalid installed model list.")?;
+    let installed = unique_json_object(&tags)?;
     validate_installed_model(&installed, model)?;
     let metadata = http_json(Some(&json!({"model": model})), SHOW_ENDPOINT)?;
-    let body: Value = serde_json::from_slice(&metadata).map_err(|_| "Ollama returned invalid model metadata.")?;
+    let body = unique_json_object(&metadata)?;
     validate_model_metadata(&body)?;
     complete_at(payload, ENDPOINT)
 }
@@ -353,20 +400,22 @@ fn complete_at(payload: &Value, endpoint: &str) -> Result<String, String> {
 fn http_json(payload: Option<&Value>, endpoint: &str) -> Result<Vec<u8>, String> {
     // curl is an existing runtime dependency. Disable user curl config and proxies;
     // do not follow redirects, send credentials, or accept renderer-provided endpoints.
+    let (curl_path, windows_root) = live::trusted_curl()?;
+    let parent = curl_path.parent().ok_or("Invalid trusted system curl path.")?.to_owned();
+    let mut command = std::process::Command::new(curl_path);
+    command.current_dir(parent);
     #[cfg(windows)]
-    let curl_path = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Windows system root unavailable.")?)
-        .join("System32").join("curl.exe");
-    #[cfg(not(windows))]
-    let curl_path = PathBuf::from("/usr/bin/curl");
-    let mut command = silent_exec_pc::hidden_command(&curl_path.to_string_lossy());
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
     command.env_clear();
     #[cfg(windows)]
-    if let Some(root) = std::env::var_os("SystemRoot") {
-        command.env("SystemRoot", root);
-    }
+    if let Some(root) = windows_root { command.env("SystemRoot", root); }
     let timeout = if endpoint == TAGS_ENDPOINT || endpoint == SHOW_ENDPOINT { "10" } else { "120" };
     command.args(["-q", "--noproxy", "*", "--proto", "=http", "--fail", "--silent",
-        "--connect-timeout", "5", "--max-time", timeout, "--max-filesize", "1048576"]);
+        "--connect-timeout", "5", "--max-time", timeout, "--max-filesize", "1048576",
+        "--write-out", "%{stderr}%{http_code}"]);
     if payload.is_some() {
         command.args(["--header", "Content-Type: application/json", "--data-binary", "@-"]);
     }
@@ -374,7 +423,7 @@ fn http_json(payload: Option<&Value>, endpoint: &str) -> Result<Vec<u8>, String>
     let mut child = command.arg(endpoint)
         .stdin(if payload.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "Could not start local Ollama request (system curl unavailable).")?;
     let written = if let Some(bytes) = bytes {
@@ -390,6 +439,15 @@ fn http_json(payload: Option<&Value>, endpoint: &str) -> Result<Vec<u8>, String>
         let _ = child.kill();
         let _ = child.wait();
         return Err("Could not read a bounded local model response.".into());
+    }
+    // Curl writes only the status bytes to a separate pipe, not stdout.
+    let mut status = Vec::new();
+    let status_read = child.stderr.take().ok_or("Could not read local status.")?
+        .take(4).read_to_end(&mut status);
+    if status_read.is_err() || status.as_slice() != b"200" {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Local Ollama response did not have an exact HTTP 200 status.".into());
     }
     if !child.wait().map_err(|_| "Local request failed.")?.success() {
         return Err("Local Ollama request failed. Check that Ollama is running and the selected model is installed.".into());
@@ -437,6 +495,7 @@ pub async fn local_chat_new(app: tauri::AppHandle) -> Result<ChatSessionDto, Str
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<ChatStore>();
         let _guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+        store.1.ensure_idle()?;
         let path = history_path();
         let mut history = load(&path)?;
         let session = create_session(&mut history)?;
@@ -457,6 +516,7 @@ pub async fn local_chat_send(
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<ChatStore>();
         let mut guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+        store.1.ensure_idle()?;
         let model = silent_exec_pc::AppConfig::load().ollama_model;
         if model != selected_model {
             return Err("The selected model changed. Review and confirm the model again.".into());
@@ -480,6 +540,7 @@ pub async fn local_chat_temporary_new(app: tauri::AppHandle) -> Result<ChatSessi
     use tauri::Manager;
     let store = app.state::<ChatStore>();
     let mut guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+    store.1.ensure_idle()?;
     guard.create()
 }
 #[tauri::command]
@@ -487,6 +548,7 @@ pub async fn local_chat_attachment_add(app: tauri::AppHandle, session_id: u64, b
     use tauri::Manager;
     let store = app.state::<ChatStore>();
     let mut guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+    store.1.ensure_idle()?;
     guard.add(session_id, &basename, &bytes)
 }
 #[tauri::command]
@@ -494,6 +556,7 @@ pub async fn local_chat_attachment_remove(app: tauri::AppHandle, session_id: u64
     use tauri::Manager;
     let store = app.state::<ChatStore>();
     let mut guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+    store.1.ensure_idle()?;
     guard.remove(session_id, reference)
 }
 #[tauri::command]
@@ -501,12 +564,34 @@ pub async fn local_chat_temporary_close(app: tauri::AppHandle, session_id: u64) 
     use tauri::Manager;
     let store = app.state::<ChatStore>();
     let mut guard = store.0.try_lock().map_err(|_| "A local chat request is in progress.")?;
+    store.1.ensure_idle()?;
     guard.close(session_id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_security_metadata_and_reply_keys_are_rejected_at_all_depths() {
+        for bytes in [
+            br#"{"models":[],"models":[]}"#.as_slice(),
+            br#"{"models":[{"model":"remote","model":"local"}]}"#,
+            br#"{"models":[{"name":"remote","name":"local"}]}"#,
+            br#"{"models":[{"digest":"bad","digest":"good"}]}"#,
+            br#"{"models":[{"size":0,"size":1}]}"#,
+            br#"{"remote_host":"remote","remote_host":null}"#,
+            br#"{"remote_model":"remote","remote_model":""}"#,
+            br#"{"details":{"format":"remote","format":"gguf"}}"#,
+            br#"{"capabilities":[],"capabilities":["completion"]}"#,
+            br#"{"details":null,"details":{"format":"gguf"}}"#,
+            br#"{"message":{"role":"user","role":"assistant"}}"#,
+            br#"{"remote_host":null,"remote_\u0068ost":""}"#,
+            br#"{"a":1}{}"#,
+            br#"[{"name":"local"}]"#,
+        ] { assert!(unique_json_object(bytes).is_err()); }
+        assert!(unique_json_object(br#"{"details":{"format":"gguf"},"model_info":{"size":42},"capabilities":["completion"]}"#).is_ok());
+    }
 
     #[test]
     fn temporary_attachment_isolation_followup_failure_and_restart() {

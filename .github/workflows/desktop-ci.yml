@@ -89,5 +89,11 @@ jobs:
           Write-Output "SILENTEXEC_LOCAL_CHAT_STREAM_TICKET_FIXTURE_PASS"
           Write-Output "SILENTEXEC_LOCAL_CHAT_OWNED_TRANSPORT_FIXTURE_PASS"
 
+      - name: Test local Chat stream backend with native loopback and isolated history
+        run: |
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml local_chat::live::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output "SILENTEXEC_LOCAL_CHAT_STREAM_BACKEND_FIXTURE_PASS"
+
       - name: Verify dependency lockfiles were not changed
         run: git diff --exit-code -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json

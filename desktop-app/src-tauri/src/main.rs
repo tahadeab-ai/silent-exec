@@ -1328,6 +1328,11 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            local_chat::live::local_chat_stream_reserve,
+            local_chat::live::local_chat_stream_start,
+            local_chat::live::local_chat_stream_cancel,
+            local_chat::live::local_chat_stream_receipt,
+            local_chat::live::local_chat_stream_reconcile,
             local_chat::local_chat_list,
             local_chat::local_chat_new,
             local_chat::local_chat_send,
