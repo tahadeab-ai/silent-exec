@@ -271,6 +271,41 @@ class MainActivity : AppCompatActivity() {
     private var localLaunchLookupWork: Job? = null
     private var activeExplicitLaunchConsent: AtomicBoolean? = null
     private var activeExplicitLaunchStop: AtomicBoolean? = null
+    // Isolated draft-only chooser: no production entry or execution route.
+    private var productLauncherChooser: ProductLauncherDraftChooser? = null
+    private var productLauncherDraft: ProductLauncherDraftSelection? = null
+
+    private fun cancelProductLauncherDraft() {
+        productLauncherDraft = null
+        productLauncherChooser?.cancel()
+    }
+
+    /** Actual modal is available only to the isolated API31 emulator UI test. */
+    @androidx.annotation.VisibleForTesting
+    internal fun openProductLauncherDraftChooserForTest(testHold: ProductChooserReadHold? = null): Boolean {
+        if (!BuildConfig.DEBUG || packageName != "com.silentexec.android.debug" ||
+            Build.VERSION.SDK_INT != 31 || !Build.SUPPORTED_ABIS.contains("x86_64") ||
+            !ownedActivityInitialized || pendingLocalLaunchReview != null ||
+            localLaunchLookupWork?.isCompleted == false || productLauncherChooser?.blocksAgent == true ||
+            uiState.activeTab != AgentTab.AGENT ||
+            !localLaunchScope().isEligible() || !hasWindowFocus()) return false
+        productLauncherDraft = null
+        val controller = productLauncherChooser ?: ProductLauncherDraftChooser(
+            this, ::localLaunchScope, sessionVm.agentModelWork, { uiState.activeTab == AgentTab.AGENT &&
+                pendingLocalLaunchReview == null && localLaunchLookupWork?.isCompleted != false },
+            { uiState.isArabic }) { result ->
+                if (hasWindowFocus() && uiState.activeTab == AgentTab.AGENT &&
+                    localLaunchScope().matchesOrigin(result.origin)) productLauncherDraft = result
+            }.also { productLauncherChooser = it }
+        return controller.open(testHold)
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun productLauncherDraftForTest(): ProductLauncherDraftSelection? =
+        productLauncherDraft?.takeIf {
+            BuildConfig.DEBUG && hasWindowFocus() &&
+                localLaunchScope().matchesOrigin(it.origin)
+        }
 
     private fun activeRuntimeEngine(): ModelRuntimeEngine {
         return when {
@@ -886,6 +921,8 @@ class MainActivity : AppCompatActivity() {
         // Admission is not retained after leaving our actual host window.
         // A target launch may itself remove focus only after the core claim.
         if (!hasFocus) invalidateExplicitLaunchConsent()
+        if (!hasFocus && productLauncherChooser?.blocksAgent != true) productLauncherDraft = null
+        productLauncherChooser?.hostFocusChanged(hasFocus)
         pendingLocalLaunchReview?.let { review ->
             if (!review.focusFence.hostFocusChanged(hasFocus))
                 releaseLocalLaunchReview(review, cancelWork = true)
@@ -1126,6 +1163,7 @@ class MainActivity : AppCompatActivity() {
     // All admissions and setting mutations run on the main thread; workers
     // keep their leases until actual completion, including after UI cancellation.
     private fun warnIfRuntimeBusy(): Boolean {
+        if (productLauncherChooser?.blocksAgent == true) return true
         if (!sessionVm.hasRuntimeAdmission()) return true
         if (!sessionVm.agentModelWork.blocksRuntimeMutation(
                 uiState.isRunning, chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork
@@ -1140,6 +1178,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun submitAgentUiGoal(goal: String, freshComposerSend: Boolean): Boolean {
+        if (productLauncherChooser?.blocksAgent == true || productLauncherDraft != null) return false
         // Keep Ara-Reason a chat-only model. A new explicit app launch must
         // never silently turn into a chat request/model fallback.
         val localExplicit = settings.inferenceSource == InferenceSource.OFFLINE &&
@@ -1151,7 +1190,7 @@ class MainActivity : AppCompatActivity() {
         return runAgentGoal(goal, freshComposerSend = freshComposerSend)
     }
 
-    private fun localLaunchScope(): LocalLauncherConfirmationScope {
+    private fun localLaunchScope(ownChooserRead: AgentModelWork.ChooserReadToken? = null): LocalLauncherConfirmationScope {
         val checkpoint = when (TaskStateStore.freshLocalLaunchAdmission(this)) {
             FreshLocalLaunchAdmission.EMPTY -> LocalLauncherConfirmationScope.Checkpoint.EMPTY
             FreshLocalLaunchAdmission.OCCUPIED -> LocalLauncherConfirmationScope.Checkpoint.OCCUPIED
@@ -1173,7 +1212,7 @@ class MainActivity : AppCompatActivity() {
             composerModeReviewed = !chatState.requiresComposerModeReview,
             attachmentsEmpty = chatState.pendingAttachments.isEmpty(),
             runtimeIdle = !uiState.isRunning && activeEngine == null &&
-                !sessionVm.agentModelWork.blocksRuntimeMutation(false,
+                !sessionVm.agentModelWork.blocksRuntimeMutationForChooserRead(this, ownChooserRead, false,
                     chatState.isStreaming || chatState.isModelLoading, sessionVm.chatModelWork) &&
                 sessionVm.pendingIncomingDraft.review == null &&
                 incomingReviewDialog?.isShowing != true && cloudAttachmentConfirmation?.isShowing != true &&
@@ -1206,6 +1245,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun cancelPendingLocalLaunchReview() {
+        cancelProductLauncherDraft()
         pendingLocalLaunchReview?.let { releaseLocalLaunchReview(it, cancelWork = true) }
     }
 
@@ -1639,6 +1679,7 @@ class MainActivity : AppCompatActivity() {
         freshComposerSend: Boolean = false,
         confirmedLaunch: ConfirmedExplicitAppLaunch? = null
     ): Boolean {
+        if (productLauncherChooser?.blocksAgent == true || productLauncherDraft != null) return false
         if (!sessionVm.hasRuntimeAdmission()) return false
         // Do not admit a new Agent while this Activity is isolating its checkpoint.
         if (checkpointIsolationJob?.isCompleted == false) return false

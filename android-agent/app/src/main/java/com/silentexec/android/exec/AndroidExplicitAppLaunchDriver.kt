@@ -148,6 +148,26 @@ internal class AndroidExplicitAppLaunchDriver(
         } catch (_: Exception) { null }
 
         /**
+         * Draft-only typed chooser stamp. Requery the actual issued draft
+         * through its owning lookup both sides of the install/signer read.
+         * This does not mint launch/action consent or prepare an Intent.
+         */
+        internal fun captureChooserDraftReviewStamp(
+            context: Context,
+            lookup: LocalLauncherLookup,
+            scope: LocalLauncherChooserScope,
+            draft: LocalLauncherGoalDraft
+        ): LocalLauncherReviewStamp? = try {
+            val app = context.applicationContext
+            if (lookup.revalidateChooserDraft(scope, draft) !== draft) null
+            else AndroidExplicitLaunchPlatform.readStamp(app, draft.choice.identity)?.takeIf {
+                it.valid() && it.identity == draft.choice.identity &&
+                    it.displayedLabel == draft.choice.displayedLabel &&
+                    lookup.revalidateChooserDraft(scope, draft) === draft
+            }
+        } catch (_: Exception) { null }
+
+        /**
          * Construct only after the caller has independently bound the reviewed
          * stamp to human approval and the current unmodified task. This method
          * does not itself verify approval or dispatch anything.

@@ -1,0 +1,271 @@
+package com.silentexec.android
+
+import android.app.Activity
+import android.app.UiAutomation
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.Rect
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import com.silentexec.android.core.AppSettings
+import com.silentexec.android.core.ExecutionMode
+import com.silentexec.android.core.FreshLocalLaunchAdmission
+import com.silentexec.android.core.InferenceSource
+import com.silentexec.android.core.TaskStateStore
+import com.silentexec.android.exec.SilentExecAccessibilityService
+import com.silentexec.android.ui.AgentTab
+import com.silentexec.android.ui.MainActivity
+import com.silentexec.android.ui.ProductChooserReadHold
+import com.silentexec.android.ui.SilentExecSessionViewModel
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+
+/** Test APK launcher metadata only. This Activity must never be started. */
+class ProductChooserFixtureActivity : Activity()
+
+class ProductLauncherDraftChooserFixtureTest {
+    @get:Rule val compose = createEmptyComposeRule()
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val ctx = inst.targetContext
+    private lateinit var ui: UiAutomation
+    private lateinit var activity: MainActivity
+    private lateinit var vm: SilentExecSessionViewModel
+    private val goal = "Enable focus mode if available"
+
+    private fun <T> main(block: () -> T): T {
+        var result: T? = null
+        inst.runOnMainSync { result = block() }
+        @Suppress("UNCHECKED_CAST")
+        return result as T
+    }
+
+    private fun await(timeout: Long, condition: () -> Boolean): Boolean {
+        val start = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - start < timeout) {
+            if (condition()) return true
+            SystemClock.sleep(50)
+        }
+        return false
+    }
+
+    private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(command))
+        .bufferedReader().use { it.readText() }.trim()
+
+    private fun hostRoot(): AccessibilityNodeInfo? =
+        ui.rootInActiveWindow?.takeIf { it.packageName?.toString() == ctx.packageName }
+
+    private fun tap(node: AccessibilityNodeInfo) {
+        assertTrue(node.refresh())
+        assertTrue(node.isVisibleToUser && node.isEnabled)
+        assertEquals(ctx.packageName, node.packageName?.toString())
+        val bounds = Rect().apply { node.getBoundsInScreen(this) }
+        assertTrue(bounds.width() > 0 && bounds.height() > 0)
+        val now = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+        val up = MotionEvent.obtain(now, now + 30, MotionEvent.ACTION_UP, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+        try {
+            down.source = InputDevice.SOURCE_TOUCHSCREEN
+            up.source = InputDevice.SOURCE_TOUCHSCREEN
+            assertTrue(ui.injectInputEvent(down, true))
+            assertTrue(ui.injectInputEvent(up, true))
+        } finally { down.recycle(); up.recycle() }
+    }
+
+    private fun tapButton(label: String) {
+        fun find() = hostRoot()?.findAccessibilityNodeInfosByText(label)?.singleOrNull {
+            it.text?.toString() == label && it.isClickable && it.isVisibleToUser && it.isEnabled
+        }
+        assertTrue("Exact visible chooser button unavailable", await(15_000) { find() != null })
+        tap(requireNotNull(find()))
+    }
+
+    private fun allNodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+        val result = mutableListOf<AccessibilityNodeInfo>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            result.add(node)
+            assertTrue("Bounded visible chooser tree", result.size <= 1024)
+            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+        }
+        return result
+    }
+
+    private fun pickSyntheticApp() {
+        val targetPkg = inst.context.packageName
+        val targetClass = ProductChooserFixtureActivity::class.java.name
+        val exact = "SilentExec chooser fixture\n\u2066$targetPkg\u2069\n\u2066$targetClass\u2069"
+        assertTrue(await(15_000) {
+            hostRoot()?.findAccessibilityNodeInfosByText("Use selected app")?.any {
+                it.text?.toString() == "Use selected app"
+            } == true
+        })
+        repeat(32) {
+            val root = requireNotNull(hostRoot())
+            val matches = root.findAccessibilityNodeInfosByText("SilentExec chooser fixture").filter {
+                it.text?.toString() == exact && it.isVisibleToUser
+            }
+            assertTrue(matches.size <= 1)
+            if (matches.size == 1) {
+                tap(matches.single())
+                return
+            }
+            val list = allNodes(root).singleOrNull { it.className?.toString() == "android.widget.ListView" &&
+                it.isVisibleToUser && it.isScrollable }
+            assertNotNull("Synthetic chooser row unavailable", list)
+            assertTrue(requireNotNull(list).performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
+            SystemClock.sleep(100)
+        }
+        fail("Synthetic launcher row not reachable")
+    }
+
+    @Test fun actualVisibleChooserStagesOnlyAndRotationRevokes() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("productLauncherChooserFixture") == "true")
+        assumeTrue(BuildConfig.DEBUG && ctx.packageName == "com.silentexec.android.debug")
+        assumeTrue(android.os.Build.VERSION.SDK_INT == 31 &&
+            android.os.Build.SUPPORTED_ABIS.contains("x86_64"))
+        ui = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        assertEquals("1", shell("getprop ro.kernel.qemu"))
+        assertEquals("1", shell("settings get global airplane_mode_on"))
+        assertEquals("0", shell("settings get global mobile_data"))
+        assertTrue(shell("settings get global wifi_on") in setOf("0", "3"))
+        val previousServices = shell("settings get secure enabled_accessibility_services")
+        val previousEnabled = shell("settings get secure accessibility_enabled")
+        assertTrue(previousServices in setOf("", "null"))
+        assertTrue(previousEnabled in setOf("0", "null"))
+        val service = ComponentName(ctx, SilentExecAccessibilityService::class.java).flattenToString()
+        assertEquals("com.silentexec.android.debug/com.silentexec.android.exec.SilentExecAccessibilityService", service)
+        assertEquals("", shell("settings put secure enabled_accessibility_services $service"))
+        assertEquals("", shell("settings put secure accessibility_enabled 1"))
+        try {
+            assertTrue(await(20_000) { SilentExecAccessibilityService.get() != null })
+            val settings = AppSettings(ctx)
+            settings.inferenceSource = InferenceSource.OFFLINE
+            settings.executionMode = ExecutionMode.INTERACTIVE
+            settings.fastRouterEnabled = true
+            settings.onboardingReadinessShown = true
+            settings.setLanguageAndApply("en")
+            activity = inst.startActivitySync(Intent(ctx, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            main {
+                vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
+                vm.uiState.showPermissionsHub = false
+            }
+            assertTrue(await(20_000) { main {
+                MainActivity.activeInstance === activity && activity.hasWindowFocus() &&
+                    activity.lifecycle.currentState == Lifecycle.State.RESUMED &&
+                    vm.hasRuntimeAdmission() && vm.chatState.historyLoaded && !vm.chatState.historyInteractionBlocked
+            } })
+            compose.onNodeWithTag("silentexec_nav_agent").assertIsDisplayed().assertIsEnabled()
+                .performTouchInput { click() }
+            assertTrue(await(8_000) { main { vm.uiState.activeTab == AgentTab.AGENT && vm.chatState.isAgentMode } })
+            val prior = main { vm.chatState.composerText }
+            val exact = hasText(prior.ifEmpty { "What should I do?" })
+            compose.onNode(hasSetTextAction() and (exact or hasAnyDescendant(exact)))
+                .assertIsDisplayed().assertIsEnabled().performTextReplacement(goal)
+            compose.waitForIdle()
+            assertEquals(goal, main { vm.chatState.composerText })
+            assertTrue(main { activity.openProductLauncherDraftChooserForTest() })
+            tapButton("Load apps")
+            pickSyntheticApp()
+            tapButton("Use selected app")
+            assertTrue(await(15_000) { main { activity.productLauncherDraftForTest() != null } })
+            val selection = requireNotNull(main { activity.productLauncherDraftForTest() })
+            assertEquals(goal, selection.origin.exactDraft)
+            assertEquals(inst.context.packageName, selection.stamp.identity.packageName)
+            assertEquals(ProductChooserFixtureActivity::class.java.name, selection.stamp.identity.activityName)
+            assertEquals("SilentExec chooser fixture", selection.stamp.displayedLabel)
+            assertTrue(selection.stamp.valid())
+            assertEquals(ctx.packageName, requireNotNull(hostRoot()).packageName?.toString())
+            assertEquals(goal, main { vm.chatState.composerText })
+            assertTrue(main { vm.activeEngine == null && !vm.agentModelWork.hasOutstandingWork() && !vm.uiState.isRunning })
+            assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+            inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_visible_draft_only") })
+
+            // A real new chooser replaces the earlier staged selection.
+            // Rotation before final Select may not publish it on the new owner.
+            assertTrue(main { activity.openProductLauncherDraftChooserForTest() })
+            tapButton("Load apps")
+            pickSyntheticApp()
+            val old = activity
+            main { old.recreate() }
+            assertTrue(await(20_000) { main {
+                val newOwner = MainActivity.activeInstance
+                old.isDestroyed && newOwner != null && newOwner !== old && newOwner.hasWindowFocus() &&
+                    newOwner.lifecycle.currentState == Lifecycle.State.RESUMED
+            } })
+            activity = requireNotNull(main { MainActivity.activeInstance })
+            main { vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java] }
+            assertNull(main { old.productLauncherDraftForTest() })
+            assertNull(main { activity.productLauncherDraftForTest() })
+            assertEquals(goal, main { vm.chatState.composerText })
+            assertTrue(main { vm.activeEngine == null && !vm.agentModelWork.hasOutstandingWork() && !vm.uiState.isRunning })
+            assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+            inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_rotation_revoked_no_dispatch") })
+
+            // Actual owned worker enters a deterministic noncooperative
+            // test seam before any launcher query. Rotate while held.
+            val hold = ProductChooserReadHold()
+            try {
+                assertTrue(main { activity.openProductLauncherDraftChooserForTest(hold) })
+                tapButton("Load apps")
+                assertTrue("Synthetic read did not enter", hold.awaitEntered(10_000L))
+                assertFalse(hold.hasExited())
+                assertTrue(main { vm.agentModelWork.hasOutstandingWork() })
+                val oldHeld = activity
+                val retained = vm
+                main { oldHeld.recreate() }
+                assertTrue(await(20_000) { main {
+                    val newOwner = MainActivity.activeInstance
+                    oldHeld.isDestroyed && newOwner != null && newOwner !== oldHeld &&
+                        newOwner.hasWindowFocus() && newOwner.lifecycle.currentState == Lifecycle.State.RESUMED
+                } })
+                activity = requireNotNull(main { MainActivity.activeInstance })
+                main { vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java] }
+                assertSame(retained, vm)
+                assertFalse("Rotation must not finish the held read", hold.hasExited())
+                assertTrue(main { vm.agentModelWork.hasOutstandingWork() })
+                assertFalse("New Activity must not admit while old read drains",
+                    main { activity.openProductLauncherDraftChooserForTest() })
+                assertNull(main { activity.productLauncherDraftForTest() })
+                assertTrue(main { vm.activeEngine == null && !vm.uiState.isRunning })
+                assertFalse(vm.llamaEngine.isLoaded())
+                assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+                inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_held_read_rotation_new_owner_blocked") })
+
+                hold.releaseForTest()
+                assertTrue("Exact counted read did not drain", await(10_000) {
+                    hold.hasExited() && !vm.agentModelWork.hasOutstandingWork()
+                })
+                assertNull(main { activity.productLauncherDraftForTest() })
+                assertTrue("Chooser must be available after actual drain",
+                    main { activity.openProductLauncherDraftChooserForTest() })
+                tapButton("Cancel")
+                assertTrue(await(5_000) { main { activity.hasWindowFocus() } })
+                assertTrue(main { vm.activeEngine == null && !vm.uiState.isRunning &&
+                    !vm.agentModelWork.hasOutstandingWork() })
+                assertFalse(vm.llamaEngine.isLoaded())
+                assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+                inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_held_read_drain_new_owner_available") })
+            } finally { hold.releaseForTest() }
+        } finally {
+            if (::activity.isInitialized) main { activity.finish() }
+            if (previousServices == "null") shell("settings delete secure enabled_accessibility_services")
+            else shell("settings put secure enabled_accessibility_services ''")
+            if (previousEnabled == "null") shell("settings delete secure accessibility_enabled")
+            else shell("settings put secure accessibility_enabled 0")
+        }
+    }
+}
