@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -136,20 +137,29 @@ class ProductLauncherDraftChooserFixtureTest {
         assumeTrue(BuildConfig.DEBUG && ctx.packageName == "com.silentexec.android.debug")
         assumeTrue(android.os.Build.VERSION.SDK_INT == 31 &&
             android.os.Build.SUPPORTED_ABIS.contains("x86_64"))
+        // The host fixture has already verified accessibility disabled
+        // and no pre-existing user services. Read the actual Secure state
+        // BEFORE acquiring UiAutomation: Android 12's automation service
+        // itself sets ACCESSIBILITY_ENABLED to 1 while registered.
+        val previousServices = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        val previousEnabled = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED)
+        assertTrue("Pre-automation user services must be empty", previousServices.isNullOrEmpty())
+        assertTrue("Pre-automation accessibility must be disabled", previousEnabled == "0")
         ui = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         assertEquals("1", shell("getprop ro.kernel.qemu"))
         assertEquals("1", shell("settings get global airplane_mode_on"))
         assertEquals("0", shell("settings get global mobile_data"))
         assertTrue(shell("settings get global wifi_on") in setOf("0", "3"))
-        val previousServices = shell("settings get secure enabled_accessibility_services")
-        val previousEnabled = shell("settings get secure accessibility_enabled")
-        assertTrue(previousServices in setOf("", "null"))
-        assertTrue(previousEnabled in setOf("0", "null"))
+        assertTrue("Automation registration must not change the user-service list",
+            shell("settings get secure enabled_accessibility_services") == (previousServices ?: "null"))
+        assertEquals("Actual UiAutomation must own the enabled state", "1",
+            shell("settings get secure accessibility_enabled"))
+        inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_automation_registration_preflight") })
         val service = ComponentName(ctx, SilentExecAccessibilityService::class.java).flattenToString()
         assertEquals("com.silentexec.android.debug/com.silentexec.android.exec.SilentExecAccessibilityService", service)
-        assertEquals("", shell("settings put secure enabled_accessibility_services $service"))
-        assertEquals("", shell("settings put secure accessibility_enabled 1"))
         try {
+            assertEquals("", shell("settings put secure enabled_accessibility_services $service"))
+            assertEquals("", shell("settings put secure accessibility_enabled 1"))
             assertTrue(await(20_000) { SilentExecAccessibilityService.get() != null })
             val settings = AppSettings(ctx)
             settings.inferenceSource = InferenceSource.OFFLINE
@@ -262,10 +272,12 @@ class ProductLauncherDraftChooserFixtureTest {
             } finally { hold.releaseForTest() }
         } finally {
             if (::activity.isInitialized) main { activity.finish() }
-            if (previousServices == "null") shell("settings delete secure enabled_accessibility_services")
+            // Restore only the actual previously empty user-service list.
+            // The outer host gate verifies the enabled state after the
+            // instrumentation-owned UiAutomation unregisters.
+            if (previousServices == null) shell("settings delete secure enabled_accessibility_services")
             else shell("settings put secure enabled_accessibility_services ''")
-            if (previousEnabled == "null") shell("settings delete secure accessibility_enabled")
-            else shell("settings put secure accessibility_enabled 0")
+            shell("settings put secure accessibility_enabled 0")
         }
     }
 }
