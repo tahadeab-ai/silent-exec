@@ -858,10 +858,11 @@ private fun SettingsPageHeader(page: SettingsPage, ar: Boolean, onBack: () -> Un
                 IconButton(
                     onClick = onBack,
                     modifier = Modifier.size(DesignTokens.MinimumTouchTarget).testTag("settings-back")
+                        .semantics { contentDescription = if (ar) "رجوع" else "Back" }
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = if (ar) "رجوع" else "Back",
+                        contentDescription = null,
                         modifier = Modifier.size(DesignTokens.HeaderIconSize)
                     )
                 }

@@ -1006,11 +1006,44 @@ jobs:
           assert_screen_control_off
           verify_offline_once
           assert_no_app_failure
-          # The suite has no later app-state-dependent fixture; discard synthetic
-          # provider storage before final shutdown of the isolated emulator.
+          # Discard synthetic provider storage before the independent Settings fixture.
           adb shell am force-stop com.silentexec.android.debug
           adb shell pm clear com.silentexec.android.debug | tr -d '\r' | grep -Fx Success
           establish_offline
+
+          if [[ "$GITHUB_REF_NAME" == 'main' || "$GITHUB_REF_NAME" == 'fix/android-rc39-unified-ui' ]]; then
+            # Verify the actual accessible Back button owner, not a separately
+            # described glyph, in both UI languages at a compact font scale.
+            adb shell wm size 360x640
+            adb shell wm density 160
+            adb shell settings put system font_scale 1.3
+            adb shell wm size | tr -d '\r' | grep -Fx 'Override size: 360x640'
+            settings_density="$(adb shell wm density | tr -d '\r')"
+            if grep -q '^Override density:' <<< "$settings_density"; then
+              grep -Fx 'Override density: 160' <<< "$settings_density"
+            else
+              grep -Fx 'Physical density: 160' <<< "$settings_density"
+            fi
+            test "$(adb shell settings get system font_scale | tr -d '\r')" = 1.3
+            settings_report="$RUNNER_TEMP/silentexec-settings-back-regression.txt"
+            timeout 180 "$adb_bin" -s emulator-5554 shell am instrument -w -r \
+              -e settingsTheme light -e expectFontScale 1.3 \
+              -e class 'com.silentexec.android.SettingsCompactUiFixtureTest#settingsDiagnosticAndPermissionActionsRemainAccessible' "$instrumentation" \
+              | tr -d '\r' | tee "$settings_report"
+            grep -Fx 'OK (1 test)' "$settings_report"
+            grep -Fx 'INSTRUMENTATION_CODE: -1' "$settings_report"
+            if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$settings_report"; then exit 1; fi
+            for lang in en ar; do
+              test "$(grep -Fxc "INSTRUMENTATION_STATUS: settings_compact_fixture=settings:$lang" "$settings_report")" = 1
+              test "$(grep -Fxc "INSTRUMENTATION_STATUS: settings_back_named_button=$lang" "$settings_report")" = 9
+            done
+            assert_screen_control_off
+            verify_offline_once
+            assert_no_app_failure
+            adb shell am force-stop com.silentexec.android.debug
+            adb shell pm clear com.silentexec.android.debug | tr -d '\r' | grep -Fx Success
+            establish_offline
+          fi
 
       - name: Attach synthetic Android UI screenshots
         if: ${{ inputs.warm_gguf != true }}

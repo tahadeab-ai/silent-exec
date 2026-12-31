@@ -154,7 +154,19 @@ class SettingsCompactUiFixtureTest {
             assertTrue(visibleLabel(inst, pkg, text.refresh) == null)
             assertTrue(visibleLabel(inst, pkg, text.permissions) == null)
             fun backOnePage() {
-                clickTarget(inst, pkg, text.back, density)
+                val target = awaitTarget(inst, pkg, text.back, density)
+                // The name must belong to the enabled clickable button itself,
+                // not an unlabeled parent of a separately described glyph.
+                assertTrue("Back owner is still current", target.node.refresh())
+                assertEquals(text.back, target.node.contentDescription?.toString())
+                assertTrue(target.node.isVisibleToUser && target.node.isEnabled && target.node.isClickable)
+                assertTrue(target.node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
+                assertEquals(target.bounds, bounds(target.node))
+                tap(inst, target.bounds)
+                inst.waitForIdleSync()
+                inst.sendStatus(0, Bundle().apply {
+                    putString("settings_back_named_button", if (arabic) "ar" else "en")
+                })
             }
 
             clickTarget(inst, pkg, text.appearance, density, direction = 1)
