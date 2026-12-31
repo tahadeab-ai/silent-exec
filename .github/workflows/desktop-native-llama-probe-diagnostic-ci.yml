@@ -1,0 +1,234 @@
+name: Native llama probe synthetic-only diagnostic of 08c392ad
+
+# Exactly the failed parent's synthetic preflight, no model/runtime transfer,
+# live metadata, real stage/ignored model test, external inference or artifacts.
+on:
+  push:
+    branches:
+      - 'qual/native-real-probe-diagnostic-08c392-v1'
+    paths:
+      - 'desktop-app/tests/local-runtime/owned_gguf_probe_diagnostic.py'
+      - '.github/workflows/desktop-native-llama-probe-diagnostic-ci.yml'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows-synthetic-diagnostic:
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/native-real-probe-diagnostic-08c392-v1' && github.event.sender.login == github.repository_owner
+    runs-on: windows-2022
+    timeout-minutes: 25
+    concurrency:
+      group: silentexec-native-probe-diagnostic-08c392-v1
+      cancel-in-progress: false
+    steps:
+      - name: Checkout exact reviewed revision without persistent credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify exact failed parent source and diagnostic additions
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          $base = "08c392ad5851abf6bac47aaecefb255db1d4fd30"
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Exact diagnostic head required' }
+          $parent = (git rev-list --parents -n 1 HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne "$head $base") { throw 'Exact failed parent required' }
+          $allowed = @(
+            "A`tdesktop-app/tests/local-runtime/owned_gguf_probe_diagnostic.py",
+            "A`t.github/workflows/desktop-native-llama-probe-diagnostic-ci.yml"
+          )
+          $observed = @(git diff --name-status --no-renames $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
+              @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object)).Count -ne 0) {
+            throw 'Unexpected diagnostic source changes'
+          }
+          $expected = [ordered]@{
+            "core-rust/crates/silent-exec-pc/src/managed_admission.rs" = "61ee9ee7053d9e163d3366a066b5ca65ee216357"
+            "desktop-app/src-tauri/src/chat_llama_owned_win.rs" = "cc2568fdd22747ad4ff83512a8cb4e64b09799d1"
+            "desktop-app/src-tauri/src/chat_llama_owned_auth.rs" = "0171fe1f03704c5d6e4e4f968821145a98ef8eb9"
+            "desktop-app/src-tauri/src/chat_llama_candidate.rs" = "8e220adf4a02074f4a2622ff78b1512df165953c"
+            ".github/workflows/desktop-native-llama-stage-auth-ci.yml" = "4ab679cffdee2b147c5df012e84a81401dace222"
+            ".github/workflows/desktop-native-llama-owned-windows-ci.yml" = "1b2b4be86ce8017e660795e8cb513b4bc4ef4018"
+            ".github/workflows/desktop-native-llama-synthetic-ci.yml" = "69759d10b72ed01c9302a2db8a42ca5d4511d5fa"
+            "core-rust/Cargo.lock" = "61c56b66d5645cfe89b640b736c85d04967a54db"
+            "desktop-app/src-tauri/Cargo.lock" = "34443b606a4ad74602d36213b2f3173665f394f3"
+            "desktop-app/ui/package-lock.json" = "c7c63e347bde1938254570a1752163cd0460c8e2"
+            "desktop-app/tests/local-runtime/real_gguf_fixture.py" = "c158c5b45cf39e6924f8428ebcbbaf1c20b6fa63"
+            "desktop-app/tests/local-runtime/owned_gguf_artifacts.py" = "d6b3ccd11beb2d960c8b2ffaf87b9ebd0ed1584f"
+            "desktop-app/src-tauri/src/local_chat_live.rs" = "dc8ed4205a883e0bbe2b854343424bd451627eca"
+            ".github/workflows/desktop-native-llama-artifact-prep-ci.yml" = "597581eb605d92c1ea94f4c242e7664e5e1b2c9f"
+            "desktop-app/ui/package.json" = "0800ffc4ca7409a7110474703bffc93200aee668"
+            "desktop-app/ui/tsconfig.json" = "9387615bf9ecc3665d6ff2abfaa91fde52948612"
+            "desktop-app/ui/tsconfig.tsbuildinfo" = "fc89ac9ccd8ed7b2e59a811353d2627cf69a36a3"
+            "desktop-app/src-tauri/Cargo.toml" = "a31ac96f324c03eb769fd3f8162a8e6a975859bb"
+            "desktop-app/src-tauri/tauri.conf.json" = "59473b506418a7a7d62fd710178a99d9e8bbc9db"
+            "desktop-app/src-tauri/build.rs" = "261851f6b60e0ae6f244b5469289870facc8c997"
+            "core-rust/Cargo.toml" = "20a995bacbde7425bf9e1147a7be204d2e694138"
+            "core-rust/crates/silent-exec-pc/Cargo.toml" = "2fcf78b144f1049b87cde6c45c850d8d13124612"
+            "desktop-app/src-tauri/src/chat_owned_transport.rs" = "cae5c3380334de492f659979ecf01789cb770fc1"
+            "desktop-app/src-tauri/src/chat_llama_owned_stage.rs" = "bf9874fd983c7fe3bd95332fbef605d62379c755"
+            "desktop-app/src-tauri/src/chat_llama_owned_real.rs" = "b4d8af8102345c70120099aa99d220728c0661b0"
+            "desktop-app/tests/local-runtime/owned_gguf_qualification.py" = "9016ed1196af62669b2aaea4a385fc618dead76a"
+            ".github/workflows/desktop-native-llama-real-qwen35-ci.yml" = "c21351ab9c08fe18090ae13fc40eb788f9601816"
+            "desktop-app/tests/local-runtime/owned_gguf_probe_diagnostic.py" = "d50699dcad79c15d887eda55f4e087aa5ffd37e2"
+          }
+          foreach ($entry in $expected.GetEnumerator()) {
+            $actual = (git rev-parse --verify "HEAD:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $entry.Value) { throw 'Exact diagnostic source blob mismatch' }
+            $worktree = (git hash-object --path="$($entry.Key)" "$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $worktree -cne $entry.Value) { throw 'Exact working source mismatch' }
+          }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_PROBE_DIAG_EXACT_SOURCE_GATE_PASS'
+
+      - name: Set up exact previously exercised Node.js version
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: '22.24.0'
+          architecture: x64
+          package-manager-cache: false
+
+      - name: Set up exact previously exercised Rust MSVC toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.101.0-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rust = (rustc +1.101.0-x86_64-pc-windows-msvc --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or !$rust.StartsWith('rustc 1.101.0 (4fe83d837 ')) { throw 'Unexpected Rust toolchain' }
+          $cargo = (cargo +1.101.0-x86_64-pc-windows-msvc --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or !$cargo.StartsWith('cargo 1.101.0 (6b5fa4792 ')) { throw 'Unexpected Cargo toolchain' }
+          Write-Output $rust
+          Write-Output $cargo
+
+      - name: Install locked frontend dependencies without lifecycle scripts
+        working-directory: desktop-app/ui
+        shell: pwsh
+        run: |
+          if ((node --version).Trim() -ne 'v22.24.0') { throw 'Unexpected Node' }
+          if ((npm --version).Trim() -ne '10.9.9') { throw 'Unexpected npm' }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build unchanged desktop frontend
+        id: frontend_build
+        working-directory: desktop-app/ui
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Fetch locked Rust dependency graph only
+        shell: pwsh
+        run: |
+          cargo +1.101.0-x86_64-pc-windows-msvc fetch --locked --target x86_64-pc-windows-msvc --manifest-path core-rust/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.101.0-x86_64-pc-windows-msvc fetch --locked --target x86_64-pc-windows-msvc --manifest-path desktop-app/src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compile original exact test targets and diagnose synthetic preflight only
+        shell: pwsh
+        env:
+          SILENTEXEC_NATIVE_REAL_QUALIFICATION: '1'
+        run: |
+          function Build-ExactTest([string]$Manifest,[string]$TargetName,[string[]]$Selection,[string]$TargetDir) {
+            $rows = @(& cargo +1.101.0-x86_64-pc-windows-msvc test --offline --locked --manifest-path $Manifest --target-dir $TargetDir @Selection --no-run --message-format=json-render-diagnostics)
+            if ($LASTEXITCODE -ne 0) { throw 'Exact native test build failed' }
+            $executables = @()
+            foreach ($row in $rows) {
+              $message = $row | ConvertFrom-Json -ErrorAction Stop
+              if ($message.reason -ceq 'compiler-artifact' -and $message.target.name -ceq $TargetName -and
+                  $message.profile.test -eq $true -and $null -ne $message.executable) {
+                $executables += [string]$message.executable
+              }
+            }
+            if ($executables.Count -ne 1 -or !(Test-Path -LiteralPath $executables[0] -PathType Leaf)) {
+              throw 'Exact test executable compiler artifact unavailable'
+            }
+            return $executables[0]
+          }
+          $core = Build-ExactTest 'core-rust/Cargo.toml' 'silent_exec_pc' @('-p','silent-exec-pc','--lib') 'core-rust/target'
+          $desktop = Build-ExactTest 'desktop-app/src-tauri/Cargo.toml' 'silent-exec-desktop' @('--bin','silent-exec-desktop') 'desktop-app/src-tauri/target'
+          $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+          $version = (& $python --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $version -cne 'Python 3.12.10') { throw 'Unexpected hosted Python version' }
+          & $python -I -B -c "import struct; assert struct.calcsize('P') == 8"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Calls exact hash-pinned parent preflight functions only. Never
+          # calls original main, prepare_inputs, hold_staged or ignored tests.
+          $results = @(& $python -I -B desktop-app/tests/local-runtime/owned_gguf_probe_diagnostic.py $core $desktop 2>&1)
+          $code = $LASTEXITCODE
+          $lines = @($results | ForEach-Object { $_.ToString() })
+          # Python emits only fixed diagnostic categories and bounded safe
+          # source assertion values, never raw captured child log lines.
+          $safe = @($lines | Where-Object { $_ -match '^SILENTEXEC_PROBE_DIAG_[A-Z0-9a-z_]+$' -or
+            $_ -ceq 'SILENTEXEC_NATIVE_REAL_PROBE_RESPONSE_REGRESSION_PASS' -or
+            $_ -ceq 'SILENTEXEC_NATIVE_EXACT_TEST_RESULT_PASS probe' })
+          $safe | Write-Output
+          if ($safe.Count -ne $lines.Count) { throw 'Unexpected diagnostic output suppressed' }
+          if ($code -ne 0) { exit $code }
+          $required = @(
+            'SILENTEXEC_PROBE_DIAG_HOSTED_ADMISSION_PASS',
+            'SILENTEXEC_PROBE_DIAG_PARENT_SOURCE_IDENTITY_PASS',
+            'SILENTEXEC_PROBE_DIAG_CORE_IMAGE_ADMISSION_PASS',
+            'SILENTEXEC_PROBE_DIAG_DESKTOP_IMAGE_ADMISSION_PASS',
+            'SILENTEXEC_PROBE_DIAG_HOLDER_IDENTITY_AND_HOST_PASS',
+            'SILENTEXEC_PROBE_DIAG_SYNTHETIC_ROOT_CREATED',
+            'SILENTEXEC_PROBE_DIAG_EXACT_PROBE_ATTEMPT',
+            'SILENTEXEC_NATIVE_REAL_PROBE_RESPONSE_REGRESSION_PASS',
+            'SILENTEXEC_NATIVE_EXACT_TEST_RESULT_PASS probe',
+            'SILENTEXEC_PROBE_DIAG_EXACT_PARENT_PROBE_PASS',
+            'SILENTEXEC_PROBE_DIAG_ORIGINAL_PREFLIGHT_PASS_NO_ARTIFACT_TRANSFER'
+          )
+          foreach ($marker in $required) {
+            if (@($safe | Where-Object { $_ -ceq $marker }).Count -ne 1) { throw 'Missing exact diagnostic proof marker' }
+          }
+          Write-Output 'SILENTEXEC_PROBE_DIAG_SYNTHETIC_ONLY_GATE_PASS'
+
+      - name: Verify tracked source, locks and exact generated frontend cache
+        if: always() && steps.frontend_build.outcome == 'success'
+        shell: pwsh
+        run: |
+          # The pinned tsc -b build deterministically rewrites only this
+          # already-tracked generated file, adding the existing ChatView root.
+          # Do not reset the file or broadly exclude build outputs from Git.
+          $cache = 'desktop-app/ui/tsconfig.tsbuildinfo'
+          $before = (git rev-parse --verify "HEAD:$cache").Trim()
+          if ($LASTEXITCODE -ne 0 -or $before -cne 'fc89ac9ccd8ed7b2e59a811353d2627cf69a36a3') {
+            throw 'Unexpected tracked cache preimage'
+          }
+          $changed = @(git diff --name-status --no-renames)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 1 -or $changed[0] -cne "M`t$cache") {
+            throw 'Tracked changes differ from the exact generated cache path'
+          }
+          $cacheSummary = @(git diff --summary -- $cache)
+          if ($LASTEXITCODE -ne 0 -or $cacheSummary.Count -ne 0) { throw 'Unexpected cache mode or type change' }
+          $cacheBlob = (git hash-object --no-filters $cache).Trim()
+          if ($LASTEXITCODE -ne 0 -or $cacheBlob -cne '7ca5617107f166f3b16e2360ffc388737fedc2a3') {
+            throw 'Generated frontend cache bytes differ from reviewed result'
+          }
+          $cacheHash = (Get-FileHash -LiteralPath $cache -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Item -LiteralPath $cache).Length -ne 536 -or $cacheHash -cne '2bdc7548f3ce95a68ff9a15d43b3509ce77dba35c2c6d6b5b2956b2cefa9d6ff') {
+            throw 'Generated frontend cache length or SHA256 differs'
+          }
+          git diff --exit-code -- . ":(exclude)$cache"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code 08c392ad5851abf6bac47aaecefb255db1d4fd30 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_PROBE_DIAG_LOCKS_AND_TRACKED_SOURCE_UNCHANGED_EXACT_GENERATED_CACHE'
+
