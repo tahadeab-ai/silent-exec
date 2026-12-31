@@ -1,13 +1,17 @@
 package com.silentexec.android
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Instrumentation
 import android.app.UiAutomation
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -58,7 +62,6 @@ class LocalLauncherPickerUiFixtureTest {
         assertEquals("true", InstrumentationRegistry.getArguments().getString("localLauncherFixture"))
         val context = inst.targetContext
         assertEquals("com.silentexec.android.debug", context.packageName)
-        val automation = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         val settings = AppSettings(context)
         settings.inferenceSource = InferenceSource.OFFLINE
         settings.executionMode = ExecutionMode.INTERACTIVE
@@ -75,9 +78,40 @@ class LocalLauncherPickerUiFixtureTest {
                 vm = ViewModelProvider(activity)[SilentExecSessionViewModel::class.java]
                 vm.uiState.showPermissionsHub = false
             }
-            awaitCondition("Actual screen-control service connection", 10_000L) {
-                SilentExecAccessibilityService.get() != null
+            // am instrument starts/force-stops the target process, so a service
+            // enabled before instrumentation can be disabled by Android. Enable
+            // only now, on the dedicated disposable emulator, while UiAutomation
+            // explicitly permits other accessibility services to run.
+            val automation = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            assertEquals("1", shell(automation, "getprop ro.kernel.qemu"))
+            assertEquals("1", shell(automation, "settings get global airplane_mode_on"))
+            assertEquals("0", shell(automation, "settings get global mobile_data"))
+            assertTrue("Fixture Wi-Fi must remain disabled",
+                shell(automation, "settings get global wifi_on") in setOf("0", "3"))
+            val priorServices = shell(automation, "settings get secure enabled_accessibility_services")
+            assertTrue("Fresh fixture must have no enabled accessibility service",
+                priorServices.isEmpty() || priorServices == "null")
+            val component = ComponentName(context, SilentExecAccessibilityService::class.java)
+            val flattened = component.flattenToString()
+            assertEquals("com.silentexec.android.debug/com.silentexec.android.exec.SilentExecAccessibilityService", flattened)
+            assertEquals("", shell(automation, "settings put secure enabled_accessibility_services $flattened"))
+            assertEquals("", shell(automation, "settings put secure accessibility_enabled 1"))
+            assertEquals(flattened, shell(automation, "settings get secure enabled_accessibility_services"))
+            assertEquals("1", shell(automation, "settings get secure accessibility_enabled"))
+            inst.sendStatus(0, Bundle().apply { putString("local_picker_phase", "in_process_service_settings_verified") })
+            val manager = context.getSystemService(AccessibilityManager::class.java)
+            assertNotNull(manager)
+            fun serviceConnected(): Boolean = main(inst) {
+                val live = SilentExecAccessibilityService.get()
+                val info = live?.serviceInfo?.resolveInfo?.serviceInfo
+                live != null && info != null && ComponentName(info.packageName, info.name) == component &&
+                    manager!!.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
+                        val row = it.resolveInfo?.serviceInfo
+                        row != null && ComponentName(row.packageName, row.name) == component
+                    }
             }
+            awaitCondition("Actual screen-control service connection", 10_000L) { serviceConnected() }
+            inst.sendStatus(0, Bundle().apply { putString("local_picker_phase", "actual_service_connection_verified") })
             awaitCondition("Actual focused and history-ready owner", 15_000L) {
                 main(inst) {
                     MainActivity.activeInstance === activity && activity.hasWindowFocus() &&
@@ -106,7 +140,7 @@ class LocalLauncherPickerUiFixtureTest {
                 assertTrue(main(inst) { MainActivity.activeInstance === activity && activity.lifecycle.currentState == Lifecycle.State.RESUMED })
                 assertFalse(main(inst) { vm.uiState.isRunning || vm.chatState.isStreaming || vm.chatState.isModelLoading })
                 assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(context))
-                assertNotNull(SilentExecAccessibilityService.get())
+                assertTrue("Actual screen-control service remains connected", serviceConnected())
                 assertEquals(initialMessages, main(inst) { vm.chatState.messages.size })
                 assertEquals(initialTrace, main(inst) { vm.uiState.traceItems.size })
                 assertEquals(initialModelLoad, PerformanceMetrics.modelLoadMs)
@@ -179,6 +213,13 @@ class LocalLauncherPickerUiFixtureTest {
             inst.runOnMainSync { activity.finish() }
         }
     }
+
+    // Read to EOF so settings writes complete before their exact readback.
+    // The owning disposable-emulator shell wrapper always restores both
+    // secure settings, including on instrumentation failure or timeout.
+    private fun shell(automation: UiAutomation, command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command))
+            .bufferedReader().use { it.readText() }.trim()
 
     private fun <T : Any> main(inst: Instrumentation, block: () -> T): T {
         var result: T? = null
