@@ -23,18 +23,26 @@ def run(tool, *args):
     return p.stdout
 
 
-def verify_report(output, expected):
-    # AOSP release tools recognizes numbered and API-range signer labels.
-    # Restrict these fixtures to one signer identity: reject every additional
-    # numbered signer, unfamiliar label, absent or malformed digest, mismatch.
+def verify_report(output, expected, diagnostic=True):
+    # AOSP studio-2026.3.2-alpha01 introduced scheme-labelled single signers,
+    # including V3.0 signer SDK range and V2 Signer:. Retain the exact older
+    # report forms. Do not accept numbered multi-signers, PQC, or source stamps.
     rows = [line.strip() for line in output.splitlines()
             if "certificate SHA-256 digest" in line]
     require(1 <= len(rows) <= 8, "STRICT_CLICK_VERIFY missing or excessive signer rows")
     pattern = re.compile(
-        r"Signer (?:#1|\(minSdkVersion=[0-9]+(?: \(dev release=true\))?, "
-        r"maxSdkVersion=[0-9]+\)) certificate SHA-256 digest: ([0-9a-fA-F]{64})"
+        r"(?:Signer (?:#1|\(minSdkVersion=[0-9]+(?: \(dev release=true\))?, "
+        r"maxSdkVersion=[0-9]+\))|V2 Signer:|"
+        r"V3\.0 Signer: \(minSdkVersion=[0-9]+, maxSdkVersion=[0-9]+\))"
+        r" certificate SHA-256 digest: ([0-9a-fA-F]{64})"
     )
     for line in rows:
+        if diagnostic:
+            # Report only the bounded, printable label before the digest.
+            # Neither certificate digest nor DN nor private-key material.
+            label = line.partition("certificate SHA-256 digest")[0].strip()[:128]
+            label = "".join(c if 32 <= ord(c) <= 126 else "?" for c in label)
+            print(f"STRICT_CLICK_VERIFY signer_label={label!r} digest=<redacted>", flush=True)
         match = pattern.fullmatch(line)
         require(match is not None, "STRICT_CLICK_VERIFY unrecognized signer schema")
         require(match.group(1).lower() == expected,
@@ -44,6 +52,47 @@ def verify_report(output, expected):
     require(counts == ["Number of signers: 1"],
             "STRICT_CLICK_VERIFY signer count is not exactly one")
     require(lines.count("Verifies") == 1, "STRICT_CLICK_VERIFY missing verified success marker")
+
+
+def self_test():
+    # Synthetic reports test the parser deterministically, not APK validity.
+    # Actual apksigner verification and DER comparison remain mandatory.
+    expected = "a" * 64
+    marker = "Verifies\nNumber of signers: 1\n"
+    def row(label, digest=expected):
+        return f"{label} certificate SHA-256 digest: {digest}\n"
+
+    accepted = [
+        marker + row("Signer #1"),
+        marker + row("Signer (minSdkVersion=24, maxSdkVersion=32)"),
+        marker + row("V2 Signer:"),
+        marker + row("V3.0 Signer: (minSdkVersion=28, maxSdkVersion=2147483647)"),
+    ]
+    denied = [
+        marker,
+        marker + row("Signer #2"),
+        marker + row("V2 Signer #1:"),
+        marker + row("V3.1 Signer: (minSdkVersion=33, maxSdkVersion=2147483647)"),
+        marker + row("Source Stamp Signer:"),
+        marker + row("V3.0 Signer: (minSdkVersion=28, maxSdkVersion=2147483647)", "b" * 64),
+        marker + row("V2 Signer:", "a" * 63),
+        marker + row("V2 Signer:") + row("Signer #2"),
+        marker + row("V2 Signer:") + row("V2 Signer:", "b" * 64),
+        marker + row("V2 Signer:") + "Number of signers: 2\n",
+        "Number of signers: 1\n" + row("V2 Signer:"),
+        "Verifies\nNumber of signers: 2\n" + row("V2 Signer:"),
+        "Verifies\nNumber of signers: 1 extra\n" + row("V2 Signer:"),
+    ]
+    for report in accepted:
+        verify_report(report, expected, diagnostic=False)
+    for report in denied:
+        try:
+            verify_report(report, expected, diagnostic=False)
+        except SystemExit:
+            continue
+        raise SystemExit("STRICT_CLICK_VERIFY self-test accepted forbidden report")
+    print(f"STRICT_CLICK_VERIFY parser_self_test accepted={len(accepted)} denied={len(denied)} PASS")
+
 
 
 def main():
@@ -68,4 +117,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+    else:
+        main()
