@@ -37,6 +37,28 @@ internal class ConfirmedStrictSingleAction private constructor(
     internal fun consentCurrent() = consent.current()
     internal fun revokeUnderLock(lock: Any) = consent.revokeUnderLock(lock)
     override fun toString() = "ConfirmedStrictSingleAction(redacted)"
+
+    companion object {
+        /** Only the opt-in debug fixture's actual focused approval button. */
+        internal fun fromFocusedFixtureApproval(
+            host: android.app.Activity,
+            clicked: android.view.View,
+            origin: StrictActionReviewScope,
+            current: () -> StrictActionReviewScope?,
+            driver: AndroidExplicitAppLaunchDriver,
+            readHost: () -> ScreenObservation
+        ): ConfirmedStrictSingleAction? {
+            if (host.javaClass.name != StrictClickFixtureProfile.HOST_ACTIVITY ||
+                !StrictClickFixtureProfile.allowedStamp(host, origin.stamp) ||
+                origin.owner !== host || origin.actionGoal != StrictClickFixtureProfile.ACTION_GOAL ||
+                host.isDestroyed || host.isFinishing || !host.hasWindowFocus() ||
+                clicked !== host.findViewById<android.view.View>(android.R.id.button1) ||
+                !clicked.isShown || !clicked.isEnabled || !clicked.hasWindowFocus() ||
+                !origin.valid() || current()?.matches(origin) != true) return null
+            return ConfirmedStrictSingleAction(origin.stamp, origin.launchGoal, origin.actionGoal,
+                driver, readHost, StrictActionConsentFence(origin, current))
+        }
+    }
 }
 
 /**
@@ -52,6 +74,12 @@ internal class StrictSingleClickProposal private constructor(
     private val used = AtomicBoolean(false)
     internal fun consumeOnce() = used.compareAndSet(false, true)
     override fun toString() = "StrictSingleClickProposal(redacted)"
+
+    companion object {
+        /** Parse only the actual frozen prompt's one model output. */
+        internal fun fromFixtureModelOutput(prompt: StrictClickFixturePrompt, raw: String): StrictSingleClickProposal? =
+            prompt.parseOnce(raw)?.let { StrictSingleClickProposal(prompt.plan, prompt.offered, it) }
+    }
 }
 
 /**
@@ -157,6 +185,7 @@ internal class StrictSingleClickTransaction(
     }.getOrDefault(false)
 
     private fun stopped(): Boolean = Thread.currentThread().isInterrupted || !scopeCurrent()
+    internal fun modelCancelled(): Boolean = stopped()
     private fun connected(): Boolean = runCatching { serviceConnected() }.getOrDefault(false)
 
     private fun retireAndFinishUnderLock(finish: StrictSingleClickOrder.Finish): StrictSingleClickOrder.Terminal {
@@ -196,11 +225,15 @@ internal class StrictSingleClickTransaction(
      * actual launch admission. A new intent, scope mutation or destruction
      * always uses stopOrReadUnderLock instead.
      */
-    internal fun hostFocusLostUnderLock() {
+    internal fun hostFocusLostUnderLock(): Boolean {
         check(Thread.holdsLock(ownerLock))
-        if (order.stageUnderLock() == StrictSingleClickOrder.Stage.NEW ||
-            order.stageUnderLock() == StrictSingleClickOrder.Stage.SAVED)
-            stopOrReadUnderLock()
+        return when (order.stageUnderLock()) {
+            StrictSingleClickOrder.Stage.NEW, StrictSingleClickOrder.Stage.SAVED -> {
+                stopOrReadUnderLock()
+                false
+            }
+            else -> true
+        }
     }
 
     private fun ensureSavedUnderLock(): Boolean {
@@ -333,7 +366,7 @@ internal class StrictSingleClickTransaction(
             }) return null
         val service = SilentExecAccessibilityService.get() ?: return null
         fun read(): StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>? = runCatching {
-            service.observeStrictGenericDetailed(scope.actionGoal, StrictGenericObservationBudget(externalCheck = {
+            service.observeStrictGenericDetailed("", StrictGenericObservationBudget(externalCheck = {
                 check(!stopped() && SilentExecAccessibilityService.get() === service)
             })) as? StrictGenericDetailedResult.Ready<AccessibilityNodeInfo>
         }.getOrNull()
@@ -383,7 +416,7 @@ internal class StrictSingleClickTransaction(
         val command = ActionCommand(ActionType.UI_CLICK, target = proposal.id.toString(),
             platform = Platform.ANDROID, confidence = 1.0)
         if (SafetyGate.evaluate(command) != SafetyDecision.AllowSilent) return finishWithoutAction()
-        val driver = StrictGenericAndroidDirectDriver.create(plan.service, ticket, plan.frame, scope.actionGoal)
+        val driver = StrictGenericAndroidDirectDriver.create(plan.service, ticket, plan.frame, "")
             ?: return finishWithoutAction()
         val attempt = StrictGenericDirectAttempt(ticket, driver, ownerLock)
         val result = attempt.run(cancelled = ::stopped, fence = StrictGenericDirectAttempt.AdmissionFence { commit ->

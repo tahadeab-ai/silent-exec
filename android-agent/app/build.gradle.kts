@@ -15,6 +15,20 @@ if (emulatorSmoke) {
     }
 }
 
+// Only a disposable x86_64 API31 debug qualification build may contain
+// an active strict-click fixture. Normal debug/release are hard-disabled.
+val strictClickFixture = providers.gradleProperty("silentexecStrictClickFixture").orNull == "true"
+val strictClickSigner = providers.gradleProperty("silentexecStrictClickSigner").orNull.orEmpty()
+if (strictClickFixture) {
+    require(emulatorSmoke && gradle.startParameter.taskNames ==
+        listOf(":app:assembleDebug", ":app:assembleDebugAndroidTest")) {
+        "Strict click fixture requires exact debug app + instrumentation assembly"
+    }
+    require(strictClickSigner.matches(Regex("[0-9a-f]{64}"))) {
+        "Strict click fixture requires the exact disposable target certificate SHA-256"
+    }
+} else require(strictClickSigner.isEmpty()) { "Unexpected strict click signer outside fixture build" }
+
 val unsignedReleaseInventory = providers.gradleProperty("silentexecUnsignedInventory").orNull == "true"
 check(!unsignedReleaseInventory || System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()) {
     "Release verification inventory must not use a signing keystore"
@@ -34,6 +48,8 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CACTUS_TELEMETRY", "\"0\"")
+        buildConfigField("boolean", "STRICT_CLICK_FIXTURE", strictClickFixture.toString())
+        buildConfigField("String", "STRICT_CLICK_FIXTURE_SIGNER", "\"$strictClickSigner\"")
 
         ndk {
             abiFilters += if (emulatorSmoke) "x86_64" else "arm64-v8a"

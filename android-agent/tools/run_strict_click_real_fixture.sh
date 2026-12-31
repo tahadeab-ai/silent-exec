@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Explicit, isolated GitHub Actions API31 emulator only. Caller built debug
+# app and androidTest using the same disposable signer pin and opt-in flag.
+[[ "${GITHUB_ACTIONS:-}" == true && "${STRICT_CLICK_DISPOSABLE_EMULATOR:-}" == true ]]
+: "${RUNNER_TEMP:?}"
+fixture="${1:?Disposable fixture output directory}"
+model="${2:?Previously staged exact approved GGUF fixture}"
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+adb_bin="$sdk/platform-tools/adb"
+build_tools="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+serial="${STRICT_CLICK_EMULATOR_SERIAL:-emulator-5554}"
+[[ "$serial" =~ ^emulator-[0-9]+$ ]]
+adb() { "$adb_bin" -s "$serial" "$@"; }
+read_setting() { adb shell settings get "$1" "$2" | tr -d '\r'; }
+[[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
+[[ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" == 31 ]]
+[[ "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" == x86_64 ]]
+[[ "$(read_setting global airplane_mode_on)" == 1 ]]
+[[ "$(read_setting global mobile_data)" == 0 ]]
+wifi="$(read_setting global wifi_on)"
+[[ "$wifi" == 0 || "$wifi" == 3 ]]
+adb shell cmd wifi status | tr -d '\r' | grep -Eix 'Wi-?fi is disabled'
+default_network="$(adb shell dumpsys connectivity | tr -d '\r')"
+[[ "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$default_network")" == 1 ]]
+[[ "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$default_network")" == 1 ]]
+old_services="$(read_setting secure enabled_accessibility_services)"
+old_enabled="$(read_setting secure accessibility_enabled)"
+[[ "$old_services" == null || -z "$old_services" ]]
+[[ "$old_enabled" == null || "$old_enabled" == 0 ]]
+
+expected=aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223
+[[ -f "$model" && ! -L "$model" && "$(stat -c%s "$model")" == 1280835840 ]]
+printf '%s  %s\n' "$expected" "$model" | sha256sum -c -
+signer="$(cat "$fixture/signer.sha256")"
+[[ "$signer" =~ ^[a-f0-9]{64}$ ]]
+for suffix in alpha beta; do
+    apk="$fixture/$suffix.apk"
+    [[ -f "$apk" && ! -L "$apk" ]]
+    digest="$("$build_tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+    [[ "$digest" == "$signer" ]]
+    target="com.silentexec.fixture.strictclick.$suffix"
+    if adb shell pm path "$target" | grep -q '^package:'; then
+        echo 'Existing fixture package: never overwrite' >&2; exit 1
+    fi
+done
+pkg=com.silentexec.android.debug
+instrumentation="$pkg.test/androidx.test.runner.AndroidJUnitRunner"
+adb shell pm list instrumentation | grep -F "$instrumentation (target=$pkg)"
+guest_kib="$(adb shell df -k /data | tr -d '\r' | awk 'END {print $4}')"
+[[ "$guest_kib" =~ ^[0-9]+$ && "$guest_kib" -ge 3670016 ]]
+installed_alpha=false
+installed_beta=false
+started=false
+staged=false
+restore_setting() {
+    [[ "$1" == secure && ( "$2" == enabled_accessibility_services || "$2" == accessibility_enabled ) ]] || return 1
+    if [[ "$3" == null ]]; then adb shell settings delete "$1" "$2" >/dev/null
+    elif [[ -z "$3" ]]; then adb shell "settings put $1 $2 ''" >/dev/null
+    else adb shell settings put "$1" "$2" "$3" >/dev/null
+    fi
+}
+cleanup() {
+    local status=$?
+    if [[ "$started" == true ]]; then adb shell am force-stop "$pkg" >/dev/null || status=1; fi
+    if [[ "$staged" == true ]]; then
+        adb shell run-as "$pkg" rm -f files/ci-strict-click-fixture.gguf >/dev/null || status=1
+        adb shell run-as "$pkg" test ! -e files/ci-strict-click-fixture.gguf || status=1
+    fi
+    [[ "$installed_alpha" != true ]] || adb uninstall com.silentexec.fixture.strictclick.alpha >/dev/null || status=1
+    [[ "$installed_beta" != true ]] || adb uninstall com.silentexec.fixture.strictclick.beta >/dev/null || status=1
+    restore_setting secure enabled_accessibility_services "$old_services" || status=1
+    restore_setting secure accessibility_enabled "$old_enabled" || status=1
+    [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]] || status=1
+    [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]] || status=1
+    trap - EXIT
+    exit "$status"
+}
+trap cleanup EXIT
+adb install --no-streaming "$fixture/alpha.apk"
+installed_alpha=true
+adb install --no-streaming "$fixture/beta.apk"
+installed_beta=true
+adb shell pm clear "$pkg" | tr -d '\r' | grep -Fx Success
+# Same actual pipe-stage protocol as Android adaptive integration fixture.
+staged=true
+timeout 180 "$adb_bin" -s "$serial" shell -T \
+  "run-as $pkg sh -c 'mkdir -p files && cat > files/ci-strict-click-fixture.gguf'" < "$model"
+observed="$(adb shell run-as "$pkg" sha256sum files/ci-strict-click-fixture.gguf | tr -d '\r' | cut -d ' ' -f 1)"
+[[ "$observed" == "$expected" ]]
+report="$RUNNER_TEMP/silentexec-strict-single-click.txt"
+started=true
+timeout 975 "$adb_bin" -s "$serial" shell am instrument -w -r \
+  -e strictClickFixture true -e class com.silentexec.android.StrictClickRealFixtureTest "$instrumentation" \
+  | tr -d '\r' | tee "$report"
+grep -Fx 'OK (1 test)' "$report"
+grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
+! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"
+for phase in disposable_in_process_service_settings_verified actual_ui_cancel_no_model_or_launch actual_ui_stop_before_model_action actual_model_single_checked_effect_beta actual_model_single_checked_effect_alpha counterfactual_distinct_selected_ids_verified; do
+    [[ "$(grep -Fxc "INSTRUMENTATION_STATUS: strict_click_fixture=$phase" "$report")" == 1 ]]
+done
+
+# The instrumented app stayed in the disposable offline guest; fail on changed connectivity.
+[[ "$(read_setting global airplane_mode_on)" == 1 && "$(read_setting global mobile_data)" == 0 ]]
+adb shell cmd wifi status | tr -d '\r' | grep -Eix 'Wi-?fi is disabled'
+default_network="$(adb shell dumpsys connectivity | tr -d '\r')"
+[[ "$(grep -Ec '^[[:space:]]*Active default network:[[:space:]]*(none|null)[[:space:]]*$' <<< "$default_network")" == 1 ]]
+[[ "$(grep -Ec '^[[:space:]]*Active default network:' <<< "$default_network")" == 1 ]]

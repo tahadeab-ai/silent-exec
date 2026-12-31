@@ -365,6 +365,75 @@ class AgentOrchestrator(
         return transaction.releaseAfterWorkerDrain()
     }
 
+    /**
+     * Opt-in debug qualification only, never called by normal app routing.
+     * The actual local model runs on this tracked synchronous worker; there
+     * is no detached Future/native worker that could outlive its lease.
+     * Return typed partial/review evidence, never Finished/goal DONE.
+     */
+    internal fun runStrictClickFixture(scope: ConfirmedStrictSingleAction): StrictClickFixtureEvidence {
+        val ctx = context
+        val llama = llamaEngine
+        if (ctx == null || llama == null || !StrictClickFixtureProfile.allowedStamp(ctx, scope.reviewed) ||
+            !llama.isLoaded() || runtimeEngine?.runtimeType != ModelRuntimeType.LLAMA_CPP)
+            return StrictClickFixtureEvidence(false, 0, null, null, false)
+        val transaction = beginConfirmedStrictSingleAction(scope)
+            ?: return StrictClickFixtureEvidence(false, 0, null, null, false)
+        val started = System.nanoTime()
+        fun expired(): Boolean {
+            val elapsed = System.nanoTime() - started
+            return elapsed < 0L || elapsed >= 300_000_000_000L
+        }
+        var inferred = false
+        var offeredCount = 0
+        var selectedId: Int? = null
+        var terminal: StrictSingleClickOrder.Terminal? = null
+        try {
+            if (!transaction.launch() || expired()) terminal = transaction.finishWithoutAction()
+            else {
+                val plan = transaction.acquirePlan()
+                val prompt = plan?.let { StrictClickFixturePrompt.prepare(it, scope.actionGoal) }
+                if (prompt == null || expired() || transaction.modelCancelled() ||
+                    !StrictClickFixtureCounterfactualGate.admit(prompt))
+                    terminal = transaction.finishWithoutAction()
+                else {
+                    offeredCount = prompt.offered.clickableIds.size
+                    inferred = true
+                    // Actual native raw GGUF API; no custom decider/repair.
+                    val raw = llama.inferPlanOrActionJsonCancellable(prompt.rendered, prompt.grammar, 64) {
+                        expired() || transaction.modelCancelled()
+                    }.getOrNull()
+                    val proposal = if (raw != null && !expired() && !transaction.modelCancelled())
+                        StrictSingleClickProposal.fromFixtureModelOutput(prompt, raw) else null
+                    selectedId = proposal?.id
+                    terminal = if (proposal == null) transaction.finishWithoutAction()
+                        else transaction.execute(proposal)
+                }
+            }
+        } catch (_: Exception) {
+            terminal = runCatching { transaction.finishWithoutAction() }.getOrNull()
+        }
+        // The actual synchronous model invocation has returned. Hold the
+        // lease until the outer tracked fixture worker also unloads/drains.
+        return StrictClickFixtureEvidence(inferred, offeredCount, selectedId,
+            terminal?.finish, false)
+    }
+
+    internal fun markStoppedDuringStrictClickFixturePreparation(): Boolean =
+        synchronized(checkpointLock) {
+            val ctx = context
+            if (ctx == null || !StrictClickFixtureProfile.enabled(ctx) ||
+                strictSingleClickTransaction != null || isCancelled) false
+            else { isCancelled = true; true }
+        }
+
+    internal fun releaseStrictClickFixtureAfterRuntimeDrain(): Boolean {
+        val ctx = context ?: return false
+        if (!StrictClickFixtureProfile.enabled(ctx)) return false
+        val transaction = synchronized(checkpointLock) { strictSingleClickTransaction } ?: return false
+        return releaseStrictSingleActionAfterDrain(transaction)
+    }
+
     // These invalidations may be called from the live Activity. Existing
     // legacy engines have no such transaction; old behavior is unchanged.
     internal fun invalidateStrictSingleActionConsent() = synchronized(checkpointLock) {
@@ -372,9 +441,8 @@ class AgentOrchestrator(
         Unit
     }
 
-    internal fun strictSingleActionHostFocusLost() = synchronized(checkpointLock) {
-        strictSingleClickTransaction?.hostFocusLostUnderLock()
-        Unit
+    internal fun strictSingleActionHostFocusLost(): Boolean = synchronized(checkpointLock) {
+        strictSingleClickTransaction?.hostFocusLostUnderLock() ?: false
     }
 
     // Future strict terminal is NOT AgentCompletionSource.MODEL_REPORTED or

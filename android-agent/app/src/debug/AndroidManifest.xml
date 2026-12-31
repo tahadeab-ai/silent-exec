@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Not an exported entry point. Runtime profile is disabled for normal debug. -->
+        <activity android:name="com.silentexec.android.StrictClickFixtureActivity"
+            android:exported="false" android:excludeFromRecents="true" />
+    </application>
+</manifest>
