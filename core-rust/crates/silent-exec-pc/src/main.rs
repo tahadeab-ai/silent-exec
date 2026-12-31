@@ -73,7 +73,8 @@ fn resolve_llama_backend(
     grammar_path: Option<PathBuf>,
 ) -> Result<LlamaBackend, String> {
     if let Some(bin) = llama_bin {
-        let model = model_path.ok_or("An explicit local model path is required for the user-managed CLI.")?;
+        let model = model_path
+            .ok_or("An explicit local model path is required for the user-managed CLI.")?;
         eprintln!("Using the requested local CLI; SilentExec has not verified its binary or model provenance.");
         return Ok(LlamaBackend::new_cli(bin, model, grammar_path));
     }
@@ -476,7 +477,9 @@ fn main() -> ExitCode {
             // listener. The external endpoint must be selected by the user.
             server_url = server_url.or_else(|| std::env::var("SILENT_EXEC_SERVER_URL").ok());
             if server_url.is_none() {
-                eprintln!("Managed inference unavailable. Provide --server-url for the LAN bridge.");
+                eprintln!(
+                    "Managed inference unavailable. Provide --server-url for the LAN bridge."
+                );
                 return ExitCode::from(1);
             }
             eprintln!("Using an explicitly configured external inference endpoint. Prompts are sent there; SilentExec does not own it or verify its loaded model.");

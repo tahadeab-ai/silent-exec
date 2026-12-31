@@ -701,7 +701,10 @@ mod artifact_admission_tests {
             )
             .is_err());
         }
-        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
         let manager = ModelManager::new(Some(root.clone())).unwrap();
         assert!(manager.download_model("unpinned").is_err());
         assert_eq!(fs::read(&partial).unwrap(), b"existing partial");
@@ -727,7 +730,12 @@ mod artifact_admission_tests {
             ModelManager::validate_gguf_file(&model, &allowed, size, &hash).unwrap(),
             model.canonicalize().unwrap()
         );
-        for (len, digest) in [(0, hash.as_str()), (100, hash.as_str()), (size, "SKIP"), (size, "")] {
+        for (len, digest) in [
+            (0, hash.as_str()),
+            (100, hash.as_str()),
+            (size, "SKIP"),
+            (size, ""),
+        ] {
             assert!(ModelManager::validate_gguf_file(&model, &allowed, len, digest).is_err());
         }
         assert!(ModelManager::validate_gguf_file(&outside, &allowed, size, &hash).is_err());

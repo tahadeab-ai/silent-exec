@@ -11,7 +11,9 @@ use crate::agent_engine::{AgentTurnDecision, ToolCallingAgent, ToolLoopStep};
 use crate::config::AppConfig;
 use crate::executor::{action_type_to_str, ExecutionResult, PcExecutor};
 use serde_json::json;
-use silent_exec_core::{ActionCommand, ActionType, ExecutionMode, Platform, SafetyDecision, SafetyGate};
+use silent_exec_core::{
+    ActionCommand, ActionType, ExecutionMode, Platform, SafetyDecision, SafetyGate,
+};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
@@ -87,7 +89,10 @@ impl PcAgentLoop {
     /// Compatibility entrypoint. No network request is made until URL scopes,
     /// redirect/SSRF protections and cancellation have been qualified.
     pub fn execute_web_fetch(_query_or_url: &str) -> Result<String, String> {
-        Err("Agent web fetch is unavailable pending URL and network scope qualification.".to_string())
+        Err(
+            "Agent web fetch is unavailable pending URL and network scope qualification."
+                .to_string(),
+        )
     }
 
     /// Runs the full ReAct loop for the configured backend (Local GGUF / Ollama / OpenAI / Goose).
@@ -99,9 +104,16 @@ impl PcAgentLoop {
         max_steps: usize,
     ) -> Result<(Vec<ToolLoopStep>, String, Option<ActionCommand>), String> {
         Self::run_controlled(
-            goal, cfg, executor,
-            if dry_run { ExecutionMode::DryRun } else { ExecutionMode::Interactive },
-            max_steps, &|| false,
+            goal,
+            cfg,
+            executor,
+            if dry_run {
+                ExecutionMode::DryRun
+            } else {
+                ExecutionMode::Interactive
+            },
+            max_steps,
+            &|| false,
         )
     }
 
@@ -136,7 +148,10 @@ impl PcAgentLoop {
 
         // MCP subprocesses and arbitrary tools require a separately qualified,
         // task-scoped approval and cancellation lifecycle. Do not start them here.
-        let discovered: Vec<(crate::config::McpServerConfig, Vec<crate::mcp_bridge::McpTool>)> = Vec::new();
+        let discovered: Vec<(
+            crate::config::McpServerConfig,
+            Vec<crate::mcp_bridge::McpTool>,
+        )> = Vec::new();
 
         let mut tool_refs: Vec<(&str, &crate::mcp_bridge::McpTool)> = Vec::new();
         for (srv, tools) in &discovered {
@@ -300,10 +315,17 @@ impl PcAgentLoop {
                             step_index: step_idx,
                             thought: cmd.thought.clone(),
                             action_label: action_name,
-                            details: format!("Approve action on target: {}", cmd.target.as_deref().unwrap_or("")),
+                            details: format!(
+                                "Approve action on target: {}",
+                                cmd.target.as_deref().unwrap_or("")
+                            ),
                             stage: "awaiting_confirm".to_string(),
                         });
-                        return Ok((steps, "Confirm this action before it runs.".to_string(), Some(cmd)));
+                        return Ok((
+                            steps,
+                            "Confirm this action before it runs.".to_string(),
+                            Some(cmd),
+                        ));
                     }
                     let exec_res = executor.execute(&cmd, dry_run);
                     let (ok, msg) = match exec_res {
@@ -362,7 +384,10 @@ impl PcAgentLoop {
             }
         }
 
-        Err(format!("Step limit reached ({}); goal completion is not verified", limit))
+        Err(format!(
+            "Step limit reached ({}); goal completion is not verified",
+            limit
+        ))
     }
 }
 
@@ -473,16 +498,31 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.backend = "goose_acp".to_string();
         let executor = PcExecutor::new(crate::indexer::FileIndexer::new(vec![]), true);
-        for mode in [ExecutionMode::DryRun, ExecutionMode::Interactive, ExecutionMode::Silent] {
+        for mode in [
+            ExecutionMode::DryRun,
+            ExecutionMode::Interactive,
+            ExecutionMode::Silent,
+        ] {
             assert!(ensure_agent_backend("goose_acp", mode).is_err());
             assert!(ensure_agent_backend("ollama", mode).is_ok());
             assert!(ensure_agent_backend("local", mode).is_err());
         }
-        let result = PcAgentLoop::run_controlled("test", &cfg, &executor, ExecutionMode::DryRun, 1, &|| false);
+        let result =
+            PcAgentLoop::run_controlled("test", &cfg, &executor, ExecutionMode::DryRun, 1, &|| {
+                false
+            });
         assert!(result.unwrap_err().contains("Goose cannot run in preview"));
         assert!(PcAgentLoop::execute_web_fetch("http://127.0.0.1").is_err());
         cfg.backend = "local".to_string();
-        assert!(PcAgentLoop::run_controlled("test", &cfg, &executor, ExecutionMode::Silent, 1, &|| false).is_err());
+        assert!(PcAgentLoop::run_controlled(
+            "test",
+            &cfg,
+            &executor,
+            ExecutionMode::Silent,
+            1,
+            &|| false
+        )
+        .is_err());
     }
 
     #[test]
@@ -490,7 +530,10 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.backend = "ollama".to_string();
         let executor = PcExecutor::new(crate::indexer::FileIndexer::new(vec![]), false);
-        let result = PcAgentLoop::run_controlled("test", &cfg, &executor, ExecutionMode::DryRun, 1, &|| false);
+        let result =
+            PcAgentLoop::run_controlled("test", &cfg, &executor, ExecutionMode::DryRun, 1, &|| {
+                false
+            });
         assert!(result.unwrap_err().contains("Executor mode does not match"));
     }
 

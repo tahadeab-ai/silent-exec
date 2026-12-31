@@ -451,7 +451,12 @@ mod managed_admission_tests {
                 .as_nanos()
         ));
         assert!(!root.exists());
-        assert!(run_setup(Some("unpinned"), Some(root.join("models")), Some(root.join("runtime"))).is_err());
+        assert!(run_setup(
+            Some("unpinned"),
+            Some(root.join("models")),
+            Some(root.join("runtime"))
+        )
+        .is_err());
         assert!(!root.exists());
     }
 }

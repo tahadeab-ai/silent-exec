@@ -62,13 +62,11 @@ impl GooseAcpRunner {
 
     pub fn status() -> GooseStatus {
         match Self::find_goose_binary() {
-            Some(path) => {
-                GooseStatus {
-                    installed: true,
-                    binary_path: Some(path.to_string_lossy().to_string()),
-                    version: None,
-                }
-            }
+            Some(path) => GooseStatus {
+                installed: true,
+                binary_path: Some(path.to_string_lossy().to_string()),
+                version: None,
+            },
             None => GooseStatus {
                 installed: false,
                 binary_path: None,
@@ -116,40 +114,38 @@ pub struct ToolCallingAgent;
 
 impl ToolCallingAgent {
     pub fn build_tools_schema(mcp_tools: &[(&str, &McpTool)]) -> Value {
-        let mut tools = vec![
-            json!({
-                "type": "function",
-                "function": {
-                    "name": "execute_pc_action",
-                    "description": "Execute a single Windows PC action or return final answer with action='done' or 'reply'.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "thought": {
-                                "type": "string",
-                                "description": "Brief 1-sentence reasoning about the current goal and next step."
-                            },
-                            "action": {
-                                "type": "string",
-                                "enum": [
-                                    "open_folder", "open_file", "launch_app", "search_files",
-                                    "set_volume", "set_brightness", "create_note", "copy_to_clipboard",
-                                    "delete_file", "move_file", "system_power", "open_url",
-                                    "ui_click", "ui_type", "ui_scroll", "read_file",
-                                    "write_file", "memory_save", "reply", "done"
-                                ]
-                            },
-                            "target": { "type": "string" },
-                            "folder": { "type": "string" },
-                            "args": { "type": "object" },
-                            "platform": { "type": "string", "enum": ["pc", "any"] },
-                            "confidence": { "type": "number" }
+        let mut tools = vec![json!({
+            "type": "function",
+            "function": {
+                "name": "execute_pc_action",
+                "description": "Execute a single Windows PC action or return final answer with action='done' or 'reply'.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "thought": {
+                            "type": "string",
+                            "description": "Brief 1-sentence reasoning about the current goal and next step."
                         },
-                        "required": ["thought", "action", "platform", "confidence"]
-                    }
+                        "action": {
+                            "type": "string",
+                            "enum": [
+                                "open_folder", "open_file", "launch_app", "search_files",
+                                "set_volume", "set_brightness", "create_note", "copy_to_clipboard",
+                                "delete_file", "move_file", "system_power", "open_url",
+                                "ui_click", "ui_type", "ui_scroll", "read_file",
+                                "write_file", "memory_save", "reply", "done"
+                            ]
+                        },
+                        "target": { "type": "string" },
+                        "folder": { "type": "string" },
+                        "args": { "type": "object" },
+                        "platform": { "type": "string", "enum": ["pc", "any"] },
+                        "confidence": { "type": "number" }
+                    },
+                    "required": ["thought", "action", "platform", "confidence"]
                 }
-            }),
-        ];
+            }
+        })];
 
         for (server_name, tool) in mcp_tools {
             let fn_name = format!(

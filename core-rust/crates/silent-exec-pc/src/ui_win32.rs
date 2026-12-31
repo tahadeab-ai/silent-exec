@@ -119,8 +119,11 @@ pub fn run_command_bar(
     let _ = indexer.build_index();
     let executor = crate::executor::PcExecutor::new(indexer, dry_run);
     let backend = if let Some(bin) = llama_bin {
-        let model = model_path.ok_or("An explicit local model path is required for the user-managed CLI.")?;
-        eprintln!("Using the requested local CLI; executable and model provenance are not verified.");
+        let model = model_path
+            .ok_or("An explicit local model path is required for the user-managed CLI.")?;
+        eprintln!(
+            "Using the requested local CLI; executable and model provenance are not verified."
+        );
         crate::inference::LlamaBackend::new_cli(bin, model, None)
     } else if let Some(url) = server_url.or_else(|| std::env::var("SILENT_EXEC_SERVER_URL").ok()) {
         eprintln!("Using an explicitly configured endpoint; prompts are sent there, ownership is not verified.");
@@ -544,7 +547,8 @@ mod win32_impl {
 
         // Resolve only deliberately selected user-managed inference backends.
         let backend = if let Some(bin) = llama_bin {
-            let model = model_path.ok_or("An explicit local model path is required for the user-managed CLI.")?;
+            let model = model_path
+                .ok_or("An explicit local model path is required for the user-managed CLI.")?;
             eprintln!("Using the requested local CLI; SilentExec has not verified its binary or model provenance.");
             LlamaBackend::new_cli(bin, model, None)
         } else if let Some(url) =
