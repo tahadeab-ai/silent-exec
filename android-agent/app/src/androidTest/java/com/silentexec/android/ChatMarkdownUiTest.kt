@@ -1117,19 +1117,69 @@ class ChatMarkdownUiTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
         val arabic = mutableStateOf(false)
         val draft = java.util.concurrent.atomic.AtomicReference("")
+        val callbacks = java.util.concurrent.atomic.AtomicInteger(0)
         try {
+            awaitUiFixtureOwner(inst, activity)
             inst.runOnMainSync {
                 activity.setContent {
                     SilentExecTheme(ThemeMode.DARK, arabic.value) {
-                        com.silentexec.android.ui.screens.EmptyChatStarterGrid(arabic.value) { draft.set(it) }
+                        com.silentexec.android.ui.screens.EmptyChatStarterGrid(arabic.value) {
+                            draft.set(it)
+                            callbacks.incrementAndGet()
+                        }
                     }
                 }
             }
-            tap(inst, awaitText(inst, context.packageName, "Read image text"))
-            assertTrue(draft.get().contains("If no text was extracted"))
-            inst.runOnMainSync { arabic.value = true }
-            tap(inst, awaitText(inst, context.packageName, "قراءة نص صورة"))
-            assertTrue(draft.get().contains("إذا لم يُستخرج نص"))
+            val minPx = (48 * activity.resources.displayMetrics.density).toInt()
+            fun stableStarter(label: String): AccessibilityNodeInfo {
+                val deadline = SystemClock.uptimeMillis() + 12_000L
+                var previous: Pair<Int, Rect>? = null
+                while (SystemClock.uptimeMillis() < deadline) {
+                    val target = awaitTextButton(inst, context.packageName, label)
+                    val root = inst.uiAutomation.rootInActiveWindow
+                    var focused = false
+                    inst.runOnMainSync {
+                        focused = MainActivity.activeInstance === activity && !activity.isFinishing &&
+                            !activity.isDestroyed && activity.hasWindowFocus()
+                    }
+                    if (focused && root != null && root.packageName?.toString() == context.packageName &&
+                        target.refresh() && target.windowId == root.windowId &&
+                        target.packageName?.toString() == context.packageName && target.isClickable &&
+                        target.isEnabled && target.isVisibleToUser &&
+                        target.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) {
+                        val hit = Rect().also(target::getBoundsInScreen)
+                        val window = Rect().also(root::getBoundsInScreen)
+                        val current = target.windowId to hit
+                        if (window.contains(hit) && hit.width() >= minPx && hit.height() >= minPx) {
+                            if (previous == current) return target
+                            previous = current
+                        } else previous = null
+                    } else previous = null
+                    SystemClock.sleep(100)
+                }
+                throw AssertionError("Image starter action unavailable: $label")
+            }
+            val cases = listOf(
+                Triple(false, "Read image text",
+                    "Summarize the extracted text from my attached image. If no text was extracted, tell me."),
+                Triple(true, "قراءة نص صورة",
+                    "لخّص النص المستخرج من الصورة المرفقة. إذا لم يُستخرج نص، أخبرني.")
+            )
+            for ((ar, label, expected) in cases) {
+                inst.runOnMainSync { arabic.value = ar; draft.set("") }
+                val before = callbacks.get()
+                tap(inst, stableStarter(label))
+                val deadline = SystemClock.uptimeMillis() + 5_000L
+                while (callbacks.get() == before && SystemClock.uptimeMillis() < deadline) {
+                    SystemClock.sleep(50)
+                }
+                inst.waitForIdleSync()
+                assertEquals("Exactly one physical image starter callback", before + 1, callbacks.get())
+                assertEquals("Image starter must retain the complete localized OCR prompt", expected, draft.get())
+                inst.sendStatus(2, Bundle().apply {
+                    putString("image_starter_physical", if (ar) "ar" else "en")
+                })
+            }
         } finally {
             inst.runOnMainSync { activity.finish() }
         }

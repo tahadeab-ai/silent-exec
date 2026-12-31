@@ -629,6 +629,9 @@ jobs:
           for disclosure in en:task en:mission ar:task ar:mission; do
             test "$(grep -Fxc "INSTRUMENTATION_STATUS: workspace_disclosure=$disclosure" "$RUNNER_TEMP/silentexec-instrumentation.txt")" -eq 1
           done
+          for starter_locale in en ar; do
+            test "$(grep -Fxc "INSTRUMENTATION_STATUS: image_starter_physical=$starter_locale" "$RUNNER_TEMP/silentexec-instrumentation.txt")" -eq 1
+          done
           if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$RUNNER_TEMP/silentexec-instrumentation.txt"; then
             exit 1
           fi
