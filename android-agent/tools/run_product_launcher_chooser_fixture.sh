@@ -5,7 +5,7 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${PRODUCT_CHOOSER_DISPOSABLE_EMULATOR:-}" == true ]]
 [[ "$#" == 1 ]]
 mode="$1"
-[[ "$mode" == normal || "$mode" == postclaim || "$mode" == review200 ]]
+[[ "$mode" == reviewDiagnostic ]]
 : "${RUNNER_TEMP:?}" "${SMOKE_APK:?}" "${SMOKE_TEST_APK:?}" "${PRODUCT_CHOOSER_SIGNER_SHA256:?}"
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 adb_bin="$sdk/platform-tools/adb"
@@ -234,14 +234,7 @@ timeout 360 "$adb_bin" -s "$serial" shell am instrument -w -r \
 grep -Fx 'OK (1 test)' "$report"
 grep -Fx 'INSTRUMENTATION_CODE: -1' "$report"
 if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Short Msg:' "$report"; then exit 1; fi
-phases=(actual_automation_registration_preflight actual_visible_draft_only actual_open_review_cancel_no_dispatch actual_open_review_positive_no_dispatch)
-if [[ "$mode" == normal ]]; then
-    phases+=(actual_rotation_revoked_no_dispatch actual_held_read_rotation_new_owner_blocked actual_held_read_drain_new_owner_available actual_selection_cancel_no_dispatch actual_open_expired_no_dispatch actual_open_stop_before_dispatch actual_selected_app_observed_no_control actual_same_host_truthful_terminal actual_new_draft_clears_previous_success)
-elif [[ "$mode" == postclaim ]]; then
-    phases+=(actual_postclaim_app_visible_no_control actual_postclaim_stop_review_marker_retained actual_scoped_foreign_root_and_previous_warning)
-else
-    phases+=(actual_large_review_presented_no_dispatch)
-fi
+phases=(actual_automation_registration_preflight actual_visible_draft_only actual_review_diagnostic_cancel_no_dispatch)
 for phase in "${phases[@]}"; do
     [[ "$(grep -Fxc "INSTRUMENTATION_STATUS: product_chooser_fixture=$phase" "$report")" == 1 ]]
 done
@@ -262,7 +255,7 @@ booleans = {"root_refreshed", "list_refreshed", "root_same", "list_same", "idle"
             "target_contained", "target_parent_exact", "forward", "backward", "list_nonempty", "list_within_root"}
 expected_keys = numbers | booleans | {"category"}
 categories = {"target_contained", "forward_ready", "forward_advanced"}
-chunks = {"normal": 6, "postclaim": 1, "review200": 1}
+chunks = {"reviewDiagnostic": 1}
 try:
     expected_pickers = chunks[sys.argv[2]]
     raw = Path(sys.argv[1]).read_bytes()
@@ -340,6 +333,98 @@ except (ValueError, UnicodeError, OSError, KeyError):
     raise SystemExit("PRODUCT_CHOOSER_SCROLL_ITERATION_SCHEMA_FAIL")
 print(f"PRODUCT_CHOOSER_SCROLL_ITERATION_SCHEMA_PASS pickers={expected_pickers} forward_pairs={total_forward}")
 PY
+# Review diagnostic only: validate exact redacted snapshot keys/types.
+# The native line counts are current geometry, not internal seen bits.
+python3 - "$report" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+prefix = "INSTRUMENTATION_STATUS: product_chooser_review_diagnostic="
+root_keys = {"root_owned", "root_class", "root_visible", "root_window_active", "root_window_focused", "root_same"}
+numbers = {"tree_nodes", "scroll_class_count", "scroll_visible_count", "scroll_owned_visible_count",
+           "scroll_original_candidates", "scroll_enabled_count", "scroll_forward_count",
+           "scroll_backward_count", "scroll_contained_count", "positive_exact_count", "positive_visible_count",
+           "positive_clickable_count", "positive_enabled_count", "scroll_refresh_success_count",
+           "view_scroll_child_count", "view_content_child_count"}
+booleans = {
+    "positive_original_present", "positive_original_enabled", "positive_original_contained", "waited_positive",
+    "seam_ready", "seam_same", "worker_drained", "engine_idle", "view_scroll_present", "view_exact_scroll_class",
+    "view_scroll_accessibility_class_exact", "view_scroll_accessibility_important", "view_scroll_focusable", "view_scroll_enabled",
+    "view_scroll_attached", "view_scroll_shown", "view_scroll_focus", "view_scroll_layout_ready", "view_scroll_y_zero",
+    "view_viewport_visible", "view_viewport_nonempty", "view_content_present", "view_content_nonempty", "view_content_fits",
+    "view_content_taller", "view_can_forward", "view_can_backward", "view_positive_present",
+    "view_positive_text_exact", "view_positive_shown", "view_positive_focus", "view_positive_enabled",
+    "view_positive_clickable", "view_positive_full", "view_positive_token_same", "root_refreshed",
+    "root_same_after_refresh",
+}
+row_keys = ("goal", "app", "package", "component", "limit")
+for row in row_keys:
+    numbers |= {row + "_" + suffix for suffix in (
+        "a11y_exact", "a11y_visible", "view_exact", "view_lines", "view_global_lines", "view_local_lines")}
+    booleans |= {row + "_" + suffix for suffix in (
+        "view_attached", "view_shown", "view_token_same", "view_layout_exact", "view_layout_ready", "view_ellipsized",
+        "view_alpha_one", "view_scroll_zero", "view_global_visible", "view_local_visible",
+        "view_all_global_lines", "view_all_local_lines")}
+classes = {"absent", "foreign", "dialog", "frame", "linear", "group", "other"}
+try:
+    raw = Path(sys.argv[1]).read_bytes()
+    if len(raw) > 1048576:
+        raise ValueError()
+    lines = [line[len(prefix):] for line in raw.decode("utf-8", errors="strict").splitlines()
+             if line.startswith(prefix)]
+    if len(lines) != 2:
+        raise ValueError()
+    for stage, line in zip(("identity_ready", "after_original_wait"), lines):
+        if len(line) > 8192 or not line.isascii():
+            raise ValueError()
+        fields = {}
+        for part in line.split(";"):
+            key, sep, value = part.partition("=")
+            if not sep or key in fields or not re.fullmatch("[a-z_]+", key):
+                raise ValueError()
+            fields[key] = value
+        if fields.pop("stage", None) != stage or fields.get("root_class") not in classes:
+            raise ValueError()
+        if fields.get("root_owned") == "false":
+            if set(fields) != root_keys | {"owned_root_lost"} or fields["owned_root_lost"] != "true":
+                raise ValueError()
+        elif fields.get("root_owned") == "true":
+            if set(fields) != root_keys | numbers | booleans:
+                raise ValueError()
+        else:
+            raise ValueError()
+        for key, value in fields.items():
+            if key == "root_class":
+                continue
+            if key in numbers:
+                if not re.fullmatch(r"-1|0|[1-9][0-9]{0,3}", value) or not -1 <= int(value) <= 1024:
+                    raise ValueError()
+                fields[key] = int(value)
+            elif value not in {"true", "false"}:
+                raise ValueError()
+        if fields["root_owned"] == "true":
+            if not 0 <= fields["scroll_original_candidates"] <= fields["scroll_owned_visible_count"] <= fields["scroll_visible_count"] <= fields["scroll_class_count"] <= fields["tree_nodes"] <= 1024:
+                raise ValueError()
+            if any(not 0 <= fields[key] <= fields["scroll_owned_visible_count"] for key in
+                   ("scroll_enabled_count", "scroll_forward_count", "scroll_backward_count", "scroll_contained_count", "scroll_refresh_success_count")):
+                raise ValueError()
+            for row in row_keys:
+                if not 0 <= fields[row + "_a11y_visible"] <= fields[row + "_a11y_exact"] <= 1024:
+                    raise ValueError()
+                count = fields[row + "_view_lines"]
+                for scope in ("global", "local"):
+                    visible = fields[row + "_view_" + scope + "_lines"]
+                    all_visible = fields[row + "_view_all_" + scope + "_lines"] == "true"
+                    if count < 0:
+                        if visible != -1 or all_visible:
+                            raise ValueError()
+                    elif not 0 <= visible <= count or all_visible != (count > 0 and visible == count):
+                        raise ValueError()
+except (ValueError, UnicodeError, OSError, KeyError):
+    raise SystemExit("PRODUCT_CHOOSER_REVIEW_DIAGNOSTIC_SCHEMA_FAIL")
+print("PRODUCT_CHOOSER_REVIEW_DIAGNOSTIC_SCHEMA_PASS snapshots=2")
+PY
 events="$RUNNER_TEMP/product-chooser-activity-events.txt"
 timeout 15 "$adb_bin" -s "$serial" logcat -b events -d -v brief wm_create_activity:V am_create_activity:V '*:S' > "$events"
 # Android 12 r1 EventLogTags.logtags tag 30005:
@@ -352,8 +437,7 @@ timeout 15 "$adb_bin" -s "$serial" logcat -b events -d -v brief wm_create_activi
 # ambiguous list encoding (including comma-bearing fields) fail closed.
 # This is a bounded captured creation-event oracle, not proof of all possible
 # foreground/resume events or behavior outside the isolated test window.
-expected_targets=1
-[[ "$mode" != review200 ]] || expected_targets=0
+expected_targets=0
 python3 - "$events" "$expected_targets" <<'PY'
 import re
 import sys
@@ -491,4 +575,4 @@ fi
 offline
 [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]]
 [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]]
-echo 'PRODUCT_CHOOSER_EXACT_UI_TEST_PASS'
+echo 'PRODUCT_CHOOSER_REVIEW_DIAGNOSTIC_CAPTURED_NO_DISPATCH'

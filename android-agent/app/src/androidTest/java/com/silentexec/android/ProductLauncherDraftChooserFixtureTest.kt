@@ -553,6 +553,240 @@ class ProductLauncherDraftChooserFixtureTest {
         fail("Actual review never presented every required row")
     }
 
+    /**
+     * Read-only diagnostic of the actual V4 modal after the same title,
+     * identity-ready and counted-drain gate. No scroll, positive click,
+     * approval or launch. The existing debug seam gives the exact native
+     * ScrollView only; line counts below are instantaneous independent view
+     * geometry, NOT the controller's private cumulative presentation bits.
+     */
+    private fun diagnoseActualReviewOnce() {
+        val expected = linkedMapOf(
+            "goal" to "Your goal: $goal",
+            "app" to "Selected application: SilentExec chooser fixture accessibility test",
+            "package" to "Package: \u2066${inst.context.packageName}\u2069",
+            "component" to "Component: \u2066${ProductChooserFixtureActivity::class.java.name}\u2069",
+            "limit" to "Open and verify this app only. No control will be used, and your task is not completed."
+        )
+        val start = SystemClock.elapsedRealtime()
+        fun remaining() = (25_000L - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(0L)
+        assertTrue("Exact owned review and real identity check unavailable", await(remaining()) {
+            val root = hostRoot() ?: return@await false
+            root.findAccessibilityNodeInfosByText("Review app access").any {
+                it.text?.toString() == "Review app access" && it.isVisibleToUser &&
+                    it.packageName?.toString() == ctx.packageName && it.windowId == root.windowId
+            } && reviewButton(root) != null && main { activity.productReviewPresentationForTest()?.identityReady == true &&
+                !vm.agentModelWork.hasOutstandingWork() }
+        })
+        val initial = requireNotNull(main { activity.productReviewPresentationForTest() })
+        assertTrue(initial.identityReady)
+        val initialRoot = requireNotNull(hostRoot())
+
+        fun snapshot(stage: String, waitedPositive: Boolean) {
+            check(stage in setOf("identity_ready", "after_original_wait"))
+            val fields = mutableListOf<String>()
+            val activeRoot = ui.rootInActiveWindow
+            val root = activeRoot?.takeIf { it.packageName?.toString() == ctx.packageName }
+            val rootClass = when {
+                activeRoot == null -> "absent"
+                root == null -> "foreign"
+                else -> when (root.className?.toString()) {
+                null -> "other"
+                "android.app.Dialog" -> "dialog"
+                "android.widget.FrameLayout" -> "frame"
+                "android.widget.LinearLayout" -> "linear"
+                "android.view.ViewGroup" -> "group"
+                else -> "other"
+                }
+            }
+            fields += listOf("root_owned=${root?.packageName?.toString() == ctx.packageName}",
+                "root_class=$rootClass", "root_visible=${root?.isVisibleToUser == true}",
+                "root_window_active=${root?.window?.isActive == true}",
+                "root_window_focused=${root?.window?.isFocused == true}",
+                "root_same=${root == initialRoot && root?.windowId == initialRoot.windowId}")
+            if (root == null) {
+                emitReviewDiagnostic(stage, fields + "owned_root_lost=true")
+                return
+            }
+            val tree = allNodes(root)
+            val scrolls = tree.filter { it.className?.toString() == "android.widget.ScrollView" }
+            val visibleScroll = scrolls.filter { it.isVisibleToUser }
+            val ownedVisibleScroll = visibleScroll.filter {
+                it.packageName?.toString() == ctx.packageName && it.windowId == root?.windowId
+            }
+            val originalCandidates = ownedVisibleScroll.filter { it.isScrollable }
+            val rootBounds = Rect().apply { root?.getBoundsInScreen(this) }
+            fun fullBounds(node: AccessibilityNodeInfo): Boolean {
+                val b = Rect().apply { node.getBoundsInScreen(this) }
+                return !b.isEmpty && !rootBounds.isEmpty && rootBounds.contains(b)
+            }
+            fun hasAction(node: AccessibilityNodeInfo, action: Int) = node.actionList.any { it.id == action }
+            val buttonNodes = root?.findAccessibilityNodeInfosByText("Approve app access").orEmpty().filter {
+                it.text?.toString() == "Approve app access" && it.packageName?.toString() == ctx.packageName &&
+                    it.windowId == root?.windowId
+            }
+            assertTrue(buttonNodes.size <= 1024)
+            val positive = reviewButton(root)
+            fields += listOf(
+                "tree_nodes=${tree.size}", "scroll_class_count=${scrolls.size}",
+                "scroll_visible_count=${visibleScroll.size}",
+                "scroll_owned_visible_count=${ownedVisibleScroll.size}",
+                "scroll_original_candidates=${originalCandidates.size}",
+                "scroll_enabled_count=${ownedVisibleScroll.count { it.isEnabled }}",
+                "scroll_forward_count=${ownedVisibleScroll.count { hasAction(it, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) }}",
+                "scroll_backward_count=${ownedVisibleScroll.count { hasAction(it, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) }}",
+                "scroll_contained_count=${ownedVisibleScroll.count(::fullBounds)}",
+                "positive_exact_count=${buttonNodes.size}",
+                "positive_visible_count=${buttonNodes.count { it.isVisibleToUser }}",
+                "positive_clickable_count=${buttonNodes.count { it.isClickable }}",
+                "positive_enabled_count=${buttonNodes.count { it.isEnabled }}",
+                "positive_original_present=${positive != null}",
+                "positive_original_enabled=${positive?.isEnabled == true}",
+                "positive_original_contained=${positive?.let(::fullBounds) == true}",
+                "waited_positive=$waitedPositive")
+            for ((key, text) in expected) {
+                val nodes = root.findAccessibilityNodeInfosByText(text).filter {
+                    it.text?.toString() == text && it.packageName?.toString() == ctx.packageName &&
+                        it.windowId == root.windowId
+                }
+                assertTrue(nodes.size <= 1024)
+                fields += listOf("${key}_a11y_exact=${nodes.size}",
+                    "${key}_a11y_visible=${nodes.count { it.isVisibleToUser }}")
+            }
+
+            fields += main {
+                val state = activity.productReviewPresentationForTest()
+                val scroll = state?.exactScroll as? android.widget.ScrollView
+                val decor = scroll?.rootView
+                val nativeButton = decor?.findViewById<android.view.View>(android.R.id.button1) as? android.widget.Button
+                val content = if (scroll != null && scroll.childCount == 1)
+                    scroll.getChildAt(0) as? android.widget.LinearLayout else null
+                val nativeRows = if (content != null && content.childCount <= 16)
+                    (0 until content.childCount).mapNotNull { content.getChildAt(it) as? android.widget.TextView }
+                    else emptyList()
+                val viewport = Rect()
+                val vpVisible = scroll?.getGlobalVisibleRect(viewport) == true
+                val positiveBounds = Rect()
+                val fullButton = nativeButton != null && nativeButton.width > 0 && nativeButton.height > 0 &&
+                    nativeButton.getLocalVisibleRect(positiveBounds) &&
+                    positiveBounds == Rect(0, 0, nativeButton.width, nativeButton.height)
+                val measuredViewport = scroll?.let { it.height - it.paddingTop - it.paddingBottom } ?: 0
+                val native = mutableListOf(
+                    "seam_ready=${state?.identityReady == true}",
+                    "seam_same=${state?.exactScroll === initial.exactScroll}",
+                    "worker_drained=${!vm.agentModelWork.hasOutstandingWork()}",
+                    "engine_idle=${vm.activeEngine == null && !vm.uiState.isRunning}",
+                    "view_scroll_present=${scroll != null}",
+                    "view_exact_scroll_class=${scroll?.javaClass == android.widget.ScrollView::class.java}",
+                    "view_scroll_accessibility_class_exact=${scroll?.accessibilityClassName?.toString() == "android.widget.ScrollView"}",
+                    "view_scroll_accessibility_important=${scroll?.isImportantForAccessibility == true}",
+                    "view_scroll_focusable=${scroll?.isFocusable == true}",
+                    "view_scroll_enabled=${scroll?.isEnabled == true}",
+                    "view_scroll_attached=${scroll?.isAttachedToWindow == true}",
+                    "view_scroll_shown=${scroll?.isShown == true}",
+                    "view_scroll_focus=${scroll?.hasWindowFocus() == true}",
+                    "view_scroll_layout_ready=${scroll != null && scroll.isLaidOut && !scroll.isLayoutRequested}",
+                    "view_scroll_y_zero=${state?.scrollY == 0}",
+                    "view_viewport_visible=$vpVisible",
+                    "view_viewport_nonempty=${vpVisible && !viewport.isEmpty}",
+                    "view_scroll_child_count=${scroll?.childCount?.takeIf { it in 0..1024 } ?: -1}",
+                    "view_content_child_count=${content?.childCount?.takeIf { it in 0..1024 } ?: -1}",
+                    "view_content_present=${content != null}",
+                    "view_content_nonempty=${content != null && content.height > 0}",
+                    "view_content_fits=${content != null && measuredViewport > 0 && content.height > 0 && content.height <= measuredViewport}",
+                    "view_content_taller=${content != null && measuredViewport > 0 && content.height > measuredViewport}",
+                    "view_can_forward=${scroll?.canScrollVertically(1) == true}",
+                    "view_can_backward=${scroll?.canScrollVertically(-1) == true}",
+                    "view_positive_present=${nativeButton != null}",
+                    "view_positive_text_exact=${nativeButton?.text?.toString() == "Approve app access"}",
+                    "view_positive_shown=${nativeButton?.isShown == true}",
+                    "view_positive_focus=${nativeButton?.hasWindowFocus() == true}",
+                    "view_positive_enabled=${nativeButton?.isEnabled == true}",
+                    "view_positive_clickable=${nativeButton?.isClickable == true}",
+                    "view_positive_full=$fullButton",
+                    "view_positive_token_same=${nativeButton != null && scroll != null && nativeButton.windowToken != null &&
+                        nativeButton.windowToken === scroll.windowToken}")
+                for ((key, text) in expected) {
+                    val matching = nativeRows.filter { it.text.toString() == text }
+                    val row = matching.singleOrNull()
+                    val layout = row?.layout
+                    val lineCount = layout?.lineCount?.takeIf { it in 1..1024 } ?: -1
+                    val tokenSame = row != null && decor != null && row.windowToken != null && row.windowToken === decor.windowToken
+                    val layoutTextExact = layout?.text?.toString() == text
+                    val ellipsized = layout != null && lineCount > 0 &&
+                        (0 until lineCount).any { layout.getEllipsisCount(it) != 0 }
+                    val rowRect = Rect()
+                    val rowOrigin = android.graphics.Point()
+                    val globalRect = row?.getGlobalVisibleRect(rowRect, rowOrigin) == true &&
+                        vpVisible && rowRect.intersect(viewport)
+                    val localRect = Rect()
+                    val localVisible = row?.getLocalVisibleRect(localRect) == true
+                    val rowScrollZero = row != null && row.scrollX == 0 && row.scrollY == 0
+                    var globalLines = if (lineCount > 0) 0 else -1
+                    var localLines = if (lineCount > 0) 0 else -1
+                    if (row != null && layout != null && lineCount > 0 && rowScrollZero) {
+                        for (line in 0 until lineCount) {
+                            val left = row.totalPaddingLeft + kotlin.math.floor(layout.getLineLeft(line)).toInt()
+                            val right = row.totalPaddingLeft + kotlin.math.ceil(layout.getLineRight(line)).toInt()
+                            val top = row.totalPaddingTop + layout.getLineTop(line)
+                            val bottom = row.totalPaddingTop + layout.getLineBottom(line)
+                            if (right >= left && bottom > top) {
+                                if (globalRect && rowOrigin.x + left >= rowRect.left && rowOrigin.x + right <= rowRect.right &&
+                                    rowOrigin.y + top >= rowRect.top && rowOrigin.y + bottom <= rowRect.bottom) globalLines++
+                                if (localVisible && left >= localRect.left && right <= localRect.right &&
+                                    top >= localRect.top && bottom <= localRect.bottom) localLines++
+                            }
+                        }
+                    }
+                    native += listOf("${key}_view_exact=${matching.size}",
+                        "${key}_view_attached=${row?.isAttachedToWindow == true}",
+                        "${key}_view_shown=${row?.isShown == true}",
+                        "${key}_view_token_same=$tokenSame",
+                        "${key}_view_layout_exact=$layoutTextExact",
+                        "${key}_view_layout_ready=${row != null && row.isLaidOut && !row.isLayoutRequested}",
+                        "${key}_view_ellipsized=$ellipsized",
+                        "${key}_view_alpha_one=${row?.alpha == 1f}",
+                        "${key}_view_scroll_zero=$rowScrollZero",
+                        "${key}_view_global_visible=$globalRect",
+                        "${key}_view_local_visible=$localVisible",
+                        "${key}_view_lines=$lineCount",
+                        "${key}_view_global_lines=$globalLines",
+                        "${key}_view_local_lines=$localLines",
+                        "${key}_view_all_global_lines=${lineCount > 0 && globalLines == lineCount}",
+                        "${key}_view_all_local_lines=${lineCount > 0 && localLines == lineCount}")
+                }
+                native
+            }
+            // Preserve the original pre-refresh observations above.
+            // This only tests whether the exact owned root/list handles are
+            // refreshable; no accessibility action or hidden view mutation.
+            val rootRefresh = root.refresh()
+            val refreshed = ownedVisibleScroll.count { it.refresh() }
+            val refreshedRoot = hostRoot()
+            fields += listOf("root_refreshed=$rootRefresh", "scroll_refresh_success_count=$refreshed",
+                "root_same_after_refresh=${refreshedRoot != null && root == refreshedRoot &&
+                    root.windowId == refreshedRoot.windowId}")
+            emitReviewDiagnostic(stage, fields)
+        }
+
+        snapshot("identity_ready", false)
+        // The original fixture waited this same bounded interval for the
+        // existing presentation update. No fallback scroll or click here.
+        val becameEnabled = await(minOf(remaining(), 800L)) {
+            hostRoot()?.let(::reviewButton)?.isEnabled == true
+        }
+        snapshot("after_original_wait", becameEnabled)
+    }
+
+    private fun emitReviewDiagnostic(stage: String, fields: List<String>) {
+        // Synthetic exact-match booleans/counts only. Do not log text,
+        // raw bounds, coordinates, class names, package names or IDs.
+        assertTrue(stage in setOf("identity_ready", "after_original_wait"))
+        inst.sendStatus(2, Bundle().apply {
+            putString("product_chooser_review_diagnostic", "stage=$stage;" + fields.joinToString(";"))
+        })
+    }
+
     private fun assertNoProductTargetCreationYet() {
         // Isolated emulator, exact event tag only. Bounded, no raw log
         // output. The host runner independently validates final creation
@@ -618,7 +852,8 @@ class ProductLauncherDraftChooserFixtureTest {
     @Test fun actualVisibleChooserStagesOnlyAndRotationRevokes() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("productLauncherChooserFixture") == "true")
         val fixtureMode = InstrumentationRegistry.getArguments().getString("productOpenMode")
-        assertTrue(fixtureMode == "normal" || fixtureMode == "postclaim" || fixtureMode == "review200")
+        assertTrue(fixtureMode == "normal" || fixtureMode == "postclaim" || fixtureMode == "review200" ||
+            fixtureMode == "reviewDiagnostic")
         val largeReview = fixtureMode == "review200"
         if (largeReview) goal = "Inspect the selected synthetic application and determine whether the focus mode option is visible; this is a deliberately long draft used to verify that the app-open review presents all details before approval."
         assumeTrue(BuildConfig.DEBUG && ctx.packageName == "com.silentexec.android.debug")
@@ -706,6 +941,22 @@ class ProductLauncherDraftChooserFixtureTest {
             assertNull(main { activity.productAppOpenApprovalForTest() })
             workspaceNode("product_review_app").assertIsDisplayed().assertIsEnabled()
                 .performTouchInput { click() }
+            if (fixtureMode == "reviewDiagnostic") {
+                diagnoseActualReviewOnce()
+                assertNoProductTargetCreationYet()
+                tapButton("Cancel")
+                assertTrue(await(5_000L) { main {
+                    activity.hasWindowFocus() && vm.activeEngine == null && !vm.uiState.isRunning &&
+                        !vm.agentModelWork.hasOutstandingWork()
+                } })
+                assertSame(selection, main { activity.productLauncherDraftForTest() })
+                assertNull(main { activity.productAppOpenApprovalForTest() })
+                assertFalse(vm.llamaEngine.isLoaded())
+                assertEquals(FreshLocalLaunchAdmission.EMPTY, TaskStateStore.freshLocalLaunchAdmission(ctx))
+                assertNoProductTargetCreationYet()
+                inst.sendStatus(2, Bundle().apply { putString("product_chooser_fixture", "actual_review_diagnostic_cancel_no_dispatch") })
+                return
+            }
             awaitActualOpenReview(requireInitialDisabled = largeReview)
             tapButton("Cancel")
             assertTrue(await(5_000) { main { activity.hasWindowFocus() && !vm.agentModelWork.hasOutstandingWork() } })
