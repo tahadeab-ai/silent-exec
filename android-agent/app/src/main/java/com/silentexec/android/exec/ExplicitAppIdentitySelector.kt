@@ -168,9 +168,11 @@ internal object ExplicitAppIdentitySelector {
         if (matchingPackages.size > MAX_CHOICES) return emptyList()
         return matchingPackages.sorted().filter { pkg ->
             if (!validPackage(pkg) || preflight("open $pkg", true, true, true, true) != null) false
-            else select("open $pkg", offline, interactive, fastEnabled, freshUserSend,
-                hostPackage, true, candidates.filter { it.packageName == pkg })
-                is ExplicitAppIdentityResult.Candidate
+            else {
+                val result = select("open $pkg", offline, interactive, fastEnabled, freshUserSend,
+                    hostPackage, true, candidates.filter { it.packageName == pkg })
+                result is ExplicitAppIdentityResult.Candidate
+            }
         }
     }
 
