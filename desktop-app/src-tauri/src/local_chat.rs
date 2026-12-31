@@ -1,5 +1,7 @@
 //! Local-only text chat. It does not use the agent executor or cloud providers.
 #[path = "local_chat_live.rs"] pub(crate) mod live;
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[path = "chat_native_admission.rs"] mod native_admission;
 use serde::{Deserialize, Serialize};
 use crate::local_chat_attachment::{AttachmentMetadata, AttachmentPrompt, AttachmentRef, AttachmentSet, validate_history_evidence};
 use serde_json::{json, Value};
