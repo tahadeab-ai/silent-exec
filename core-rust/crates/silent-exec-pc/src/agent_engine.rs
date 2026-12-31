@@ -11,6 +11,7 @@ use crate::process_helper::hidden_command;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use silent_exec_core::ActionCommand;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -272,6 +273,9 @@ impl ToolCallingAgent {
         messages: &[Value],
         tools: &Value,
     ) -> Result<String, String> {
+        if !api_key.trim().is_empty() {
+            return Err("Credential-bearing agent requests are unavailable pending secure transport qualification.".to_string());
+        }
         let base = endpoint_base.trim().trim_end_matches('/');
         let url = if base.ends_with("/chat/completions") {
             base.to_string()
@@ -285,24 +289,43 @@ impl ToolCallingAgent {
         let payload_str =
             serde_json::to_string(&payload).map_err(|e| format!("Serialize error: {}", e))?;
 
-        let mut cmd = hidden_command("curl");
-        cmd.args(["-sSf", "-X", "POST", "-H", "Content-Type: application/json"]);
-        if !api_key.trim().is_empty() {
-            cmd.arg("-H")
-                .arg(format!("Authorization: Bearer {}", api_key.trim()));
+        // No bearer credentials or prompt text in the child command line.
+        let mut child = hidden_command("curl")
+            .args([
+                "-q",
+                "--noproxy",
+                "*",
+                "-sSf",
+                "--max-time",
+                "120",
+                "-X",
+                "POST",
+                "-H",
+                "Content-Type: application/json",
+                "--data-binary",
+                "@-",
+            ])
+            .arg(&url)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|_| "Could not start the model request.")?;
+        let written = child
+            .stdin
+            .take()
+            .ok_or("Could not open model request.")?
+            .write_all(payload_str.as_bytes());
+        if written.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Could not write the model request.".into());
         }
-        cmd.arg("-d").arg(&payload_str).arg(&url);
-
-        let output = cmd
-            .output()
-            .map_err(|e| format!("Failed to invoke curl: {}", e))?;
-
+        let output = child
+            .wait_with_output()
+            .map_err(|_| "Could not read model response.")?;
         if !output.status.success() {
-            return Err(format!(
-                "LLM endpoint error ({}): {}",
-                url,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
+            return Err("Model request failed. Check the model and endpoint.".into());
         }
 
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -413,4 +436,25 @@ pub fn cap_screenshot_bytes(raw_bytes: &[u8], max_bytes: usize) -> Result<Vec<u8
         raw_bytes.len(),
         max_bytes
     ))
+}
+
+#[cfg(test)]
+mod credential_hold_tests {
+    use super::*;
+
+    #[test]
+    fn keyed_tool_request_is_rejected_before_transport() {
+        let secret = "synthetic-not-a-real-key";
+        let error = ToolCallingAgent::run_chat_completion(
+            "https://example.invalid/v1",
+            secret,
+            "fixture",
+            &[],
+            &json!([]),
+        )
+        .unwrap_err();
+        assert!(error.contains("unavailable"));
+        assert!(!error.contains(secret));
+        assert!(!error.contains("example.invalid"));
+    }
 }

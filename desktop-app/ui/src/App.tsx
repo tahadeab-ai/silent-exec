@@ -9,6 +9,7 @@ import {
   tauriInvoke,
   tauriListen,
   type AppConfigDto,
+  type AgentHistoryRecord,
   type BackendTestResult,
   type BridgeStatusResponse,
   type ExecutionReport,
@@ -29,9 +30,7 @@ const DEFAULT_CONFIG: AppConfigDto = {
   backend: "ollama",
   ollama_url: "http://127.0.0.1:11434",
   ollama_model: "qwen3.5:4b",
-  openai_api_base: "https://api.openai.com/v1",
-  openai_api_model: "gpt-4o-mini",
-  openai_api_key: "",
+  openai_api_key_saved: null,
   bridge_running: false,
   bridge_url: null,
   bridge_token: null,
@@ -50,6 +49,10 @@ export function App() {
   const [takeoverReason, setTakeoverReason] = useState<string | null>(null);
   const [approvalToken, setApprovalToken] = useState<number | null>(null);
   const stopRequested = React.useRef(false);
+  const [agentHistory, setAgentHistory] = useState<AgentHistoryRecord[]>([]);
+  const [historyError, setHistoryError] = useState(false);
+  const [selectedHistoryId, setSelectedHistoryId] = useState<number | null>(null);
+  const historyRequest = React.useRef(0);
 
   const [ollamaModels, setOllamaModels] = useState<string[]>([]);
   const [testResult, setTestResult] = useState<BackendTestResult | null>(null);
@@ -104,9 +107,27 @@ export function App() {
     };
   }, []);
 
+  const refreshAgentHistory = async () => {
+    const request = ++historyRequest.current;
+    try {
+      const records = await tauriInvoke<AgentHistoryRecord[]>("list_agent_history");
+      if (request === historyRequest.current) {
+        setAgentHistory(records);
+        setHistoryError(false);
+      }
+    } catch {
+      // Keep the last readable history; never silently clear it.
+      if (request === historyRequest.current) setHistoryError(true);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === "agent") void refreshAgentHistory();
+  }, [activeTab]);
+
   const handleSendGoal = async (overrideQuery?: string) => {
     const query = (overrideQuery ?? composerText).trim();
-    if (!query || isRunning || approvalToken !== null) return;
+    if (!query || isRunning || approvalToken !== null || selectedHistoryId !== null) return;
     stopRequested.current = false;
     if (!overrideQuery) setComposerText("");
     setTakeoverReason(null);
@@ -131,6 +152,7 @@ export function App() {
       ]);
     } finally {
       setIsRunning(false);
+      void refreshAgentHistory();
     }
   };
 
@@ -144,11 +166,12 @@ export function App() {
       stopRequested.current = false;
       setTurns((prev) => [...prev, { id: `e-${Date.now()}`, role: "assistant", text: String(err) }]);
     }
+    void refreshAgentHistory();
     // Keep the running indicator until the native operation returns.
   };
 
   const handleApproval = async (approved: boolean) => {
-    if (approvalToken === null || isRunning) return;
+    if (approvalToken === null || isRunning || selectedHistoryId !== null) return;
     const token = approvalToken;
     stopRequested.current = false;
     setTakeoverReason(null);
@@ -164,6 +187,7 @@ export function App() {
       setTurns((prev) => [...prev, { id: `e-${Date.now()}`, role: "assistant", text: String(err) }]);
     } finally {
       setIsRunning(false);
+      void refreshAgentHistory();
     }
   };
 
@@ -181,9 +205,6 @@ export function App() {
         backend: next.backend,
         ollamaUrl: next.ollama_url,
         ollamaModel: next.ollama_model,
-        openaiApiBase: next.openai_api_base,
-        openaiApiModel: next.openai_api_model,
-        openaiApiKey: next.openai_api_key,
       });
     } catch {}
   };
@@ -212,11 +233,19 @@ export function App() {
             onComposerChange={setComposerText}
             onSend={handleSendGoal}
             onStop={handleStop}
+            history={agentHistory}
+            historyError={historyError}
+            selectedHistoryId={selectedHistoryId}
+            historyLocked={isRunning || approvalToken !== null}
+            onSelectHistory={(id) => {
+              if (!isRunning && approvalToken === null) setSelectedHistoryId(id);
+            }}
             onClear={() => {
               if (isRunning || approvalToken !== null) {
                 void handleStop();
                 return;
               }
+              setSelectedHistoryId(null);
               setTurns([]);
               setTakeoverReason(null);
             }}

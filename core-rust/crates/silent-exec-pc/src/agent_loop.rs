@@ -138,11 +138,6 @@ impl PcAgentLoop {
                 String::new(),
                 cfg.ollama_model.clone(),
             ),
-            "openai_compat" => (
-                cfg.openai_api_base.clone(),
-                cfg.openai_api_key.clone(),
-                cfg.openai_api_model.clone(),
-            ),
             _ => return Err("No qualified desktop agent model endpoint is selected.".to_string()),
         };
 
@@ -406,7 +401,9 @@ fn ensure_agent_backend(backend: &str, mode: ExecutionMode) -> Result<(), String
         } else {
             Err("Goose agent execution is disabled until task-scoped approval and process cancellation are supported.".to_string())
         }
-    } else if !matches!(backend, "ollama" | "openai_compat") {
+    } else if backend == "openai_compat" {
+        Err("Cloud Agent inference is unavailable until provider transport and credential handling are qualified.".to_string())
+    } else if backend != "ollama" {
         Err("No qualified desktop agent model endpoint is selected.".to_string())
     } else {
         Ok(())
@@ -452,37 +449,6 @@ fn format_user_turn_prompt(
     out
 }
 
-fn strip_html_to_text(html: &str) -> String {
-    let mut out = String::with_capacity(html.len() / 2);
-    let mut in_tag = false;
-    let mut last_ws = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                if !last_ws {
-                    out.push(' ');
-                    last_ws = true;
-                }
-            }
-            c if !in_tag => {
-                if c.is_whitespace() {
-                    if !last_ws {
-                        out.push(' ');
-                        last_ws = true;
-                    }
-                } else {
-                    out.push(c);
-                    last_ws = false;
-                }
-            }
-            _ => {}
-        }
-    }
-    out.trim().to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,6 +472,7 @@ mod tests {
             assert!(ensure_agent_backend("goose_acp", mode).is_err());
             assert!(ensure_agent_backend("ollama", mode).is_ok());
             assert!(ensure_agent_backend("local", mode).is_err());
+            assert!(ensure_agent_backend("openai_compat", mode).is_err());
         }
         let result =
             PcAgentLoop::run_controlled("test", &cfg, &executor, ExecutionMode::DryRun, 1, &|| {
@@ -523,6 +490,21 @@ mod tests {
             &|| false
         )
         .is_err());
+    }
+
+    #[test]
+    fn unqualified_cloud_agent_refuses_before_credential_or_inference_use() {
+        let mut cfg = AppConfig::default();
+        cfg.backend = "openai_compat".to_string();
+        cfg.openai_api_key = "SYNTHETIC_NON_SECRET_TEST_VALUE".to_string();
+        let executor = PcExecutor::new(crate::indexer::FileIndexer::new(vec![]), false);
+        let result =
+            PcAgentLoop::run_controlled("test", &cfg, &executor, ExecutionMode::Silent, 1, &|| {
+                false
+            });
+        let message = result.unwrap_err();
+        assert!(message.contains("Cloud Agent inference is unavailable"));
+        assert!(!message.contains("SYNTHETIC_NON_SECRET_TEST_VALUE"));
     }
 
     #[test]
@@ -547,14 +529,6 @@ mod tests {
 
         let ar_goals = PcAgentLoop::parse_sub_goals("افتح المجلد ثم اقرأ الملف");
         assert_eq!(ar_goals.len(), 2);
-    }
-
-    #[test]
-    fn test_strip_html_to_text() {
-        let raw =
-            "<html><head><title>Test</title></head><body><h1>Hello</h1><p>World</p></body></html>";
-        let text = strip_html_to_text(raw);
-        assert_eq!(text, "Test Hello World");
     }
 
     #[test]

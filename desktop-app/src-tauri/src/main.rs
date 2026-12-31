@@ -1,16 +1,16 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_history;
 mod local_chat;
 
 use serde::{Deserialize, Serialize};
 use silent_exec_core::{ActionCommand, ExecutionMode, SafetyDecision, SafetyGate};
 use silent_exec_pc::{
-    action_type_to_str, hidden_command, AiBackend, AppConfig,
-    ExecutionResult, FastRuleRouter, FileIndexer, GooseAcpRunner, GooseStatus, McpHub,
-    McpHubServerEntry, McpHubTool, McpServerConfig, McpTool, MemoryItem, ModelDownloadInfo,
-    ModelManager, ModelReleaseInfo, PcAgentLoop, PcExecutor, RuntimeManager, SelfUpdater,
-    SetupResult,
+    action_type_to_str, hidden_command, AiBackend, AppConfig, ExecutionResult, FastRuleRouter,
+    FileIndexer, GooseAcpRunner, GooseStatus, McpHub, McpHubServerEntry, McpHubTool,
+    McpServerConfig, McpTool, MemoryItem, ModelDownloadInfo, ModelManager, ModelReleaseInfo,
+    PcAgentLoop, PcExecutor, RuntimeManager, SelfUpdater, SetupResult,
 };
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -63,9 +63,7 @@ pub struct AppConfigDto {
     pub backend: String,
     pub ollama_url: String,
     pub ollama_model: String,
-    pub openai_api_base: String,
-    pub openai_api_model: String,
-    pub openai_api_key: String,
+    pub openai_api_key_saved: bool,
     pub bridge_running: bool,
     pub bridge_url: Option<String>,
     pub bridge_token: Option<String>,
@@ -108,6 +106,7 @@ type BridgeInstance = (SocketAddr, Arc<AtomicBool>, JoinHandle<()>);
 struct AppState {
     bridge_handle: Mutex<Option<BridgeInstance>>,
     agent_task: Arc<Mutex<AgentTaskState>>,
+    agent_history: Arc<agent_history::AgentHistoryStore>,
     download_cancellations: Mutex<HashMap<String, Arc<AtomicBool>>>,
     mcp_hub: Arc<McpHub>,
 }
@@ -118,6 +117,8 @@ struct AgentTaskState {
     cancelled: bool,
     pending: Option<(usize, usize, ActionCommand, ExecutionMode)>,
     next_approval: usize,
+    // Memory-only association; never persisted as an actionable checkpoint.
+    history_id: Option<u64>,
 }
 
 struct AgentLease(Arc<Mutex<AgentTaskState>>);
@@ -131,8 +132,72 @@ impl AgentLease {
             }
             task.busy = true;
             task.cancelled = false;
+            task.history_id = None;
         }
         Ok(Self(state))
+    }
+
+    fn record_start(
+        &self,
+        store: &agent_history::AgentHistoryStore,
+        goal: &str,
+    ) -> Result<(), String> {
+        let mut task = self.0.lock().map_err(|_| "Agent state unavailable")?;
+        if task.cancelled || !task.busy || task.history_id.is_some() {
+            return Err("Agent task no longer admits execution.".to_string());
+        }
+        task.history_id = Some(store.begin(goal)?);
+        Ok(())
+    }
+
+    fn record_resume(&self, store: &agent_history::AgentHistoryStore) -> Result<(), String> {
+        let task = self.0.lock().map_err(|_| "Agent state unavailable")?;
+        if task.cancelled || !task.busy {
+            return Err("Agent approval was cancelled.".to_string());
+        }
+        let id = task.history_id.ok_or("No live Agent history record.")?;
+        store.update(id, agent_history::TaskStatus::Running, &[])
+    }
+
+    fn record_finish(
+        &self,
+        store: &agent_history::AgentHistoryStore,
+        result: Result<ExecutionReport, String>,
+        declined: bool,
+    ) -> Result<ExecutionReport, String> {
+        use agent_history::TaskStatus;
+        let mut task = self.0.lock().map_err(|_| "Agent state unavailable")?;
+        let id = match task.history_id {
+            Some(id) => id,
+            None if task.cancelled => {
+                return Err("Agent cancelled; previous actions may have taken effect.".to_string())
+            }
+            None => return Err(
+                "Live Agent history record is unavailable; previous actions may have taken effect."
+                    .to_string(),
+            ),
+        };
+        let (mut status, steps) = match &result {
+            Ok(report) => agent_history::summary(report),
+            Err(_) => (TaskStatus::Failed, vec![]),
+        };
+        if task.cancelled {
+            status = TaskStatus::Cancelled;
+        } else if declined {
+            status = TaskStatus::Declined;
+        }
+        let saved = store.update(id, status, &steps);
+        if saved.is_err() || status != TaskStatus::AwaitingApproval {
+            task.history_id = None;
+            task.pending = None;
+        }
+        if saved.is_err() {
+            return Err("Agent history could not be updated. No further action was dispatched; previously started actions may have taken effect.".to_string());
+        }
+        if task.cancelled {
+            return Err("Agent cancelled; previous actions may have taken effect.".to_string());
+        }
+        result
     }
 
     fn cancelled(&self) -> bool {
@@ -155,16 +220,25 @@ impl AgentLease {
         if !task.busy || task.pending.is_some() {
             return Err("No exclusive active agent task for approval.".to_string());
         }
-        task.next_approval = task.next_approval.checked_add(1).ok_or("Approval identifier exhausted")?;
+        task.next_approval = task
+            .next_approval
+            .checked_add(1)
+            .ok_or("Approval identifier exhausted")?;
         let token = task.next_approval;
         task.pending = Some((token, step, cmd, mode));
         Ok(token)
     }
 
-    fn claim(state: Arc<Mutex<AgentTaskState>>, token: usize) -> Result<(Self, usize, ActionCommand, ExecutionMode), String> {
+    fn claim(
+        state: Arc<Mutex<AgentTaskState>>,
+        token: usize,
+    ) -> Result<(Self, usize, ActionCommand, ExecutionMode), String> {
         let (step, cmd, mode) = {
             let mut task = state.lock().map_err(|_| "Agent state unavailable")?;
-            if task.busy || task.cancelled || task.pending.as_ref().map(|entry| entry.0) != Some(token) {
+            if task.busy
+                || task.cancelled
+                || task.pending.as_ref().map(|entry| entry.0) != Some(token)
+            {
                 return Err("No matching pending approval; refresh the agent task.".to_string());
             }
             let (_, step, cmd, mode) = task.pending.take().ok_or("No pending approval")?;
@@ -179,6 +253,10 @@ impl Drop for AgentLease {
     fn drop(&mut self) {
         if let Ok(mut task) = self.0.lock() {
             task.busy = false;
+            if task.pending.is_none() {
+                // An unwound worker's orphaned record will be reconciled as interrupted.
+                task.history_id = None;
+            }
         }
     }
 }
@@ -218,7 +296,8 @@ async fn get_app_config(state: State<'_, AppState>) -> Result<AppConfigDto, Stri
         None => (false, None, None),
     };
 
-    let cfg = AppConfig::load();
+    let cfg = AppConfig::load_for_edit(&AppConfig::default_config_path())?;
+    let openai_api_key_saved = cfg.has_legacy_openai_key();
     Ok(AppConfigDto {
         language: cfg.language,
         mode: cfg.mode,
@@ -230,14 +309,15 @@ async fn get_app_config(state: State<'_, AppState>) -> Result<AppConfigDto, Stri
         backend: cfg.backend,
         ollama_url: cfg.ollama_url,
         ollama_model: cfg.ollama_model,
-        openai_api_base: cfg.openai_api_base,
-        openai_api_model: cfg.openai_api_model,
-        openai_api_key: cfg.openai_api_key,
+        openai_api_key_saved,
         bridge_running: running,
         bridge_url: url,
         bridge_token: token,
     })
 }
+
+// Serialize native settings read-modify-save transactions within this desktop process.
+static CONFIG_EDIT_LOCK: Mutex<()> = Mutex::new(());
 
 #[tauri::command]
 async fn save_app_config(
@@ -251,12 +331,10 @@ async fn save_app_config(
     backend: Option<String>,
     ollama_url: Option<String>,
     ollama_model: Option<String>,
-    openai_api_base: Option<String>,
-    openai_api_model: Option<String>,
-    openai_api_key: Option<String>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut cfg = AppConfig::load();
+        let _edit = CONFIG_EDIT_LOCK.lock().map_err(|_| "Settings lock unavailable; no settings were changed.")?;
+        let mut cfg = AppConfig::load_for_edit(&AppConfig::default_config_path())?;
         if let Some(l) = language {
             cfg.language = l;
         }
@@ -279,6 +357,9 @@ async fn save_app_config(
             cfg.disabled_tools = tools;
         }
         if let Some(b) = backend {
+            if b == "openai_compat" && cfg.backend != b {
+                return Err("OpenAI-compatible provider is unavailable pending secure credential qualification.".into());
+            }
             cfg.backend = b;
         }
         if let Some(ou) = ollama_url {
@@ -287,23 +368,8 @@ async fn save_app_config(
         if let Some(om) = ollama_model {
             cfg.ollama_model = om;
         }
-        if let Some(oab) = openai_api_base {
-            cfg.openai_api_base = oab;
-        }
-        if let Some(oam) = openai_api_model {
-            cfg.openai_api_model = oam;
-        }
-        if let Some(oak) = openai_api_key {
-            cfg.openai_api_key = oak;
-        }
-
-        let path = AppConfig::default_config_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let data = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        std::fs::write(&path, data).map_err(|e| e.to_string())?;
-        Ok(())
+        // No ordinary settings mutation updates or clears the legacy credential.
+        cfg.save()
     })
     .await
     .map_err(|e| format!("Task execution failed: {}", e))?
@@ -316,68 +382,49 @@ async fn execute_query(
     state: State<'_, AppState>,
 ) -> Result<ExecutionReport, String> {
     let lease = AgentLease::begin(state.agent_task.clone())?;
+    let history = state.agent_history.clone();
     tauri::async_runtime::spawn_blocking(move || {
         lease.check()?;
         let trimmed = query.trim();
         if trimmed.is_empty() {
             return Err("Query cannot be empty".to_string());
         }
+        lease.record_start(&history, trimmed)?;
+        let result = (|| {
+            lease.check()?;
+            let cfg = AppConfig::load();
+            let exec_mode = match mode.as_deref().unwrap_or(&cfg.mode) {
+                "interactive" => ExecutionMode::Interactive,
+                "dry_run" => ExecutionMode::DryRun,
+                "silent" => ExecutionMode::Silent,
+                _ => return Err("Unsupported agent execution mode.".to_string()),
+            };
 
-        let cfg = AppConfig::load();
-        let exec_mode = match mode.as_deref().unwrap_or(&cfg.mode) {
-            "interactive" => ExecutionMode::Interactive,
-            "dry_run" => ExecutionMode::DryRun,
-            "silent" => ExecutionMode::Silent,
-            _ => return Err("Unsupported agent execution mode.".to_string()),
-        };
+            let mut steps_out = Vec::new();
+            let executor = create_default_executor(exec_mode == ExecutionMode::DryRun);
 
-        let mut steps_out = Vec::new();
-        let executor = create_default_executor(exec_mode == ExecutionMode::DryRun);
+            // 1. Fast Rule Router check (if single command and enabled)
+            if cfg.fast_router_enabled {
+                if let Some(cmd) = FastRuleRouter::route(trimmed) {
+                    let target_str = cmd.target.as_deref().unwrap_or("").to_string();
+                    steps_out.push(StepInfo {
+                        thought: cmd.thought.clone(),
+                        step_index: 1,
+                        total_steps: 1,
+                        stage: "understanding".to_string(),
+                        description: "Fast Rule Router matched (<15ms)".to_string(),
+                        action: Some(action_type_to_str(cmd.action).to_string()),
+                        details: Some(format!("Target: {}", target_str)),
+                    });
 
-        // 1. Fast Rule Router check (if single command and enabled)
-        if cfg.fast_router_enabled {
-            if let Some(cmd) = FastRuleRouter::route(trimmed) {
-                let target_str = cmd.target.as_deref().unwrap_or("").to_string();
-                steps_out.push(StepInfo {
-                    thought: cmd.thought.clone(),
-                    step_index: 1,
-                    total_steps: 1,
-                    stage: "understanding".to_string(),
-                    description: "Fast Rule Router matched (<15ms)".to_string(),
-                    action: Some(action_type_to_str(cmd.action).to_string()),
-                    details: Some(format!("Target: {}", target_str)),
-                });
-
-                let decision = SafetyGate::evaluate(&cmd);
-                match decision {
-                    SafetyDecision::Block { reason } => {
-                        steps_out.push(StepInfo {
-                            step_index: 1,
-                            total_steps: 1,
-                            stage: "blocked".to_string(),
-                            description: "Blocked by Safety Gate".to_string(),
-                            action: Some(action_type_to_str(cmd.action).to_string()),
-                            details: Some(reason.clone()),
-
-                            thought: cmd.thought.clone(),
-                        });
-                        return Ok(ExecutionReport {
-                            success: false,
-                            query: query.clone(),
-                            steps: steps_out,
-                            message: format!("Blocked: {}", reason),
-                            requires_confirm: false,
-                            pending_step_index: None,
-                        });
-                    }
-                    SafetyDecision::RequireConfirm { reason } => {
-                        if exec_mode != ExecutionMode::DryRun {
-                            let token = lease.park(1, cmd.clone(), exec_mode)?;
+                    let decision = SafetyGate::evaluate(&cmd);
+                    match decision {
+                        SafetyDecision::Block { reason } => {
                             steps_out.push(StepInfo {
                                 step_index: 1,
                                 total_steps: 1,
-                                stage: "awaiting_confirm".to_string(),
-                                description: "User confirmation required".to_string(),
+                                stage: "blocked".to_string(),
+                                description: "Blocked by Safety Gate".to_string(),
                                 action: Some(action_type_to_str(cmd.action).to_string()),
                                 details: Some(reason.clone()),
 
@@ -387,108 +434,139 @@ async fn execute_query(
                                 success: false,
                                 query: query.clone(),
                                 steps: steps_out,
-                                message: format!("Confirmation required: {}", reason),
-                                requires_confirm: true,
-                                pending_step_index: Some(token),
+                                message: format!("Blocked: {}", reason),
+                                requires_confirm: false,
+                                pending_step_index: None,
                             });
                         }
-                    }
-                    SafetyDecision::AllowSilent => {}
-                }
+                        SafetyDecision::RequireConfirm { reason } => {
+                            if exec_mode != ExecutionMode::DryRun {
+                                let token = lease.park(1, cmd.clone(), exec_mode)?;
+                                steps_out.push(StepInfo {
+                                    step_index: 1,
+                                    total_steps: 1,
+                                    stage: "awaiting_confirm".to_string(),
+                                    description: "User confirmation required".to_string(),
+                                    action: Some(action_type_to_str(cmd.action).to_string()),
+                                    details: Some(reason.clone()),
 
-                if exec_mode == ExecutionMode::Interactive {
-                    let token = lease.park(1, cmd.clone(), exec_mode)?;
+                                    thought: cmd.thought.clone(),
+                                });
+                                return Ok(ExecutionReport {
+                                    success: false,
+                                    query: query.clone(),
+                                    steps: steps_out,
+                                    message: format!("Confirmation required: {}", reason),
+                                    requires_confirm: true,
+                                    pending_step_index: Some(token),
+                                });
+                            }
+                        }
+                        SafetyDecision::AllowSilent => {}
+                    }
+
+                    if exec_mode == ExecutionMode::Interactive {
+                        let token = lease.park(1, cmd.clone(), exec_mode)?;
+                        steps_out.push(StepInfo {
+                            thought: cmd.thought.clone(),
+                            step_index: 1,
+                            total_steps: 1,
+                            stage: "awaiting_confirm".to_string(),
+                            description: "Interactive mode: Confirm step".to_string(),
+                            action: Some(action_type_to_str(cmd.action).to_string()),
+                            details: Some(format!("Target: {}", target_str)),
+                        });
+                        return Ok(ExecutionReport {
+                            success: false,
+                            query: query.clone(),
+                            steps: steps_out,
+                            message: "Interactive mode confirmation".to_string(),
+                            requires_confirm: true,
+                            pending_step_index: Some(token),
+                        });
+                    }
+
+                    let dry_run = exec_mode == ExecutionMode::DryRun;
+                    lease.check()?;
+                    let result = executor.execute(&cmd, dry_run);
+                    lease.check()?;
+                    let (stage, details) = format_execution_result(result);
+                    // Executor success means dispatch returned successfully, not that
+                    // the OS reached the user's requested final state.
+                    let summary = if stage == "dispatched" {
+                        format!(
+                            "Action dispatched; goal completion not independently verified. {}",
+                            details
+                        )
+                    } else {
+                        details.clone()
+                    };
+
                     steps_out.push(StepInfo {
                         thought: cmd.thought.clone(),
                         step_index: 1,
                         total_steps: 1,
-                        stage: "awaiting_confirm".to_string(),
-                        description: "Interactive mode: Confirm step".to_string(),
+                        stage,
+                        description: format!("Execute action '{}'", action_type_to_str(cmd.action)),
                         action: Some(action_type_to_str(cmd.action).to_string()),
-                        details: Some(format!("Target: {}", target_str)),
+                        details: Some(details),
                     });
+
                     return Ok(ExecutionReport {
                         success: false,
                         query: query.clone(),
                         steps: steps_out,
-                        message: "Interactive mode confirmation".to_string(),
-                        requires_confirm: true,
-                        pending_step_index: Some(token),
+                        message: summary,
+                        requires_confirm: false,
+                        pending_step_index: None,
                     });
                 }
+            }
 
-                let dry_run = exec_mode == ExecutionMode::DryRun;
-                lease.check()?;
-                let result = executor.execute(&cmd, dry_run);
-                lease.check()?;
-                let (stage, details) = format_execution_result(result);
-                // Executor success means dispatch returned successfully, not that
-                // the OS reached the user's requested final state.
-                let summary = if stage == "dispatched" {
-                    format!("Action dispatched; goal completion not independently verified. {}", details)
-                } else { details.clone() };
+            // 2. Real Problem-Solving Agent Loop (PcAgentLoop: Local GGUF / Ollama / OpenAI / Goose + Pro Tools + MCP)
+            let (loop_steps, summary, pending_cmd) =
+                PcAgentLoop::run_controlled(trimmed, &cfg, &executor, exec_mode, 8, &|| {
+                    lease.cancelled()
+                })?;
+            lease.check()?;
 
+            let total = loop_steps.len().max(1);
+            for s in loop_steps {
                 steps_out.push(StepInfo {
-                    thought: cmd.thought.clone(),
-                    step_index: 1,
-                    total_steps: 1,
-                    stage,
-                    description: format!("Execute action '{}'", action_type_to_str(cmd.action)),
-                    action: Some(action_type_to_str(cmd.action).to_string()),
-                    details: Some(details),
-                });
-
-                return Ok(ExecutionReport {
-                    success: false,
-                    query: query.clone(),
-                    steps: steps_out,
-                    message: summary,
-                    requires_confirm: false,
-                    pending_step_index: None,
+                    thought: s.thought,
+                    step_index: s.step_index,
+                    total_steps: total,
+                    stage: s.stage,
+                    description: format!("Step {}: {}", s.step_index, s.action_label),
+                    action: Some(s.action_label),
+                    details: Some(s.details),
                 });
             }
-        }
 
-        // 2. Real Problem-Solving Agent Loop (PcAgentLoop: Local GGUF / Ollama / OpenAI / Goose + Pro Tools + MCP)
-        let (loop_steps, summary, pending_cmd) =
-            PcAgentLoop::run_controlled(trimmed, &cfg, &executor, exec_mode, 8, &|| lease.cancelled())?;
-        lease.check()?;
+            if let Some(cmd) = pending_cmd {
+                let token = lease.park(total, cmd, exec_mode)?;
+                return Ok(ExecutionReport {
+                    success: false,
+                    query,
+                    steps: steps_out,
+                    message: summary,
+                    requires_confirm: true,
+                    pending_step_index: Some(token),
+                });
+            }
 
-        let total = loop_steps.len().max(1);
-        for s in loop_steps {
-            steps_out.push(StepInfo {
-                thought: s.thought,
-                step_index: s.step_index,
-                total_steps: total,
-                stage: s.stage,
-                description: format!("Step {}: {}", s.step_index, s.action_label),
-                action: Some(s.action_label),
-                details: Some(s.details),
-            });
-        }
-
-        if let Some(cmd) = pending_cmd {
-            let token = lease.park(total, cmd, exec_mode)?;
-            return Ok(ExecutionReport {
+            // The model's reply is not evidence that an OS task succeeded.
+            // A model reply may be displayed, but action completion remains unverified.
+            Ok(ExecutionReport {
                 success: false,
                 query,
                 steps: steps_out,
-                message: summary,
-                requires_confirm: true,
-                pending_step_index: Some(token),
-            });
-        }
-
-        // The model's reply is not evidence that an OS task succeeded.
-        // A model reply may be displayed, but action completion remains unverified.
-        Ok(ExecutionReport {
-            success: false,
-            query,
-            steps: steps_out,
-            message: format!("Goal completion not independently verified. {}", summary),
-            requires_confirm: false,
-            pending_step_index: None,
-        })
+                message: format!("Goal completion not independently verified. {}", summary),
+                requires_confirm: false,
+                pending_step_index: None,
+            })
+        })();
+        lease.record_finish(&history, result, false)
     })
     .await
     .map_err(|e| format!("Task execution failed: {}", e))?
@@ -510,64 +588,74 @@ async fn confirm_step(
     state: State<'_, AppState>,
 ) -> Result<ExecutionReport, String> {
     let (lease, step_index, cmd, mode) = AgentLease::claim(state.agent_task.clone(), step_index)?;
+    let history = state.agent_history.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        lease.check()?;
-        let mut steps_out = Vec::new();
-        if !proceed {
+        if let Err(error) = lease.record_resume(&history) {
+            return lease.record_finish(&history, Err(error), false);
+        }
+        let result = (|| {
+            lease.check()?;
+            let mut steps_out = Vec::new();
+            if !proceed {
+                steps_out.push(StepInfo {
+                    thought: cmd.thought.clone(),
+                    step_index,
+                    total_steps: step_index,
+                    stage: "failed".to_string(),
+                    description: format!("Step {} skipped or cancelled by user", step_index),
+                    action: Some(action_type_to_str(cmd.action).to_string()),
+                    details: Some("User chose not to proceed".to_string()),
+                });
+                return Ok(ExecutionReport {
+                    success: false,
+                    query: "User skipped".to_string(),
+                    steps: steps_out,
+                    message: "Step skipped".to_string(),
+                    requires_confirm: false,
+                    pending_step_index: None,
+                });
+            }
+
+            let executor = create_default_executor(mode == ExecutionMode::DryRun);
+            lease.check()?;
+            // The consumed, matching approval permits this exact command. The
+            // executor still evaluates SafetyGate again before acting.
+            let res = executor.execute(&cmd, true);
+            lease.check()?;
+            let (stage, details) = format_execution_result(res);
+            let summary_msg = if stage == "dispatched" {
+                format!(
+                    "Confirmed action dispatched; goal completion not independently verified. {}",
+                    details
+                )
+            } else {
+                details.clone()
+            };
+
             steps_out.push(StepInfo {
                 thought: cmd.thought.clone(),
                 step_index,
                 total_steps: step_index,
-                stage: "failed".to_string(),
-                description: format!("Step {} skipped or cancelled by user", step_index),
+                stage,
+                description: format!(
+                    "Confirmed and executed '{}'",
+                    action_type_to_str(cmd.action)
+                ),
                 action: Some(action_type_to_str(cmd.action).to_string()),
-                details: Some("User chose not to proceed".to_string()),
+                details: Some(details),
             });
-            return Ok(ExecutionReport {
+
+            Ok(ExecutionReport {
                 success: false,
-                query: "User skipped".to_string(),
+                query: "Confirmed step".to_string(),
                 steps: steps_out,
-                message: "Step skipped".to_string(),
+                message: summary_msg,
                 requires_confirm: false,
                 pending_step_index: None,
-            });
-        }
-
-        let executor = create_default_executor(mode == ExecutionMode::DryRun);
-        lease.check()?;
-        // The consumed, matching approval permits this exact command. The
-        // executor still evaluates SafetyGate again before acting.
-        let res = executor.execute(&cmd, true);
-        lease.check()?;
-        let (stage, details) = format_execution_result(res);
-        let summary_msg = if stage == "dispatched" {
-            format!("Confirmed action dispatched; goal completion not independently verified. {}", details)
-        } else {
-            details.clone()
-        };
-
-        steps_out.push(StepInfo {
-            thought: cmd.thought.clone(),
-            step_index,
-            total_steps: step_index,
-            stage,
-            description: format!(
-                "Confirmed and executed '{}'",
-                action_type_to_str(cmd.action)
-            ),
-            action: Some(action_type_to_str(cmd.action).to_string()),
-            details: Some(details),
-        });
-
-        Ok(ExecutionReport {
-            success: false,
-            query: "Confirmed step".to_string(),
-            steps: steps_out,
-            message: summary_msg,
-            requires_confirm: false,
-            pending_step_index: None,
-        })
+            })
+        })();
+        lease.record_finish(&history, result, !proceed)
     })
     .await
     .map_err(|e| format!("Task execution failed: {}", e))?
@@ -658,7 +746,9 @@ async fn cancel_model_download(tag: String, state: State<'_, AppState>) -> Resul
         .lock()
         .map_err(|_| "Download state unavailable".to_string())?
         .remove(&tag)
-        .ok_or_else(|| "No active owned download. Existing partial files are unchanged.".to_string())?;
+        .ok_or_else(|| {
+            "No active owned download. Existing partial files are unchanged.".to_string()
+        })?;
     flag.store(true, Ordering::SeqCst);
     Ok(())
 }
@@ -719,11 +809,11 @@ async fn test_ai_backend() -> Result<BackendTestResult, String> {
 
         let backend = match cfg.backend.as_str() {
             "ollama" => AiBackend::new_ollama(Some(&cfg.ollama_url), Some(&cfg.ollama_model)),
-            "openai_compat" => AiBackend::new_openai_compat(
-                Some(&cfg.openai_api_base),
-                Some(&cfg.openai_api_model),
-                Some(&cfg.openai_api_key),
-            ),
+            "openai_compat" => return Ok(BackendTestResult {
+                success: false,
+                latency_ms: 0,
+                message: "OpenAI-compatible testing is unavailable pending secure credential storage and endpoint qualification.".to_string(),
+            }),
             _ => return Ok(BackendTestResult {
                 success: false,
                 latency_ms: 0,
@@ -737,10 +827,10 @@ async fn test_ai_backend() -> Result<BackendTestResult, String> {
                 latency_ms: start.elapsed().as_millis() as u64,
                 message: format!("Backend '{}' responded successfully", cfg.backend),
             }),
-            Err(e) => Ok(BackendTestResult {
+            Err(_) => Ok(BackendTestResult {
                 success: false,
                 latency_ms: start.elapsed().as_millis() as u64,
-                message: format!("Backend test failed: {}", e),
+                message: "Backend test failed. Review the selected model and endpoint.".to_string(),
             }),
         }
     })
@@ -775,7 +865,10 @@ async fn save_mcp_server(
     enabled: bool,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut cfg = AppConfig::load();
+        let _edit = CONFIG_EDIT_LOCK
+            .lock()
+            .map_err(|_| "Settings lock unavailable; no settings were changed.")?;
+        let mut cfg = AppConfig::load_for_edit(&AppConfig::default_config_path())?;
         cfg.upsert_mcp_server(McpServerConfig {
             name,
             command,
@@ -783,13 +876,8 @@ async fn save_mcp_server(
             enabled,
         });
 
-        let path = AppConfig::default_config_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let data = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        std::fs::write(&path, data).map_err(|e| e.to_string())?;
-        Ok(())
+        // No ordinary settings mutation updates or clears the legacy credential.
+        cfg.save()
     })
     .await
     .map_err(|e| format!("Task execution failed: {}", e))?
@@ -798,12 +886,13 @@ async fn save_mcp_server(
 #[tauri::command]
 async fn delete_mcp_server(name: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut cfg = AppConfig::load();
+        let _edit = CONFIG_EDIT_LOCK
+            .lock()
+            .map_err(|_| "Settings lock unavailable; no settings were changed.")?;
+        let mut cfg = AppConfig::load_for_edit(&AppConfig::default_config_path())?;
         cfg.mcp_servers.retain(|s| s.name != name);
-        let path = AppConfig::default_config_path();
-        let data = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        std::fs::write(&path, data).map_err(|e| e.to_string())?;
-        Ok(())
+        // No ordinary settings mutation updates or clears the legacy credential.
+        cfg.save()
     })
     .await
     .map_err(|e| format!("Task execution failed: {}", e))?
@@ -914,12 +1003,13 @@ async fn install_desktop_update(tag: String, app: tauri::AppHandle) -> Result<()
 #[tauri::command]
 async fn activate_model(tag: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut cfg = AppConfig::load();
+        let _edit = CONFIG_EDIT_LOCK
+            .lock()
+            .map_err(|_| "Settings lock unavailable; no settings were changed.")?;
+        let mut cfg = AppConfig::load_for_edit(&AppConfig::default_config_path())?;
         cfg.active_model_tag = Some(tag);
-        let path = AppConfig::default_config_path();
-        let data = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        std::fs::write(&path, data).map_err(|e| e.to_string())?;
-        Ok(())
+        // No ordinary settings mutation updates or clears the legacy credential.
+        cfg.save()
     })
     .await
     .map_err(|e| format!("Task execution failed: {}", e))?
@@ -1075,10 +1165,51 @@ async fn run_agent_task(
 
 #[tauri::command]
 async fn cancel_agent_task(state: State<'_, AppState>) -> Result<(), String> {
-    let mut task = state.agent_task.lock().map_err(|_| "Agent state unavailable")?;
+    use agent_history::TaskStatus;
+    let mut task = state
+        .agent_task
+        .lock()
+        .map_err(|_| "Agent state unavailable")?;
+    let was_cancelled = task.cancelled;
+    let had_pending = task.pending.is_some();
     task.cancelled = true;
     task.pending = None;
+    if !was_cancelled {
+        if let Some(id) = task.history_id {
+            let stopping = if task.busy && !had_pending {
+                TaskStatus::CancelRequested
+            } else {
+                TaskStatus::Cancelled
+            };
+            if stopping == TaskStatus::Cancelled {
+                task.history_id = None;
+            }
+            state.agent_history.update(id, stopping, &[]).map_err(|_| {
+                "Cancellation applied, but private Agent history could not be updated.".to_string()
+            })?;
+        }
+    }
     Ok(())
+}
+
+#[tauri::command]
+async fn list_agent_history(
+    state: State<'_, AppState>,
+) -> Result<Vec<agent_history::TaskRecord>, String> {
+    let task_state = state.agent_task.clone();
+    let history = state.agent_history.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // The lock prevents startup/reconciliation from racing task admission.
+        let task = task_state.lock().map_err(|_| "Agent state unavailable")?;
+        let active = if task.busy || task.pending.is_some() {
+            task.history_id
+        } else {
+            None
+        };
+        history.list(active)
+    })
+    .await
+    .map_err(|_| "Could not load private Agent history.")?
 }
 
 #[tauri::command]
@@ -1117,6 +1248,7 @@ fn main() {
     let app_state = AppState {
         bridge_handle: Mutex::new(None),
         agent_task: Arc::new(Mutex::new(AgentTaskState::default())),
+        agent_history: Arc::new(agent_history::AgentHistoryStore::default()),
         download_cancellations: Mutex::new(HashMap::new()),
         mcp_hub: mcp_hub.clone(),
     };
@@ -1234,6 +1366,7 @@ fn main() {
             list_available_tools,
             run_agent_task,
             cancel_agent_task,
+            list_agent_history,
             approve_tool_call,
             check_system_health
         ])
@@ -1271,13 +1404,17 @@ mod agent_task_tests {
         let state = Arc::new(Mutex::new(AgentTaskState::default()));
         let first = AgentLease::begin(state.clone()).unwrap();
         let cmd = FastRuleRouter::route("open Downloads").expect("existing fast route");
-        let old_token = first.park(1, cmd.clone(), ExecutionMode::Interactive).unwrap();
+        let old_token = first
+            .park(1, cmd.clone(), ExecutionMode::Interactive)
+            .unwrap();
         {
             let mut task = state.lock().unwrap();
             task.cancelled = true;
             task.pending = None;
         }
-        assert!(first.park(1, cmd.clone(), ExecutionMode::Interactive).is_err());
+        assert!(first
+            .park(1, cmd.clone(), ExecutionMode::Interactive)
+            .is_err());
         drop(first);
         let second = AgentLease::begin(state.clone()).unwrap();
         let new_token = second.park(1, cmd, ExecutionMode::Interactive).unwrap();

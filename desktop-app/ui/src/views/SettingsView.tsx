@@ -104,8 +104,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 key={b.id}
                 type="button"
+                disabled={b.id === "openai_compat"}
                 onClick={() => onUpdateConfig({ backend: b.id })}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                   config.backend === b.id
                     ? "bg-sky-500/15 text-sky-400 border-sky-500/40"
                     : "bg-canvas text-slate-300 border-borderSubtle"
@@ -119,22 +120,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <div className="space-y-2">
-            <label className="text-xs text-slate-400">
-              {config.backend === "openai_compat" ? "OpenAI Base URL" : "Ollama Endpoint"}
-            </label>
-            <input
-              dir="ltr"
-              type="text"
-              value={config.backend === "openai_compat" ? config.openai_api_base : config.ollama_url}
-              onChange={(e) =>
-                onUpdateConfig(
-                  config.backend === "openai_compat"
-                    ? { openai_api_base: e.target.value }
-                    : { ollama_url: e.target.value }
-                )
-              }
-              className="w-full px-3 py-2 rounded-xl bg-canvas border border-borderSubtle font-mono text-xs text-slate-100 focus:outline-none focus:border-sky-500"
-            />
+            <div className="rounded-lg border border-borderSubtle bg-canvas p-3 text-xs text-slate-300">
+              <p className="font-semibold">{isArabic ? "المزود السحابي غير متاح" : "Cloud provider unavailable"}</p>
+              <p className="mt-1 text-slate-400">
+                {config.openai_api_key_saved === null
+                  ? (isArabic ? "حالة المفتاح غير معروفة." : "Saved credential status is unknown.")
+                  : config.openai_api_key_saved
+                  ? (isArabic ? "المفتاح السابق محفوظ دون عرضه." : "An existing credential is retained and not displayed.")
+                  : (isArabic ? "لا يوجد مفتاح سابق محفوظ." : "No legacy credential is saved.")}
+              </p>
+              <p className="mt-1 text-slate-400">{isArabic
+                ? "لن يُستخدم المفتاح أو يستبدل أو يحذف حتى يتم التحقق من التخزين الآمن وربط المزود. لا تغيّر الإعدادات الأخرى هذا المفتاح."
+                : "Using, replacing, or clearing this key is held until secure storage and provider binding are verified. Other settings do not change it."}</p>
+            </div>
+            {config.backend !== "openai_compat" && (
+              <>
+                <label htmlFor="ollama-endpoint" className="text-xs text-slate-400">Ollama Endpoint</label>
+                <input
+                  id="ollama-endpoint"
+                  dir="ltr"
+                  type="text"
+                  value={config.ollama_url}
+                  onChange={(e) => onUpdateConfig({ ollama_url: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-canvas border border-borderSubtle font-mono text-xs text-slate-100 focus:outline-none focus:border-sky-500"
+                />
+              </>
+            )}
           </div>
         </section>
 

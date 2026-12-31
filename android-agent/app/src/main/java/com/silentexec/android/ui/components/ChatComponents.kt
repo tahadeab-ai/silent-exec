@@ -1412,6 +1412,7 @@ fun ChatParametersSheet(
 
             // System Prompt
             OutlinedTextField(
+                colors = DesignTokens.outlinedFormFieldColors(),
                 value = chatState.chatSystemPrompt,
                 onValueChange = onSetSystemPrompt,
                 label = { Text(if (isArabic) "موجه النظام (System Prompt)" else "System Prompt") },

@@ -75,6 +75,8 @@ jobs:
           cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml local_chat::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml agent_task_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable-x86_64-pc-windows-msvc test --locked --manifest-path desktop-app/src-tauri/Cargo.toml agent_history::tests
 
       - name: Verify dependency lockfiles were not changed
         run: git diff --exit-code -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json

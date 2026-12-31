@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn default_true() -> bool {
@@ -77,7 +78,7 @@ impl McpServerConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppConfig {
     #[serde(default = "default_language")]
     pub language: String, // "ar" | "en"
@@ -144,6 +145,15 @@ pub struct AppConfig {
     pub mcp_servers: Vec<McpServerConfig>,
 }
 
+// Provider URLs and MCP arguments can also contain credentials.
+impl std::fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppConfig")
+            .field("openai_api_key_saved", &self.has_legacy_openai_key())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -169,6 +179,19 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn has_legacy_openai_key(&self) -> bool {
+        !self.openai_api_key.trim().is_empty()
+    }
+
+    /// A malformed/unreadable existing file must not be reset to defaults.
+    pub fn load_for_edit(path: &Path) -> Result<Self, String> {
+        match path.try_exists() {
+            Ok(true) => Self::load_from(path),
+            Ok(false) => Ok(Self::default()),
+            Err(_) => Err("Could not verify settings; no settings were changed.".into()),
+        }
+    }
+
     /// Resolves the canonical config directory for the current OS.
     #[must_use]
     pub fn default_config_dir() -> PathBuf {
@@ -214,8 +237,9 @@ impl AppConfig {
     pub fn load_from(path: &Path) -> Result<Self, String> {
         let content = fs::read_to_string(path)
             .map_err(|e| format!("Failed to read config file {}: {}", path.display(), e))?;
-        let mut cfg: Self = serde_json::from_str(&content)
-            .map_err(|e| format!("Invalid config JSON structure {}: {}", path.display(), e))?;
+        let mut cfg: Self = serde_json::from_str(&content).map_err(|_| {
+            "Invalid config JSON structure; existing settings were not reset.".to_string()
+        })?;
         cfg.deduplicate_mcp_servers();
         Ok(cfg)
     }
@@ -274,9 +298,39 @@ impl AppConfig {
             })?;
         }
         let serialized = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("Failed to serialize config: {}", e))?;
-        fs::write(path, serialized)
-            .map_err(|e| format!("Failed to write config file {}: {}", path.display(), e))
+            .map_err(|_| "Failed to serialize settings.".to_string())?;
+        let mut staged = None;
+        for nonce in 0..100 {
+            let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), nonce));
+            let mut options = fs::OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&tmp) {
+                Ok(file) => {
+                    staged = Some((tmp, file));
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => {
+                    return Err("Failed to stage settings; the prior file was preserved.".into())
+                }
+            }
+        }
+        let (tmp, mut file) =
+            staged.ok_or("Failed to stage settings; the prior file was preserved.")?;
+        let written = file
+            .write_all(serialized.as_bytes())
+            .and_then(|_| file.sync_all());
+        drop(file);
+        if written.is_err() || fs::rename(&tmp, path).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return Err("Failed to save settings; the prior file was preserved.".into());
+        }
+        Ok(())
     }
 
     /// Validates and updates configuration fields.
@@ -326,6 +380,39 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_credential_survives_unrelated_edit_without_debug_exposure() {
+        let temp = std::env::temp_dir().join(format!(
+            "silentexec-config-credential-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&temp).unwrap();
+        let path = temp.join("fixture.json");
+        let secret = "synthetic-not-a-real-api-key";
+        let original = AppConfig {
+            openai_api_key: secret.to_string(),
+            openai_api_base: "https://example.invalid/private-fixture".to_string(),
+            ..AppConfig::default()
+        };
+        assert!(original.has_legacy_openai_key());
+        assert!(!format!("{original:?}").contains(secret));
+        assert!(!format!("{original:?}").contains("private-fixture"));
+        original.save_to(&path).unwrap();
+        let mut edited = AppConfig::load_for_edit(&path).unwrap();
+        edited.language = "en".to_string();
+        edited.save_to(&path).unwrap();
+        assert_eq!(
+            AppConfig::load_for_edit(&path).unwrap().openai_api_key,
+            secret
+        );
+        let malformed = br#"{"openai_api_key":{"unexpected":"synthetic-not-a-real-api-key"}}"#;
+        fs::write(&path, malformed).unwrap();
+        let error = AppConfig::load_for_edit(&path).unwrap_err();
+        assert!(!error.contains(secret));
+        assert_eq!(fs::read(&path).unwrap(), malformed);
+        fs::remove_dir_all(&temp).unwrap();
+    }
 
     #[test]
     fn test_deduplicate_mcp_servers_by_signature_and_name() {

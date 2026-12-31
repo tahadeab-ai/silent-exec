@@ -8,6 +8,7 @@ pub mod executor;
 pub mod fast_router;
 pub mod indexer;
 pub mod inference;
+pub mod managed_admission;
 pub mod mcp_bridge;
 pub mod mcp_hub;
 pub mod memory;
