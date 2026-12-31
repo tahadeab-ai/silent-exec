@@ -247,6 +247,99 @@ for phase in "${phases[@]}"; do
 done
 [[ "$(grep -Ec '^INSTRUMENTATION_STATUS: product_chooser_fixture=' "$report")" == "${#phases[@]}" ]]
 [[ "$(grep -Fxc 'INSTRUMENTATION_STATUS_CODE: 0' "$report")" == 1 ]]
+# On a successful actual named test, prove every native picker sequence
+# consisted solely of bounded exact-forward/idle pairs and one final
+# contained-row touch admission. Failure categories remain in the
+# instrumentation stream; they can never qualify a successful run.
+python3 - "$report" "$mode" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+prefix = "INSTRUMENTATION_STATUS: product_chooser_scroll_iteration="
+numbers = {"picker", "iteration", "generation", "after_generation", "target_exact_count", "target_visible_count"}
+booleans = {"root_refreshed", "list_refreshed", "root_same", "list_same", "idle",
+            "target_contained", "target_parent_exact", "forward", "backward", "list_nonempty", "list_within_root"}
+expected_keys = numbers | booleans | {"category"}
+categories = {"target_contained", "forward_ready", "forward_advanced"}
+chunks = {"normal": 6, "postclaim": 1, "review200": 1}
+try:
+    expected_pickers = chunks[sys.argv[2]]
+    raw = Path(sys.argv[1]).read_bytes()
+    if len(raw) > 1048576:
+        raise ValueError()
+    lines = [line[len(prefix):] for line in raw.decode("utf-8", errors="strict").splitlines()
+             if line.startswith(prefix)]
+    if not expected_pickers <= len(lines) <= expected_pickers * 63:
+        raise ValueError()
+    records = []
+    for line in lines:
+        if len(line) > 1024 or not line.isascii():
+            raise ValueError()
+        fields = {}
+        for part in line.split(";"):
+            key, sep, value = part.partition("=")
+            if not sep or key in fields or not re.fullmatch("[a-z_]+", key):
+                raise ValueError()
+            fields[key] = value
+        if set(fields) != expected_keys or fields["category"] not in categories:
+            raise ValueError()
+        for key in numbers:
+            value = fields[key]
+            if not re.fullmatch(r"-1|0|[1-9][0-9]{0,3}", value) or not -1 <= int(value) <= 1024:
+                raise ValueError()
+            fields[key] = int(value)
+        if any(fields[key] not in {"true", "false"} for key in booleans):
+            raise ValueError()
+        if not 1 <= fields["picker"] <= expected_pickers or not 1 <= fields["iteration"] <= 32:
+            raise ValueError()
+        if fields["generation"] < 0 or not 0 <= fields["target_visible_count"] <= fields["target_exact_count"] <= 1:
+            raise ValueError()
+        if any(fields[key] != "true" for key in ("root_refreshed", "list_refreshed", "root_same", "list_same",
+                                          "idle", "list_nonempty", "list_within_root")):
+            raise ValueError()
+        if (fields["target_parent_exact"] == "true") != (fields["target_visible_count"] == 1):
+            raise ValueError()
+        records.append(fields)
+    cursor = 0
+    total_forward = 0
+    for picker in range(1, expected_pickers + 1):
+        expected_generation = None
+        final_touch = False
+        for iteration in range(1, 33):
+            if cursor >= len(records):
+                raise ValueError()
+            first = records[cursor]
+            cursor += 1
+            if first["picker"] != picker or first["iteration"] != iteration or first["after_generation"] != -1:
+                raise ValueError()
+            if expected_generation is not None and first["generation"] != expected_generation:
+                raise ValueError()
+            if first["category"] == "target_contained":
+                if first["target_contained"] != "true" or first["target_visible_count"] != 1:
+                    raise ValueError()
+                final_touch = True
+                break
+            if first["category"] != "forward_ready" or first["forward"] != "true" or first["target_contained"] != "false":
+                raise ValueError()
+            if cursor >= len(records):
+                raise ValueError()
+            second = records[cursor]
+            cursor += 1
+            if second["category"] != "forward_advanced" or second["after_generation"] <= first["generation"]:
+                raise ValueError()
+            if any(first[k] != second[k] for k in expected_keys - {"category", "after_generation"}):
+                raise ValueError()
+            expected_generation = second["after_generation"]
+            total_forward += 1
+        if not final_touch:
+            raise ValueError()
+    if cursor != len(records):
+        raise ValueError()
+except (ValueError, UnicodeError, OSError, KeyError):
+    raise SystemExit("PRODUCT_CHOOSER_SCROLL_ITERATION_SCHEMA_FAIL")
+print(f"PRODUCT_CHOOSER_SCROLL_ITERATION_SCHEMA_PASS pickers={expected_pickers} forward_pairs={total_forward}")
+PY
 events="$RUNNER_TEMP/product-chooser-activity-events.txt"
 timeout 15 "$adb_bin" -s "$serial" logcat -b events -d -v brief wm_create_activity:V am_create_activity:V '*:S' > "$events"
 # Android 12 r1 EventLogTags.logtags tag 30005:

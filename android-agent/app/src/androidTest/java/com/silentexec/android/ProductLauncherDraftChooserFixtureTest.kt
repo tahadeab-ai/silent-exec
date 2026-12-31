@@ -210,12 +210,16 @@ class ProductLauncherDraftChooserFixtureTest {
         return result
     }
 
+    private var chooserDiagnosticOrdinal = 0
+
     private fun pickSyntheticApp() {
         val targetPkg = inst.context.packageName
         val targetClass = ProductChooserFixtureActivity::class.java.name
         val exact = "SilentExec chooser fixture accessibility test\n\u2066$targetPkg\u2069\n\u2066$targetClass\u2069"
         val started = SystemClock.elapsedRealtime()
         fun remaining() = (15_000L - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(0L)
+        val ordinal = ++chooserDiagnosticOrdinal
+        assertTrue("Bounded synthetic picker invocations", ordinal in 1..16)
         assertTrue(await(remaining()) {
             hostRoot()?.findAccessibilityNodeInfosByText("Use selected app")?.any {
                 it.text?.toString() == "Use selected app"
@@ -226,51 +230,156 @@ class ProductLauncherDraftChooserFixtureTest {
         fun currentIdle() = main { activity.productChooserScrollStateForTest() }?.takeIf {
             it.exactMonitor === monitor.exactMonitor && it.idle
         }
-        repeat(32) {
-            assertTrue("Original chooser deadline expired", remaining() > 0)
-            val idle = requireNotNull(currentIdle())
-            val root = requireNotNull(hostRoot())
-            val matches = root.findAccessibilityNodeInfosByText("SilentExec chooser fixture accessibility test").filter {
-                it.text?.toString() == exact && it.isVisibleToUser
+        data class Evidence(
+            val generation: Int = -1,
+            val afterGeneration: Int = -1,
+            val rootRefreshed: Boolean = false,
+            val listRefreshed: Boolean = false,
+            val rootSame: Boolean = false,
+            val listSame: Boolean = false,
+            val idle: Boolean = false,
+            val targetExact: Int = -1,
+            val targetVisible: Int = -1,
+            val targetContained: Boolean = false,
+            val parentExact: Boolean = false,
+            val forward: Boolean = false,
+            val backward: Boolean = false,
+            val listNonempty: Boolean = false,
+            val listWithinRoot: Boolean = false
+        )
+        fun emit(iteration: Int, category: String, evidence: Evidence) {
+            check(iteration in 1..32)
+            check(category in setOf("deadline_expired", "monitor_changed_or_busy", "root_unavailable",
+                "root_changed", "list_unavailable_or_ambiguous", "list_changed_or_stale",
+                "list_geometry_unavailable", "target_ambiguous", "target_identity_mismatch",
+                "target_contained", "preaction_reproof_failed", "target_absent_no_forward",
+                "target_partial_no_forward", "forward_ready", "forward_return_false",
+                "forward_true_not_settled", "forward_advanced", "target_state_changed", "iteration_limit"))
+            val e = evidence
+            inst.sendStatus(2, Bundle().apply {
+                // Fixed categories, counts and booleans only. No row text,
+                // component names, raw coordinates, node IDs or tree dump.
+                putString("product_chooser_scroll_iteration",
+                    "picker=$ordinal;iteration=$iteration;category=$category;generation=${e.generation};" +
+                    "after_generation=${e.afterGeneration};root_refreshed=${e.rootRefreshed};" +
+                    "list_refreshed=${e.listRefreshed};root_same=${e.rootSame};list_same=${e.listSame};" +
+                    "idle=${e.idle};target_exact_count=${e.targetExact};target_visible_count=${e.targetVisible};" +
+                    "target_contained=${e.targetContained};target_parent_exact=${e.parentExact};" +
+                    "forward=${e.forward};backward=${e.backward};list_nonempty=${e.listNonempty};" +
+                    "list_within_root=${e.listWithinRoot}")
+            })
+        }
+        fun failClosed(iteration: Int, category: String, evidence: Evidence): Nothing {
+            emit(iteration, category, evidence)
+            throw AssertionError("Synthetic chooser iteration $iteration: $category")
+        }
+        fun exactVisibleList(root: AccessibilityNodeInfo): AccessibilityNodeInfo? =
+            allNodes(root).filter {
+                it.className?.toString() == "android.widget.ListView" && it.isVisibleToUser
+            }.singleOrNull()?.takeIf {
+                it.packageName?.toString() == ctx.packageName && it.windowId == root.windowId
             }
-            assertTrue(matches.size <= 1)
-            val contained = matches.singleOrNull()?.let { row ->
-                val p = row.parent ?: return@let false
-                val rowBounds = Rect().apply { row.getBoundsInScreen(this) }
-                val listBounds = Rect().apply { p.getBoundsInScreen(this) }
-                val rootBounds = Rect().apply { root.getBoundsInScreen(this) }
-                rowBounds.width() > 0 && rowBounds.height() > 0 &&
-                    listBounds.contains(rowBounds) && rootBounds.contains(rowBounds)
-            } == true
+        fun advertised(node: AccessibilityNodeInfo, action: Int) = node.actionList.any { it.id == action }
+
+        var originalRoot: AccessibilityNodeInfo? = null
+        var originalList: AccessibilityNodeInfo? = null
+        var expectedGeneration = monitor.generation
+        repeat(32) { index ->
+            val iteration = index + 1
+            var evidence = Evidence(generation = expectedGeneration)
+            if (remaining() <= 0L) failClosed(iteration, "deadline_expired", evidence)
+            val idle = currentIdle() ?: failClosed(iteration, "monitor_changed_or_busy", evidence)
+            evidence = evidence.copy(generation = idle.generation, idle = idle.idle)
+            if (idle.generation != expectedGeneration)
+                failClosed(iteration, "monitor_changed_or_busy", evidence)
+            val root = hostRoot() ?: failClosed(iteration, "root_unavailable", evidence)
+            val rootRefreshed = root.refresh()
+            val freshRoot = hostRoot()
+            val rootSame = rootRefreshed && freshRoot != null && root == freshRoot &&
+                root.packageName?.toString() == ctx.packageName && root.windowId == freshRoot.windowId &&
+                (originalRoot == null || originalRoot == freshRoot)
+            evidence = evidence.copy(rootRefreshed = rootRefreshed, rootSame = rootSame)
+            if (!rootSame || freshRoot == null) failClosed(iteration, "root_changed", evidence)
+            if (originalRoot == null) originalRoot = freshRoot
+
+            val list = exactVisibleList(freshRoot)
+                ?: failClosed(iteration, "list_unavailable_or_ambiguous", evidence)
+            val listRefreshed = list.refresh()
+            val rootAfterListRefresh = hostRoot()
+            val exactList = rootAfterListRefresh?.let { exactVisibleList(it) }
+            val sameRootAfterList = rootAfterListRefresh != null && rootAfterListRefresh == originalRoot &&
+                rootAfterListRefresh.windowId == freshRoot.windowId
+            val listSame = listRefreshed && exactList != null && list == exactList &&
+                list.packageName?.toString() == ctx.packageName &&
+                list.windowId == freshRoot.windowId &&
+                list.isVisibleToUser && list.isEnabled &&
+                (originalList == null || originalList == exactList)
+            evidence = evidence.copy(rootSame = rootSame && sameRootAfterList,
+                listRefreshed = listRefreshed, listSame = listSame)
+            if (!sameRootAfterList || !listSame || exactList == null || rootAfterListRefresh == null)
+                failClosed(iteration, "list_changed_or_stale", evidence)
+            if (originalList == null) originalList = exactList
+
+            val rootBounds = Rect().apply { rootAfterListRefresh.getBoundsInScreen(this) }
+            val listBounds = Rect().apply { exactList.getBoundsInScreen(this) }
+            evidence = evidence.copy(forward = advertised(exactList, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD),
+                backward = advertised(exactList, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD),
+                listNonempty = !listBounds.isEmpty, listWithinRoot = !listBounds.isEmpty && rootBounds.contains(listBounds))
+            if (!evidence.listNonempty || !evidence.listWithinRoot)
+                failClosed(iteration, "list_geometry_unavailable", evidence)
+            val matches = rootAfterListRefresh.findAccessibilityNodeInfosByText("SilentExec chooser fixture accessibility test")
+                .filter { it.text?.toString() == exact }
+            val visible = matches.filter { it.isVisibleToUser }
+            evidence = evidence.copy(targetExact = matches.size, targetVisible = visible.size)
+            if (matches.size > 1 || visible.size > 1)
+                failClosed(iteration, "target_ambiguous", evidence)
+            val row = visible.singleOrNull()
+            val parent = row?.parent
+            val parentExact = parent != null && parent == exactList
+            val rowBounds = Rect().apply { row?.getBoundsInScreen(this) }
+            val contained = row != null && parentExact && !rowBounds.isEmpty &&
+                listBounds.contains(rowBounds) && rootBounds.contains(rowBounds)
+            evidence = evidence.copy(targetContained = contained, parentExact = parentExact)
+            if (row != null && (row.packageName?.toString() != ctx.packageName ||
+                    row.windowId != rootAfterListRefresh.windowId || !parentExact))
+                failClosed(iteration, "target_identity_mismatch", evidence)
+
             if (contained) {
+                emit(iteration, "target_contained", evidence)
                 observeChooser("row_before_touch")
                 // Reacquire the exact row after the observation and real
                 // native idle. No stale coordinate, fallback or second tap.
-                val freshRoot = requireNotNull(hostRoot())
-                assertEquals(root.windowId, freshRoot.windowId)
-                val fresh = freshRoot.findAccessibilityNodeInfosByText("SilentExec chooser fixture accessibility test").singleOrNull {
-                    it.text?.toString() == exact && it.isVisibleToUser &&
-                        it.packageName?.toString() == ctx.packageName && it.windowId == freshRoot.windowId
+                val touchRoot = requireNotNull(hostRoot())
+                assertEquals(originalRoot, touchRoot)
+                assertEquals(rootAfterListRefresh.windowId, touchRoot.windowId)
+                assertEquals(originalList, exactVisibleList(touchRoot))
+                val touchMatches = touchRoot.findAccessibilityNodeInfosByText("SilentExec chooser fixture accessibility test")
+                    .filter { it.text?.toString() == exact }
+                assertEquals(1, touchMatches.size)
+                val fresh = touchMatches.singleOrNull {
+                    it.isVisibleToUser && it.packageName?.toString() == ctx.packageName && it.windowId == touchRoot.windowId
                 }
                 assertNotNull("Exact fresh synthetic chooser row unavailable", fresh)
-                tap(requireNotNull(fresh)) { row, bounds ->
-                    assertEquals(exact, row.text?.toString())
-                    assertEquals(freshRoot.windowId, row.windowId)
-                    assertTrue(row.isClickable && row.isCheckable && !row.isChecked)
-                    val parent = requireNotNull(row.parent)
-                    assertTrue(parent.refresh())
-                    assertEquals("android.widget.ListView", parent.className?.toString())
-                    assertEquals(ctx.packageName, parent.packageName?.toString())
-                    assertEquals(row.windowId, parent.windowId)
-                    assertTrue(parent.isVisibleToUser && parent.isEnabled)
-                    val listBounds = Rect().apply { parent.getBoundsInScreen(this) }
-                    assertTrue("Exact row must be contained in visible ListView", listBounds.contains(bounds))
-                    assertTrue(listBounds.contains(bounds.centerX(), bounds.centerY()))
-                    assertTrue(freshRoot.refresh())
-                    assertEquals(ctx.packageName, freshRoot.packageName?.toString())
-                    assertEquals(row.windowId, requireNotNull(hostRoot()).windowId)
-                    val rootBounds = Rect().apply { freshRoot.getBoundsInScreen(this) }
-                    assertTrue(rootBounds.contains(bounds))
+                tap(requireNotNull(fresh)) { tappedRow, bounds ->
+                    assertEquals(exact, tappedRow.text?.toString())
+                    assertEquals(touchRoot.windowId, tappedRow.windowId)
+                    assertTrue(tappedRow.isClickable && tappedRow.isCheckable && !tappedRow.isChecked)
+                    val tapParent = requireNotNull(tappedRow.parent)
+                    assertTrue(tapParent.refresh())
+                    assertEquals(originalList, tapParent)
+                    assertEquals("android.widget.ListView", tapParent.className?.toString())
+                    assertEquals(ctx.packageName, tapParent.packageName?.toString())
+                    assertEquals(tappedRow.windowId, tapParent.windowId)
+                    assertTrue(tapParent.isVisibleToUser && tapParent.isEnabled)
+                    val tapListBounds = Rect().apply { tapParent.getBoundsInScreen(this) }
+                    assertTrue("Exact row must be contained in visible ListView", tapListBounds.contains(bounds))
+                    assertTrue(tapListBounds.contains(bounds.centerX(), bounds.centerY()))
+                    assertTrue(touchRoot.refresh())
+                    assertEquals(ctx.packageName, touchRoot.packageName?.toString())
+                    assertEquals(touchRoot, requireNotNull(hostRoot()))
+                    assertEquals(tappedRow.windowId, requireNotNull(hostRoot()).windowId)
+                    val touchRootBounds = Rect().apply { touchRoot.getBoundsInScreen(this) }
+                    assertTrue(touchRootBounds.contains(bounds))
                     val nowIdle = requireNotNull(currentIdle())
                     assertEquals(idle.generation, nowIdle.generation)
                     assertTrue("Original chooser deadline expired", remaining() > 0)
@@ -278,18 +387,78 @@ class ProductLauncherDraftChooserFixtureTest {
                 observeChooser("row_after_touch")
                 return
             }
-            val list = allNodes(root).singleOrNull { it.className?.toString() == "android.widget.ListView" &&
-                it.isVisibleToUser && it.isScrollable }
-            assertNotNull("Synthetic chooser row unavailable", list)
-            assertTrue(requireNotNull(list).performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
-            // API31 AbsListView accessibility scroll is a 200ms FLING.
-            // Wait for its native generation to advance and idle callback,
-            // not a guessed sleep or a tap that merely stops scrolling.
-            assertTrue("Actual native chooser scroll did not settle", await(remaining()) {
+
+            // Revalidate the same native root/list and exact idle generation
+            // before each original accessibility forward action. The action
+            // must actually be advertised; no blind swipe or backward retry.
+            val beforeActionRoot = hostRoot()
+            val finalRootRefreshed = beforeActionRoot?.refresh() == true
+            val finalListRefreshed = exactList.refresh()
+            val liveRoot = hostRoot()
+            val liveList = liveRoot?.let { exactVisibleList(it) }
+            val beforeActionIdle = currentIdle()
+            val finalRootSame = finalRootRefreshed && liveRoot != null &&
+                beforeActionRoot == liveRoot && liveRoot == originalRoot && liveRoot.windowId == exactList.windowId
+            val finalListSame = finalListRefreshed && liveList != null && liveList == exactList &&
+                exactList == originalList && exactList.packageName?.toString() == ctx.packageName &&
+                exactList.isVisibleToUser && exactList.isEnabled
+            val stillSame = finalRootSame && finalListSame &&
+                beforeActionIdle?.generation == idle.generation && remaining() > 0L
+            evidence = evidence.copy(rootRefreshed = evidence.rootRefreshed && finalRootRefreshed,
+                listRefreshed = evidence.listRefreshed && finalListRefreshed,
+                rootSame = evidence.rootSame && finalRootSame,
+                listSame = evidence.listSame && finalListSame,
+                idle = beforeActionIdle?.idle == true,
+                forward = advertised(exactList, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD),
+                backward = advertised(exactList, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
+            if (!stillSame || liveRoot == null || liveList == null)
+                failClosed(iteration, "preaction_reproof_failed", evidence)
+            val liveRootBounds = Rect().apply { liveRoot.getBoundsInScreen(this) }
+            val liveListBounds = Rect().apply { liveList.getBoundsInScreen(this) }
+            val liveMatches = liveRoot.findAccessibilityNodeInfosByText("SilentExec chooser fixture accessibility test")
+                .filter { it.text?.toString() == exact }
+            val liveVisible = liveMatches.filter { it.isVisibleToUser }
+            val liveRow = liveVisible.singleOrNull()
+            val liveParentExact = liveRow?.parent == liveList && liveRow != null
+            val liveRowBounds = Rect().apply { liveRow?.getBoundsInScreen(this) }
+            val liveContained = liveRow != null && liveParentExact && !liveRowBounds.isEmpty &&
+                liveListBounds.contains(liveRowBounds) && liveRootBounds.contains(liveRowBounds)
+            val unchangedTarget = liveMatches.size == matches.size && liveVisible.size == visible.size &&
+                liveRow == row && liveContained == contained && liveParentExact == parentExact
+            evidence = evidence.copy(targetExact = liveMatches.size, targetVisible = liveVisible.size,
+                targetContained = liveContained, parentExact = liveParentExact,
+                listNonempty = !liveListBounds.isEmpty,
+                listWithinRoot = !liveListBounds.isEmpty && liveRootBounds.contains(liveListBounds))
+            if (liveMatches.size > 1 || liveVisible.size > 1)
+                failClosed(iteration, "target_ambiguous", evidence)
+            if (!unchangedTarget || (liveRow != null && (liveRow.packageName?.toString() != ctx.packageName ||
+                        liveRow.windowId != liveRoot.windowId || !liveParentExact)))
+                failClosed(iteration, "target_state_changed", evidence)
+            if (!evidence.listNonempty || !evidence.listWithinRoot)
+                failClosed(iteration, "list_geometry_unavailable", evidence)
+            if (!evidence.forward) failClosed(iteration,
+                if (row == null) "target_absent_no_forward" else "target_partial_no_forward", evidence)
+            if (!exactList.isScrollable || currentIdle()?.generation != idle.generation ||
+                hostRoot() != originalRoot || remaining() <= 0L)
+                failClosed(iteration, "preaction_reproof_failed", evidence)
+            if (!advertised(exactList, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
+                failClosed(iteration, if (row == null) "target_absent_no_forward" else "target_partial_no_forward",
+                    evidence.copy(forward = false))
+            emit(iteration, "forward_ready", evidence)
+            if (!exactList.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
+                failClosed(iteration, "forward_return_false", evidence)
+            // Same real API31 native idle/generation gate; no guessed delay.
+            val settled = await(remaining()) {
                 currentIdle()?.let { it.generation > idle.generation } == true
-            })
+            }
+            val afterIdle = currentIdle()
+            evidence = evidence.copy(afterGeneration = afterIdle?.generation ?: -1)
+            if (!settled || afterIdle == null || afterIdle.generation <= idle.generation)
+                failClosed(iteration, "forward_true_not_settled", evidence)
+            expectedGeneration = afterIdle.generation
+            emit(iteration, "forward_advanced", evidence)
         }
-        fail("Synthetic launcher row not reachable")
+        failClosed(32, "iteration_limit", Evidence(generation = expectedGeneration))
     }
 
     private fun reviewButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? =
