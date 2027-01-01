@@ -79,6 +79,75 @@ pattern = re.compile(
     r"maxSdkVersion=[0-9]+\))|V2 Signer:|V3\.0 Signer:|"
     r"V3\.0 Signer: \(minSdkVersion=[0-9]+, maxSdkVersion=[0-9]+\))"
     r" certificate SHA-256 digest: ([0-9a-fA-F]{64})")
+def permissions(document, package, compiled):
+    tags={"uses-permission","uses-permission-sdk-23","uses-permission-sdk-m","permission","permission-group","permission-tree"}
+    dynamic=package+".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+    rows={}
+    normalized=0
+    for element in document:
+        if element.tag not in tags:
+            require(not (element.tag.startswith("uses-permission") or element.tag.startswith("permission")),
+                    "unknown_permission_tag")
+            continue
+        attrs=dict(element.attrib)
+        name=attrs.get(ns+"name")
+        require(isinstance(name,str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*",name) is not None,
+                "permission_name")
+        key=(element.tag,name)
+        require(key not in rows, "duplicate_permission_identity")
+        if element.tag=="permission" and name==dynamic:
+            # The AndroidX core receiver permission must be exactly signature.
+            # Only this package-specific declaration and this single attribute
+            # may use the SDK decoder's equivalent typed decimal/hex spelling.
+            require(set(attrs)=={ns+"name",ns+"protectionLevel"}, "dynamic_signature_attributes")
+            protection=attrs[ns+"protectionLevel"]
+            require(protection in (("signature","2","0x2") if compiled else ("signature",)),
+                    "dynamic_signature_value")
+            if compiled and protection!="signature": normalized+=1
+            attrs[ns+"protectionLevel"]="signature"
+        rows[key]=tuple(sorted(attrs.items()))
+    return rows,normalized
+def compare_permissions(source, apk, package, role, emit):
+    before,_=permissions(source,package,False)
+    after,normalized=permissions(apk,package,True)
+    missing=len(before.keys()-after.keys())
+    extra=len(after.keys()-before.keys())
+    common=before.keys()&after.keys()
+    keys_changed=sum(dict(before[k]).keys()!=dict(after[k]).keys() for k in common)
+    values_changed=sum(dict(before[k]).keys()==dict(after[k]).keys() and before[k]!=after[k] for k in common)
+    if missing or extra or keys_changed or values_changed:
+        if emit:
+            print(f"VOICE_DIALOG_PERMISSION_COMPARE_HOLD role={role} missing={missing} extra={extra} attr_keys_changed={keys_changed} attr_values_changed={values_changed} typed_signature={normalized}")
+        require(False,"packaged_permission_inventory")
+    if emit:
+        print(f"VOICE_DIALOG_PERMISSION_COMPARE_PASS role={role} rows={len(before)} typed_signature={normalized}")
+    return normalized
+def permission_comparator_selftest():
+    pkg="com.silentexec.android.debug"
+    def doc(protection, name=None, more=""):
+        name=name or pkg+".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+        return ET.fromstring(f'<manifest xmlns:android="http://schemas.android.com/apk/res/android"><permission android:name="{name}" android:protectionLevel="{protection}" {more}/></manifest>')
+    source=doc("signature")
+    require(compare_permissions(source,doc("signature"),pkg,"fixture",False)==0,"permission_selftest")
+    require(compare_permissions(source,doc("2"),pkg,"fixture",False)==1,"permission_selftest")
+    require(compare_permissions(source,doc("0x2"),pkg,"fixture",False)==1,"permission_selftest")
+    def rejected(action):
+        try: action()
+        except SystemExit: return
+        require(False,"permission_selftest")
+    for value in ("normal","dangerous","signature|privileged","0x12","0x00000002","02","0x3"):
+        rejected(lambda value=value: compare_permissions(source,doc(value),pkg,"fixture",False))
+    rejected(lambda: compare_permissions(source,doc("signature",more='android:permissionFlags="0"'),pkg,"fixture",False))
+    rejected(lambda: compare_permissions(doc("2"),doc("2"),pkg,"fixture",False))
+    rejected(lambda: compare_permissions(doc("signature",name=pkg+".OTHER"),doc("2",name=pkg+".OTHER"),pkg,"fixture",False))
+    rejected(lambda: compare_permissions(source,doc("signature",name=pkg+".OTHER"),pkg,"fixture",False))
+    duplicated=doc("signature")
+    duplicated.append(ET.fromstring(ET.tostring(duplicated[0])))
+    rejected(lambda: compare_permissions(source,duplicated,pkg,"fixture",False))
+    absent=ET.fromstring("<manifest/>")
+    rejected(lambda: compare_permissions(source,absent,pkg,"fixture",False))
+    print("VOICE_DIALOG_PERMISSION_COMPARATOR_SELF_TEST_PASS cases=16")
+permission_comparator_selftest()
 def check_apk(apk, package, role):
     report = run([signer, "verify", "--verbose", "--print-certs", apk])
     lines = report.splitlines()
@@ -121,11 +190,6 @@ def check_apk(apk, package, role):
                 len(launchers) == 1 and launchers[0][0] == "activity" and
                 launchers[0][1] == "com.silentexec.android.ui.MainActivity" and
                 launchers[0][2] == "true", "host_launcher")
-    def permissions(document):
-        tags={"uses-permission","uses-permission-sdk-23","uses-permission-sdk-m","permission","permission-group","permission-tree"}
-        items=[(element.tag,tuple(sorted(element.attrib.items()))) for element in document if element.tag in tags]
-        require(len(items)==len(set(items)), "duplicate_permission")
-        return sorted(items)
     variant="debug" if role=="host" else "debugAndroidTest"
     variant_dir=Path(manifest_root)/variant
     require(variant_dir.is_dir() and not variant_dir.is_symlink(), "packaged_manifest_variant")
@@ -133,7 +197,7 @@ def check_apk(apk, package, role):
     require(len(candidates)==1 and candidates[0].is_file() and not candidates[0].is_symlink(), "packaged_manifest_identity")
     source=ET.parse(candidates[0]).getroot()
     require(source.tag=="manifest" and source.get("package")==package, "packaged_manifest_package")
-    require(permissions(root)==permissions(source), "packaged_permission_inventory")
+    compare_permissions(source,root,package,role,True)
     requests=[x.get(ns+"name") for x in root if x.tag.startswith("uses-permission")]
     if role=="host":
         required={"android.permission."+name for name in (
