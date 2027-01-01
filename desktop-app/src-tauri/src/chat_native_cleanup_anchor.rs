@@ -1,0 +1,515 @@
+//! Windows x64 synthetic-only cleanup continuity primitive.
+//! No public or path-open deletion route. A live metadata-only anchor keeps
+//! the original object identity continuous during the data-hold transition.
+//! No runtime ownership, aggregate journal, product cleanup or crash recovery.
+use super::*;
+
+const FILE_READ_ATTRIBUTES: u32 = 0x80;
+const READ_CONTROL: u32 = 0x0002_0000;
+const DELETE: u32 = 0x0001_0000;
+const GENERIC_READ: u32 = 0x8000_0000;
+const SHARE_ALL: u32 = 7;
+const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const FILE_DISPOSITION_INFO: i32 = 4;
+const FILE_ID_BOTH_DIRECTORY_INFO: i32 = 10;
+const FILE_ID_BOTH_DIRECTORY_RESTART_INFO: i32 = 11;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn ReOpenFile(original: Handle, access: u32, share: u32, flags: u32) -> Handle;
+    fn GetFinalPathNameByHandleW(file: Handle, path: *mut u16, capacity: u32, flags: u32) -> u32;
+    fn SetFileInformationByHandle(file: Handle, class: i32, data: *mut c_void, size: u32) -> i32;
+}
+
+const FIXTURE_BYTES: &[u8] = b"anchor-fixture-data";
+const FIXTURE_PIN: Pin = Pin {
+    name: "anchor-test.bin", size: FIXTURE_BYTES.len() as u64, magic: b"anchor",
+    sha: "62ece45c14c9cb780984ca8bd1085aa7acda38a93435f16c56a8fe7a2f2571d0",
+};
+
+#[derive(Clone, Copy)]
+enum TargetKind { File, Directory }
+impl TargetKind {
+    fn directory(self) -> bool { matches!(self, Self::Directory) }
+    fn flags(self) -> u32 {
+        OPEN_REPARSE_POINT | if self.directory() { BACKUP_SEMANTICS } else { 0 }
+    }
+}
+
+fn reopen(file: &File, access: u32, share: u32, kind: TargetKind) -> Result<File> {
+    // Never open a deletion target by path or FileID. The original object
+    // stays alive through the anchor creation and exclusive re-open.
+    let raw = unsafe { ReOpenFile(file.as_raw_handle(), access, share, kind.flags()) };
+    require(!raw.is_null() && raw as isize != -1, "Native cleanup handle reopen failed")?;
+    Ok(unsafe { File::from_raw_handle(raw) })
+}
+
+fn exact_handle_path(file: &File, expected: &Path) -> Result<()> {
+    // FILE_NAME_NORMALIZED|VOLUME_NAME_DOS (0). Retrieve from the same
+    // live handle; don't canonicalize/open an exclusive target via path.
+    let mut buffer = vec![0u16; MAX_PATH_UNITS + 8];
+    let n = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(),
+        buffer.len() as u32, 0) } as usize;
+    require(n > 0 && n < buffer.len() && buffer[n] == 0,
+        "Native cleanup final handle path unavailable")?;
+    let value = String::from_utf16(&buffer[..n]).map_err(|_| "Native cleanup final handle path invalid")?;
+    let dos = value.strip_prefix(r"\\?\").ok_or("Native cleanup final handle path not DOS")?;
+    require(expected.to_str() == Some(dos), "Native cleanup final handle path differs")
+}
+
+fn check_identity(file: &File, id: FileIdentity, kind: TargetKind, path: &Path) -> Result<()> {
+    require(file_identity(file)? == id &&
+        regular(&file.metadata().map_err(|_| "Native cleanup metadata unavailable")?, kind.directory()),
+        "Native cleanup object identity or type differs")?;
+    if kind.directory() {
+        // Directories have filesystem-dependent link counts; require a
+        // directory and absence of pending deletion, not a file link count.
+        let mut standard: FileStandardInfo = unsafe { zeroed() };
+        require(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), 1,
+            (&mut standard as *mut FileStandardInfo).cast(), size_of::<FileStandardInfo>() as u32) } != 0 &&
+            standard.directory != 0 && standard.delete_pending == 0,
+            "Native cleanup directory state differs")?;
+    } else {
+        require_single_link(file)?;
+    }
+    exact_handle_path(file, path)
+}
+
+// FileIdBothDirectoryInfo native Windows x64 layout. Do not rely on an
+// unbounded path-based directory listing while the target is exclusive.
+#[repr(C)]
+struct DirectoryRecord {
+    next: u32, index: u32,
+    creation: i64, access: i64, write: i64, change: i64,
+    end: i64, allocation: i64,
+    attributes: u32, name_bytes: u32, ea: u32,
+    short_length: i8, short_name: [u16; 12],
+    id: i64, name: [u16; 1],
+}
+const NAME_OFFSET: usize = std::mem::offset_of!(DirectoryRecord, name);
+const _: () = assert!(NAME_OFFSET == 104);
+const _: () = assert!(std::mem::offset_of!(DirectoryRecord, name_bytes) == 60);
+
+fn dword(bytes: &[u8], at: usize) -> Result<u32> {
+    let raw = bytes.get(at..at.checked_add(4).ok_or("Native cleanup directory offset invalid")?)
+        .ok_or("Native cleanup directory record truncated")?;
+    Ok(u32::from_le_bytes(raw.try_into().map_err(|_| "Native cleanup directory record truncated")?))
+}
+
+fn check_empty_dir_handle(file: &File) -> Result<()> {
+    // Bounded initialized 8-byte-aligned storage; native API gives no
+    // byte-count output. Only complete, bounded dot/dot-dot records pass.
+    // Require actual ERROR_NO_MORE_FILES (18), not an inferred empty result.
+    let mut seen = [false; 2];
+    for attempt in 0..4 {
+        let mut storage = [0u64; 1024];
+        let class = if attempt == 0 { FILE_ID_BOTH_DIRECTORY_RESTART_INFO } else { FILE_ID_BOTH_DIRECTORY_INFO };
+        let ok = unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), class,
+            storage.as_mut_ptr().cast(), std::mem::size_of_val(&storage) as u32) };
+        if ok == 0 {
+            let error = unsafe { GetLastError() };
+            return require(error == 18, "Native cleanup directory enumeration failed");
+        }
+        // Every byte was initialized before the call. Validate bounded
+        // offsets/name lengths against the complete allocation before use.
+        let bytes = unsafe { std::slice::from_raw_parts(storage.as_ptr().cast::<u8>(),
+            std::mem::size_of_val(&storage)) };
+        let mut pos = 0usize;
+        loop {
+            let start = pos.checked_add(NAME_OFFSET).ok_or("Native cleanup directory offset invalid")?;
+            require(start <= bytes.len(), "Native cleanup directory record truncated")?;
+            let next = dword(bytes, pos)? as usize;
+            let length = dword(bytes, pos + 60)? as usize;
+            let end = start.checked_add(length).ok_or("Native cleanup directory name length invalid")?;
+            require(length > 0 && length % 2 == 0 && end <= bytes.len(),
+                "Native cleanup directory name length invalid")?;
+            let limit = if next == 0 { bytes.len() } else {
+                let n = pos.checked_add(next).ok_or("Native cleanup directory offset invalid")?;
+                require(next % 8 == 0 && next >= NAME_OFFSET && n < bytes.len(),
+                    "Native cleanup directory record offset invalid")?;
+                n
+            };
+            require(end <= limit, "Native cleanup directory record truncated")?;
+            let slot = match &bytes[start..end] {
+                [46, 0] => 0,
+                [46, 0, 46, 0] => 1,
+                _ => return Err("Native cleanup directory contains entry"),
+            };
+            require(!seen[slot], "Native cleanup directory duplicate dot entry")?;
+            seen[slot] = true;
+            if next == 0 { break; }
+            pos = limit;
+        }
+    }
+    Err("Native cleanup directory enumeration bound exceeded")
+}
+
+fn check_file_bytes(file: &File, deadline: Instant) -> Result<()> {
+    require(file.metadata().map_err(|_| "Native cleanup metadata unavailable")?.len() == FIXTURE_PIN.size,
+        "Native cleanup file size differs")?;
+    let mut reader = file.try_clone().map_err(|_| "Native cleanup file clone failed")?;
+    reader.seek(SeekFrom::Start(0)).map_err(|_| "Native cleanup file seek failed")?;
+    let mut head = vec![0; FIXTURE_PIN.magic.len()];
+    reader.read_exact(&mut head).map_err(|_| "Native cleanup file magic read failed")?;
+    require(head == FIXTURE_PIN.magic, "Native cleanup file magic differs")?;
+    drop(reader);
+    require(hash_file_checked(file, FIXTURE_PIN.size, deadline, &mut || Ok(()))? == FIXTURE_PIN.sha,
+        "Native cleanup file digest differs")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase { Held, Anchored, Quarantined, AcceptedAwaitingAbsence, Removed }
+
+// This synthetic owner retains all unaffected ancestors and the original
+// data handle until a valid live anchor is installed. If re-open fails
+// later, the anchor and exact object state stay owned; no implicit Drop
+// cleanup, no FileID-only or path fallback, no production capability.
+struct CleanupAnchor {
+    path: PathBuf,
+    id: FileIdentity,
+    kind: TargetKind,
+    ancestors: Vec<HeldDir>,
+    acl: OwnerAcl,
+    hold: Option<File>,
+    anchor: Option<File>,
+    marked: Option<File>,
+    phase: Phase,
+}
+
+impl CleanupAnchor {
+    fn file(input: HeldInput, acl: OwnerAcl) -> Result<Self> {
+        // Only the fixed inert fixture is admissible in this primitive.
+        require(input.pin.name == FIXTURE_PIN.name && input.pin.sha == FIXTURE_PIN.sha &&
+            input.pin.size == FIXTURE_PIN.size && input.pin.magic == FIXTURE_PIN.magic,
+            "Native cleanup synthetic pin differs")?;
+        input.verify()?;
+        acl.verify(&input.file, false)?;
+        let HeldInput { path, ancestors, file, id, .. } = input;
+        Ok(Self { path, id, kind: TargetKind::File, ancestors, acl,
+            hold: Some(file), anchor: None, marked: None, phase: Phase::Held })
+    }
+    fn directory(held: HeldDir, ancestors: Vec<HeldDir>, acl: OwnerAcl) -> Result<Self> {
+        held.verify()?;
+        acl.verify(&held.file, true)?;
+        let HeldDir { path, file, id } = held;
+        Ok(Self { path, id, kind: TargetKind::Directory, ancestors, acl,
+            hold: Some(file), anchor: None, marked: None, phase: Phase::Held })
+    }
+    fn verify_parent(&self) -> Result<()> {
+        require(self.ancestors.last().is_some_and(|dir| self.path.parent() == Some(dir.path.as_path())),
+            "Native cleanup parent differs")?;
+        for (index, dir) in self.ancestors.iter().enumerate() {
+            dir.verify()?;
+            require(dir.id.volume == self.id.volume && dir.id != self.id &&
+                self.ancestors[..index].iter().all(|prior| prior.id != dir.id),
+                "Native cleanup ancestor identity differs")?;
+            if index > 0 {
+                require(dir.path.parent() == Some(self.ancestors[index - 1].path.as_path()),
+                    "Native cleanup ancestor path differs")?;
+            }
+        }
+        Ok(())
+    }
+    fn verify_live_anchor(&self) -> Result<&File> {
+        let anchor = self.anchor.as_ref().ok_or("Native cleanup anchor unavailable")?;
+        check_identity(anchor, self.id, self.kind, &self.path)?;
+        Ok(anchor)
+    }
+    fn install_anchor(&mut self, deadline: Instant) -> Result<()> {
+        require(matches!(self.phase, Phase::Held | Phase::Quarantined) &&
+            self.hold.is_some() && self.anchor.is_none() && self.marked.is_none(),
+            "Native cleanup anchor phase differs")?;
+        let result = (|| {
+            require(Instant::now() < deadline, "Native cleanup deadline exceeded")?;
+            self.verify_parent()?;
+            let hold = self.hold.as_ref().ok_or("Native cleanup original hold unavailable")?;
+            check_identity(hold, self.id, self.kind, &self.path)?;
+            self.acl.verify(hold, self.kind.directory())?;
+            if !self.kind.directory() { check_file_bytes(hold, deadline)?; }
+            let anchor = reopen(hold, FILE_READ_ATTRIBUTES, SHARE_ALL, self.kind)?;
+            // Compare two simultaneous live handles before transferring.
+            require(file_identity(hold)? == file_identity(&anchor)?,
+                "Native cleanup anchor original identity differs")?;
+            check_identity(&anchor, self.id, self.kind, &self.path)?;
+            require(Instant::now() < deadline, "Native cleanup deadline exceeded")?;
+            Ok(anchor)
+        })();
+        match result {
+            Ok(anchor) => {
+                self.anchor = Some(anchor);
+                self.phase = Phase::Anchored;
+                Ok(())
+            }
+            Err(reason) => {
+                // No release: original hold and ancestors stay live.
+                self.phase = Phase::Quarantined;
+                Err(reason)
+            }
+        }
+    }
+    fn release_data_hold(&mut self) -> Result<()> {
+        require(matches!(self.phase, Phase::Anchored | Phase::Quarantined) &&
+            self.hold.is_some() && self.anchor.is_some() && self.marked.is_none(),
+            "Native cleanup hold phase differs")?;
+        let result = (|| {
+            self.verify_parent()?;
+            let hold = self.hold.as_ref().ok_or("Native cleanup original hold unavailable")?;
+            check_identity(hold, self.id, self.kind, &self.path)?;
+            let anchor = self.verify_live_anchor()?;
+            require(file_identity(hold)? == file_identity(anchor)?,
+                "Native cleanup anchor original identity differs")
+        })();
+        if let Err(reason) = result {
+            self.phase = Phase::Quarantined;
+            return Err(reason);
+        }
+        drop(self.hold.take());
+        self.phase = Phase::Anchored;
+        Ok(())
+    }
+    fn mark_anchored(&mut self, deadline: Instant) -> Result<()> {
+        require(self.phase == Phase::Anchored, "Native cleanup mark phase differs")?;
+        self.attempt_mark(deadline)
+    }
+    fn retry_mark_with_fresh_proof(&mut self, deadline: Instant) -> Result<()> {
+        // Explicit caller action only. Re-run every proof and never allow
+        // a disposition that was accepted to enter this route again.
+        require(self.phase == Phase::Quarantined && self.hold.is_none() &&
+            self.anchor.is_some() && self.marked.is_none(), "Native cleanup retry phase differs")?;
+        self.attempt_mark(deadline)
+    }
+    fn attempt_mark(&mut self, deadline: Instant) -> Result<()> {
+        require(self.hold.is_none() && self.anchor.is_some() && self.marked.is_none(),
+            "Native cleanup mark ownership differs")?;
+        let result = (|| {
+            require(Instant::now() < deadline, "Native cleanup deadline exceeded")?;
+            self.verify_parent()?;
+            let anchor = self.verify_live_anchor()?;
+            let exclusive = reopen(anchor, GENERIC_READ | DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES, 0, self.kind)?;
+            // Both handles remain live. No FileID reuse interval and no
+            // path-open fallback between continuity and deletion proof.
+            require(file_identity(anchor)? == file_identity(&exclusive)?,
+                "Native cleanup exclusive identity differs")?;
+            check_identity(&exclusive, self.id, self.kind, &self.path)?;
+            self.acl.verify(&exclusive, self.kind.directory())?;
+            if self.kind.directory() {
+                check_empty_dir_handle(&exclusive)?;
+            } else {
+                check_file_bytes(&exclusive, deadline)?;
+            }
+            self.verify_parent()?;
+            require(file_identity(anchor)? == file_identity(&exclusive)?,
+                "Native cleanup exclusive identity differs")?;
+            check_identity(&exclusive, self.id, self.kind, &self.path)?;
+            require(Instant::now() < deadline, "Native cleanup deadline exceeded")?;
+            // FILE_DISPOSITION_INFO.DeleteFile is a one-byte BOOLEAN,
+            // not Win32 BOOL. No POSIX/force/readonly/delete-on-close.
+            let mut disposition: u8 = 1;
+            require(unsafe { SetFileInformationByHandle(exclusive.as_raw_handle(),
+                FILE_DISPOSITION_INFO, (&mut disposition as *mut u8).cast(), 1) } != 0,
+                "Native cleanup disposition rejected")?;
+            // Nothing except close may be done with the marked handle.
+            Ok(exclusive)
+        })();
+        match result {
+            Ok(marked) => {
+                self.marked = Some(marked);
+                self.phase = Phase::AcceptedAwaitingAbsence;
+                Ok(())
+            }
+            Err(reason) => {
+                // The exact metadata anchor and all outer ancestors remain
+                // held. A later explicit attempt must prove this same live
+                // identity and exact expected handle path again.
+                self.phase = Phase::Quarantined;
+                Err(reason)
+            }
+        }
+    }
+    fn close_marked_handles(&mut self) -> Result<()> {
+        require(self.phase == Phase::AcceptedAwaitingAbsence && self.hold.is_none() &&
+            self.marked.is_some() && self.anchor.is_some(), "Native cleanup close phase differs")?;
+        drop(self.marked.take());
+        drop(self.anchor.take());
+        Ok(())
+    }
+    fn observe_absence(&mut self) -> Result<()> {
+        require(self.phase == Phase::AcceptedAwaitingAbsence && self.hold.is_none() &&
+            self.marked.is_none() && self.anchor.is_none(), "Native cleanup absence phase differs")?;
+        self.verify_parent()?;
+        // Only ERROR_FILE_NOT_FOUND (2) after our accepted disposition and
+        // recorded closes under the still-held exact parent is success.
+        // AccessDenied, ERROR_PATH_NOT_FOUND, replacement, etc. retain
+        // AcceptedAwaitingAbsence; observation may repeat, deletion may not.
+        require(matches!(fs::symlink_metadata(&self.path), Err(ref error) if error.raw_os_error() == Some(2)),
+            "Native cleanup exact absence not established")?;
+        self.verify_parent()?;
+        self.phase = Phase::Removed;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture_parent() -> PathBuf {
+        let value = std::env::temp_dir().canonicalize().unwrap();
+        PathBuf::from(value.to_str().unwrap().strip_prefix(r"\\?\").unwrap())
+    }
+    fn deadline() -> Instant { Instant::now() + Duration::from_secs(10) }
+    struct Fixture { root: HeldDir, ancestors: Vec<HeldDir>, acl: OwnerAcl }
+    impl Fixture {
+        fn new() -> Self {
+            let parent = fixture_parent();
+            let ancestors = hold_parent(&parent).unwrap();
+            let acl = OwnerAcl::new().unwrap();
+            let root = create_private_dir(&parent.join(format!("silentexec-cleanup-anchor-{}", nonce().unwrap())), &acl).unwrap();
+            Self { root, ancestors, acl }
+        }
+        fn file_at(&self, directory: &Path) -> (PathBuf, FileIdentity) {
+            let path = directory.join(FIXTURE_PIN.name);
+            let mut file = create_private_file(&path, &self.acl).unwrap();
+            let id = file_identity(&file).unwrap();
+            self.acl.verify(&file, false).unwrap();
+            file.write_all(FIXTURE_BYTES).unwrap();
+            file.sync_all().unwrap();
+            (path, id)
+        }
+        fn finish(self) {
+            let Self { root, ancestors, acl } = self;
+            let path = root.path.clone();
+            let mut cleanup = CleanupAnchor::directory(root, ancestors, acl).unwrap();
+            remove(&mut cleanup);
+            assert_eq!(cleanup.phase, Phase::Removed);
+            assert!(matches!(fs::symlink_metadata(&path), Err(ref error) if error.raw_os_error() == Some(2)));
+        }
+    }
+    fn fixture_file(path: &Path, id: FileIdentity) -> CleanupAnchor {
+        let input = HeldInput::admit(path, FIXTURE_PIN, deadline()).unwrap();
+        assert!(input.id == id);
+        CleanupAnchor::file(input, OwnerAcl::new().unwrap()).unwrap()
+    }
+    fn remove(owner: &mut CleanupAnchor) {
+        owner.install_anchor(deadline()).unwrap();
+        owner.release_data_hold().unwrap();
+        owner.mark_anchored(deadline()).unwrap();
+        assert_eq!(owner.phase, Phase::AcceptedAwaitingAbsence);
+        owner.close_marked_handles().unwrap();
+        owner.observe_absence().unwrap();
+    }
+
+    #[test]
+    fn cleanup_anchor_protected_file_continuity_mark_and_exact_absence() {
+        let fixture = Fixture::new();
+        let (path, id) = fixture.file_at(&fixture.root.path);
+        let mut owner = fixture_file(&path, id);
+        owner.install_anchor(deadline()).unwrap();
+        assert!(file_identity(owner.hold.as_ref().unwrap()).unwrap() ==
+            file_identity(owner.anchor.as_ref().unwrap()).unwrap());
+        // Actual incompatible DELETE reopen while the ordinary data hold
+        // is live. Do not invoke any path-based deletion in the fixture.
+        assert!(reopen(owner.hold.as_ref().unwrap(), GENERIC_READ | DELETE, 0, TargetKind::File).is_err());
+        owner.release_data_hold().unwrap();
+        assert!(owner.hold.is_none() && file_identity(owner.anchor.as_ref().unwrap()).unwrap() == id);
+        owner.mark_anchored(deadline()).unwrap();
+        assert_eq!(owner.phase, Phase::AcceptedAwaitingAbsence);
+        assert!(owner.marked.is_some() && owner.anchor.is_some());
+        assert!(owner.observe_absence().is_err()); // cannot claim absence before actual close
+        assert!(owner.mark_anchored(deadline()).is_err());
+        assert!(owner.retry_mark_with_fresh_proof(deadline()).is_err());
+        owner.close_marked_handles().unwrap();
+        owner.observe_absence().unwrap();
+        assert_eq!(owner.phase, Phase::Removed);
+        assert!(matches!(fs::symlink_metadata(&path), Err(ref error) if error.raw_os_error() == Some(2)));
+        drop(owner);
+        fixture.finish();
+    }
+
+    #[test]
+    fn cleanup_anchor_actual_share_blocker_retains_live_anchor_then_explicit_retry() {
+        let fixture = Fixture::new();
+        let (path, id) = fixture.file_at(&fixture.root.path);
+        let mut owner = fixture_file(&path, id);
+        owner.install_anchor(deadline()).unwrap();
+        // Real incompatible read handle, shares READ but denies DELETE.
+        let blocker = open_held(&path, false).unwrap();
+        assert!(file_identity(&blocker).unwrap() == id);
+        owner.release_data_hold().unwrap();
+        assert_eq!(owner.mark_anchored(deadline()).err(), Some("Native cleanup handle reopen failed"));
+        assert_eq!(owner.phase, Phase::Quarantined);
+        assert!(owner.marked.is_none() && file_identity(owner.anchor.as_ref().unwrap()).unwrap() == id);
+        assert_eq!(fs::read(&path).unwrap(), FIXTURE_BYTES);
+        assert!(owner.mark_anchored(deadline()).is_err());
+        drop(blocker);
+        owner.retry_mark_with_fresh_proof(deadline()).unwrap();
+        owner.close_marked_handles().unwrap();
+        owner.observe_absence().unwrap();
+        drop(owner);
+        fixture.finish();
+    }
+
+    #[test]
+    fn cleanup_anchor_actual_rename_and_replacement_refused_both_preserved() {
+        let fixture = Fixture::new();
+        let (path, id) = fixture.file_at(&fixture.root.path);
+        let mut owner = fixture_file(&path, id);
+        owner.install_anchor(deadline()).unwrap();
+        owner.release_data_hold().unwrap();
+        let renamed = fixture.root.path.join("original-renamed.bin");
+        // The metadata-only SHARE_ALL anchor keeps identity, not namespace.
+        // Actual namespace mutation must be rejected by same-handle path proof.
+        fs::rename(&path, &renamed).unwrap();
+        let (replacement, replacement_id) = fixture.file_at(&fixture.root.path);
+        assert_eq!(replacement, path);
+        assert!(replacement_id != id && file_identity(owner.anchor.as_ref().unwrap()).unwrap() == id);
+        assert!(owner.mark_anchored(deadline()).is_err());
+        assert_eq!(owner.phase, Phase::Quarantined);
+        assert!(owner.marked.is_none() && file_identity(owner.anchor.as_ref().unwrap()).unwrap() == id);
+        assert_eq!(fs::read(&path).unwrap(), FIXTURE_BYTES);
+        assert_eq!(fs::read(&renamed).unwrap(), FIXTURE_BYTES);
+        // Independently owned, intentionally created fixture replacement;
+        // exact separate identity, same qualified route, never path delete.
+        let mut replacement = fixture_file(&path, replacement_id);
+        remove(&mut replacement);
+        drop(replacement);
+        fs::rename(&renamed, &path).unwrap();
+        owner.retry_mark_with_fresh_proof(deadline()).unwrap();
+        owner.close_marked_handles().unwrap();
+        owner.observe_absence().unwrap();
+        drop(owner);
+        fixture.finish();
+    }
+
+    #[test]
+    fn cleanup_anchor_actual_protected_directory_empty_and_nonempty_refusal() {
+        let fixture = Fixture::new();
+        let empty = create_private_dir(&fixture.root.path.join("empty"), &fixture.acl).unwrap();
+        let ancestors = hold_parent(&fixture.root.path).unwrap();
+        let mut owner = CleanupAnchor::directory(empty, ancestors, OwnerAcl::new().unwrap()).unwrap();
+        remove(&mut owner);
+        drop(owner);
+
+        let nonempty = create_private_dir(&fixture.root.path.join("nonempty"), &fixture.acl).unwrap();
+        let (unknown, unknown_id) = fixture.file_at(&nonempty.path);
+        let ancestors = hold_parent(&fixture.root.path).unwrap();
+        let mut owner = CleanupAnchor::directory(nonempty, ancestors, OwnerAcl::new().unwrap()).unwrap();
+        owner.install_anchor(deadline()).unwrap();
+        owner.release_data_hold().unwrap();
+        assert_eq!(owner.mark_anchored(deadline()).err(), Some("Native cleanup directory contains entry"));
+        assert_eq!(owner.phase, Phase::Quarantined);
+        assert!(owner.marked.is_none());
+        assert_eq!(fs::read(&unknown).unwrap(), FIXTURE_BYTES);
+        // This separately created exact fixture file survived the directory
+        // refusal. Admit its exact tracked ID, then remove only by the
+        // same continuity primitive, not through directory recursion.
+        let mut known_fixture = fixture_file(&unknown, unknown_id);
+        remove(&mut known_fixture);
+        drop(known_fixture);
+        owner.retry_mark_with_fresh_proof(deadline()).unwrap();
+        owner.close_marked_handles().unwrap();
+        owner.observe_absence().unwrap();
+        drop(owner);
+        fixture.finish();
+    }
+}

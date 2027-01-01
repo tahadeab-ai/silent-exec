@@ -461,6 +461,9 @@ mod manual_folder;
 #[path = "chat_native_model_lease.rs"]
 mod model_lease;
 
+#[path = "chat_native_cleanup_anchor.rs"]
+mod cleanup_anchor;
+
 #[cfg(test)]
 mod tests {
     use super::*;

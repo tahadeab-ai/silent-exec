@@ -7,6 +7,9 @@ use tokio::{
     time::{sleep_until, timeout_at, Instant},
 };
 
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[path = "chat_native_protocol.rs"] mod native_protocol;
+
 const MAX_REQUEST: usize = 16 * 1024;
 const MAX_RESPONSE: usize = 1024 * 1024;
 const CLEANUP_BUDGET: Duration = Duration::from_secs(5);
