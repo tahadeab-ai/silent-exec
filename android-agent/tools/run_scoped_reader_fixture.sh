@@ -21,9 +21,10 @@ read_setting() { adb shell settings get "$1" "$2" | tr -d '\r'; }
 [[ "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" == x86_64 ]]
 [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
 offline() {
-    [[ "$(read_setting global airplane_mode_on)" == 1 ]] || return 1
-    [[ "$(read_setting global mobile_data)" == 0 ]] || return 1
-    local wifi default_network
+    local airplane mobile wifi default_network
+    airplane="$(read_setting global airplane_mode_on)" || return 1
+    mobile="$(read_setting global mobile_data)" || return 1
+    [[ "$airplane" == 1 && "$mobile" == 0 ]] || return 1
     wifi="$(read_setting global wifi_on)" || return 1
     [[ "$wifi" == 0 || "$wifi" == 3 ]] || return 1
     adb shell cmd wifi status | tr -d '\r' | grep -Eix 'Wi-?fi is disabled' || return 1
@@ -142,12 +143,26 @@ check_apk(test, app_pkg + ".test", "test")
 check_apk(alpha, "com.silentexec.fixture.scopedreader.alpha", "target")
 check_apk(beta, "com.silentexec.fixture.scopedreader.beta", "target")
 PY
-# A fresh guest must not contain either package. Never overwrite any app.
-for target in "$pkg" "$test_pkg" "$alpha" "$beta"; do
-    if adb shell pm path "$target" | grep -q '^package:'; then
-        echo 'Unexpected existing debug package' >&2; exit 1
-    fi
-done
+# A failed pm-path probe is not proof of absence. Require a successful,
+# bounded and well-formed user-0 package listing (including uninstalled)
+# with the framework package anchor; never write that inventory to logs.
+exact_packages_absent() {
+    local packages line anchors=0
+    packages="$(timeout 15 "$adb_bin" -s "$serial" shell pm list packages -u --user 0 2>/dev/null)" || return 1
+    [[ "${#packages}" -gt 0 && "${#packages}" -le 262144 ]] || return 1
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        [[ "$line" =~ ^package:[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$ ]] || return 1
+        case "$line" in
+            package:android) anchors=$((anchors + 1)) ;;
+            "package:$pkg"|"package:$test_pkg"|"package:$alpha"|"package:$beta") return 1 ;;
+        esac
+    done <<< "$packages"
+    [[ "$anchors" == 1 ]]
+}
+if ! exact_packages_absent; then
+    echo 'Fresh guest package absence not proved' >&2; exit 1
+fi
 installed_app=false
 installed_test=false
 owned_app=false
@@ -164,6 +179,7 @@ restore_setting() {
 }
 cleanup() {
     local status=$?
+    local restored_services restored_enabled
     # Remove only the exact disposable capture, even on parser failure.
     rm -f "$RUNNER_TEMP/scoped-reader-activity-events.txt" "$RUNNER_TEMP/scoped-reader-instrumentation.txt" || status=1
     if [[ "$started" == true && "$owned_app" == true ]]; then
@@ -176,11 +192,11 @@ cleanup() {
     if [[ "$installed_app" == true && "$owned_app" == true ]]; then adb uninstall "$pkg" >/dev/null || status=1; fi
     restore_setting secure enabled_accessibility_services "$old_services" || status=1
     restore_setting secure accessibility_enabled "$old_enabled" || status=1
-    [[ "$(read_setting secure enabled_accessibility_services)" == "$old_services" ]] || status=1
-    [[ "$(read_setting secure accessibility_enabled)" == "$old_enabled" ]] || status=1
-    for target in "$pkg" "$test_pkg" "$alpha" "$beta"; do
-        if adb shell pm path "$target" | grep -q '^package:'; then status=1; fi
-    done
+    restored_services="$(read_setting secure enabled_accessibility_services)" || status=1
+    restored_enabled="$(read_setting secure accessibility_enabled)" || status=1
+    [[ "$restored_services" == "$old_services" ]] || status=1
+    [[ "$restored_enabled" == "$old_enabled" ]] || status=1
+    exact_packages_absent || status=1
     offline || status=1
     if [[ "$status" == 0 ]]; then echo 'SCOPED_READER_EXACT_CLEANUP_PASS'; fi
     trap - EXIT
@@ -195,20 +211,24 @@ verify_installed() {
     guest_sha="$(adb shell sha256sum "${installed_path#package:}" | tr -d '\r' | cut -d ' ' -f 1)"
     [[ "$host_sha" =~ ^[0-9a-f]{64}$ && "$guest_sha" == "$host_sha" ]]
 }
-timeout 120 "$adb_bin" -s "$serial" install --no-streaming "$SMOKE_APK"
+# API31's package manager defaults to replacement, even without -r.
+# -R disallows replacement; each successful fresh install of the exact
+# preverified APK is owned immediately, before installed-byte verification.
+# verify_installed still gates every later action.
+timeout 120 "$adb_bin" -s "$serial" install -R --no-streaming "$SMOKE_APK"
 installed_app=true
-verify_installed "$pkg" "$SMOKE_APK"
 owned_app=true
-timeout 120 "$adb_bin" -s "$serial" install -t --no-streaming "$SMOKE_TEST_APK"
+verify_installed "$pkg" "$SMOKE_APK"
+timeout 120 "$adb_bin" -s "$serial" install -R -t --no-streaming "$SMOKE_TEST_APK"
 installed_test=true
-verify_installed "$test_pkg" "$SMOKE_TEST_APK"
 owned_test=true
-timeout 120 "$adb_bin" -s "$serial" install --no-streaming "$fixture/alpha.apk"
-verify_installed "$alpha" "$fixture/alpha.apk"
+verify_installed "$test_pkg" "$SMOKE_TEST_APK"
+timeout 120 "$adb_bin" -s "$serial" install -R --no-streaming "$fixture/alpha.apk"
 owned_alpha=true
-timeout 120 "$adb_bin" -s "$serial" install --no-streaming "$fixture/beta.apk"
-verify_installed "$beta" "$fixture/beta.apk"
+verify_installed "$alpha" "$fixture/alpha.apk"
+timeout 120 "$adb_bin" -s "$serial" install -R --no-streaming "$fixture/beta.apk"
 owned_beta=true
+verify_installed "$beta" "$fixture/beta.apk"
 adb shell pm list instrumentation | tr -d '\r' | grep -Fx "instrumentation:$instrumentation (target=$pkg)"
 adb shell pm clear "$pkg" | tr -d '\r' | grep -Fx Success
 offline
