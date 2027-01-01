@@ -1,20 +1,20 @@
-name: Android foreground product capture V3 isolated
+name: Android foreground product V3 redacted diagnostic
 
 on:
   push:
     branches:
-      - 'dot/foreground-capture-product-v3-20270101'
+      - 'dot/foreground-capture-v3-diagnostic-20270101'
 
 permissions:
   contents: read
 
 concurrency:
-  group: foreground-product-capture-v3-${{ github.ref }}
+  group: foreground-product-capture-v3-diagnostic-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   scoped-reader:
-    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/dot/foreground-capture-product-v3-20270101'
+    if: github.event_name == 'push' && github.run_attempt == '1' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/dot/foreground-capture-v3-diagnostic-20270101'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -28,47 +28,38 @@ jobs:
           set -euo pipefail
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REPOSITORY" = tahadeab-ai/silent-exec
-          test "$GITHUB_REF" = refs/heads/dot/foreground-capture-product-v3-20270101
+          test "$GITHUB_REF" = refs/heads/dot/foreground-capture-v3-diagnostic-20270101
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          base=4a1a9a968df6eae224e6fb589a9de8c2ab52ee9d
+          base=15cf51063bdee8f9d887c9d4b8f07b030f34e44c
           test "$(git rev-parse HEAD^)" = "$base"
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" = 2
           test -z "$(git status --porcelain --untracked-files=no)"
           cat > "$RUNNER_TEMP/foreground-expected-delta.txt" <<'EXACT'
           .github/workflows/android-scoped-reader-regression.yml
           android-agent/app/src/androidTest/java/com/silentexec/android/StrictForegroundProductFixtureTest.kt
-          android-agent/app/src/main/java/com/silentexec/android/exec/AndroidExplicitAppLaunchDriver.kt
           android-agent/app/src/main/java/com/silentexec/android/exec/AndroidStrictForegroundCapture.kt
-          android-agent/app/src/main/java/com/silentexec/android/exec/ExplicitAppIdentitySelector.kt
-          android-agent/app/src/main/java/com/silentexec/android/exec/LocalLauncherLookup.kt
-          android-agent/app/src/main/java/com/silentexec/android/exec/SilentExecAccessibilityService.kt
           android-agent/app/src/main/java/com/silentexec/android/exec/StrictForegroundCapture.kt
           android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt
-          android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt
-          android-agent/app/src/main/java/com/silentexec/android/ui/StrictCaptureScreen.kt
-          android-agent/app/src/test/java/com/silentexec/android/exec/ReadOnlyLauncherSelectionTest.kt
-          android-agent/app/src/test/java/com/silentexec/android/exec/StrictForegroundCaptureTest.kt
-          android-agent/tools/run_scoped_reader_fixture.sh
           EXACT
           git diff --name-only "$base" HEAD | LC_ALL=C sort > "$RUNNER_TEMP/foreground-actual-delta.txt"
           cmp "$RUNNER_TEMP/foreground-expected-delta.txt" "$RUNNER_TEMP/foreground-actual-delta.txt"
           cat > "$RUNNER_TEMP/foreground-source-pins.txt" <<'EXACT'
           ae8baaf4661f091a0aa44b96165e75f233597e8c android-agent/app/build.gradle.kts
           ffcb4effddd939cfb4c8a6a1c3f328738a1b11c8 android-agent/app/src/androidTest/java/com/silentexec/android/ScopedStrictReaderFixtureTest.kt
-          1cfa2a626261b1d3f27217062c6f5324cc5fcc88 android-agent/app/src/androidTest/java/com/silentexec/android/StrictForegroundProductFixtureTest.kt
+          900466729babca5cf76b882bd2d5ba8910fd596c android-agent/app/src/androidTest/java/com/silentexec/android/StrictForegroundProductFixtureTest.kt
           c23918038552d7be9b84f1e158e5f24c4ccd66f1 android-agent/app/src/main/AndroidManifest.xml
           684af3e4209de5ff2d08d9812b38708e9687c7e8 android-agent/app/src/main/java/com/silentexec/android/core/CrashDiagnosticStore.kt
           2fcc9c4473bf4a61d628b864d59fec8332e7e6b1 android-agent/app/src/main/java/com/silentexec/android/core/PerformanceMetrics.kt
           9ffd2de86f8d963a9ff90af8515186c918d39635 android-agent/app/src/main/java/com/silentexec/android/core/TaskStateStore.kt
           74661e712792215f251ea7d196e7b4c4d3eeb998 android-agent/app/src/main/java/com/silentexec/android/exec/AgentOrchestrator.kt
           e7d3aac9b932e6a7f380cab63d6a865e329a2e92 android-agent/app/src/main/java/com/silentexec/android/exec/AndroidExplicitAppLaunchDriver.kt
-          a8d8c7aff64415c3ccc736e74639da620c65a45d android-agent/app/src/main/java/com/silentexec/android/exec/AndroidStrictForegroundCapture.kt
+          5c843df1297edb0d5b4746a150c8a9353142539c android-agent/app/src/main/java/com/silentexec/android/exec/AndroidStrictForegroundCapture.kt
           c3c13218faf8f84309afba9541f282fced6336f4 android-agent/app/src/main/java/com/silentexec/android/exec/ExplicitAppIdentitySelector.kt
           5552178c05981bc79b19b3bc88bf3c407df573ec android-agent/app/src/main/java/com/silentexec/android/exec/LocalLauncherLookup.kt
           d0c988882e885cff5b3d5b3e8eb79b9b37def0af android-agent/app/src/main/java/com/silentexec/android/exec/SensitiveScreenGuard.kt
           2da7fc8e90eacab8df2c42c69df23583ddc75b13 android-agent/app/src/main/java/com/silentexec/android/exec/SilentExecAccessibilityService.kt
-          8f3c93a8e22b703ce48e17ec5b502f630d3427f5 android-agent/app/src/main/java/com/silentexec/android/exec/StrictForegroundCapture.kt
+          d9692b307c138e64ce42ad5d4ee7a3ade59c206b android-agent/app/src/main/java/com/silentexec/android/exec/StrictForegroundCapture.kt
           e6fae7ffda29c408cac70851894184a616555e85 android-agent/app/src/main/java/com/silentexec/android/exec/StrictGenericActionGate.kt
           c0f61c4303a7e6c360ca968531e61507053166ba android-agent/app/src/main/java/com/silentexec/android/exec/StrictGenericAndroidDirectDriver.kt
           ea3dcd54123155528949c6df1bd80f1d12761ea0 android-agent/app/src/main/java/com/silentexec/android/exec/StrictGenericBootstrapReadFence.kt
@@ -76,7 +67,7 @@ jobs:
           94990a9b57d70aa9441a94c3d18ab7fdf7444978 android-agent/app/src/main/java/com/silentexec/android/exec/StrictGenericPlanningCollector.kt
           48848417fa8da161cc430f9555bea109a8acd7e1 android-agent/app/src/main/java/com/silentexec/android/exec/StrictGenericScopedReadGate.kt
           3a88b7cd500b1383e11244ec8dd888e155a7a4a9 android-agent/app/src/main/java/com/silentexec/android/exec/TreeCompressor.kt
-          c6833c495dd2ed1a05d48fe9d9f3183d2efcfc2f android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt
+          71b150eed527cf68d65dd83c71673cd168e59c4b android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt
           bfa06c86ca86e3a8626f93935231ed6c84bf05b6 android-agent/app/src/main/java/com/silentexec/android/ui/SessionRuntimeOwner.kt
           0f31e34e114f11fa4bebd0bb63b20998984abf42 android-agent/app/src/main/java/com/silentexec/android/ui/SilentExecSessionViewModel.kt
           9089fc774e013e7fa81f7a8f45d3c867916a3cc9 android-agent/app/src/main/java/com/silentexec/android/ui/StrictCaptureScreen.kt
@@ -102,7 +93,7 @@ jobs:
           path=".github/workflows/android-scoped-reader-regression.yml"
           test -f "$path" && test ! -L "$path"
           test "$(git hash-object --no-filters "$path")" = "$(git rev-parse "HEAD:$path")"
-          echo "FOREGROUND_PRODUCT_EXACT_SOURCE_MATCH pinned=$count delta=14"
+          echo "FOREGROUND_PRODUCT_EXACT_SOURCE_MATCH pinned=$count delta=5"
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin

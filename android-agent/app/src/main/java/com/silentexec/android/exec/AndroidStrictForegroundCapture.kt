@@ -33,7 +33,11 @@ internal object AndroidStrictForegroundCapture {
                 stamp: LocalLauncherReviewStamp, permit: StrictForegroundCapturePermit,
                 interruption: Long, currentOwner: () -> Boolean): Boolean = try {
         captureChecked(context, service, stamp, permit, interruption, currentOwner)
-    } catch (_: Exception) { false }
+    } catch (_: Exception) {
+        permit.notePlatform(StrictCapturePlatformDiagnostic(StrictCapturePlatformPhase.WRAPPER,
+            StrictCapturePlatformReason.EXCEPTION))
+        false
+    }
 
     private fun captureChecked(context: Context, service: SilentExecAccessibilityService,
                 stamp: LocalLauncherReviewStamp, permit: StrictForegroundCapturePermit,
@@ -41,28 +45,44 @@ internal object AndroidStrictForegroundCapture {
         fun current() = permit.canRead() && currentOwner() &&
             SilentExecAccessibilityService.get() === service &&
             service.scopedCaptureInterruptionRevision() == interruption
-        fun exactStamp() = current() && singleUnlockedProfile(context) &&
-            AndroidExplicitAppLaunchDriver.captureReadOnlyStamp(context, stamp.identity) == stamp && current()
-        if (!exactStamp()) return false
+        fun note(phase: StrictCapturePlatformPhase, reason: StrictCapturePlatformReason) {
+            permit.notePlatform(StrictCapturePlatformDiagnostic(phase, reason))
+        }
+        fun exactStamp(phase: StrictCapturePlatformPhase) =
+            current().also { if (!it) note(phase, StrictCapturePlatformReason.OWNER_BEFORE) } &&
+                singleUnlockedProfile(context).also { if (!it) note(phase, StrictCapturePlatformReason.PROFILE) } &&
+                (AndroidExplicitAppLaunchDriver.captureReadOnlyStamp(context, stamp.identity) == stamp)
+                    .also { if (!it) note(phase, StrictCapturePlatformReason.STAMP) } &&
+                current().also { if (!it) note(phase, StrictCapturePlatformReason.OWNER_AFTER) }
+        if (!exactStamp(StrictCapturePlatformPhase.INITIAL)) return false
+        var firstFrame = true
         val scope = StrictGenericExpectedReadScope(stamp.identity.packageName)
         return StrictForegroundCapture(
             permit = permit,
             valid = ::current,
             probe = {
-                if (!singleUnlockedProfile(context) || !current()) null
+                if (!singleUnlockedProfile(context).also {
+                        if (!it) note(StrictCapturePlatformPhase.PROBE, StrictCapturePlatformReason.PROFILE)
+                    } || !current().also {
+                        if (!it) note(StrictCapturePlatformPhase.PROBE, StrictCapturePlatformReason.OWNER_BEFORE)
+                    }) null
                 else service.probeScopedForeground(scope, StrictGenericObservationBudget(
                     externalCheck = { check(current()) }))
             },
             epoch = service::scopedCaptureWindowRevision,
             frame = { identity, guard ->
-                if (!exactStamp()) StrictGenericPlanningResult.Unavailable(
-                    StrictGenericPlanningResult.Denial.WINDOW_UNAVAILABLE)
-                else {
+                if (!exactStamp(if (firstFrame) StrictCapturePlatformPhase.FIRST_PRE else StrictCapturePlatformPhase.SECOND_PRE)) {
+                    StrictGenericPlanningResult.Unavailable(StrictGenericPlanningResult.Denial.WINDOW_UNAVAILABLE)
+                } else {
                     val result = service.observeScopedStrictGenericPlanning(
                         StrictGenericExpectedReadScope(stamp.identity.packageName, identity),
                         time = StrictGenericObservationBudget(externalCheck = guard))
-                    if (!exactStamp()) StrictGenericPlanningResult.Unavailable(
-                        StrictGenericPlanningResult.Denial.WINDOW_UNAVAILABLE) else result
+                    if (!exactStamp(if (firstFrame) StrictCapturePlatformPhase.FIRST_POST else StrictCapturePlatformPhase.SECOND_POST)) {
+                        StrictGenericPlanningResult.Unavailable(StrictGenericPlanningResult.Denial.WINDOW_UNAVAILABLE)
+                    } else {
+                        firstFrame = false
+                        result
+                    }
                 }
             },
             pause = { SystemClock.sleep(500L) }

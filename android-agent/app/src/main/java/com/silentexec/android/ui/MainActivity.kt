@@ -104,6 +104,8 @@ import com.silentexec.android.exec.AndroidStrictForegroundCapture
 import com.silentexec.android.exec.StrictForegroundCapturePermit
 import com.silentexec.android.exec.StrictCaptureOrigin
 import com.silentexec.android.exec.StrictCaptureSession
+import com.silentexec.android.exec.StrictCaptureLifecycleDiagnostic
+import com.silentexec.android.exec.StrictCaptureClearDiagnostic
 import com.silentexec.android.exec.AgentAdmissionDiagnostics
 import com.silentexec.android.exec.WhatsAppSearchPlanner
 import com.silentexec.android.exec.YouTubeSearchHarness
@@ -525,8 +527,10 @@ class MainActivity : AppCompatActivity() {
             TaskStateStore.checkpointRecoveryRevision.collect { revision ->
                 if (revision != observedRevision && ownedActivityInitialized && activeInstance === this@MainActivity &&
                     !isDestroyed && sessionVm.hasRuntimeAdmission()) {
-                    if (captureSession?.origin?.checkpointRevision != revision && captureSession != null)
+                    if (captureSession?.origin?.checkpointRevision != revision && captureSession != null) {
+                        captureSession?.noteClear(StrictCaptureClearDiagnostic.CHECKPOINT)
                         clearStrictCapture()
+                    }
                     if (!uiState.isRunning) reloadInterruptedTask()
                 }
                 observedRevision = revision
@@ -918,7 +922,10 @@ class MainActivity : AppCompatActivity() {
         if (!hasFocus) {
             invalidateExplicitLaunchConsent()
             if (capturePage != null && capturePage !is StrictCapturePage.Armed &&
-                capturePage !is StrictCapturePage.Away) clearStrictCapture()
+                capturePage !is StrictCapturePage.Away) {
+                captureSession?.noteClear(StrictCaptureClearDiagnostic.FOCUS)
+                clearStrictCapture()
+            }
         } else publishStrictCaptureReturn()
         pendingLocalLaunchReview?.let { review ->
             if (!review.focusFence.hostFocusChanged(hasFocus))
@@ -1310,6 +1317,7 @@ class MainActivity : AppCompatActivity() {
         if (capturePage !is StrictCapturePage.Review || !strictCaptureAdmission(session)) return
         val stamp = captureStamp ?: return
         if (!AndroidStrictForegroundCapture.singleUnlockedProfile(applicationContext)) {
+            session.noteLifecycle(StrictCaptureLifecycleDiagnostic.ARM_PROFILE_DENIED)
             failStrictCapture(true)
             return
         }
@@ -1332,12 +1340,19 @@ class MainActivity : AppCompatActivity() {
         captureInterruption = interruption
         captureWork = work
         capturePage = StrictCapturePage.Armed
+        session.noteLifecycle(StrictCaptureLifecycleDiagnostic.ARMED)
         captureExpiry = lifecycleScope.launch {
             delay(StrictForegroundCapturePermit.CAPTURE_MS)
-            if (capturePermit === permit && capturePage == StrictCapturePage.Armed) clearStrictCapture()
+            if (capturePermit === permit && capturePage == StrictCapturePage.Armed) {
+                session.noteClear(StrictCaptureClearDiagnostic.EXPIRY)
+                clearStrictCapture()
+            }
             // Remaining time is only for manual return, never more screen reads.
             delay(StrictForegroundCapturePermit.RETURN_MS - StrictForegroundCapturePermit.CAPTURE_MS)
-            if (capturePermit === permit) clearStrictCapture()
+            if (capturePermit === permit) {
+                session.noteClear(StrictCaptureClearDiagnostic.EXPIRY)
+                clearStrictCapture()
+            }
         }
     }
 
@@ -1347,8 +1362,12 @@ class MainActivity : AppCompatActivity() {
         if (capturePage == StrictCapturePage.Armed && session != null &&
             strictCaptureAdmission(session, requireForeground = false) && permit != null && permit.leave()) {
             capturePage = StrictCapturePage.Away
+            session.noteLifecycle(StrictCaptureLifecycleDiagnostic.AWAY)
             captureWork?.start()
-        } else if (capturePage != null) clearStrictCapture()
+        } else if (capturePage != null) {
+            session?.noteLifecycle(StrictCaptureLifecycleDiagnostic.LEAVE_DENIED)
+            clearStrictCapture()
+        }
     }
 
     private fun returnStrictCapture() {
@@ -1364,13 +1383,21 @@ class MainActivity : AppCompatActivity() {
             service != null && SilentExecAccessibilityService.get() === service &&
             captureInterruption == service.scopedCaptureInterruptionRevision() && profile
         if (!safe || count == null) {
+            session?.noteLifecycle(if (count == null) StrictCaptureLifecycleDiagnostic.RETURN_NO_COUNT
+                else StrictCaptureLifecycleDiagnostic.RETURN_SCOPE_OR_SERVICE_DENIED)
             failStrictCapture(!profile)
-        } else capturePage = StrictCapturePage.Returning
+        } else {
+            capturePage = StrictCapturePage.Returning
+            session?.noteLifecycle(StrictCaptureLifecycleDiagnostic.RETURNING)
+        }
     }
 
     private fun publishStrictCaptureReturn() {
-        if (capturePage != StrictCapturePage.Returning || !hasWindowFocus() ||
-            lifecycle.currentState != Lifecycle.State.RESUMED) return
+        if (capturePage != StrictCapturePage.Returning) return
+        if (!hasWindowFocus() || lifecycle.currentState != Lifecycle.State.RESUMED) {
+            captureSession?.noteLifecycle(StrictCaptureLifecycleDiagnostic.PUBLICATION_WAIT_FOCUS)
+            return
+        }
         val permit = capturePermit
         val service = captureService
         val count = permit?.returnedCount()
@@ -1379,6 +1406,7 @@ class MainActivity : AppCompatActivity() {
         if (count == null || session == null || !strictCaptureAdmission(session) ||
             service == null || SilentExecAccessibilityService.get() !== service ||
             captureInterruption != service.scopedCaptureInterruptionRevision() || !profile) {
+            session?.noteLifecycle(StrictCaptureLifecycleDiagnostic.PUBLICATION_SCOPE_DENIED)
             failStrictCapture(!profile)
         } else {
             // Linearize this count-only publication against an external Stop.
@@ -1402,7 +1430,10 @@ class MainActivity : AppCompatActivity() {
                         capturePage = StrictCapturePage.Result(count)
                         true
                     }
-                }) failStrictCapture(false)
+                }) {
+                session.noteLifecycle(StrictCaptureLifecycleDiagnostic.PUBLICATION_FENCE_DENIED)
+                failStrictCapture(false)
+            } else session.noteLifecycle(StrictCaptureLifecycleDiagnostic.PUBLISHED)
         }
     }
 
@@ -1417,6 +1448,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearStrictCapture() {
         captureSession?.revoke()
+        captureSession?.noteClear(StrictCaptureClearDiagnostic.GENERIC)
         captureSession = null
         capturePermit?.stop()
         capturePermit = null
@@ -1447,6 +1479,7 @@ class MainActivity : AppCompatActivity() {
     // than rely on a Compose snapshotFlow that may coalesce A -> B -> A.
     // Do not call for the intentional post-consent composer clear.
     private fun beforeLocalLaunchScopeMutation() {
+        captureSession?.noteClear(StrictCaptureClearDiagnostic.MUTATION)
         clearStrictCapture()
         if (localLaunchMutationRevision < Long.MAX_VALUE) localLaunchMutationRevision++
         cancelPendingLocalLaunchReview()

@@ -42,6 +42,7 @@ import com.silentexec.android.core.InferenceSource
 import com.silentexec.android.core.PerformanceMetrics
 import com.silentexec.android.core.TaskStateStore
 import com.silentexec.android.exec.SilentExecAccessibilityService
+import com.silentexec.android.exec.StrictCaptureSession
 import com.silentexec.android.ui.MainActivity
 import com.silentexec.android.ui.AgentTab
 import com.silentexec.android.ui.SilentExecSessionViewModel
@@ -171,6 +172,46 @@ class StrictForegroundProductFixtureTest {
                 requireNotNull(it.get(host) as? Job)
             }
         }
+    }
+
+    private enum class VisibleCapturePage {
+        SELECT, REVIEWING, REVIEW, ARMED, RETURNING_OR_AWAY, RESULT,
+        FAILED, FAILED_PROFILE, AGENT, UNKNOWN_OR_AMBIGUOUS
+    }
+
+    // Only known fixed semantics are queried on the actual owned host.
+    // No raw UI tree, text, captured count, screenshot, or private state output.
+    private fun visibleCapturePage(): VisibleCapturePage {
+        val queries = listOf(
+            Triple(VisibleCapturePage.SELECT, "Review app", false),
+            Triple(VisibleCapturePage.REVIEWING, "Checking the selected installed app…", false),
+            Triple(VisibleCapturePage.REVIEW, "Start read-only inspection", false),
+            Triple(VisibleCapturePage.ARMED, "Switch to the selected app yourself now.", true),
+            Triple(VisibleCapturePage.RETURNING_OR_AWAY, "Returning to inspection…", false),
+            Triple(VisibleCapturePage.RESULT, "Offered controls observed:", true),
+            Triple(VisibleCapturePage.FAILED, "Inspection was unavailable or stopped.", true),
+            Triple(VisibleCapturePage.FAILED_PROFILE, "Inspection requires one verified associated profile", true),
+            Triple(VisibleCapturePage.AGENT, "Inspect an app (read-only)", false)
+        )
+        return queries.filter { (_, label, substring) ->
+            runCatching {
+                compose.onAllNodesWithText(label, substring = substring).fetchSemanticsNodes().size == 1 &&
+                    run { compose.onNodeWithText(label, substring = substring).assertIsDisplayed(); true }
+            }.getOrDefault(false)
+        }.singleOrNull()?.first ?: VisibleCapturePage.UNKNOWN_OR_AMBIGUOUS
+    }
+
+    private fun reportCaptureFailure(session: StrictCaptureSession) {
+        val snapshot = session.diagnosticSnapshot()
+        val visible = visibleCapturePage()
+        inst.sendStatus(2, Bundle().apply {
+            putString("foreground_capture_redacted",
+                "phase=${snapshot.worker.phase.name};reason=${snapshot.worker.reason.name};" +
+                    "denial=${snapshot.worker.denial?.name ?: "NONE"};stage=${snapshot.worker.stage?.name ?: "NONE"};" +
+                    "platform_phase=${snapshot.platform.phase.name};platform_reason=${snapshot.platform.reason.name};" +
+                    "lifecycle=${snapshot.lifecycle.name};" +
+                    "clear=${snapshot.clear.name};visible=${visible.name}")
+        })
     }
 
     private fun touch(text: String) {
@@ -364,6 +405,14 @@ class StrictForegroundProductFixtureTest {
 
             // Positive: actual start consent, one fixed owned-target transition.
             val positive = prepare()
+            // Keep the exact armed session reference even if Activity revokes it.
+            // Only its fixed-category diagnostic snapshot is read on wait failure.
+            val diagnosticSession = main {
+                MainActivity::class.java.getDeclaredField("captureSession").let {
+                    it.isAccessible = true
+                    requireNotNull(it.get(activity) as? StrictCaptureSession)
+                }
+            }
             marker("actual_product_visible_review_start_and_admission_denied")
             startOwnedTarget(alpha, signer)
             assertTrue("Original host genuinely left foreground", await(5_000L) {
@@ -375,8 +424,16 @@ class StrictForegroundProductFixtureTest {
             assertTrue("Target still foreground before actual Back", exactRoot(alpha) != null)
             back()
             awaitHostReturn()
-            compose.waitUntil(8_000L) {
-                compose.onAllNodesWithText("Offered controls observed:", substring = true).fetchSemanticsNodes().size == 1
+            try {
+                compose.waitUntil(8_000L) {
+                    compose.onAllNodesWithText("Offered controls observed:", substring = true).fetchSemanticsNodes().size == 1
+                }
+            } catch (failure: Throwable) {
+                runCatching { reportCaptureFailure(diagnosticSession) }.onFailure {
+                    runCatching { inst.sendStatus(2, Bundle().apply { putString("foreground_capture_redacted", "DIAGNOSTIC_UNAVAILABLE") }) }
+                }
+                // The original visible-result failure remains a failed test.
+                throw failure
             }
             compose.onNodeWithText("The selected app was observed in two matching local frames.", substring = true)
                 .assertIsDisplayed()
