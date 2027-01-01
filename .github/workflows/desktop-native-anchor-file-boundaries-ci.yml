@@ -1,0 +1,828 @@
+name: Desktop native cleanup anchor two file boundary diagnostics
+
+# One isolated hosted Windows runner. Tiny synthetic files only; no model/runtime transfer,
+# production activation, user data, external inference, installer or release.
+on:
+  push:
+    branches:
+      - 'qual/native-anchor-file-boundaries-7616da54-v1'
+    paths:
+      - '.github/workflows/desktop-native-anchor-file-boundaries-ci.yml'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows-native-manual-folder:
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/native-anchor-file-boundaries-7616da54-v1' && github.event.sender.login == github.repository_owner
+    runs-on: windows-2022
+    timeout-minutes: 30
+    concurrency:
+      group: silentexec-native-anchor-file-boundaries-7616da54-v1
+      cancel-in-progress: false
+    steps:
+      - name: Checkout exact reviewed revision without persistent credentials
+        id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify exact private-stage parent and reviewed owned lifecycle source
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          $base = "7616da54b12f5e4f0658feda2ffba70bf1b56c38"
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:EXPECTED_HEAD) { throw 'Exact reviewed head required' }
+          $parent = (git rev-list --parents -n 1 HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne "$head $base") { throw 'Exact diagnostic direct parent required' }
+          $allowed = @(
+            "A`t.github/workflows/desktop-native-anchor-file-boundaries-ci.yml"
+          )
+          $observed = @(git diff --name-status --no-renames $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $observed.Count -ne $allowed.Count -or
+              @(Compare-Object ($allowed | Sort-Object) ($observed | Sort-Object) -CaseSensitive).Count -ne 0) { throw 'Unexpected diagnostic source changes' }
+          $preimages = [ordered]@{
+            "desktop-app/src-tauri/src/chat_native_cleanup_anchor.rs" = "a469b1a59b2cca5e9158ae15bb1ae6835a3ef517"
+            ".github/workflows/desktop-native-anchor-boundaries-ci.yml" = "5c15d03c3d951eb590c8317e2a465134e12858f2"
+          }
+          foreach ($entry in $preimages.GetEnumerator()) {
+            $actual = (git rev-parse --verify "${base}:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $entry.Value) { throw 'Exact diagnostic preimage mismatch' }
+          }
+          $expected = [ordered]@{
+            "desktop-app/src-tauri/src/chat_native_stage.rs" = "a42bdbf0747739bb76ddf7d9424230aa398dfaf1"
+            "core-rust/Cargo.lock" = "61c56b66d5645cfe89b640b736c85d04967a54db"
+            "desktop-app/src-tauri/Cargo.lock" = "34443b606a4ad74602d36213b2f3173665f394f3"
+            "desktop-app/ui/package-lock.json" = "c7c63e347bde1938254570a1752163cd0460c8e2"
+            "desktop-app/ui/package.json" = "0800ffc4ca7409a7110474703bffc93200aee668"
+            "desktop-app/ui/tsconfig.json" = "9387615bf9ecc3665d6ff2abfaa91fde52948612"
+            "desktop-app/src-tauri/Cargo.toml" = "a31ac96f324c03eb769fd3f8162a8e6a975859bb"
+            "desktop-app/src-tauri/tauri.conf.json" = "59473b506418a7a7d62fd710178a99d9e8bbc9db"
+            "desktop-app/src-tauri/build.rs" = "261851f6b60e0ae6f244b5469289870facc8c997"
+            "desktop-app/src-tauri/src/main.rs" = "59d868411565cf1abde1246d1ce3296fb0fe0a11"
+            "desktop-app/src-tauri/src/local_chat_live.rs" = "edbc5656407ae2049a05da8b4b9de209046dfe57"
+            "core-rust/Cargo.toml" = "20a995bacbde7425bf9e1147a7be204d2e694138"
+            "core-rust/crates/silent-exec-pc/Cargo.toml" = "2fcf78b144f1049b87cde6c45c850d8d13124612"
+            ".gitignore" = "0ec10d365e9851859624dbf3cdea3b996fd769e0"
+            ".github/workflows/desktop-ci.yml" = "010fd42692fa1539f9c97290a6d9d44d22bb8ff4"
+            "desktop-app/src-tauri/src/chat_native_admission.rs" = "0bf5fa84c49f8f4a338a4e6719c7b22041b16e99"
+            "desktop-app/src-tauri/src/local_chat.rs" = "c15bcdf675891da47fbe5ae8afdc8a14f435c5b6"
+            ".github/workflows/desktop-native-input-admission-ci.yml" = "9687f2230fdae72c67155a6486de7efc293b2f9a"
+            "desktop-app/src-tauri/src/chat_native_manual_folder.rs" = "3b3244e55586481cdd23b2717956354f44a98a40"
+            ".github/workflows/desktop-native-private-stage-ci.yml" = "46a48801672fbbf411a98c9c895e879bded0b98d"
+            "desktop-app/src-tauri/src/chat_owned_transport.rs" = "26a4f0fe7c25a829cda61c81922d5af0eafa0425"
+            ".github/workflows/desktop-native-manual-folder-ci.yml" = "83a2d87ca6590519200e46851ee3a032f96a68e7"
+            ".github/workflows/desktop-native-official-folder-ci.yml" = "fee95743912f3be09cb42550b86d6a75e5e51ab4"
+            "desktop-app/tests/local-runtime/official_folder_qualification.py" = "039b31243e60ef64696fcb7fd819319efd178afa"
+            "desktop-app/tests/local-runtime/official_folder_extract.ps1" = "c8c687dea176b37c2ca6d6aa445588d577b3eb5c"
+            "desktop-app/tests/local-runtime/runtime_archive_inventory.py" = "c42dc47a5dbe224f32b51387c815e23896db8976"
+            "desktop-app/tests/local-runtime/owned_gguf_artifacts.py" = "d6b3ccd11beb2d960c8b2ffaf87b9ebd0ed1584f"
+            "desktop-app/src-tauri/src/chat_native_process_owner.rs" = "b20accdfc29e9a905ba7a26c6e7e49b17c58130c"
+            "desktop-app/src-tauri/src/chat_native_model_lease.rs" = "609f1e5d4d8c7c07a2a194555f021b2405fa38b4"
+            ".github/workflows/desktop-native-owned-lifecycle-ci.yml" = "d0e488d10f3df8025380d9824f4e7aa960017c1c"
+            "desktop-app/src-tauri/src/chat_native_cleanup_anchor.rs" = "a469b1a59b2cca5e9158ae15bb1ae6835a3ef517"
+            "desktop-app/src-tauri/src/chat_native_protocol.rs" = "10a9697d895989084af02179345eb79c35522e0b"
+            ".github/workflows/desktop-native-anchor-protocol-ci.yml" = "ec5a97b23b7e0aa8014842a14eae7df957b33071"
+            ".github/workflows/desktop-native-anchor-diagnostic-ci.yml" = "fa651e081fc0a51a3c2e4357bf773988a6e827b1"
+            "desktop-app/src-tauri/src/chat_stream_parser.rs" = "1cec3c8caec88dbad420589f47edf6dd9af405d0"
+            ".github/workflows/desktop-native-anchor-boundaries-ci.yml" = "5c15d03c3d951eb590c8317e2a465134e12858f2"
+          }
+          foreach ($entry in $expected.GetEnumerator()) {
+            $actual = (git rev-parse --verify "HEAD:$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $entry.Value) { throw 'Exact reviewed source blob mismatch' }
+            $worktree = (git hash-object --path="$($entry.Key)" "$($entry.Key)").Trim()
+            if ($LASTEXITCODE -ne 0 -or $worktree -cne $entry.Value) { throw 'Exact working source mismatch' }
+          }
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output 'SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_EXACT_SOURCE_GATE_PASS'
+
+      - name: Set up exact previously exercised Node.js version
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: '22.24.0'
+          architecture: x64
+          package-manager-cache: false
+
+      - name: Set up exact previously exercised Rust MSVC toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.101.0-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rust = (rustc +1.101.0-x86_64-pc-windows-msvc --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or !$rust.StartsWith('rustc 1.101.0 (4fe83d837 ')) { throw 'Unexpected Rust toolchain' }
+          $cargo = (cargo +1.101.0-x86_64-pc-windows-msvc --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or !$cargo.StartsWith('cargo 1.101.0 (6b5fa4792 ')) { throw 'Unexpected Cargo toolchain' }
+          Write-Output $rust
+          Write-Output $cargo
+
+      - name: Install locked frontend dependencies without lifecycle scripts
+        working-directory: desktop-app/ui
+        shell: pwsh
+        run: |
+          if ((node --version).Trim() -ne 'v22.24.0') { throw 'Unexpected Node' }
+          if ((npm --version).Trim() -ne '10.9.9') { throw 'Unexpected npm' }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build unchanged desktop frontend
+        id: frontend_build
+        working-directory: desktop-app/ui
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Fetch locked Rust dependency graph only
+        shell: pwsh
+        run: |
+          cargo +1.101.0-x86_64-pc-windows-msvc fetch --locked --target x86_64-pc-windows-msvc --manifest-path desktop-app/src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compile exact desktop test once; two independent file cleanup boundaries
+        shell: pwsh
+        run: |
+          $repo = (Resolve-Path -LiteralPath '.').Path
+          $triple = 'x86_64-pc-windows-msvc'
+          function Get-ExactRepoDirectory([string]$Relative,[bool]$RequireAll) {
+            # Walk each fixed component from the canonical checkout root;
+            # a missing component is allowed only before building. Enumerate
+            # exact child names so dangling junctions cannot look absent.
+            $current = $repo
+            $rootItem = Get-Item -LiteralPath $current -Force -ErrorAction Stop
+            if (!$rootItem.PSIsContainer -or ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'Checkout root is not a regular directory'
+            }
+            foreach ($part in ($Relative -split '[\\/]')) {
+              if ($part -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_.-]*$' -or $part -eq '.' -or $part -eq '..') {
+                throw 'Invalid fixed target directory component'
+              }
+              $next = [IO.Path]::GetFullPath((Join-Path $current $part))
+              if (![string]::Equals((Split-Path -Parent $next),$current,[StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Target directory escaped canonical checkout descendant'
+              }
+              $entries = @(Get-ChildItem -LiteralPath $current -Force -ErrorAction Stop |
+                Where-Object { $_.Name -ieq $part })
+              if ($entries.Count -eq 0) {
+                if ($RequireAll) { throw 'Exact target directory component missing' }
+                return $null
+              }
+              if ($entries.Count -ne 1 -or !$entries[0].PSIsContainer -or
+                  ($entries[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Target directory component reparse or non-directory'
+              }
+              $resolved = (Resolve-Path -LiteralPath $next -ErrorAction Stop).Path
+              if (![string]::Equals($resolved,$next,[StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Target directory component identity mismatch'
+              }
+              $current = $next
+            }
+            return $current
+          }
+          function Get-ExactTargetDirectory([string]$Relative) {
+            $null = Get-ExactRepoDirectory $Relative $false
+            $candidate = [IO.Path]::GetFullPath((Join-Path $repo $Relative))
+            if (![IO.Path]::IsPathFullyQualified($candidate)) { throw 'Target directory is not absolute' }
+            $null = New-Item -ItemType Directory -Path $candidate -Force -ErrorAction Stop
+            return (Get-ExactRepoDirectory $Relative $true)
+          }
+          function Build-ExactTest([string]$Manifest,[string]$PackageManifest,[string]$PackageName,
+                                   [string]$TargetName,[string]$CrateName,[string]$Kind,[string]$SourceFile,
+                                   [string[]]$Selection,[string]$TargetDir,[string]$RelativeTarget) {
+            $verifiedTarget = Get-ExactRepoDirectory $RelativeTarget $true
+            if (![string]::Equals($verifiedTarget,$TargetDir,[StringComparison]::OrdinalIgnoreCase)) {
+              throw 'Exact compiler target directory changed'
+            }
+            # Cargo 1.101 pinned implementation moved build units from deps
+            # to build/<package>/<unit-id>/out. Explicit build-dir and triple;
+            # verify existing fixed prefix before compilation, never look for
+            # alternate output directories or enumerate unit candidates.
+            $relativeBuild = "$RelativeTarget/$triple/debug/build/$PackageName"
+            $null = Get-ExactRepoDirectory $relativeBuild $false
+            $expectedManifest = [IO.Path]::GetFullPath((Join-Path $repo $PackageManifest))
+            $expectedSource = [IO.Path]::GetFullPath((Join-Path $repo $SourceFile))
+            # Preserve presence separately from value. On newer PowerShell
+            # SetEnvironmentVariable(null) can create an empty value instead
+            # of removing the item; that caused the second metadata failure.
+            $envPath = 'Env:CARGO_BUILD_BUILD_DIR'
+            $hadBuildDir = Test-Path -LiteralPath $envPath
+            $previousBuildDir = $null
+            $role = if ($PackageName -ceq 'silent-exec-desktop') { 'DESKTOP' } else { throw 'Unexpected fixture package' }
+            if ($hadBuildDir) {
+              $previousBuildDir = [string](Get-Item -LiteralPath $envPath -ErrorAction Stop).Value
+              if ([string]::IsNullOrEmpty($previousBuildDir)) { throw 'Inherited build directory variable unexpectedly empty' }
+            }
+            try {
+              Set-Item -LiteralPath $envPath -Value $TargetDir -ErrorAction Stop
+              if (!(Test-Path -LiteralPath $envPath) -or
+                  ![string]::Equals([string](Get-Item -LiteralPath $envPath -ErrorAction Stop).Value,$TargetDir,[StringComparison]::Ordinal)) {
+                throw 'Exact per-target build directory environment not set'
+              }
+              Write-Host "SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_${role}_BUILD_DIR_SCOPE_ACTIVE"
+              # Same locked Cargo's metadata yields the exact opaque package id.
+              # Package::serialize and compiler-artifact both use to_spec().
+              $metadataRows = @(& cargo +1.101.0-x86_64-pc-windows-msvc metadata --offline --locked --no-deps --format-version 1 --manifest-path $Manifest)
+              if ($LASTEXITCODE -ne 0) { throw 'Exact package metadata failed' }
+              $metadata = ($metadataRows -join "`n") | ConvertFrom-Json -ErrorAction Stop
+              $packages = @($metadata.packages | Where-Object {
+                $_.name -ceq $PackageName -and $_.version -ceq '5.0.0' -and
+                [string]::Equals([IO.Path]::GetFullPath([string]$_.manifest_path),$expectedManifest,[StringComparison]::OrdinalIgnoreCase)
+              })
+              if ($packages.Count -ne 1 -or [string]::IsNullOrEmpty([string]$packages[0].id)) {
+                throw 'Exact package identity unavailable'
+              }
+              $package = $packages[0]
+              $targets = @($package.targets | Where-Object {
+                $_.name -ceq $TargetName -and @($_.kind).Count -eq 1 -and $_.kind[0] -ceq $Kind -and
+                @($_.crate_types).Count -eq 1 -and $_.crate_types[0] -ceq $Kind -and
+                $_.test -eq $true -and
+                [string]::Equals([IO.Path]::GetFullPath([string]$_.src_path),$expectedSource,[StringComparison]::OrdinalIgnoreCase)
+              })
+              if ($targets.Count -ne 1) { throw 'Exact package test target unavailable' }
+              if (!(Test-Path -LiteralPath $envPath) -or
+                  ![string]::Equals([string](Get-Item -LiteralPath $envPath -ErrorAction Stop).Value,$TargetDir,[StringComparison]::Ordinal)) {
+                throw 'Exact build directory environment changed after metadata'
+              }
+              $rows = @(& cargo +1.101.0-x86_64-pc-windows-msvc test --offline --locked --target $triple --manifest-path $Manifest --target-dir $TargetDir @Selection --no-run --message-format=json-render-diagnostics)
+              if ($LASTEXITCODE -ne 0) { throw 'Exact native test build failed' }
+            } finally {
+              if ($hadBuildDir) {
+                Set-Item -LiteralPath $envPath -Value $previousBuildDir -ErrorAction Stop
+                if (!(Test-Path -LiteralPath $envPath) -or
+                    ![string]::Equals([string](Get-Item -LiteralPath $envPath -ErrorAction Stop).Value,$previousBuildDir,[StringComparison]::Ordinal)) {
+                  throw 'Original present build directory value was not restored'
+                }
+                Write-Host "SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_${role}_BUILD_DIR_RESTORED_PRESENT"
+              } else {
+                if (Test-Path -LiteralPath $envPath) { Remove-Item -LiteralPath $envPath -ErrorAction Stop }
+                if ((Test-Path -LiteralPath $envPath) -or
+                    $null -ne [Environment]::GetEnvironmentVariable('CARGO_BUILD_BUILD_DIR','Process')) {
+                  throw 'Originally absent build directory variable was not removed'
+                }
+                Write-Host "SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_${role}_BUILD_DIR_RESTORED_ABSENT"
+              }
+            }
+            $artifacts = @()
+            foreach ($row in $rows) {
+              $message = $row | ConvertFrom-Json -ErrorAction Stop
+              if ($message.reason -ceq 'compiler-artifact' -and $message.package_id -ceq $package.id -and
+                  $message.target.name -ceq $TargetName -and @($message.target.kind).Count -eq 1 -and $message.target.kind[0] -ceq $Kind -and
+                  @($message.target.crate_types).Count -eq 1 -and $message.target.crate_types[0] -ceq $Kind -and
+                  [string]::Equals([IO.Path]::GetFullPath([string]$message.manifest_path),$expectedManifest,[StringComparison]::OrdinalIgnoreCase) -and
+                  [string]::Equals([IO.Path]::GetFullPath([string]$message.target.src_path),$expectedSource,[StringComparison]::OrdinalIgnoreCase) -and
+                  $message.profile.test -is [bool] -and $message.profile.test -eq $true -and
+                  $message.fresh -is [bool] -and $message.fresh -eq $false -and $null -ne $message.executable) {
+                $artifacts += $message
+              }
+            }
+            if ($artifacts.Count -ne 1) { throw 'Unique fresh exact test compiler artifact unavailable' }
+            $artifact = $artifacts[0]
+            $image = [string]$artifact.executable
+            if (![IO.Path]::IsPathFullyQualified($image)) { throw 'Compiler artifact path is not absolute' }
+            $normalizedImage = [IO.Path]::GetFullPath($image)
+            $leafName = Split-Path -Leaf $normalizedImage
+            $namePattern = '^' + [regex]::Escape($CrateName) + '-([0-9a-f]{16})\.exe$'
+            $match = [regex]::Match($leafName,$namePattern,[Text.RegularExpressions.RegexOptions]::CultureInvariant)
+            if (!$match.Success) { throw 'Exact compiler artifact basename mismatch' }
+            # Both metadata directory and test executable's extra-filename
+            # are generated from the SAME UnitHash (16 lowercase hex digits).
+            $unit = $match.Groups[1].Value
+            $expectedParent = Get-ExactRepoDirectory "$relativeBuild/$unit/out" $true
+            $actualParent = Split-Path -Parent $normalizedImage
+            if (![string]::Equals($actualParent,$expectedParent,[StringComparison]::OrdinalIgnoreCase)) {
+              throw 'Exact modern compiler artifact package/unit/out mismatch'
+            }
+            $artifactFiles = @($artifact.filenames | Where-Object {
+              [IO.Path]::IsPathFullyQualified([string]$_) -and
+              [string]::Equals([IO.Path]::GetFullPath([string]$_),$normalizedImage,[StringComparison]::OrdinalIgnoreCase)
+            })
+            if ($artifactFiles.Count -ne 1) { throw 'Compiler artifact executable missing from exact output inventory' }
+            $leaf = Get-Item -LiteralPath $normalizedImage -Force -ErrorAction Stop
+            if ($leaf.PSIsContainer -or ($leaf.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'Exact compiler artifact reparse or non-file'
+            }
+            $resolvedImage = (Resolve-Path -LiteralPath $normalizedImage -ErrorAction Stop).Path
+            if (![string]::Equals($normalizedImage,$resolvedImage,[StringComparison]::OrdinalIgnoreCase)) {
+              throw 'Exact compiler artifact target layout mismatch'
+            }
+            Write-Host "SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_${role}_EXACT_MODERN_ARTIFACT_ADMITTED"
+            return $resolvedImage
+          }
+          $desktopTarget = Get-ExactTargetDirectory 'desktop-app/src-tauri/target'
+          $desktop = Build-ExactTest 'desktop-app/src-tauri/Cargo.toml' 'desktop-app/src-tauri/Cargo.toml' 'silent-exec-desktop' 'silent-exec-desktop' 'silent_exec_desktop' 'bin' 'desktop-app/src-tauri/src/main.rs' @('--bin','silent-exec-desktop') $desktopTarget 'desktop-app/src-tauri/target'
+          # Re-admit the same compiler-emitted executable immediately before
+          # direct invocation. No fallback executable search or cargo route.
+          $leafName = Split-Path -Leaf $desktop
+          $unitMatch = [regex]::Match($leafName,'^silent_exec_desktop-([0-9a-f]{16})\.exe$')
+          if (!$unitMatch.Success) { throw 'Exact fixture test image basename changed' }
+          $exactParent = Get-ExactRepoDirectory "desktop-app/src-tauri/target/$triple/debug/build/silent-exec-desktop/$($unitMatch.Groups[1].Value)/out" $true
+          if (![string]::Equals((Split-Path -Parent $desktop),$exactParent,[StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Exact fixture image parent changed'
+          }
+          $leaf = Get-Item -LiteralPath $desktop -Force -ErrorAction Stop
+          if ($leaf.PSIsContainer -or ($leaf.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $leaf.Length -le 0) {
+            throw 'Exact fixture image is not a regular executable'
+          }
+          # Hold the exact compiler-emitted image against ordinary write
+          # and delete while the only test process runs. Compare full volume
+          # + 128-bit FileID and SHA256 on retained and independently opened
+          # image handles; no raw IDs, paths, or hashes printed.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.IO;
+          using System.Runtime.InteropServices;
+          using System.Security.Cryptography;
+          using Microsoft.Win32.SafeHandles;
+          public static class NativeStageFixtureImage {
+              [StructLayout(LayoutKind.Sequential)]
+              private struct FileIdInfo {
+                  public ulong Volume;
+                  public ulong Low;
+                  public ulong High;
+              }
+              [DllImport("kernel32.dll", SetLastError = true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              private static extern bool GetFileInformationByHandleEx(
+                  SafeFileHandle handle, int infoClass, out FileIdInfo info, uint size);
+              public static string Identity(FileStream stream) {
+                  FileIdInfo info;
+                  if (Marshal.SizeOf<FileIdInfo>() != 24 ||
+                      !GetFileInformationByHandleEx(stream.SafeFileHandle, 18, out info, 24) ||
+                      (info.Low == 0 && info.High == 0)) {
+                      throw new InvalidOperationException("Exact fixture image FileID unavailable");
+                  }
+                  return info.Volume.ToString("x16") + info.Low.ToString("x16") + info.High.ToString("x16");
+              }
+              public static string Digest(FileStream stream) {
+                  stream.Position = 0;
+                  using (var sha = SHA256.Create()) {
+                      var digest = sha.ComputeHash(stream);
+                      stream.Position = 0;
+                      return BitConverter.ToString(digest).Replace("-", "").ToLowerInvariant();
+                  }
+              }
+          }
+          '@
+          $held = [IO.File]::Open($desktop,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+          try {
+            $beforeId = [NativeStageFixtureImage]::Identity($held)
+            $beforeHash = [NativeStageFixtureImage]::Digest($held)
+            $beforeSize = $held.Length
+            if ($beforeHash -cnotmatch '^[0-9a-f]{64}$' -or $beforeSize -ne $leaf.Length) {
+              throw 'Exact retained fixture image hash or size unavailable'
+            }
+            function Assert-ExactFixtureImage {
+              $current = Get-Item -LiteralPath $desktop -Force -ErrorAction Stop
+              if ($current.PSIsContainer -or ($current.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                  $current.Length -ne $beforeSize -or
+                  ![string]::Equals((Resolve-Path -LiteralPath $desktop -ErrorAction Stop).Path,$desktop,[StringComparison]::OrdinalIgnoreCase) -or
+                  ![string]::Equals((Get-ExactRepoDirectory "desktop-app/src-tauri/target/$triple/debug/build/silent-exec-desktop/$($unitMatch.Groups[1].Value)/out" $true),$exactParent,[StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Exact fixture image namespace changed'
+              }
+              if ([NativeStageFixtureImage]::Identity($held) -cne $beforeId -or
+                  [NativeStageFixtureImage]::Digest($held) -cne $beforeHash -or $held.Length -ne $beforeSize) {
+                throw 'Exact retained fixture image changed'
+              }
+              $reopened = [IO.File]::Open($desktop,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+              try {
+                if ([NativeStageFixtureImage]::Identity($reopened) -cne $beforeId -or
+                    [NativeStageFixtureImage]::Digest($reopened) -cne $beforeHash -or $reopened.Length -ne $beforeSize) {
+                  throw 'Exact reopened fixture image changed'
+                }
+              } finally { $reopened.Dispose() }
+            }
+            $temp = Get-Item -LiteralPath $env:RUNNER_TEMP -Force -ErrorAction Stop
+            if (![IO.Path]::IsPathFullyQualified($env:RUNNER_TEMP) -or !$temp.PSIsContainer -or
+                ($temp.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Synthetic temp directory unavailable' }
+            $env:TEMP = $temp.FullName
+            $env:TMP = $temp.FullName
+            # No previously qualified 21, five pure parser cases, old
+            # anchor tests, single-file diagnostic, or ignored real child.
+            # Only the two still-unexecuted file cases from the prior gate.
+            # No empty-root/nonempty-directory case or other repeat is selected.
+            # Each is an independent exact process; retain all unremoved fixtures.
+            $caseJson = @'
+          [
+            {
+              "test": "local_chat::native_admission::stage::cleanup_anchor::tests::cleanup_anchor_actual_share_blocker_boundary_diagnostic",
+              "entry": "SHARE_BLOCKER_DIAGNOSTIC_ENTRY",
+              "outcome": "SHARE_BLOCKER_RETRY_ABSENCE_CONFIRMED_ROOT_RETAINED",
+              "steps": [
+                "FIXTURE_PARENT",
+                "FIXTURE_ANCESTORS",
+                "FIXTURE_ACL",
+                "FIXTURE_ROOT",
+                "FIXTURE_FILE_CREATE",
+                "FIXTURE_FILE_ID",
+                "FIXTURE_FILE_ACL",
+                "FIXTURE_FILE_WRITE_SYNC",
+                "FIXTURE_FILE_ADMIT",
+                "FIXTURE_ADMITTED_ID",
+                "FIXTURE_OWNER",
+                "INSTALL_ANCHOR",
+                "LIVE_ID_PAIR",
+                "BLOCKER_OPEN_EXACT",
+                "RELEASE_DATA_HOLD",
+                "ANCHOR_RETAINED",
+                "BLOCKED_MARK_REFUSAL",
+                "BLOCKED_ANCHOR_RETAINED",
+                "BLOCKED_IMPLICIT_RETRY_REFUSAL",
+                "BLOCKER_RELEASED",
+                "BLOCKER_EXPLICIT_FRESH_MARK",
+                "PENDING_STATE_GUARDS",
+                "CLOSE_MARKED_HANDLES",
+                "OBSERVE_EXACT_ABSENCE",
+                "REMOVED_STATE",
+                "BLOCKER_ROOT_RETAINED"
+              ],
+              "requiredPerStep": {
+                "BLOCKED_MARK_REFUSAL": [
+                  "PARENT_REPROOF",
+                  "HANDLE_PATH_COMPARE",
+                  "REOPEN_EXCLUSIVE"
+                ],
+                "BLOCKED_ANCHOR_RETAINED": [
+                  "FILE_SIZE",
+                  "FILE_MAGIC",
+                  "FILE_HASH"
+                ],
+                "BLOCKER_EXPLICIT_FRESH_MARK": [
+                  "PARENT_REPROOF",
+                  "REOPEN_EXCLUSIVE",
+                  "MARK_EXCLUSIVE_ACL",
+                  "FILE_HASH",
+                  "DISPOSITION"
+                ],
+                "OBSERVE_EXACT_ABSENCE": [
+                  "ABSENCE_QUERY"
+                ]
+              },
+              "win32Pass": [
+                {
+                  "step": "BLOCKED_MARK_REFUSAL",
+                  "stages": [
+                    "REOPEN_EXCLUSIVE"
+                  ],
+                  "code": "32",
+                  "count": 1
+                },
+                {
+                  "step": "OBSERVE_EXACT_ABSENCE",
+                  "stages": [
+                    "ABSENCE_QUERY"
+                  ],
+                  "code": "2",
+                  "count": 1
+                }
+              ],
+              "disposition": {
+                "count": 1,
+                "onlyInStep": "BLOCKER_EXPLICIT_FRESH_MARK"
+              },
+              "forbiddenPass": [
+                "DIAGNOSTIC_UNEXPECTED_DISPOSITION_BLOCKED"
+              ],
+              "forbiddenPerStep": {}
+            },
+            {
+              "test": "local_chat::native_admission::stage::cleanup_anchor::tests::cleanup_anchor_actual_rename_replacement_boundary_diagnostic",
+              "entry": "RENAME_REPLACEMENT_DIAGNOSTIC_ENTRY",
+              "outcome": "RENAME_REPLACEMENT_REFUSED_BOTH_PRESERVED",
+              "steps": [
+                "FIXTURE_PARENT",
+                "FIXTURE_ANCESTORS",
+                "FIXTURE_ACL",
+                "FIXTURE_ROOT",
+                "FIXTURE_FILE_CREATE",
+                "FIXTURE_FILE_ID",
+                "FIXTURE_FILE_ACL",
+                "FIXTURE_FILE_WRITE_SYNC",
+                "FIXTURE_FILE_ADMIT",
+                "FIXTURE_ADMITTED_ID",
+                "FIXTURE_OWNER",
+                "INSTALL_ANCHOR",
+                "LIVE_ID_PAIR",
+                "RELEASE_DATA_HOLD",
+                "ANCHOR_RETAINED",
+                "RENAME_TARGET_INITIAL_ABSENCE",
+                "RENAME_ORIGINAL_ACTUAL",
+                "FIXTURE_FILE_CREATE",
+                "FIXTURE_FILE_ID",
+                "FIXTURE_FILE_ACL",
+                "FIXTURE_FILE_WRITE_SYNC",
+                "REPLACEMENT_DISTINCT_ID",
+                "RENAMED_MARK_REFUSAL",
+                "RENAMED_BOTH_PRESERVED"
+              ],
+              "requiredPerStep": {
+                "RENAMED_MARK_REFUSAL": [
+                  "PARENT_REPROOF",
+                  "HANDLE_PATH_QUERY",
+                  "HANDLE_PATH_BOUND",
+                  "HANDLE_PATH_COMPARE"
+                ],
+                "RENAMED_BOTH_PRESERVED": [
+                  "FILE_SIZE",
+                  "FILE_MAGIC",
+                  "FILE_HASH"
+                ]
+              },
+              "win32Pass": [],
+              "disposition": {
+                "count": 0
+              },
+              "forbiddenPass": [
+                "DISPOSITION",
+                "ABSENCE_QUERY",
+                "DIAGNOSTIC_UNEXPECTED_DISPOSITION_BLOCKED"
+              ],
+              "forbiddenPerStep": {
+                "RENAMED_MARK_REFUSAL": [
+                  "REOPEN_EXCLUSIVE"
+                ]
+              }
+            }
+          ]
+          '@
+            $cases = @($caseJson | ConvertFrom-Json -AsHashtable -ErrorAction Stop)
+            if ($cases.Count -ne 2 -or @($cases | ForEach-Object { $_['test'] } | Sort-Object -Unique).Count -ne 2) {
+              throw 'Two distinct exact file boundary cases required'
+            }
+            $safe = '\A(?:SILENTEXEC_ANCHOR_DIAG_STEP (?:ANCHOR_RETAINED|BLOCKED_ANCHOR_RETAINED|BLOCKED_IMPLICIT_RETRY_REFUSAL|BLOCKED_MARK_REFUSAL|BLOCKER_EXPLICIT_FRESH_MARK|BLOCKER_OPEN_EXACT|BLOCKER_RELEASED|BLOCKER_ROOT_RETAINED|CLOSE_MARKED_HANDLES|DIRECTORY_HOLD_DELETE_REFUSAL|DIRECTORY_OWNER|FIXTURE_ACL|FIXTURE_ADMITTED_ID|FIXTURE_ANCESTORS|FIXTURE_FILE_ACL|FIXTURE_FILE_ADMIT|FIXTURE_FILE_CREATE|FIXTURE_FILE_ID|FIXTURE_FILE_WRITE_SYNC|FIXTURE_OWNER|FIXTURE_PARENT|FIXTURE_ROOT|INSTALL_ANCHOR|LIVE_ID_PAIR|MARK_EMPTY_ROOT_ONCE|NONEMPTY_ANCESTORS|NONEMPTY_CHILD_PRESERVED|NONEMPTY_DIRECTORY_CREATE|NONEMPTY_MARK_REFUSAL|OBSERVE_EXACT_ABSENCE|PENDING_STATE_GUARDS|RELEASE_DATA_HOLD|REMOVED_STATE|RENAMED_BOTH_PRESERVED|RENAMED_MARK_REFUSAL|RENAME_ORIGINAL_ACTUAL|RENAME_TARGET_INITIAL_ABSENCE|REPLACEMENT_DISTINCT_ID|ROOT_EMPTY_INITIAL|ROOT_PARENT_AFTER_ABSENCE|ROOT_PARENT_BEFORE) (?:BEGIN|PASS|HOLD)|SILENTEXEC_ANCHOR_DIAG_STAGE (?:ABSENCE_ENTRY_PRESENT|ABSENCE_ERROR_WITHOUT_CODE|ABSENCE_QUERY|DIAGNOSTIC_UNEXPECTED_DISPOSITION_BLOCKED|DIRECTORY_ENUM_DOT|DIRECTORY_ENUM_DOTDOT|DIRECTORY_ENUM_DOT_UNIQUE|DIRECTORY_ENUM_LAST_RECORD|DIRECTORY_ENUM_NEXT|DIRECTORY_ENUM_NON_DOT|DIRECTORY_ENUM_RECORDS_RETURNED|DIRECTORY_ENUM_RECORD_BOUNDS|DIRECTORY_ENUM_RESTART|DIRECTORY_STANDARD_CHECK|DIRECTORY_STANDARD_QUERY|DISPOSITION|EMPTY_ROOT_DIAGNOSTIC_ENTRY|FILE_HASH|FILE_MAGIC|FILE_SIZE|HANDLE_IDENTITY_AND_TYPE|HANDLE_PATH_BOUND|HANDLE_PATH_COMPARE|HANDLE_PATH_QUERY|HANDLE_SINGLE_LINK|HOLD_STATE_ACCEPTED_AWAITING_ABSENCE|HOLD_STATE_ANCHORED|HOLD_STATE_HELD|HOLD_STATE_QUARANTINED|HOLD_STATE_REMOVED|INSTALL_HOLD_ACL|INSTALL_LIVE_ID_PAIR|MARK_EXCLUSIVE_ACL|MARK_FINAL_LIVE_ID_PAIR|MARK_LIVE_ID_PAIR|NONEMPTY_DIRECTORY_DIAGNOSTIC_ENTRY|PARENT_DIR_VERIFY|PARENT_ID_CHAIN|PARENT_LAST_RELATION|PARENT_PATH_CHAIN|PARENT_REPROOF|RELEASE_LIVE_ID_PAIR|RENAME_REPLACEMENT_DIAGNOSTIC_ENTRY|REOPEN_EXCLUSIVE|REOPEN_METADATA|SHARE_BLOCKER_DIAGNOSTIC_ENTRY)|SILENTEXEC_ANCHOR_DIAG_WIN32 (?:REOPEN_METADATA|REOPEN_EXCLUSIVE|HANDLE_PATH_QUERY|DIRECTORY_STANDARD_QUERY|DIRECTORY_ENUM_RESTART|DIRECTORY_ENUM_NEXT|DISPOSITION|ABSENCE_QUERY|RENAME_ORIGINAL_ACTUAL) (?:2|3|5|6|18|32|33|50|87|122|123|145|183|267|303|995|OTHER)|SILENTEXEC_ANCHOR_DIAG_OUTCOME (?:HOLD|EMPTY_ROOT_ABSENCE_CONFIRMED|SHARE_BLOCKER_RETRY_ABSENCE_CONFIRMED_ROOT_RETAINED|RENAME_REPLACEMENT_REFUSED_BOTH_PRESERVED|NONEMPTY_DIRECTORY_REFUSED_CHILD_PRESERVED))\z'
+            function Get-ExactTraceStep($Trace,[string]$Name) {
+              $found = @($Trace | Where-Object { $_['Name'] -ceq $Name })
+              if ($found.Count -ne 1) { throw 'Expected unique diagnostic proof step unavailable' }
+              return $found[0]
+            }
+            function Assert-StageSubsequence($Stages,$Required) {
+              $at = 0
+              foreach ($stage in $Stages) {
+                if ($at -lt $Required.Count -and $stage -ceq $Required[$at]) { $at += 1 }
+              }
+              if ($at -ne $Required.Count) { throw 'Diagnostic proof stages absent or out of order' }
+            }
+            function Get-ExactStageCount($Stages,[string]$Name) {
+              return @($Stages | Where-Object { $_ -ceq $Name }).Count
+            }
+            function Assert-ParentChainTrace($Trace,[string]$Name) {
+              $stage = (Get-ExactTraceStep $Trace $Name)['Stages']
+              $n = Get-ExactStageCount $stage 'PARENT_DIR_VERIFY'
+              if ($n -lt 1 -or (Get-ExactStageCount $stage 'PARENT_REPROOF') -ne 1 -or
+                  (Get-ExactStageCount $stage 'PARENT_LAST_RELATION') -ne 1 -or
+                  (Get-ExactStageCount $stage 'PARENT_ID_CHAIN') -ne $n -or
+                  (Get-ExactStageCount $stage 'PARENT_PATH_CHAIN') -ne ($n - 1)) {
+                throw 'Parent chain trace incomplete'
+              }
+            }
+            function Assert-DirectoryEnumerationTrace($Trace,[string]$Name,[bool]$Empty) {
+              $stage = (Get-ExactTraceStep $Trace $Name)['Stages']
+              $restart = Get-ExactStageCount $stage 'DIRECTORY_ENUM_RESTART'
+              $next = Get-ExactStageCount $stage 'DIRECTORY_ENUM_NEXT'
+              $returned = Get-ExactStageCount $stage 'DIRECTORY_ENUM_RECORDS_RETURNED'
+              $dot = Get-ExactStageCount $stage 'DIRECTORY_ENUM_DOT'
+              $dotdot = Get-ExactStageCount $stage 'DIRECTORY_ENUM_DOTDOT'
+              $dotUnique = Get-ExactStageCount $stage 'DIRECTORY_ENUM_DOT_UNIQUE'
+              $records = Get-ExactStageCount $stage 'DIRECTORY_ENUM_RECORD_BOUNDS'
+              $last = Get-ExactStageCount $stage 'DIRECTORY_ENUM_LAST_RECORD'
+              $nonDot = Get-ExactStageCount $stage 'DIRECTORY_ENUM_NON_DOT'
+              if ($restart -ne 1 -or $next -gt 3 -or $dot -gt 1 -or $dotdot -gt 1 -or
+                  $dotUnique -ne ($dot+$dotdot)) { throw 'Directory enumeration trace bounds differ' }
+              if ($Empty) {
+                # One terminal actual ERROR_NO_MORE_FILES (18) is separately
+                # required; it may occur on restart or continuation.
+                if ($nonDot -ne 0 -or $records -ne ($dot+$dotdot) -or
+                    $last -ne $returned -or ($restart+$next) -ne ($returned+1)) {
+                  throw 'Empty directory enumeration trace differs'
+                }
+              } else {
+                # Actual enumeration stopped at one non-dot record before
+                # disposition, not an inferred failed deletion.
+                if ($nonDot -ne 1 -or $returned -lt 1 -or
+                    $records -ne ($dot+$dotdot+1) -or
+                    $last -ne ($returned-1) -or ($restart+$next) -ne $returned) {
+                  throw 'Nonempty directory enumeration trace differs'
+                }
+              }
+            }
+
+            try { Assert-ExactFixtureImage } catch { throw 'Exact boundary fixture image preproof failed' }
+            Write-Output 'SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_EXACT_IMAGE_PRESUPERVISION_PASS'
+            $passed = 0
+            foreach ($case in $cases) {
+              $testName = [string]$case['test']
+              Write-Output "SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_CASE_BEGIN $testName"
+              try {
+                Assert-ExactFixtureImage
+                try {
+                  $output = @(& $desktop $testName --exact --test-threads=1 --show-output 2>&1)
+                  $code = $LASTEXITCODE
+                } finally {
+                  Assert-ExactFixtureImage
+                }
+              } catch {
+                Write-Output "SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_CASE_HOLD $testName"
+                throw 'Exact boundary test process or image proof unavailable'
+              }
+              # No raw child output is delivered, even on panic or failure.
+              $lines = @($output | ForEach-Object { $_.ToString() })
+              $candidates = @($lines | Where-Object { $_ -clike 'SILENTEXEC_ANCHOR_DIAG_*' })
+              $marks = @($candidates | Where-Object { $_ -cmatch $safe })
+              if ($lines.Count -gt 4096 -or $marks.Count -gt 2048 -or
+                  $candidates.Count -ne $marks.Count -or $marks.Count -lt 2) {
+                # Unknown/missing/overbound evidence: no unclassified output
+                # or later cases. All unremoved fixture objects retained.
+                Write-Output "SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_CASE_HOLD $testName"
+                throw 'Boundary diagnostic evidence missing, unclassified or over bound'
+              }
+              $marks | Write-Output
+              try {
+                if ($marks[0] -cne ("SILENTEXEC_ANCHOR_DIAG_STAGE " + $case['entry'])) {
+                  throw 'Exact boundary diagnostic entry differs'
+                }
+                $terminal = @($marks | Where-Object { $_ -clike 'SILENTEXEC_ANCHOR_DIAG_OUTCOME *' })
+                if ($terminal.Count -ne 1 -or $marks[-1] -cne $terminal[0]) {
+                  throw 'Boundary terminal missing or not unique'
+                }
+                $isPass = $terminal[0] -ceq ("SILENTEXEC_ANCHOR_DIAG_OUTCOME " + $case['outcome'])
+                if (!$isPass -and $terminal[0] -cne 'SILENTEXEC_ANCHOR_DIAG_OUTCOME HOLD') {
+                  throw 'Unexpected boundary terminal'
+                }
+                $expectedRows = @()
+                foreach ($step in $case['steps']) {
+                  $expectedRows += "SILENTEXEC_ANCHOR_DIAG_STEP $step BEGIN"
+                  $expectedRows += "SILENTEXEC_ANCHOR_DIAG_STEP $step PASS"
+                }
+                $stepRows = @($marks | Where-Object { $_ -clike 'SILENTEXEC_ANCHOR_DIAG_STEP *' })
+                if ($isPass) {
+                  if ($stepRows.Count -ne $expectedRows.Count) { throw 'Exact boundary step count differs' }
+                  for ($i = 0; $i -lt $expectedRows.Count; $i++) {
+                    if ($stepRows[$i] -cne $expectedRows[$i]) { throw 'Exact boundary step order differs' }
+                  }
+                } else {
+                  if ($stepRows.Count -lt 2 -or $stepRows.Count -gt $expectedRows.Count -or $stepRows.Count % 2 -ne 0) {
+                    throw 'Boundary HOLD step count differs'
+                  }
+                  for ($i = 0; $i -lt $stepRows.Count - 1; $i++) {
+                    if ($stepRows[$i] -cne $expectedRows[$i]) { throw 'Boundary HOLD step prefix differs' }
+                  }
+                  if ($stepRows[-1] -cne ($expectedRows[$stepRows.Count-1] -creplace ' PASS$',' HOLD')) {
+                    throw 'Boundary HOLD final step differs'
+                  }
+                  # The redacted exact failure prefix has already been
+                  # printed. Do not run subsequent cases or clean fixtures.
+                  throw 'Boundary diagnostic HOLD; no complete cleanup claim'
+                }
+
+                # Associate all stages and Win32 categories to their exact
+                # active BEGIN/PASS step; independent repetitions of a
+                # fixture-create step are allowed only in expected order.
+                $trace = [System.Collections.Generic.List[object]]::new()
+                $active = $null
+                $cursor = 0
+                for ($i = 1; $i -lt $marks.Count-1; $i++) {
+                  $line = $marks[$i]
+                  if ($line -cmatch '^SILENTEXEC_ANCHOR_DIAG_STEP ([A-Z_]+) (BEGIN|PASS)$') {
+                    $stepName = $Matches[1]
+                    $mode = $Matches[2]
+                    if ($mode -ceq 'BEGIN') {
+                      if ($null -ne $active -or $cursor -ge $case['steps'].Count -or
+                          $stepName -cne $case['steps'][$cursor]) { throw 'Boundary trace BEGIN differs' }
+                      $active = @{Name=$stepName; Stages=[System.Collections.Generic.List[string]]::new();
+                        Wins=[System.Collections.Generic.List[object]]::new()}
+                    } else {
+                      if ($null -eq $active -or $active['Name'] -cne $stepName) { throw 'Boundary trace PASS differs' }
+                      $trace.Add($active)
+                      $active = $null
+                      $cursor += 1
+                    }
+                  } elseif ($line -cmatch '^SILENTEXEC_ANCHOR_DIAG_STAGE ([A-Z_]+)$') {
+                    $stage = $Matches[1]
+                    if ($null -eq $active -or $stage -clike '*_DIAGNOSTIC_ENTRY' -or $stage -clike 'HOLD_STATE_*') {
+                      throw 'Boundary trace stage outside active proof'
+                    }
+                    $active['Stages'].Add($stage)
+                  } elseif ($line -cmatch '^SILENTEXEC_ANCHOR_DIAG_WIN32 ([A-Z_]+) ([0-9]+|OTHER)$') {
+                    $stage = $Matches[1]
+                    $errorCode = $Matches[2]
+                    if ($null -eq $active) { throw 'Boundary Win32 category outside active proof' }
+                    $active['Wins'].Add(@{Stage=$stage; Code=$errorCode})
+                  } else { throw 'Unexpected boundary trace row' }
+                }
+                if ($null -ne $active -or $cursor -ne $case['steps'].Count -or $trace.Count -ne $cursor) {
+                  throw 'Complete boundary trace unavailable'
+                }
+                foreach ($entry in $case['requiredPerStep'].GetEnumerator()) {
+                  $proof = Get-ExactTraceStep $trace $entry.Key
+                  Assert-StageSubsequence $proof['Stages'] $entry.Value
+                }
+                foreach ($entry in $case['forbiddenPerStep'].GetEnumerator()) {
+                  $proof = Get-ExactTraceStep $trace $entry.Key
+                  foreach ($stage in $entry.Value) {
+                    if ($proof['Stages'] -ccontains $stage) { throw 'Forbidden boundary step stage observed' }
+                  }
+                }
+                $allStages = @($trace | ForEach-Object { $_['Stages'] | ForEach-Object { $_ } })
+                $allWins = @($trace | ForEach-Object { $_['Wins'] | ForEach-Object { $_ } })
+                foreach ($stage in (@($case['forbiddenPass']) + @('ABSENCE_ENTRY_PRESENT','ABSENCE_ERROR_WITHOUT_CODE'))) {
+                  if ($allStages -ccontains $stage) { throw 'Forbidden boundary stage observed' }
+                }
+                if ((Get-ExactStageCount $allStages 'DISPOSITION') -ne [int]$case['disposition']['count']) {
+                  throw 'Unexpected native disposition count'
+                }
+                if ($case['disposition']['count'] -eq 1) {
+                  $proof = Get-ExactTraceStep $trace $case['disposition']['onlyInStep']
+                  if ((Get-ExactStageCount $proof['Stages'] 'DISPOSITION') -ne 1) {
+                    throw 'Disposition appeared outside admitted step'
+                  }
+                }
+                $expectedWins = 0
+                foreach ($gate in $case['win32Pass']) {
+                  $proof = Get-ExactTraceStep $trace $gate['step']
+                  $found = @($proof['Wins'] | Where-Object {
+                    $gate['stages'] -ccontains $_['Stage'] -and $_['Code'] -ceq [string]$gate['code']
+                  })
+                  if ($found.Count -ne [int]$gate['count']) { throw 'Expected exact Win32 evidence missing' }
+                  $expectedWins += [int]$gate['count']
+                }
+                if ($allWins.Count -ne $expectedWins) { throw 'Unexpected Win32 evidence in successful boundary' }
+                foreach ($guard in @('PENDING_STATE_GUARDS','BLOCKED_IMPLICIT_RETRY_REFUSAL')) {
+                  if ($case['steps'] -ccontains $guard) {
+                    $proof = Get-ExactTraceStep $trace $guard
+                    if ($proof['Stages'].Count -ne 0 -or $proof['Wins'].Count -ne 0) {
+                      throw 'Non-dispatch phase guard unexpectedly entered a native boundary'
+                    }
+                  }
+                }
+                if ($case['entry'] -ceq 'EMPTY_ROOT_DIAGNOSTIC_ENTRY') {
+                  Assert-ParentChainTrace $trace 'ROOT_PARENT_BEFORE'
+                  Assert-ParentChainTrace $trace 'ROOT_PARENT_AFTER_ABSENCE'
+                  Assert-DirectoryEnumerationTrace $trace 'MARK_EMPTY_ROOT_ONCE' $true
+                  $proof = Get-ExactTraceStep $trace 'DIRECTORY_HOLD_DELETE_REFUSAL'
+                  if ((Get-ExactStageCount $proof['Stages'] 'REOPEN_EXCLUSIVE') -ne 1) {
+                    throw 'Exact ordinary directory hold refusal absent'
+                  }
+                } elseif ($case['entry'] -ceq 'NONEMPTY_DIRECTORY_DIAGNOSTIC_ENTRY') {
+                  Assert-DirectoryEnumerationTrace $trace 'NONEMPTY_MARK_REFUSAL' $false
+                } elseif ($case['entry'] -ceq 'RENAME_REPLACEMENT_DIAGNOSTIC_ENTRY') {
+                  $proof = Get-ExactTraceStep $trace 'RENAMED_MARK_REFUSAL'
+                  if ($proof['Stages'].Count -eq 0 -or $proof['Stages'][-1] -cne 'HANDLE_PATH_COMPARE') {
+                    throw 'Rename refusal did not reach the exact held-path boundary'
+                  }
+                } elseif ($case['entry'] -ceq 'SHARE_BLOCKER_DIAGNOSTIC_ENTRY') {
+                  $proof = Get-ExactTraceStep $trace 'BLOCKED_MARK_REFUSAL'
+                  if ($proof['Stages'].Count -eq 0 -or $proof['Stages'][-1] -cne 'REOPEN_EXCLUSIVE') {
+                    throw 'Share blocker refusal did not reach the exact reopen boundary'
+                  }
+                } else { throw 'Unknown boundary case' }
+
+                $actualRow = @($lines | Where-Object { $_ -ceq "test $testName ... ok" })
+                $summaries = @($lines | Where-Object { $_ -cmatch '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9.]+s$' })
+                $running = @($lines | Where-Object { $_ -ceq 'running 1 test' })
+                if ($code -ne 0 -or $actualRow.Count -ne 1 -or $summaries.Count -ne 1 -or $running.Count -ne 1) {
+                  throw 'Exact boundary test exit or libtest summary not proven'
+                }
+                Assert-ExactFixtureImage
+                $actualRow | Write-Output
+                $summaries | Write-Output
+                Write-Output "SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_CASE_PASS $testName"
+                $passed += 1
+              } catch {
+                # Never print raw exception/child output; static cases and
+                # already-classified stage evidence are the only diagnostics.
+                Write-Output "SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_CASE_HOLD $testName"
+                throw 'Exact boundary diagnostic HOLD; subsequent cases not run'
+              }
+            }
+            try { Assert-ExactFixtureImage } catch { throw 'Exact boundary fixture image postproof failed' }
+            Write-Output 'SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_EXACT_IMAGE_POSTSUPERVISION_PASS'
+            if ($passed -ne 2) { throw 'Exact two file boundary cases not proven' }
+            Write-Output 'SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_EXACT_TWO_FILE_CASE_GATE_PASS'
+          } finally { $held.Dispose() }
+
+      - name: Verify tracked source, dependency locks and ignored frontend cache
+        if: always() && steps.checkout.outcome == 'success'
+        shell: pwsh
+        run: |
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --cached --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code 7616da54b12f5e4f0658feda2ffba70bf1b56c38 HEAD -- core-rust/Cargo.lock desktop-app/src-tauri/Cargo.lock desktop-app/ui/package-lock.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cache = 'desktop-app/ui/tsconfig.tsbuildinfo'
+          $trackedCache = @(git ls-files -- $cache)
+          if ($LASTEXITCODE -ne 0 -or $trackedCache.Count -ne 0) { throw 'Generated frontend cache must not be tracked' }
+          git check-ignore -q -- $cache
+          if ($LASTEXITCODE -ne 0) { throw 'Exact generated frontend cache ignore rule unavailable' }
+          Write-Output 'SILENTEXEC_NATIVE_ANCHOR_FILE_BOUNDARIES_LOCKS_AND_TRACKED_SOURCE_UNCHANGED'
