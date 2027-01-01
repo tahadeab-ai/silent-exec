@@ -263,13 +263,87 @@ class VoiceOverlayUiTest {
                     assertEquals(VoicePhase.LISTENING, checkNotNull(fixtureController).state.phase)
                 }
                 Log.i("VoiceOverlayFixture", "tap Close")
-                tap(inst, action("إغلاق"), sync = false)
+                // Reacquire exactly one current, visible, enabled Close control
+                // from a complete bounded owned-window traversal. Do not use
+                // the earlier scroll snapshot, an arbitrary first match, or
+                // direct controller/semantic action invocation to close.
+                val closeRoot = checkNotNull(inst.uiAutomation.rootInActiveWindow)
+                assertEquals(context.packageName, closeRoot.packageName?.toString())
+                val closeWindow = closeRoot.windowId
+                assertTrue(closeWindow >= 0)
+                val closeQueue = ArrayDeque<AccessibilityNodeInfo>()
+                val closeMatches = mutableListOf<Pair<AccessibilityNodeInfo, AccessibilityNodeInfo>>()
+                closeQueue.add(closeRoot)
+                var closeVisited = 0
+                while (closeQueue.isNotEmpty()) {
+                    assertTrue("Close traversal exceeded its owned-window bound", ++closeVisited <= 512)
+                    val n = closeQueue.removeFirst()
+                    assertEquals(context.packageName, n.packageName?.toString())
+                    assertEquals(closeWindow, n.windowId)
+                    if (n.isVisibleToUser && n.contentDescription?.toString() == "إغلاق") {
+                        val clickable = generateSequence(n) { it.parent }.take(40).firstOrNull {
+                            it.packageName?.toString() == context.packageName && it.windowId == closeWindow &&
+                                it.isVisibleToUser && it.isEnabled && it.isClickable
+                        } ?: error("No current Close control")
+                        closeMatches += n to clickable
+                    }
+                    val children = n.childCount
+                    assertTrue("Close traversal exceeded its pending-node bound",
+                        children in 0..512 && closeVisited + closeQueue.size + children <= 512)
+                    repeat(children) { i -> closeQueue.add(checkNotNull(n.getChild(i))) }
+                }
+                assertEquals("Expected one current Close control", 1, closeMatches.size)
+                val (closeLabel, closeNode) = closeMatches.single()
+                assertTrue("Close label no longer current", closeLabel.refresh())
+                assertEquals(context.packageName, closeLabel.packageName?.toString())
+                assertEquals(closeWindow, closeLabel.windowId)
+                assertTrue(closeLabel.isVisibleToUser && closeLabel.contentDescription?.toString() == "إغلاق")
+                assertTrue("Close control no longer current", closeNode.refresh())
+                assertEquals(closeNode, generateSequence(closeLabel) { it.parent }.take(40).firstOrNull {
+                    it.packageName?.toString() == context.packageName && it.windowId == closeWindow &&
+                        it.isVisibleToUser && it.isEnabled && it.isClickable
+                })
+                assertEquals(context.packageName, closeNode.packageName?.toString())
+                assertEquals(closeWindow, closeNode.windowId)
+                assertTrue(closeNode.isVisibleToUser && closeNode.isEnabled && closeNode.isClickable)
+                val currentClose = Rect().also(closeNode::getBoundsInScreen)
+                assertEquals(closeBounds, currentClose)
+                assertTrue(currentClose.width() >= minPx - 1 && currentClose.height() >= minPx - 1)
+                inst.runOnMainSync {
+                    val controller = checkNotNull(fixtureController)
+                    val ticket = controller.renderedAction()
+                    assertTrue("Close requires the current visible fixture owner",
+                        activity.hasWindowFocus() && !activity.isFinishing && !closed.value &&
+                            controller.state.isOverlayOpen && controller.state.phase == VoicePhase.LISTENING)
+                    assertEquals(VoiceActionKind.FINISH, ticket.kind)
+                    assertTrue("Synthetic layout has no platform capture token", ticket.captureToken == null)
+                    assertTrue("Close requires a current action generation", controller.isRenderedActionCurrent(ticket))
+                }
+                val currentRoot = checkNotNull(inst.uiAutomation.rootInActiveWindow)
+                assertEquals(context.packageName, currentRoot.packageName?.toString())
+                assertEquals(closeWindow, currentRoot.windowId)
+                val down = SystemClock.uptimeMillis()
+                for (kind in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), kind,
+                        currentClose.exactCenterX(), currentClose.exactCenterY(), 0)
+                    try {
+                        event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                        assertTrue("Close touchscreen injection failed", inst.uiAutomation.injectInputEvent(event, true))
+                    } finally { event.recycle() }
+                }
                 val closeDeadline = SystemClock.uptimeMillis() + 4_000
-                while (!closed.value && SystemClock.uptimeMillis() < closeDeadline) {
+                var closedBeforeDeadline = false
+                while (SystemClock.uptimeMillis() < closeDeadline) {
+                    var closedNow = false
+                    inst.runOnMainSync { closedNow = closed.value }
+                    if (closedNow) {
+                        closedBeforeDeadline = SystemClock.uptimeMillis() < closeDeadline
+                        break
+                    }
                     SystemClock.sleep(50)
                 }
-                assertTrue("Closing the overlay should remain possible", closed.value)
                 inst.runOnMainSync {
+                    assertTrue("Closing the overlay should remain possible", closedBeforeDeadline && closed.value)
                     val state = checkNotNull(fixtureController).state
                     assertEquals(false, state.isOverlayOpen)
                     assertEquals(VoicePhase.IDLE, state.phase)
