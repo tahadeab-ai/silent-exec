@@ -9,7 +9,7 @@ import javax.net.ssl.SSLException
 
 internal enum class ProviderFailureKind {
     AUTH, ACCESS, MODEL_OR_ENDPOINT, QUOTA, INVALID_REQUEST, SERVER, REDIRECT,
-    NETWORK, TIMEOUT, SECURITY, INVALID_CONFIG, INVALID_RESPONSE, CANCELLED, UNKNOWN
+    NETWORK, TIMEOUT, SECURITY, INVALID_CONFIG, INVALID_RESPONSE, INVALID_DISCOVERY, INCOMPLETE_DISCOVERY, CANCELLED, UNKNOWN
 }
 
 /** Safe error boundary: never includes response bodies, prompt, URL or key. */
@@ -56,6 +56,8 @@ internal fun providerErrorMessage(error: Throwable, ar: Boolean): String {
         ProviderFailureKind.SECURITY -> if (ar) "تعذر التحقق من الاتصال الآمن." else "Could not verify the secure connection."
         ProviderFailureKind.INVALID_CONFIG -> if (ar) "أدخل رابط HTTPS ونموذجًا ومفتاحًا عند الحاجة. HTTP المحلي دون مفتاح فقط." else "Enter a valid HTTPS URL, model and required key. Only keyless loopback HTTP is allowed."
         ProviderFailureKind.INVALID_RESPONSE -> if (ar) "لم يُرجع المزود رد محادثة مكتملًا وصحيحًا؛ ربما بلغ حد رموز الإخراج." else "Provider did not return a complete, valid chat response; it may have reached the output token limit."
+        ProviderFailureKind.INVALID_DISCOVERY -> if (ar) "أرجع المزود قائمة نماذج غير صالحة. أدخل اسم النموذج يدويًا ثم اختبر المحادثة." else "Provider returned an invalid model list. Enter a model ID manually, then test chat."
+        ProviderFailureKind.INCOMPLETE_DISCOVERY -> if (ar) "أرجع المزود جزءًا من قائمة النماذج فقط. أدخل اسم النموذج يدويًا ثم اختبر المحادثة." else "Provider returned only part of its model list. Enter a model ID manually, then test chat."
         ProviderFailureKind.CANCELLED -> if (ar) "أُلغي الاختبار." else "Request cancelled."
         ProviderFailureKind.UNKNOWN -> if (ar) "تعذر إكمال طلب المزود." else "Could not complete the provider request."
     }

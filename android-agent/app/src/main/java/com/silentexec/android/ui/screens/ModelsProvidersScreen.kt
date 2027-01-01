@@ -149,6 +149,7 @@ fun ModelsProvidersScreen(
     }
 
     var discoveredModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var discoveryHasMore by remember { mutableStateOf(false) }
     var discoveringModels by remember { mutableStateOf(false) }
     var discoverError by remember { mutableStateOf<String?>(null) }
     var discoveryResultRevision by remember { mutableStateOf<Long?>(null) }
@@ -814,6 +815,7 @@ fun ModelsProvidersScreen(
                         onClick = {
                             discoveringModels = true
                             discoveredModels = emptyList()
+                            discoveryHasMore = false
                             discoverError = null
                             showProviderModelPicker = false
                             val revision = state.providerDiscoveryRevision
@@ -825,13 +827,14 @@ fun ModelsProvidersScreen(
                             )
                             scope.launch {
                                 try {
-                                    val res = withContext(Dispatchers.IO) { client.fetchModels() }
+                                    val res = withContext(Dispatchers.IO) { client.fetchModelCatalog() }
                                     if (revision == state.providerDiscoveryRevision) {
-                                        res.onSuccess { list ->
-                                            discoveredModels = list
-                                            if (list.isEmpty()) {
+                                        res.onSuccess { catalog ->
+                                            discoveredModels = catalog.modelIds
+                                            discoveryHasMore = catalog.hasMore
+                                            if (catalog.modelIds.isEmpty() && !catalog.hasMore) {
                                                 discoverError = if (ar) "لم يُرجع المزود أي نماذج." else "Provider returned no models."
-                                            } else {
+                                            } else if (catalog.modelIds.isNotEmpty()) {
                                                 providerModelQuery = ""
                                                 showProviderModelPicker = true
                                             }
@@ -871,12 +874,21 @@ fun ModelsProvidersScreen(
                         )
                     }
 
+                    if (discoveryCurrent && discoveryHasMore) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (ar) "هذه الصفحة لا تشمل كل النماذج. يمكنك إدخال اسم نموذج آخر يدويًا ثم اختبار المحادثة."
+                            else "This page does not include every model. You can enter another model ID manually, then test chat.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     if (discoveryCurrent && discoveredModels.isNotEmpty()) {
                         TextButton(
                             onClick = { providerModelQuery = ""; showProviderModelPicker = true },
                             modifier = Modifier.heightIn(min = DesignTokens.MinimumTouchTarget)
                         ) {
-                            Text(if (ar) "اختر من ${discoveredModels.size} نموذجًا" else "Choose from ${discoveredModels.size} models")
+                            Text(if (ar) "اختر من ${discoveredModels.size} نموذجًا معروضًا" else "Choose from ${discoveredModels.size} returned models")
                         }
                         if (showProviderModelPicker) {
                             val matching = remember(discoveredModels, providerModelQuery) {
