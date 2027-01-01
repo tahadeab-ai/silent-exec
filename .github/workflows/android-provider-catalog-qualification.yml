@@ -1,0 +1,124 @@
+name: SilentExec provider catalog discovery and activation qualification
+on:
+  push:
+    branches: ['qual/android-provider-catalog-7f7089e2-v2']
+    paths: ['.github/workflows/android-provider-catalog-qualification.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.run_attempt == '1' && github.event_name == 'push' && github.event.before == '0000000000000000000000000000000000000000' && github.event.created == true && github.event.deleted == false && github.repository == 'tahadeab-ai/silent-exec' && github.ref == 'refs/heads/qual/android-provider-catalog-7f7089e2-v2' && github.event.sender.login == github.repository_owner && github.event.sender.id == 298242713
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: silentexec-provider-catalog-7f7089e2-v2
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source and no model inputs
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B -I - <<'PY'
+          import json,os,subprocess,stat
+          from pathlib import Path
+          def need(ok):
+              if not ok: raise ValueError("Exact provider catalog qualification HOLD")
+          def git(*args):
+              return subprocess.check_output(["git",*args],text=True).strip()
+          base="7f7089e2adf74798d2eb608f8f5da163216790a2"
+          path=".github/workflows/android-provider-catalog-qualification.yml"
+          branch="refs/heads/qual/android-provider-catalog-7f7089e2-v2"
+          head=git("rev-parse","HEAD")
+          need(head==os.environ["GITHUB_SHA"] and git("rev-list","--parents","-n","1","HEAD")==f"{head} {base}")
+          event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          need(event.get("before")=="0"*40 and event.get("after")==head and event.get("ref")==branch and
+               event.get("created") is True and event.get("deleted") is False and
+               event.get("sender",{}).get("login")=="tahadeab-ai" and event.get("sender",{}).get("id")==298242713)
+          need(os.environ["GITHUB_REF"]==branch and os.environ["GITHUB_EVENT_NAME"]=="push" and
+               os.environ["GITHUB_RUN_ATTEMPT"]=="1" and os.environ["GITHUB_REPOSITORY"]=="tahadeab-ai/silent-exec" and
+               os.environ["GITHUB_WORKFLOW_SHA"]==head and
+               os.environ["GITHUB_WORKFLOW_REF"]==f"tahadeab-ai/silent-exec/{path}@{branch}")
+          allowed={"android-agent/app/src/main/java/com/silentexec/android/nlp/CloudApiClient.kt":"M","android-agent/app/src/main/java/com/silentexec/android/nlp/ProviderVerification.kt":"M","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ModelsProvidersScreen.kt":"M","android-agent/app/src/test/java/com/silentexec/android/ProviderModelCatalogTest.kt":"A",".github/workflows/android-provider-catalog-qualification.yml":"A"}
+          preimages={"android-agent/app/src/main/java/com/silentexec/android/nlp/CloudApiClient.kt":"a4311ec86784995fa9ce9dbaf8d3e07cac5876c7","android-agent/app/src/main/java/com/silentexec/android/nlp/ProviderVerification.kt":"6742dc3dce823097432332fb66c0893c56a361d4","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ModelsProvidersScreen.kt":"984ec2f10c01e5d94202f1bb38bab482227dbe7a"}
+          postimages={"android-agent/app/src/main/java/com/silentexec/android/nlp/CloudApiClient.kt":"de9b1b417e30a64aeb03b09a2314a3e51449d560","android-agent/app/src/main/java/com/silentexec/android/nlp/ProviderVerification.kt":"4cad20ad9f2f154d6a21c69063f1269ee3831c4d","android-agent/app/src/main/java/com/silentexec/android/ui/screens/ModelsProvidersScreen.kt":"308b292da4d1246c0c059e8ada7acca6c1f39c85","android-agent/app/src/test/java/com/silentexec/android/ProviderModelCatalogTest.kt":"1cbf0ef4b044a8bbd19b50c51e0496a1b0b21bc1"}
+          pins={".github/workflows/android-ci.yml":"9ecbfdf77242f3692552ba2208f563b28f77b3ac","android-agent/app/build.gradle.kts":"ae8baaf4661f091a0aa44b96165e75f233597e8c","android-agent/build.gradle.kts":"0f9dc4e28f41df88fd4ee9ed7e7cd90ab4c8d0c6","android-agent/settings.gradle.kts":"975d22096a1ad52f291f7b7ba83368e80a08a207","android-agent/gradle.properties":"f0a2e55f89e383466d2c6b481c8c468a3aa0b13d","android-agent/gradlew":"d95bf6131dc41079a1665889f84d4cfec92a2bc1","android-agent/gradle/wrapper/gradle-wrapper.jar":"a4b76b9530d66f5e68d973ea569d8e19de379189","android-agent/gradle/wrapper/gradle-wrapper.properties":"c99f97449423e41b3d152e2af4cb576b580bb390","android-agent/app/src/main/AndroidManifest.xml":"c23918038552d7be9b84f1e158e5f24c4ccd66f1","android-agent/app/src/main/java/com/silentexec/android/core/AppSettings.kt":"9ef690915336dae8d0b13613ff7c5c644d50c2c6","android-agent/app/src/main/java/com/silentexec/android/nlp/ProviderCatalog.kt":"6ab595e71028699d9f5280663f9e25672544d1d6","android-agent/app/src/main/java/com/silentexec/android/ui/AgentState.kt":"af2777d03d6f0b9de365c3d5dd438b1b5da56c51","android-agent/app/src/main/java/com/silentexec/android/ui/MainActivity.kt":"2b8bec2764d2bf86439b6fd7b04d539317a2a424","android-agent/app/src/test/java/com/silentexec/android/ProviderActivationAndLoopbackTest.kt":"1d72222e6295a91adff5d0585541675c0ac967a1","android-agent/app/src/test/java/com/silentexec/android/CloudProviderTransportTest.kt":"d361cf97b574963f43d42c3170d6d991c2734dea","android-agent/app/src/test/java/com/silentexec/android/ProviderSetupNavigationStateTest.kt":"7033f17f5027542300793fda5e1b94861892da8c"}
+          need(sorted(git("diff","--name-status","--no-renames",base,"HEAD").splitlines())==
+               sorted(f"{status}\t{name}" for name,status in allowed.items()))
+          need(len(pins)==16 and len(postimages)==4 and len(preimages)==3 and len(allowed)==5)
+          for name,sha in preimages.items():
+              need(git("rev-parse",base+":"+name)==sha)
+          for name,status in allowed.items():
+              if status=="A": need(not git("ls-tree",base,name))
+          for name,sha in {**pins,**postimages}.items():
+              item=Path(name)
+              need(stat.S_ISREG(item.lstat().st_mode))
+              need(git("rev-parse","HEAD:"+name)==sha and git("hash-object","--no-filters",name)==sha)
+              if name in pins: need(git("rev-parse",base+":"+name)==sha)
+          need(stat.S_ISREG(Path(path).lstat().st_mode) and
+               git("hash-object","--no-filters",path)==git("rev-parse","HEAD:"+path))
+          need(not git("status","--porcelain"))
+          tracked=git("ls-files","android-agent").splitlines()
+          need(not any(name.lower().endswith((".gguf",".apk",".tflite",".onnx",".litertlm",".task")) for name in tracked))
+          print("SILENTEXEC_PROVIDER_CATALOG_SOURCE_PASS pins=16 sources=4 delta=5")
+          PY
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          cache-disabled: true
+      - name: Compile debug app and run exact nine catalog plus five prior activation fixtures
+        shell: bash
+        working-directory: android-agent
+        run: |
+          set -euo pipefail
+          for name in ANDROID_KEYSTORE_PATH ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY GROQ_API_KEY OPENROUTER_API_KEY; do
+            test -z "${!name:-}"
+          done
+          test ! -e app/build
+          timeout --signal=TERM --kill-after=30s 660s ./gradlew :app:testDebugUnitTest --tests 'com.silentexec.android.ProviderModelCatalogTest' --tests 'com.silentexec.android.ProviderActivationAndLoopbackTest.draftCannotActivateBeforeTestOrAfterAnyEdit' --tests 'com.silentexec.android.ProviderActivationAndLoopbackTest.endpointAndProviderEditsDoNotCarryKeyOrVerification' --tests 'com.silentexec.android.ProviderActivationAndLoopbackTest.persistedReceiptFollowsExactConfigurationAndCannotActivateLegacyStorage' --tests 'com.silentexec.android.ProviderActivationAndLoopbackTest.oldTestTicketCannotCompleteLaterRetryOfSameDraft' --tests 'com.silentexec.android.ProviderActivationAndLoopbackTest.discoversAllReturnedModelsBut404DoesNotVerifyListedModel' --no-daemon --no-build-cache --rerun-tasks
+          python -B -I - <<'PY'
+          import stat,xml.etree.ElementTree as ET
+          from pathlib import Path
+          def need(ok):
+              if not ok: raise ValueError("Provider catalog fixture receipt HOLD")
+          expected_classes={"com.silentexec.android.ProviderModelCatalogTest":["completeAndUnknownPaginationPreserveExactModelIdsAndMetadataCompatibility","explicitIncompleteCatalogSignalsOnlyWithoutRetainingCursorsOrLinks","totalCountIsExactNonnegativeIntegerAndCannotUnderstateReturnedRows","rejectsFormatBidiAndUnpairedSurrogatesButPreservesValidUnicodeIds","discoveryByteReaderRejectsMalformedUtf8WithoutReplacingModelIdentifiers","malformedRowsAndDuplicateIdentifiersRejectWholeCatalog","duplicateJsonFieldsErrorEnvelopesAndNonBooleanPaginationRejectWholeCatalog","oversizedCatalogTextAndRowCountRejectWithoutPartialResults","discoveryErrorsGiveBoundedBilingualManualTestGuidanceWithoutRawPayload"],"com.silentexec.android.ProviderActivationAndLoopbackTest":["draftCannotActivateBeforeTestOrAfterAnyEdit","endpointAndProviderEditsDoNotCarryKeyOrVerification","persistedReceiptFollowsExactConfigurationAndCannotActivateLegacyStorage","oldTestTicketCannotCompleteLaterRetryOfSameDraft","discoversAllReturnedModelsBut404DoesNotVerifyListedModel"]}
+          need(len(expected_classes)==2 and sorted(len(v) for v in expected_classes.values())==[5,9] and all(len(v)==len(set(v)) for v in expected_classes.values()))
+          directory=Path("app/build/test-results/testDebugUnitTest")
+          need(stat.S_ISDIR(directory.lstat().st_mode))
+          expected_reports=sorted("TEST-"+klass+".xml" for klass in expected_classes)
+          need(sorted(p.name for p in directory.glob("TEST-*.xml"))==expected_reports)
+          for klass,names in expected_classes.items():
+              expected=set(names)
+              path=directory/("TEST-"+klass+".xml")
+              st=path.lstat()
+              need(stat.S_ISREG(st.st_mode) and 0<st.st_size<=262144)
+              root=ET.fromstring(path.read_bytes())
+              need(root.tag=="testsuite" and root.attrib.get("name")==klass and root.attrib.get("tests")==str(len(expected)) and
+                   root.attrib.get("failures")=="0" and root.attrib.get("errors")=="0" and root.attrib.get("skipped")=="0")
+              cases=root.findall("testcase")
+              need(len(cases)==len(expected) and {case.attrib.get("name") for case in cases}==expected and
+                   all(case.attrib.get("classname")==klass and not list(case) for case in cases))
+              for name in sorted(expected): print("SILENTEXEC_PROVIDER_CATALOG_FIXTURE_PASS "+klass+"#"+name)
+              print("SILENTEXEC_PROVIDER_CATALOG_CLASS_PASS "+klass+" cases="+str(len(expected)))
+          print("SILENTEXEC_PROVIDER_CATALOG_FIXTURE_RECEIPT classes=2 cases=14")
+          PY
+          test ! -e app/build/outputs/apk
+          test ! -e app/src/main/jniLibs
+      - name: Verify tracked source and dedicated no APK output
+        if: always() && steps.source.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          git diff --cached --exit-code
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test ! -e android-agent/app/build/outputs/apk
+          echo SILENTEXEC_PROVIDER_CATALOG_DEDICATED_NO_APK_MODEL_DEVICE_OR_SECRET
